@@ -9,7 +9,11 @@ export function Section({ title, children }: { title: string; children: ReactNod
   return (
     <View style={styles.sectionWrap}>
       <Text style={styles.section}>{title}</Text>
-      <View style={styles.card}>{children}</View>
+      {/* Rows draw their divider on top; the first one is pulled under the card's clipped edge so
+          dividers only appear between rows, never under the last one */}
+      <View style={styles.card}>
+        <View style={styles.cardInner}>{children}</View>
+      </View>
     </View>
   );
 }
@@ -114,8 +118,9 @@ const styles = StyleSheet.create({
   more: { color: colors.accent, fontWeight: '600' },
   sectionWrap: { gap: 6, marginTop: 10 },
   section: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
-  card: { backgroundColor: colors.panel, borderRadius: 12, borderCurve: 'continuous', paddingHorizontal: 14, paddingVertical: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 10, paddingVertical: 6, borderBottomColor: colors.hairline, borderBottomWidth: StyleSheet.hairlineWidth },
+  card: { backgroundColor: colors.panel, borderRadius: 12, borderCurve: 'continuous', paddingHorizontal: 14, overflow: 'hidden' },
+  cardInner: { marginTop: -StyleSheet.hairlineWidth },
+  row: { flexDirection: 'row', alignItems: 'center', minHeight: 48, gap: 10, paddingVertical: 8, borderTopColor: colors.hairline, borderTopWidth: StyleSheet.hairlineWidth },
   rowText: { flex: 1 },
   label: { color: colors.text, fontSize: 15 },
   detail: { color: colors.textDim, fontSize: 12, marginTop: 2 },

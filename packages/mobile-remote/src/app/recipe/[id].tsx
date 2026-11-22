@@ -94,11 +94,7 @@ export default function RecipeScreen() {
       gestureEnabled: !dirty && !dragging,
       fullScreenGestureEnabled: false,
       title: isNew ? '새 레시피' : '레시피 편집',
-      headerRight: () => (
-        <Pressable hitSlop={10} onPress={more} accessibilityLabel="더 보기" style={{ marginRight: 4 }}>
-          <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />
-        </Pressable>
-      ),
+      unstable_headerRightItems: () => [{ type: 'button', label: '더 보기', icon: { type: 'sfSymbol', name: 'ellipsis' }, tintColor: colors.text, onPress: more }],
     });
   });
 

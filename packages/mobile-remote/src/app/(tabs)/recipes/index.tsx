@@ -70,18 +70,13 @@ export default function RecipesScreen() {
         onChangeText: (e: { nativeEvent: { text: string } }) => setQuery(e.nativeEvent.text),
         onCancelButtonPress: () => setQuery(''),
       },
-      headerLeft: () =>
-        recipes.length > 1 ? (
-          <Pressable hitSlop={10} onPress={() => (selecting ? stopSelecting() : setSelecting(true))} style={styles.headerText}>
-            <Text style={styles.headerButton}>{selecting ? '완료' : '선택'}</Text>
-          </Pressable>
-        ) : null,
-      headerRight: () =>
-        selecting ? null : (
-          <Pressable accessibilityLabel="새 레시피" hitSlop={10} onPress={create} style={styles.headerIcon}>
-            <Ionicons name="add" size={26} color={colors.accent} />
-          </Pressable>
-        ),
+      // Native bar items: iOS 26 draws them as proper dark glass (custom views got a pale capsule)
+      unstable_headerLeftItems: () =>
+        recipes.length > 1
+          ? [{ type: 'button', label: selecting ? '완료' : '선택', variant: selecting ? 'done' : 'plain', tintColor: colors.accent, onPress: () => (selecting ? stopSelecting() : setSelecting(true)) }]
+          : [],
+      unstable_headerRightItems: () =>
+        selecting ? [] : [{ type: 'button', label: '새 레시피', icon: { type: 'sfSymbol', name: 'plus' }, tintColor: colors.accent, onPress: create }],
     });
   });
 
@@ -225,8 +220,9 @@ export default function RecipesScreen() {
     </View>
   );
 
+  // A fragment, not a wrapper View: the large title only collapses when the list is the screen's first view
   return (
-    <View style={styles.screen}>
+    <>
       <SectionList
         style={styles.screen}
         contentContainerStyle={[styles.list, selecting && { paddingBottom: 110 + insets.bottom }]}
@@ -315,7 +311,7 @@ export default function RecipesScreen() {
           </View>
         </Glass>
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -332,9 +328,6 @@ function BulkButton({ icon, label, onPress, disabled, danger }: { icon: keyof ty
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   list: { paddingHorizontal: 12, paddingBottom: 24 },
-  headerIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
-  headerText: { paddingHorizontal: 8 },
-  headerButton: { color: colors.accent, fontSize: 16, fontWeight: '600' },
   headerArea: { gap: 8, paddingTop: 12, paddingBottom: 4 },
   nowCard: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.panel, borderRadius: 14, borderCurve: 'continuous', padding: 10 },
   nowIcon: { width: 40, height: 40, borderRadius: 10, borderCurve: 'continuous', backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center' },

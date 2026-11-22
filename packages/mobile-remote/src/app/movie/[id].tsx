@@ -1,4 +1,3 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEvent } from 'expo';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -59,18 +58,17 @@ export default function MovieScreen() {
       <Stack.Screen
         options={{
           title: name ?? '동영상',
-          headerRight: () =>
-            saving ? (
-              <ActivityIndicator color={colors.accent} style={styles.headerSpinner} />
-            ) : (
-              <Pressable
-                onPress={save}
-                style={({ pressed }) => [styles.headerButton, pressed && { opacity: 0.6 }]}
-                accessibilityRole="button"
-                accessibilityLabel="동영상을 사진 앱에 저장">
-                <Ionicons name="download-outline" size={22} color={colors.accent} />
-              </Pressable>
-            ),
+          unstable_headerRightItems: () => [
+            {
+              type: 'button',
+              label: '사진 앱에 저장',
+              accessibilityLabel: '동영상을 사진 앱에 저장',
+              icon: { type: 'sfSymbol', name: 'square.and.arrow.down' },
+              tintColor: colors.accent,
+              disabled: saving,
+              onPress: save,
+            },
+          ],
         }}
       />
       <VideoView style={styles.video} player={player} nativeControls contentFit="contain" fullscreenOptions={{ enable: true }} />
@@ -113,13 +111,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     padding: 24,
   },
-  headerButton: {
-    paddingHorizontal: 8,
-    height: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerSpinner: { marginHorizontal: 8 },
   toast: {
     position: 'absolute',
     alignSelf: 'center',

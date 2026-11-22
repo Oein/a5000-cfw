@@ -141,16 +141,18 @@ export default function GalleryScreen() {
           ))}
         </View>
       ),
-      headerRight: () =>
-        kind === 'movies' ? null : (
-          <Pressable
-            onPress={selecting ? stopSelecting : () => setSelecting(true)}
-            disabled={!!saving || items.length === 0}
-            style={({ pressed }) => [styles.headerButton, pressed && { opacity: 0.6 }]}
-            accessibilityRole="button">
-            <Text style={styles.headerButtonText}>{selecting ? '취소' : '선택'}</Text>
-          </Pressable>
-        ),
+      unstable_headerRightItems: () =>
+        kind === 'movies'
+          ? []
+          : [
+              {
+                type: 'button',
+                label: selecting ? '취소' : '선택',
+                tintColor: colors.accent,
+                disabled: !!saving || items.length === 0,
+                onPress: selecting ? stopSelecting : () => setSelecting(true),
+              },
+            ],
     });
   }, [navigation, selecting, saving, items.length, stopSelecting, kind]);
 
@@ -493,8 +495,6 @@ const styles = StyleSheet.create({
   count: { color: colors.textDim, fontSize: 13, padding: 20, textAlign: 'center' },
   footer: { padding: 20 },
   error: { color: colors.danger, padding: 16, textAlign: 'center' },
-  headerButton: { marginRight: 12, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 14, borderCurve: 'continuous', backgroundColor: 'rgba(255,255,255,0.14)' },
-  headerButtonText: { color: colors.text, fontSize: 15, fontWeight: '600' },
   segmented: { flexDirection: 'row', padding: 2, borderRadius: 9, backgroundColor: 'rgba(255,255,255,0.1)' },
   segment: { paddingHorizontal: 16, paddingVertical: 4, borderRadius: 7 },
   segmentActive: { backgroundColor: 'rgba(255,255,255,0.22)' },
