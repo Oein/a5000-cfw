@@ -35,6 +35,8 @@ import {
 import { useMoviePlaying } from '@/lib/playback';
 import { useSession } from '@/features/session/session';
 import { colors } from '@/lib/theme';
+import { lookCss } from '@/features/recipes/swatch';
+import { getRecipe, useRecipes } from '@/features/recipes/store';
 import { Glass } from '@/components/Glass';
 
 const STATE_POLL_MS = 1000;
@@ -68,6 +70,10 @@ type AfState = 'idle' | 'focusing' | 'focused' | 'failed';
 
 export default function ShootScreen() {
   const { client, connected, info } = useCamera();
+  // The mock camera's frames are fixed pictures: paint the applied recipe over them instead
+  const { appliedId } = useRecipes();
+  const mockApplied = info?.appVersion === 'mock' && appliedId ? getRecipe(appliedId) : undefined;
+  const mockLook = mockApplied ? lookCss(mockApplied) : null;
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [state, setState] = useState<CameraState | null>(null);
@@ -464,7 +470,7 @@ export default function ShootScreen() {
   const live = (
     <View style={liveBox}>
       {connected && !moviePlaying && liveWanted ? (
-        <LiveView url={client.liveViewUrl()} rotation={rotation} style={liveBox} />
+        <LiveView url={client.liveViewUrl()} rotation={rotation} style={liveBox} look={mockLook} />
       ) : connected ? (
         <View style={liveBox} />
       ) : (

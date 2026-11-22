@@ -12,7 +12,7 @@ const clamp = (v: number, lo = 0, hi = 255) => Math.max(lo, Math.min(hi, v));
 const hex = ([r, g, b]: RGB) => `#${[r, g, b].map((v) => Math.round(clamp(v)).toString(16).padStart(2, '0')).join('')}`;
 
 /** Approximate tint of a kelvin white balance on a neutral scene: low K renders cool, high K warm. */
-function wbTint(r: Recipe): RGB {
+function wbTint(r: Pick<Recipe, 'whiteBalance' | 'amberBlue' | 'greenMagenta'>): RGB {
   const k = typeof r.whiteBalance === 'number' ? r.whiteBalance : 5500;
   const t = (k - 5500) / 4400; // -0.68 .. +1
   const warm = t * 60;
@@ -61,4 +61,33 @@ export function swatchColors(r: Recipe): [string, string, string] {
     px = px.map((v) => v * Math.pow(2, ev * 0.5)) as RGB;
     return hex(px);
   }) as [string, string, string];
+}
+
+/**
+ * The cast a white balance gives a neutral grey of brightness {@code base} — what the photo
+ * picks up, not the colour of the light (so a high kelvin setting comes out amber). Used by the
+ * kelvin slider and the fine-tune pad so both show the same thing.
+ */
+export function wbCastColor(wb: Pick<Recipe, 'whiteBalance' | 'amberBlue' | 'greenMagenta'>, base = 170): string {
+  const t = wbTint(wb);
+  return hex([base + t[0], base + t[1], base + t[2]]);
+}
+
+/**
+ * CSS approximating a recipe on an unprocessed frame — only for the mock camera, whose live view
+ * is a fixed picture (a real camera's live view already shows the look).
+ */
+export function lookCss(r: Recipe): { filter: string; overlay: string } {
+  const base = STYLE_BASE[r.style];
+  const mono = r.style === 'mono' || r.style === 'sepia' || r.effect === 'rough-mono' || r.effect === 'richtone-mono';
+  const sat = Math.max(0, 1 + base.sat + r.saturation * 0.15);
+  const con = Math.max(0.3, 1 + base.con + r.contrast * 0.1);
+  const bright = Math.pow(2, (r.exposureThirds / 3) * 0.5);
+  const tint = wbTint(r);
+  const st = base.tint ?? [0, 0, 0];
+  const filter = [mono ? 'grayscale(1)' : `saturate(${sat.toFixed(2)})`, r.style === 'sepia' ? 'sepia(0.7)' : '', `contrast(${con.toFixed(2)})`, `brightness(${bright.toFixed(2)})`]
+    .filter(Boolean)
+    .join(' ');
+  const cast: RGB = mono ? [128 + st[0], 128 + st[1], 128 + st[2]] : [128 + tint[0] * 1.4 + st[0], 128 + tint[1] * 1.4 + st[1], 128 + tint[2] * 1.4 + st[2]];
+  return { filter, overlay: hex(cast) };
 }

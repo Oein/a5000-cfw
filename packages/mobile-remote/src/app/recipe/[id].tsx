@@ -28,7 +28,7 @@ import {
   type Recipe,
 } from '@/features/recipes/model';
 import { deleteRecipe, freeName, getRecipe, markApplied, saveRecipe, useRecipes, plainRecipe } from '@/features/recipes/store';
-import { swatchColors } from '@/features/recipes/swatch';
+import { lookCss, swatchColors, wbCastColor } from '@/features/recipes/swatch';
 import { useLivePreview } from '@/features/recipes/useLivePreview';
 
 type WbMode = 'auto' | 'keep' | 'kelvin';
@@ -41,16 +41,8 @@ const KELVIN_NAMES: Record<number, { name: string; icon: keyof typeof Ionicons.g
   6500: { name: '흐림', icon: 'cloudy-outline' },
   7500: { name: '그늘', icon: 'home-outline' },
 };
-/** Same stops as the kelvin track, low K (warm) → high K (cool). */
-const KELVIN_STOPS = ['#ff9a3c', '#ffe3b0', '#ffffff', '#c6dcff', '#7aa7ff'];
-function kelvinColor(k: number) {
-  const t = ((k - 2500) / 7400) * (KELVIN_STOPS.length - 1);
-  const i = Math.min(KELVIN_STOPS.length - 2, Math.floor(t));
-  const f = t - i;
-  const rgb = (h: string) => [1, 3, 5].map((o) => parseInt(h.slice(o, o + 2), 16));
-  const [a, b] = [rgb(KELVIN_STOPS[i]), rgb(KELVIN_STOPS[i + 1])];
-  return `rgb(${a.map((c, j) => Math.round(c + (b[j] - c) * f)).join(',')})`;
-}
+/** The kelvin track shows the cast each setting gives the photo (low K cool, high K warm), same as the pad. */
+const KELVIN_TRACK = `linear-gradient(90deg, ${[2500, 4000, 5500, 7000, 8500, 9900].map((k) => wbCastColor({ whiteBalance: k, amberBlue: 0, greenMagenta: 0 }, 215)).join(', ')})`;
 const DROS: Dro[] = ['off', 'auto', 1, 2, 3, 4, 5];
 const OPTION_LABEL: Record<string, string> = {
   normal: '보통', cool: '차갑게', warm: '따뜻하게', green: '그린', magenta: '마젠타', blue: '블루', pink: '핑크',
@@ -220,7 +212,7 @@ export default function RecipeScreen() {
     <View style={styles.screen}>
       {connected ? (
         <View style={{ height: liveHeight }}>
-          <LiveView url={client.liveViewUrl()} rotation={0} style={{ width, height: liveHeight }} />
+          <LiveView url={client.liveViewUrl()} rotation={0} style={{ width, height: liveHeight }} look={info?.appVersion === 'mock' && previewOn ? lookCss(recipe) : null} />
           <Pressable style={styles.previewBadge} onPress={() => setPreviewOn((v) => !v)} accessibilityRole="switch" accessibilityState={{ checked: previewOn }}>
             <Ionicons name={previewOn ? 'eye' : 'eye-off'} size={14} color={previewOn ? colors.accent : colors.textDim} />
             <Text style={styles.previewText}>{previewOn ? '미리보기' : '원래 룩'}</Text>
@@ -273,8 +265,8 @@ export default function RecipeScreen() {
                 home={55}
                 tickEvery={0}
                 format={(v) => `${v * 100}K`}
-                trackStyle={styles.kelvinTrack}
-                thumbColor={kelvinColor(recipe.whiteBalance)}
+                trackStyle={{ ...styles.kelvinTrack, experimental_backgroundImage: KELVIN_TRACK }}
+                thumbColor={wbCastColor({ whiteBalance: recipe.whiteBalance, amberBlue: 0, greenMagenta: 0 }, 215)}
                 onChange={(v) => set({ whiteBalance: v * 100 })}
                 onActiveChange={setDragging}
               />
@@ -297,7 +289,7 @@ export default function RecipeScreen() {
               </View>
             </>
           ) : null}
-          {wbMode !== 'keep' ? <WbPad amberBlue={recipe.amberBlue} greenMagenta={recipe.greenMagenta} onChange={(amberBlue, greenMagenta) => set({ amberBlue, greenMagenta })} onActiveChange={setDragging} /> : null}
+          {wbMode !== 'keep' ? <WbPad whiteBalance={recipe.whiteBalance} amberBlue={recipe.amberBlue} greenMagenta={recipe.greenMagenta} onChange={(amberBlue, greenMagenta) => set({ amberBlue, greenMagenta })} onActiveChange={setDragging} /> : null}
         </Card>
 
         <Card title="노출 · 다이내믹 레인지">
@@ -375,7 +367,7 @@ const styles = StyleSheet.create({
   hint: { color: colors.textDim, fontSize: 11, paddingBottom: 6 },
   warn: { color: '#ffb84d', fontSize: 12, paddingVertical: 6, lineHeight: 17 },
   label: { color: colors.text, fontSize: 15 },
-  kelvinTrack: { height: 10, borderRadius: 5, experimental_backgroundImage: 'linear-gradient(90deg, #ff9a3c, #ffe3b0, #ffffff, #c6dcff, #7aa7ff)' },
+  kelvinTrack: { height: 10, borderRadius: 5 },
   presetRow: { flexDirection: 'row', gap: 6, paddingTop: 4, paddingBottom: 6 },
   preset: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 8, borderRadius: 10, borderCurve: 'continuous', backgroundColor: colors.raised },
   presetOn: { backgroundColor: colors.accent },

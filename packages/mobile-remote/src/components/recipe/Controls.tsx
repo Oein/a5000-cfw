@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type GestureResponderEvent, type ViewStyle } from 'react-native';
 
 import { colors } from '@/lib/theme';
+import { wbCastColor } from '@/features/recipes/swatch';
+import type { Recipe } from '@/features/recipes/model';
 
 const tick = () => Haptics.selectionAsync().catch(() => {});
 
@@ -218,15 +220,10 @@ export function TileGrid<T extends string>({
 
 const PAD_STEPS = 15; // -7..+7
 
-/** Roughly the cast a fine-tune gives a neutral grey, for the pad's handle. */
-export function wbTint(ab: number, gm: number) {
-  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-  return `rgb(${c(170 + ab * 11 - gm * 7)},${c(170 + ab * 3 + gm * 11)},${c(170 - ab * 11 - gm * 7)})`;
-}
-
 /**
  * White balance fine-tune as a 2D pad, like the camera's own: x = blue (−) … amber (+),
- * y = magenta (−) … green (+), recipe-file convention. Tap or drag; double-tap the centre resets.
+ * y = magenta (−) … green (+), recipe-file convention. Tap or drag. The colours are the cast the
+ * photo gets, on top of the kelvin setting's own cast.
  */
 export function WbPad({
   amberBlue,
@@ -234,9 +231,12 @@ export function WbPad({
   onChange,
   disabled,
   onActiveChange,
+  whiteBalance = 'auto',
 }: {
   amberBlue: number;
   greenMagenta: number;
+  /** the recipe's kelvin (or auto): the pad's centre takes its cast, so both controls agree */
+  whiteBalance?: Recipe['whiteBalance'];
   onChange: (ab: number, gm: number) => void;
   disabled?: boolean;
   /** true while a finger is on the pad: the screen should stop scrolling / swipe-back meanwhile. */
@@ -260,7 +260,7 @@ export function WbPad({
       <View style={styles.padRow}>
         <Text style={styles.padAxis}>B</Text>
         <View
-          style={[styles.pad, disabled && styles.disabled]}
+          style={[styles.pad, { backgroundColor: wbCastColor({ whiteBalance, amberBlue: 0, greenMagenta: 0 }, 62) }, disabled && styles.disabled]}
           onLayout={(e: LayoutChangeEvent) => setSize(e.nativeEvent.layout.width)}
           onStartShouldSetResponder={() => !disabled}
           onMoveShouldSetResponder={() => !disabled}
@@ -284,7 +284,7 @@ export function WbPad({
             <View
               style={[
                 styles.padDot,
-                { backgroundColor: wbTint(amberBlue, greenMagenta) },
+                { backgroundColor: wbCastColor({ whiteBalance, amberBlue, greenMagenta }, 190) },
                 { width: cell * 1.4, height: cell * 1.4, borderRadius: cell, left: (amberBlue + 7) * cell + cell / 2 - cell * 0.7, top: (7 - greenMagenta) * cell + cell / 2 - cell * 0.7 },
               ]}
             />
