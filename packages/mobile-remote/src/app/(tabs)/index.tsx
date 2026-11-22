@@ -404,7 +404,7 @@ export default function ShootScreen() {
   );
 
   const latestThumb = (
-    <Pressable style={styles.thumb} onPress={() => router.push('/gallery')} accessibilityLabel="최근 사진, 갤러리 열기">
+    <Pressable style={styles.thumb} onPress={() => router.push('/gallery')} accessibilityLabel="최근 사진, 보관함 열기">
       {latest ? (
         <ThumbImage client={client} item={latest} style={styles.thumbImage} />
       ) : (

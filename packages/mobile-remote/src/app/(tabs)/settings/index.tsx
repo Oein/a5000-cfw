@@ -89,7 +89,7 @@ export default function SettingsScreen() {
       <LocationTrackSettings />
 
       <Section title="저장 공간">
-        <Row label="갤러리 썸네일 캐시" detail={`${formatSize(cache.used)} / ${sizeLabel(cache.limitMB)} — 넘으면 오래 안 본 것부터 지움`} />
+        <Row label="카메라 썸네일 캐시" detail={`${formatSize(cache.used)} / ${sizeLabel(cache.limitMB)} — 넘으면 오래 안 본 것부터 지움`} />
         <Chips values={CACHE_SIZES_MB} value={cache.limitMB} onChange={setCacheLimitMB} label={sizeLabel} />
         <ActionRow
           label="썸네일 캐시 비우기"

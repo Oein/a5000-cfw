@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useNavigation } from 'expo-router';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Image } from 'expo-image';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -24,6 +25,21 @@ import { DELETE_DETAIL, deletePhotos, deleteQuestion, usePhotosDeleted } from '@
 import { canSaveToPhotos, megabytes, saveOriginal, type DownloadProgress } from '@/lib/save';
 import { useHideTabBar } from '@/lib/tabBar';
 import { colors } from '@/lib/theme';
+import { toast } from '@/lib/toast';
+import { mergeLibrary, type LibraryEntry } from '@/features/library/merge';
+import { syncOnce, useSyncState, type SyncedItem } from '@/features/sync/syncEngine';
+import { usePrefs } from '@/lib/prefs';
+
+type Entry = LibraryEntry<PhotoItem, SyncedItem>;
+
+const WHERE_ICON = { camera: 'camera', phone: 'phone-portrait', both: 'phone-portrait' } as const;
+const WHERE_LABEL = { camera: '카메라에만 있음', phone: '폰에만 있음', both: '폰에 받음' } as const;
+
+function ago(t: number | null) {
+  if (!t) return '아직 안 함';
+  const s = Math.round((Date.now() - t) / 1000);
+  return s < 60 ? '방금' : s < 3600 ? `${Math.round(s / 60)}분 전` : `${Math.round(s / 3600)}시간 전`;
+}
 
 const PAGE = 60;
 const GAP = 2;
@@ -49,8 +65,10 @@ function touchDistance(e: Touches) {
 type Saving = { done: number; count: number; file: DownloadProgress | null };
 
 /**
- * The camera's photos in a grid, like the Photos app: pinch to change the grid size, "선택" to
- * pick photos by tapping or by sliding a finger across them, then save them to Photos.
+ * 보관함: the camera's photos and the phone's synced copies in one grid, like the Photos app. A
+ * badge in the corner says where each one is (camera / phone); with the camera off the phone's
+ * copies are still there. Pinch to change the grid size, "선택" to pick camera photos by tapping or
+ * by sliding a finger across them, then save them to Photos or delete them.
  */
 export default function GalleryScreen() {
   const { client, connected } = useCamera();
@@ -58,6 +76,8 @@ export default function GalleryScreen() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [items, setItems] = useState<PhotoItem[]>([]);
+  const prefs = usePrefs();
+  const { status: syncStatus, items: copies } = useSyncState();
   const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +93,12 @@ export default function GalleryScreen() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   /** 사진 or 동영상, switched in the title bar. */
   const [kind, setKind] = useState<'photos' | 'movies'>('photos');
+
+  // Camera listing (only while connected) merged with the phone's copies
+  const entries = useMemo(() => {
+    const camera = connected ? items : [];
+    return mergeLibrary(camera, total !== null && camera.length >= total, copies);
+  }, [connected, items, total, copies]);
 
   // First page whenever the camera (re)appears; state is only set from the async callbacks
   useEffect(() => {
@@ -149,12 +175,12 @@ export default function GalleryScreen() {
                 type: 'button',
                 label: selecting ? '취소' : '선택',
                 tintColor: colors.accent,
-                disabled: !!saving || items.length === 0,
+                disabled: !!saving || !connected || items.length === 0,
                 onPress: selecting ? stopSelecting : () => setSelecting(true),
               },
             ],
     });
-  }, [navigation, selecting, saving, items.length, stopSelecting, kind]);
+  }, [navigation, selecting, saving, items.length, stopSelecting, kind, connected]);
 
   const toggle = (id: number) =>
     setSelected((prev) => {
@@ -227,21 +253,23 @@ export default function GalleryScreen() {
   // --- drag to select ----------------------------------------------------------------------
   // Like Photos: while selecting, a sideways slide from a photo selects (or, starting on a
   // selected one, deselects) everything between it and the finger, then may go up and down.
-  const list = useRef<FlatList<PhotoItem>>(null);
+  const list = useRef<FlatList<Entry>>(null);
   const grid = useRef<View>(null);
   const gridOrigin = useRef({ x: 0, y: 0, height: 0 });
   const scrollY = useRef(0);
+  /** The status line above the grid: cells start below it. */
+  const headerH = useRef(0);
   const drag = useRef<{ start: number; add: boolean; base: ReadonlySet<number>; x: number; y: number } | null>(null);
   const autoScroll = useRef<ReturnType<typeof setInterval> | null>(null);
-  const live = useRef({ selecting, items, columns, size, selected });
+  const live = useRef({ selecting, items: entries, columns, size, selected });
   useLayoutEffect(() => {
-    live.current = { selecting, items, columns, size, selected };
+    live.current = { selecting, items: entries, columns, size, selected };
   });
 
   const cellAt = (pageX: number, pageY: number) => {
     const { items: list, columns: cols, size: cell } = live.current;
     const x = pageX - gridOrigin.current.x;
-    const y = pageY - gridOrigin.current.y + scrollY.current;
+    const y = pageY - gridOrigin.current.y + scrollY.current - headerH.current;
     const col = Math.max(0, Math.min(cols - 1, Math.floor(x / (cell + GAP))));
     const row = Math.max(0, Math.floor(y / (cell + GAP)));
     return Math.min(list.length - 1, row * cols + col);
@@ -254,8 +282,10 @@ export default function GalleryScreen() {
     const end = cellAt(d.x, d.y);
     const next = new Set(d.base);
     for (let i = Math.min(d.start, end); i <= Math.max(d.start, end); i++) {
-      if (d.add) next.add(list[i].id);
-      else next.delete(list[i].id);
+      const photo = list[i].photo; // phone-only copies can't be picked (nothing to save or delete on the camera)
+      if (!photo) continue;
+      if (d.add) next.add(photo.id);
+      else next.delete(photo.id);
     }
     setSelected(next);
   };
@@ -297,7 +327,8 @@ export default function GalleryScreen() {
         const start = cellAt(g.x0, g.y0);
         const { items: list, selected: current } = live.current;
         if (start < 0 || !list[start]) return;
-        drag.current = { start, add: !current.has(list[start].id), base: current, x: g.moveX, y: g.moveY };
+        const first = list[start].photo;
+        drag.current = { start, add: !first || !current.has(first.id), base: current, x: g.moveX, y: g.moveY };
         applyDrag();
       },
       onPanResponderMove: (_, g) => {
@@ -348,13 +379,21 @@ export default function GalleryScreen() {
     return <MovieGrid client={client} connected={connected} width={width} />;
   }
 
-  if (!connected && items.length === 0) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.hint}>카메라에 연결되면 사진이 여기에 나와요.</Text>
-      </View>
-    );
-  }
+  const refresh = async () => {
+    if (!connected) {
+      toast('카메라에 연결되면 새로 받아와요', 'info');
+      return;
+    }
+    load(true);
+    if (prefs.syncLevel !== 'off') syncOnce(client).catch(() => {});
+  };
+  const statusLine = !connected
+    ? `카메라 연결 안 됨 · 폰에 받은 ${copies.length}장`
+    : prefs.syncLevel === 'off'
+      ? '자동으로 받기 꺼짐 — 설정에서 켤 수 있어요'
+      : syncStatus.running
+        ? '폰으로 받는 중…'
+        : `폰에 ${copies.length}장 · 마지막으로 받음 ${ago(syncStatus.lastRun)}${syncStatus.pending > 0 ? ` · ${syncStatus.pending}장 남음` : ''}`;
 
   const progressFraction = saving
     ? (saving.done + (saving.file && saving.file.total > 0 ? saving.file.written / saving.file.total : 0)) / saving.count
@@ -377,9 +416,9 @@ export default function GalleryScreen() {
           // numColumns can't change on a mounted list
           key={columns}
           style={styles.screen}
-          data={items}
+          data={entries}
           numColumns={columns}
-          keyExtractor={(item) => String(item.id)}
+          keyExtractor={(entry) => entry.key}
           columnWrapperStyle={columns > 1 ? { gap: GAP } : undefined}
           contentContainerStyle={{ gap: GAP, paddingBottom: selecting ? TOOLBAR_H + insets.bottom : 0 }}
           onScroll={(e) => {
@@ -387,37 +426,74 @@ export default function GalleryScreen() {
           }}
           scrollEventThrottle={16}
           refreshControl={
-            <RefreshControl refreshing={loading && items.length === 0} onRefresh={() => load(true)} tintColor={colors.text} />
+            <RefreshControl refreshing={loading && items.length === 0} onRefresh={refresh} tintColor={colors.textDim} />
+          }
+          ListHeaderComponent={
+            <View style={styles.status} onLayout={(e) => (headerH.current = e.nativeEvent.layout.height + GAP)}>
+              <Ionicons name={connected ? 'phone-portrait-outline' : 'cloud-offline-outline'} size={14} color={connected ? colors.ok : colors.textDim} />
+              <Text style={styles.statusText}>{statusLine}</Text>
+              {syncStatus.lastError ? <Text style={styles.statusError}>{syncStatus.lastError}</Text> : null}
+            </View>
+          }
+          ListEmptyComponent={
+            loading ? null : (
+              <View style={styles.empty}>
+                <Ionicons name="images-outline" size={42} color={colors.textDim} />
+                <Text style={styles.emptyTitle}>{connected ? '사진이 없어요' : '아직 폰에 받은 사진이 없어요'}</Text>
+                <Text style={styles.emptyText}>
+                  {connected
+                    ? '카메라로 찍으면 여기에 나오고, 자동으로 폰에도 받아 둬요.'
+                    : '카메라에 연결되면 사진이 나오고, 폰으로 받은 사진은 카메라가 꺼져 있어도 여기서 볼 수 있어요.'}
+                </Text>
+              </View>
+            )
           }
           onEndReachedThreshold={1.5}
           onEndReached={() => {
-            if (total !== null && items.length < total) load(false);
+            if (connected && total !== null && items.length < total) load(false);
           }}
           ListFooterComponent={
             loading && items.length > 0 ? (
               <ActivityIndicator style={styles.footer} color={colors.textDim} />
             ) : error ? (
               <Text style={styles.error}>{error}</Text>
-            ) : total !== null ? (
-              <Text style={styles.count}>사진 {total}장</Text>
+            ) : entries.length ? (
+              <Text style={styles.count}>{connected && total !== null ? `카메라 ${total}장 · ` : ''}{`폰 ${copies.length}장`}</Text>
             ) : null
           }
           extraData={selected}
-          renderItem={({ item }) => {
-            const isSelected = selecting && selected.has(item.id);
+          renderItem={({ item: entry }) => {
+            const photo = entry.photo;
+            const isSelected = selecting && !!photo && selected.has(photo.id);
+            const cell = { width: size, height: size, backgroundColor: colors.panel };
             return (
               <Pressable
-                onPress={() => (selecting ? toggle(item.id) : router.push(`/photo/${item.id}`))}
+                onPress={() => {
+                  if (selecting) return photo ? toggle(photo.id) : toast('폰에만 있는 사진은 고를 수 없어요', 'info');
+                  if (photo && connected) router.push(`/photo/${photo.id}`);
+                  else router.push({ pathname: '/library/[key]', params: { key: entry.key } });
+                }}
                 onLongPress={() => {
                   // Long press starts selecting with this photo
-                  if (!selecting) {
+                  if (!selecting && photo && connected) {
                     setSelecting(true);
-                    setSelected(new Set([item.id]));
+                    setSelected(new Set([photo.id]));
                   }
-                }}>
-                {/* "small" is already rotated upright by the camera, so a square crop is safe */}
-                <ThumbImage client={client} item={item} style={{ width: size, height: size, backgroundColor: colors.panel }} />
-                {item.raw && (
+                }}
+                accessibilityLabel={`사진, ${WHERE_LABEL[entry.where]}`}
+                style={selecting && !photo ? { opacity: 0.35 } : undefined}>
+                {/* The phone's copy when there is one (works offline, no download); "small" is already upright */}
+                {entry.copy?.thumb ? (
+                  <Image source={{ uri: entry.copy.thumb }} style={cell} contentFit="cover" recyclingKey={entry.key} />
+                ) : photo ? (
+                  <ThumbImage client={client} item={photo} style={cell} />
+                ) : (
+                  <View style={cell} />
+                )}
+                <View style={[styles.where, entry.where === 'camera' && styles.whereCamera]} pointerEvents="none">
+                  <Ionicons name={WHERE_ICON[entry.where]} size={10} color="#fff" />
+                </View>
+                {photo?.raw && (
                   <View style={styles.badge}>
                     <Text style={styles.badgeText}>RAW</Text>
                   </View>
@@ -490,8 +566,12 @@ export default function GalleryScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: colors.background },
-  hint: { color: colors.textDim, fontSize: 15, textAlign: 'center' },
+  status: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, paddingHorizontal: 14, paddingVertical: 8 },
+  statusText: { color: colors.textDim, fontSize: 13 },
+  statusError: { color: colors.danger, fontSize: 12, width: '100%' },
+  empty: { alignItems: 'center', padding: 40, gap: 10 },
+  emptyTitle: { color: colors.text, fontSize: 17, fontWeight: '600' },
+  emptyText: { color: colors.textDim, textAlign: 'center', lineHeight: 20 },
   count: { color: colors.textDim, fontSize: 13, padding: 20, textAlign: 'center' },
   footer: { padding: 20 },
   error: { color: colors.danger, padding: 16, textAlign: 'center' },
@@ -500,6 +580,19 @@ const styles = StyleSheet.create({
   segmentActive: { backgroundColor: 'rgba(255,255,255,0.22)' },
   segmentText: { color: colors.textDim, fontSize: 14, fontWeight: '600' },
   segmentTextActive: { color: colors.text },
+  // Where the photo is, top-left: phone (on the phone, maybe also on the camera) or camera (not yet on the phone)
+  where: {
+    position: 'absolute',
+    left: 4,
+    top: 4,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(48,209,88,0.85)',
+  },
+  whereCamera: { backgroundColor: 'rgba(0,0,0,0.55)' },
   badge: {
     position: 'absolute',
     left: 4,

@@ -11,7 +11,7 @@ UI 베이스: [sony-remote-reboot/viewer](https://github.com/Oein/sony-remote-re
 | # | 기능 | 위치 | 상태 |
 |---|---|---|---|
 | 1 | 백그라운드 GPS 응답 (카메라가 EXIF에 기록) | `src/features/geotag/`, `src/features/session/` | 구현, mock E2E 검증 |
-| 2 | 백그라운드 사진/영상 동기화 + 오프라인 보관함 | `src/features/sync/`, `src/app/(tabs)/library.tsx` | 구현 |
+| 2 | 백그라운드 사진/영상 동기화 + 오프라인 보관함 | `src/features/sync/`, `src/app/(tabs)/gallery/` (보관함), `src/features/library/merge.ts` | 구현 |
 | 3 | 사진 레시피 (Recipe Lab 호환) | `src/features/recipes/`, `src/app/(tabs)/recipes.tsx` | 구현, 공유코드 벡터 검증 |
 | 4 | 원격 조작 (모드/셔터/조리개/ISO/WB/초점/줌/녹화) | `src/app/(tabs)/index.tsx` (viewer 그대로) | viewer 기능 유지 |
 
@@ -31,7 +31,7 @@ UI 베이스: [sony-remote-reboot/viewer](https://github.com/Oein/sony-remote-re
 - 수준: 끔 / 썸네일(기본) / 미리보기 / 원본(+사진 앱 자동 저장).
 - 예산: 포그라운드 40장·60초, 백그라운드 8장·20초 per pass. 남으면 이어서 조금씩.
 - 이벤트 채널이 없는 카메라 앱(구 ILCE Remote)에는 포그라운드 15초 폴링 fallback. OS 주기 작업(`expo-background-task`, ≥15분, best-effort)은 따라잡기용.
-- 보관함 탭: 폰에 받은 사본 — 카메라 꺼져 있어도 열람.
+- 보관함 탭 = 예전 갤러리+보관함 통합: 카메라 목록과 폰 사본을 `mergeLibrary`로 한 격자에(키 = id+촬영시각, 목록이 아직 페이징 중이면 더 오래된 폰 사본은 대기). 사진 왼쪽 위 배지로 위치 표시(초록 폰 = 폰에 있음, 어두운 카메라 = 카메라에만). 카메라 꺼져 있으면 폰 사본만. 선택·저장·삭제는 카메라 사진만(폰에만 있는 건 선택 모드에서 흐리게). 위쪽 한 줄에 동기화 상태, 당기면 목록 새로고침 + 지금 받기.
 - **라이브뷰(MJPEG)는 촬영 탭이 화면에 있고 앱이 포그라운드일 때만** 받는다(카메라에서 가장 무거운 작업). 탭 이동·백그라운드 즉시 끊김.
 - ⚠️ 실기 사실: 순정 펌웨어는 라이브뷰 진입 시 Wi-Fi가 끊기는 현상이 있다(루트 메모리 `device-liveview-wifi-drop`). CFW 쪽에서 해결해야 할 전제 조건 — PROTOCOL.md "CFW 요구사항" 참고.
 
@@ -58,10 +58,10 @@ UI 베이스: [sony-remote-reboot/viewer](https://github.com/Oein/sony-remote-re
 ### 공통 UX
 - **iOS 26 룩(Liquid Glass)**: 탭바는 `NativeTabs`(UITabBarController — Liquid Glass, 스크롤 시 최소화, SF Symbols). 촬영 외 탭은 각자 Stack + 큰 제목(스크롤하면 접힘 — 목록이 화면의 첫 뷰여야 해서 래퍼 View 대신 Fragment), 헤더는 배경과 같은 검정의 불투명 바(투명 바는 목록 inset이 안 먹으면 제목·검색창이 내용 위에 겹쳤음), 레시피 탭은 네이티브 검색바. 헤더 버튼은 `unstable_header{Left,Right}Items` 네이티브 항목(커스텀 뷰는 iOS 26이 옅은 캡슐로 감쌈). 루트에 다크 내비게이션 테마(`ThemeProvider`) 필수 — 없으면 헤더가 라이트 기본값으로 그려져 검색창 글자가 검게 나옴. 설정 카드 구분선은 행 사이에만(마지막 행 아래 없음). 색은 iOS 시스템 다크 팔레트(systemGrouped 배경·secondaryLabel·separator·systemOrange/Green/Red), 둥근 모서리는 continuous(squircle). 라이브뷰 위 알약·버튼과 레시피 빠른 전환 시트는 `expo-glass-effect` GlassView(iOS 26 미만은 반투명 폴백).
 - 빠른 전환 시트는 네이티브 formSheet가 아니라 Glass 하프 시트(Modal): formSheet는 탭 포커스를 빼앗아 라이브뷰가 멈춤. 위쪽을 아래로 끌면 닫히고, 촬영 탭을 벗어나면 자동으로 닫힘.
-- 선택 모드(갤러리·레시피)는 `useHideTabBar`로 탭바를 숨기고 자체 툴바를 띄움. 네이티브 탭바는 콘텐츠 위에 떠 있어서 촬영 화면은 그 높이(`TAB_BAR_H`)만큼 아래를 비움.
+- 선택 모드(보관함·레시피)는 `useHideTabBar`로 탭바를 숨기고 자체 툴바를 띄움. 네이티브 탭바는 콘텐츠 위에 떠 있어서 촬영 화면은 그 높이(`TAB_BAR_H`)만큼 아래를 비움.
 - 토스트 + 햅틱으로 결과 피드백(적용/저장/실패). 인라인 메시지 제거.
 - 설정: 연결 카드(상태·주소·AP/mock 빠른 선택) → 연동·위치 → 동기화 → 위치 기록 → 저장 공간. 긴 설명은 "자세히"로 접고, 파괴적 동작은 카드 안 행 + 확인.
-- 보관함: 날짜별 섹션, 당겨서 지금 동기화, 빈 상태 안내.
+- 보관함: 위치 배지, 동기화 상태 줄, 당겨서 새로고침, 빈 상태 안내(연결 여부별).
 
 ### 4. 원격 조작
 viewer의 촬영 화면 그대로: 라이브뷰, 셔터/반셔터/AF, 줌, MF·확대, 동영상, 설정 칩(드래그로 바로 변경/탭하면 휠 피커). 프로토콜만 교체되면 된다.

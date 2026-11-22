@@ -8,7 +8,7 @@
 
 ## 기능
 1. **백그라운드 GPS 응답** — 카메라가 촬영 후 위치를 물으면 폰이 답하고, 카메라가 EXIF에 쓴다. 화면 꺼져도 동작.
-2. **백그라운드 동기화** — 카메라의 `photo.added`에만 반응해 썸네일/미리보기/원본을 조금씩. 보관함 탭에서 오프라인 열람.
+2. **백그라운드 동기화** — 카메라의 `photo.added`에만 반응해 썸네일/미리보기/원본을 조금씩. 보관함 탭에서 카메라 사진과 함께, 카메라 없이도 열람.
 3. **사진 레시피** — Recipe Lab 호환 YAML·공유 링크 가져오기/내보내기, 편집, 카메라 적용.
 4. **원격 조작** — 라이브뷰, 셔터/AF/줌/MF, 모드·셔터속도·조리개·ISO·WB 등 (sony-remote-reboot UI).
 - iOS **Live Activity**: 잠금화면/Dynamic Island에 연결 상태·위치 기록 장수·배터리·GPS 정확도.
@@ -28,7 +28,7 @@ mock에서 촬영 시뮬레이션: `curl -XPOST localhost:8080/api/camera/shutte
 
 ## 구조
 ```
-src/app/                 화면 (expo-router): 촬영 · 갤러리 · 레시피 · 보관함 · 설정
+src/app/                 화면 (expo-router): 촬영 · 보관함(카메라+폰 사본 통합) · 레시피 · 설정
 src/lib/camera.ts        카메라 HTTP 클라이언트 (프로토콜 v0 경계)
 src/features/link/       이벤트 채널 (WebSocket, 재연결/워치독) + 프로토콜 타입
 src/features/session/    백그라운드 세션 오케스트레이터 (위치 모드·GPS 응답·동기화·Live Activity)

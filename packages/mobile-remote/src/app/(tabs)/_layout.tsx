@@ -23,15 +23,11 @@ export default function TabLayout() {
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="gallery">
         <NativeTabs.Trigger.Icon sf={{ default: 'photo.on.rectangle', selected: 'photo.fill.on.rectangle.fill' }} md="photo_library" />
-        <NativeTabs.Trigger.Label>갤러리</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Label>보관함</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="recipes">
         <NativeTabs.Trigger.Icon sf={{ default: 'camera.filters', selected: 'camera.filters' }} md="palette" />
         <NativeTabs.Trigger.Label>레시피</NativeTabs.Trigger.Label>
-      </NativeTabs.Trigger>
-      <NativeTabs.Trigger name="library">
-        <NativeTabs.Trigger.Icon sf={{ default: 'square.stack', selected: 'square.stack.fill' }} md="collections" />
-        <NativeTabs.Trigger.Label>보관함</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="settings">
         <NativeTabs.Trigger.Icon sf={{ default: 'gearshape', selected: 'gearshape.fill' }} md="settings" />
