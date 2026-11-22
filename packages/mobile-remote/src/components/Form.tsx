@@ -61,7 +61,7 @@ export function Chips<T extends string | number>({ values, value, onChange, labe
       {values.map((v) => {
         const selected = v === value;
         return (
-          <Pressable key={String(v)} onPress={() => onChange(v)} style={[styles.chip, selected && styles.chipSelected]} accessibilityRole="button" accessibilityState={{ selected }}>
+          <Pressable key={String(v)} onPress={() => onChange(v)} hitSlop={{ top: 6, bottom: 6 }} style={[styles.chip, selected && styles.chipSelected]} accessibilityRole="button" accessibilityState={{ selected }}>
             <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{label ? label(v) : String(v)}</Text>
           </Pressable>
         );

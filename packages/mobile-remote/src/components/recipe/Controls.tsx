@@ -273,8 +273,26 @@ export function WbPad({
           onResponderTerminationRequest={() => false}
           onResponderRelease={() => onActiveChange?.(false)}
           onResponderTerminate={() => onActiveChange?.(false)}
-          accessibilityLabel={`화이트 밸런스 미세조정 A ${amberBlue}, G ${greenMagenta}`}
-          accessibilityRole="adjustable">
+          accessibilityLabel="화이트 밸런스 미세조정"
+          accessibilityValue={{ text: `A-B ${amberBlue}, G-M ${greenMagenta}` }}
+          accessibilityRole="adjustable"
+          // Not drag-only: swipe up/down moves A-B, and the actions menu has the G-M axis and reset
+          accessibilityActions={[
+            { name: 'increment', label: '앰버 쪽으로' },
+            { name: 'decrement', label: '블루 쪽으로' },
+            { name: 'green', label: '그린 쪽으로' },
+            { name: 'magenta', label: '마젠타 쪽으로' },
+            { name: 'reset', label: '초기화' },
+          ]}
+          onAccessibilityAction={(e) => {
+            const a = e.nativeEvent.actionName;
+            const c = (v: number) => Math.max(-7, Math.min(7, v));
+            if (a === 'increment') onChange(c(amberBlue + 1), greenMagenta);
+            if (a === 'decrement') onChange(c(amberBlue - 1), greenMagenta);
+            if (a === 'green') onChange(amberBlue, c(greenMagenta + 1));
+            if (a === 'magenta') onChange(amberBlue, c(greenMagenta - 1));
+            if (a === 'reset') onChange(0, 0);
+          }}>
           {/* the real shift as colour: blue ↔ amber across, magenta ↔ green up the pad */}
           <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.padAB]} />
           <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.padGM]} />
@@ -314,7 +332,7 @@ const styles = StyleSheet.create({
   stripLabel: { color: colors.text, fontSize: 15 },
   stripValue: { color: colors.textDim, fontSize: 15, fontVariant: ['tabular-nums'], fontWeight: '600' },
   stripValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  slider: { height: 36, justifyContent: 'center' },
+  slider: { height: 44, justifyContent: 'center' }, // 44pt touch target
   track: { position: 'absolute', height: 6, borderRadius: 3, backgroundColor: colors.raised },
   trackFill: { position: 'absolute', height: 6, borderRadius: 3, backgroundColor: colors.accent },
   tick: { position: 'absolute', width: 3, height: 3, borderRadius: 1.5, backgroundColor: 'rgba(235,235,245,0.35)' },

@@ -202,7 +202,7 @@ export default function RecipesScreen() {
           {scopes.map((s) => {
             const on = s === activeScope;
             return (
-              <Pressable key={s} onPress={() => setScope(s)} style={[styles.scope, on && styles.scopeOn, hidden.has(s) && !on && { opacity: 0.5 }]} accessibilityState={{ selected: on }}>
+              <Pressable key={s} onPress={() => setScope(s)} hitSlop={{ top: 7, bottom: 7 }} style={[styles.scope, on && styles.scopeOn, hidden.has(s) && !on && { opacity: 0.5 }]} accessibilityState={{ selected: on }}>
                 <Text style={[styles.scopeText, on && styles.scopeTextOn]}>{scopeLabel(s)}</Text>
               </Pressable>
             );
@@ -275,7 +275,7 @@ export default function RecipesScreen() {
                   <Pressable
                     style={[styles.applyPill, (!connected || busy !== null) && styles.applyOff]}
                     disabled={!connected || busy !== null}
-                    hitSlop={6}
+                    hitSlop={8}
                     accessibilityLabel={`${displayName(item)} 카메라에 적용`}
                     onPress={() => apply(item)}>
                     <Text style={[styles.applyText, (!connected || busy !== null) && { color: colors.textFaint }]}>{busy === item.id ? '…' : '적용'}</Text>
