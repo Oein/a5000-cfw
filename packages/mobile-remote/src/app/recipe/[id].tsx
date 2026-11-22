@@ -5,7 +5,6 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Chips, Stepper } from '@/components/Form';
 import { LiveView } from '@/components/LiveView';
 import { Segmented, Swatch, TileGrid, ValueStrip, WbPad } from '@/components/recipe/Controls';
 import { showActions } from '@/lib/actionSheet';
@@ -35,9 +34,24 @@ import { useLivePreview } from '@/features/recipes/useLivePreview';
 type WbMode = 'auto' | 'keep' | 'kelvin';
 const WB_LABEL: Record<WbMode, string> = { auto: '자동', keep: '카메라 값', kelvin: '색온도' };
 const KELVIN_PRESETS = [3200, 4300, 5500, 6500, 7500];
-const KELVIN_NAMES: Record<number, string> = { 3200: '백열등', 4300: '형광등', 5500: '주광', 6500: '흐림', 7500: '그늘' };
+const KELVIN_NAMES: Record<number, { name: string; icon: keyof typeof Ionicons.glyphMap }> = {
+  3200: { name: '백열등', icon: 'bulb-outline' },
+  4300: { name: '형광등', icon: 'reorder-three-outline' },
+  5500: { name: '주광', icon: 'sunny-outline' },
+  6500: { name: '흐림', icon: 'cloudy-outline' },
+  7500: { name: '그늘', icon: 'home-outline' },
+};
+/** Same stops as the kelvin track, low K (warm) → high K (cool). */
+const KELVIN_STOPS = ['#ff9a3c', '#ffe3b0', '#ffffff', '#c6dcff', '#7aa7ff'];
+function kelvinColor(k: number) {
+  const t = ((k - 2500) / 7400) * (KELVIN_STOPS.length - 1);
+  const i = Math.min(KELVIN_STOPS.length - 2, Math.floor(t));
+  const f = t - i;
+  const rgb = (h: string) => [1, 3, 5].map((o) => parseInt(h.slice(o, o + 2), 16));
+  const [a, b] = [rgb(KELVIN_STOPS[i]), rgb(KELVIN_STOPS[i + 1])];
+  return `rgb(${a.map((c, j) => Math.round(c + (b[j] - c) * f)).join(',')})`;
+}
 const DROS: Dro[] = ['off', 'auto', 1, 2, 3, 4, 5];
-const EV_QUICK = [-3, -2, -1, 0, 1, 2, 3];
 const OPTION_LABEL: Record<string, string> = {
   normal: '보통', cool: '차갑게', warm: '따뜻하게', green: '그린', magenta: '마젠타', blue: '블루', pink: '핑크',
   red: '레드', yellow: '옐로', 'posterization-color': '컬러', 'posterization-bw': '흑백',
@@ -240,10 +254,10 @@ export default function RecipeScreen() {
             label={(s) => STYLE_LABELS[s]}
             swatch={(s) => swatchColors({ ...recipe, style: s })}
           />
-          <ValueStrip label="채도" value={recipe.saturation} min={-3} max={3} onChange={(saturation) => set({ saturation })} disabled={recipe.style === 'mono' || recipe.style === 'sepia'} />
-          <ValueStrip label="대비" value={recipe.contrast} min={-3} max={3} onChange={(contrast) => set({ contrast })} />
-          <ValueStrip label="선명도" value={recipe.sharpness} min={-3} max={3} onChange={(sharpness) => set({ sharpness })} />
-          <Text style={styles.hint}>칸을 길게 누르면 0으로</Text>
+          <ValueStrip label="채도" value={recipe.saturation} min={-3} max={3} onChange={(saturation) => set({ saturation })} onActiveChange={setDragging} disabled={recipe.style === 'mono' || recipe.style === 'sepia'} />
+          <ValueStrip label="대비" value={recipe.contrast} min={-3} max={3} onChange={(contrast) => set({ contrast })} onActiveChange={setDragging} />
+          <ValueStrip label="선명도" value={recipe.sharpness} min={-3} max={3} onChange={(sharpness) => set({ sharpness })} onActiveChange={setDragging} />
+          <Text style={styles.hint}>오른쪽 값을 누르면 0으로</Text>
         </Card>
 
         <Card title="화이트 밸런스">
@@ -251,24 +265,52 @@ export default function RecipeScreen() {
           {wbMode === 'keep' ? <Text style={styles.hint}>적용할 때 카메라의 화이트 밸런스를 건드리지 않아요 (미세조정 포함).</Text> : null}
           {typeof recipe.whiteBalance === 'number' ? (
             <>
-              <View style={styles.kelvinRow}>
-                <View style={[styles.kelvinBar]}>
-                  <View style={[styles.kelvinFill, { left: `${((recipe.whiteBalance - 2500) / 7400) * 100}%` }]} />
-                </View>
-                <Stepper value={recipe.whiteBalance / 100} min={25} max={99} format={(v) => `${v * 100}K`} onChange={(v) => set({ whiteBalance: v * 100 })} />
+              <ValueStrip
+                label="색온도"
+                value={recipe.whiteBalance / 100}
+                min={25}
+                max={99}
+                home={55}
+                tickEvery={0}
+                format={(v) => `${v * 100}K`}
+                trackStyle={styles.kelvinTrack}
+                thumbColor={kelvinColor(recipe.whiteBalance)}
+                onChange={(v) => set({ whiteBalance: v * 100 })}
+                onActiveChange={setDragging}
+              />
+              <View style={styles.presetRow}>
+                {KELVIN_PRESETS.map((k) => {
+                  const on = recipe.whiteBalance === k;
+                  return (
+                    <Pressable
+                      key={k}
+                      style={[styles.preset, on && styles.presetOn]}
+                      onPress={() => set({ whiteBalance: k })}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: on }}
+                      accessibilityLabel={`${KELVIN_NAMES[k].name} ${k}K`}>
+                      <Ionicons name={KELVIN_NAMES[k].icon} size={18} color={on ? '#000' : colors.text} />
+                      <Text style={[styles.presetText, on && { color: '#000' }]}>{KELVIN_NAMES[k].name}</Text>
+                    </Pressable>
+                  );
+                })}
               </View>
-              <Chips values={KELVIN_PRESETS} value={recipe.whiteBalance} onChange={(k) => set({ whiteBalance: k })} label={(k) => `${KELVIN_NAMES[k]} ${k}K`} />
             </>
           ) : null}
           {wbMode !== 'keep' ? <WbPad amberBlue={recipe.amberBlue} greenMagenta={recipe.greenMagenta} onChange={(amberBlue, greenMagenta) => set({ amberBlue, greenMagenta })} onActiveChange={setDragging} /> : null}
         </Card>
 
         <Card title="노출 · 다이내믹 레인지">
-          <View style={styles.evRow}>
-            <Text style={styles.label}>노출 보정</Text>
-            <Stepper value={recipe.exposureThirds} min={-15} max={15} format={(v) => `${formatThirds(v)} EV`} onChange={(exposureThirds) => set({ exposureThirds })} />
-          </View>
-          <Chips values={EV_QUICK} value={recipe.exposureThirds} onChange={(exposureThirds) => set({ exposureThirds })} label={formatThirds} />
+          <ValueStrip
+            label="노출 보정"
+            value={recipe.exposureThirds}
+            min={-15}
+            max={15}
+            tickEvery={3}
+            format={(v) => `${formatThirds(v)} EV`}
+            onChange={(exposureThirds) => set({ exposureThirds })}
+            onActiveChange={setDragging}
+          />
           <Text style={[styles.label, { marginTop: 8 }]}>DRO</Text>
           <Segmented values={DROS} value={recipe.dro} onChange={(dro) => set({ dro })} label={(d) => (d === 'off' ? '끔' : d === 'auto' ? '자동' : `${d}`)} />
         </Card>
@@ -333,9 +375,11 @@ const styles = StyleSheet.create({
   hint: { color: colors.textDim, fontSize: 11, paddingBottom: 6 },
   warn: { color: '#ffb84d', fontSize: 12, paddingVertical: 6, lineHeight: 17 },
   label: { color: colors.text, fontSize: 15 },
-  kelvinRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingTop: 6 },
-  kelvinBar: { flex: 1, height: 10, borderRadius: 5, backgroundColor: '#5b7bd5', overflow: 'visible', borderWidth: 0, experimental_backgroundImage: 'linear-gradient(90deg, #ff9a3c, #ffe3b0, #ffffff, #c6dcff, #7aa7ff)' },
-  kelvinFill: { position: 'absolute', top: -4, width: 4, height: 18, marginLeft: -2, borderRadius: 2, backgroundColor: '#fff' },
+  kelvinTrack: { height: 10, borderRadius: 5, experimental_backgroundImage: 'linear-gradient(90deg, #ff9a3c, #ffe3b0, #ffffff, #c6dcff, #7aa7ff)' },
+  presetRow: { flexDirection: 'row', gap: 6, paddingTop: 4, paddingBottom: 6 },
+  preset: { flex: 1, alignItems: 'center', gap: 3, paddingVertical: 8, borderRadius: 10, borderCurve: 'continuous', backgroundColor: colors.raised },
+  presetOn: { backgroundColor: colors.accent },
+  presetText: { color: colors.text, fontSize: 11, fontWeight: '600' },
   evRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8 },
   bar: {
     position: 'absolute',

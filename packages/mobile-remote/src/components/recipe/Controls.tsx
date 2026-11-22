@@ -1,6 +1,7 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type GestureResponderEvent } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type GestureResponderEvent, type ViewStyle } from 'react-native';
 
 import { colors } from '@/lib/theme';
 
@@ -17,9 +18,12 @@ export function Swatch({ stops, size = 40, radius = 10 }: { stops: [string, stri
   );
 }
 
+const THUMB = 28;
+
 /**
- * min..max as a row of cells, tap one to pick it (faster than − / +). The zero cell is marked;
- * a long press anywhere resets to 0.
+ * A stepped slider for min..max (−3…+3): drag or tap anywhere on the track, it snaps to each step
+ * with a haptic tick. The fill grows from 0 so the sign reads at a glance; tapping the value resets
+ * to 0. While a finger is on it the screen should hold still ({@code onActiveChange}).
  */
 export function ValueStrip({
   label,
@@ -29,6 +33,11 @@ export function ValueStrip({
   onChange,
   format = (v) => (v > 0 ? `+${v}` : String(v)),
   disabled,
+  onActiveChange,
+  home = 0,
+  tickEvery = 1,
+  trackStyle,
+  thumbColor,
 }: {
   label: string;
   value: number;
@@ -37,10 +46,43 @@ export function ValueStrip({
   onChange: (v: number) => void;
   format?: (v: number) => string;
   disabled?: boolean;
+  onActiveChange?: (active: boolean) => void;
+  /** where the fill starts and where tapping the value returns to */
+  home?: number;
+  /** draw a tick every N steps (the home tick is always drawn); 0 = none */
+  tickEvery?: number;
+  /** replaces the plain track, e.g. a gradient — then no fill is drawn */
+  trackStyle?: ViewStyle;
+  thumbColor?: string;
 }) {
-  const values = Array.from({ length: max - min + 1 }, (_, i) => min + i);
+  const [width, setWidth] = useState(0);
+  const [active, setActive] = useState(false);
+  const steps = max - min;
+  const span = Math.max(1, width - THUMB);
+  const xOf = (v: number) => THUMB / 2 + ((v - min) / steps) * span;
+  const pick = (e: GestureResponderEvent) => {
+    if (!width || disabled) return;
+    const v = Math.max(min, Math.min(max, Math.round(((e.nativeEvent.locationX - THUMB / 2) / span) * steps) + min));
+    if (v !== value) {
+      tick();
+      onChange(v);
+    }
+  };
+  const end = () => {
+    setActive(false);
+    onActiveChange?.(false);
+  };
+  const zeroX = xOf(Math.max(min, Math.min(max, home)));
+  const x = xOf(value);
+  const ticks = Array.from({ length: steps + 1 }, (_, i) => min + i).filter((v) => v === home || (tickEvery > 0 && v % tickEvery === 0));
+  const off = value !== home;
   return (
-    <View style={styles.stripRow} accessibilityRole="adjustable" accessibilityLabel={label} accessibilityValue={{ text: format(value) }}
+    <View
+      style={styles.stripRow}
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={label}
+      accessibilityValue={{ text: format(value) }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={(e) => {
         if (e.nativeEvent.actionName === 'increment' && value < max) onChange(value + 1);
@@ -48,30 +90,47 @@ export function ValueStrip({
       }}>
       <View style={styles.stripHead}>
         <Text style={styles.stripLabel}>{label}</Text>
-        <Text style={[styles.stripValue, value !== 0 && { color: colors.accent }]}>{format(value)}</Text>
+        <Pressable
+          hitSlop={10}
+          disabled={disabled || !off}
+          onPress={() => {
+            tick();
+            onChange(home);
+          }}
+          accessibilityLabel={`${label} 되돌리기`}
+          style={styles.stripValueWrap}>
+          {off ? <Ionicons name="arrow-undo" size={12} color={colors.textDim} /> : null}
+          <Text style={[styles.stripValue, off && !trackStyle && { color: colors.accent }, trackStyle && { color: colors.text }]}>{format(value)}</Text>
+        </Pressable>
       </View>
-      <View style={[styles.strip, disabled && styles.disabled]}>
-        {values.map((v) => {
-          const selected = v === value;
-          const between = (value > 0 && v > 0 && v < value) || (value < 0 && v < 0 && v > value);
-          return (
-            <Pressable
-              key={v}
-              disabled={disabled}
-              onPress={() => {
-                if (v !== value) tick();
-                onChange(v);
-              }}
-              onLongPress={() => {
-                tick();
-                onChange(0);
-              }}
-              style={[styles.cell, between && styles.cellBetween, selected && styles.cellSelected]}
-              hitSlop={{ top: 8, bottom: 8 }}>
-              {v === 0 ? <View style={[styles.zero, selected && { backgroundColor: '#000' }]} /> : null}
-            </Pressable>
-          );
-        })}
+      <View
+        style={[styles.slider, disabled && styles.disabled]}
+        onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)}
+        onStartShouldSetResponder={() => !disabled}
+        onMoveShouldSetResponder={() => !disabled}
+        onResponderGrant={(e) => {
+          setActive(true);
+          onActiveChange?.(true);
+          pick(e);
+        }}
+        onResponderMove={pick}
+        onResponderTerminationRequest={() => false}
+        onResponderRelease={end}
+        onResponderTerminate={end}>
+        <View pointerEvents="none" style={[styles.track, { left: THUMB / 2, right: THUMB / 2 }, trackStyle]} />
+        {width ? (
+          <>
+            {trackStyle ? null : <View pointerEvents="none" style={[styles.trackFill, { left: Math.min(x, zeroX), width: Math.abs(x - zeroX) }]} />}
+            {trackStyle ? null : ticks.map((v) => (
+              <View
+                key={v}
+                pointerEvents="none"
+                style={[v === home ? styles.tickZero : styles.tick, { left: xOf(v) - (v === home ? 1 : 1.5) }, ((v > home && v <= value) || (v < home && v >= value)) && { backgroundColor: 'rgba(0,0,0,0.35)' }]}
+              />
+            ))}
+            <View pointerEvents="none" style={[styles.thumb, active && styles.thumbActive, { left: x - THUMB / 2 }, thumbColor ? { backgroundColor: thumbColor, borderWidth: 3, borderColor: '#fff' } : null]} />
+          </>
+        ) : null}
       </View>
     </View>
   );
@@ -159,6 +218,12 @@ export function TileGrid<T extends string>({
 
 const PAD_STEPS = 15; // -7..+7
 
+/** Roughly the cast a fine-tune gives a neutral grey, for the pad's handle. */
+export function wbTint(ab: number, gm: number) {
+  const c = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return `rgb(${c(170 + ab * 11 - gm * 7)},${c(170 + ab * 3 + gm * 11)},${c(170 - ab * 11 - gm * 7)})`;
+}
+
 /**
  * White balance fine-tune as a 2D pad, like the camera's own: x = blue (−) … amber (+),
  * y = magenta (−) … green (+), recipe-file convention. Tap or drag; double-tap the centre resets.
@@ -210,23 +275,16 @@ export function WbPad({
           onResponderTerminate={() => onActiveChange?.(false)}
           accessibilityLabel={`화이트 밸런스 미세조정 A ${amberBlue}, G ${greenMagenta}`}
           accessibilityRole="adjustable">
-          {/* tinted quadrants */}
-          <View style={[StyleSheet.absoluteFill, styles.padBg]}>
-            <View style={styles.padHalf}>
-              <View style={[styles.padQ, { backgroundColor: '#1b3a3a' }]} />
-              <View style={[styles.padQ, { backgroundColor: '#3a3a16' }]} />
-            </View>
-            <View style={styles.padHalf}>
-              <View style={[styles.padQ, { backgroundColor: '#24243f' }]} />
-              <View style={[styles.padQ, { backgroundColor: '#3f2430' }]} />
-            </View>
-          </View>
+          {/* the real shift as colour: blue ↔ amber across, magenta ↔ green up the pad */}
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.padAB]} />
+          <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.padGM]} />
           <View style={[styles.padLineH, { top: size / 2 }]} />
           <View style={[styles.padLineV, { left: size / 2 }]} />
           {size ? (
             <View
               style={[
                 styles.padDot,
+                { backgroundColor: wbTint(amberBlue, greenMagenta) },
                 { width: cell * 1.4, height: cell * 1.4, borderRadius: cell, left: (amberBlue + 7) * cell + cell / 2 - cell * 0.7, top: (7 - greenMagenta) * cell + cell / 2 - cell * 0.7 },
               ]}
             />
@@ -255,11 +313,24 @@ const styles = StyleSheet.create({
   stripHead: { flexDirection: 'row', justifyContent: 'space-between' },
   stripLabel: { color: colors.text, fontSize: 15 },
   stripValue: { color: colors.textDim, fontSize: 15, fontVariant: ['tabular-nums'], fontWeight: '600' },
-  strip: { flexDirection: 'row', gap: 3, height: 30 },
-  cell: { flex: 1, borderRadius: 5, backgroundColor: colors.raised, alignItems: 'center', justifyContent: 'center' },
-  cellBetween: { backgroundColor: 'rgba(243,152,0,0.3)' },
-  cellSelected: { backgroundColor: colors.accent },
-  zero: { width: 4, height: 4, borderRadius: 2, backgroundColor: colors.textDim },
+  stripValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  slider: { height: 36, justifyContent: 'center' },
+  track: { position: 'absolute', height: 6, borderRadius: 3, backgroundColor: colors.raised },
+  trackFill: { position: 'absolute', height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  tick: { position: 'absolute', width: 3, height: 3, borderRadius: 1.5, backgroundColor: 'rgba(235,235,245,0.35)' },
+  tickZero: { position: 'absolute', width: 2, height: 14, borderRadius: 1, backgroundColor: 'rgba(235,235,245,0.6)' },
+  thumb: {
+    position: 'absolute',
+    width: THUMB,
+    height: THUMB,
+    borderRadius: THUMB / 2,
+    backgroundColor: '#fff',
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  thumbActive: { transform: [{ scale: 1.12 }] },
   segmented: { flexDirection: 'row', backgroundColor: colors.raised, borderRadius: 9, padding: 2, marginVertical: 6 },
   segment: { flex: 1, height: 32, borderRadius: 7, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   segmentSelected: { backgroundColor: colors.accent },
@@ -282,13 +353,12 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   padWrap: { alignItems: 'center', paddingVertical: 8, gap: 4 },
   padRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pad: { width: 210, height: 210, borderRadius: 10, borderCurve: 'continuous', overflow: 'hidden' },
-  padBg: { flexDirection: 'column' },
-  padHalf: { flex: 1, flexDirection: 'row' },
-  padQ: { flex: 1 },
+  pad: { width: 210, height: 210, backgroundColor: '#3a3a3c', borderRadius: 10, borderCurve: 'continuous', overflow: 'hidden' },
+  padAB: { experimental_backgroundImage: 'linear-gradient(90deg, rgba(64,120,255,0.8), rgba(64,64,64,0) 50%, rgba(255,166,40,0.8))' },
+  padGM: { experimental_backgroundImage: 'linear-gradient(180deg, rgba(60,220,100,0.65), rgba(64,64,64,0) 50%, rgba(240,70,210,0.65))' },
   padLineH: { position: 'absolute', left: 0, right: 0, height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.35)' },
   padLineV: { position: 'absolute', top: 0, bottom: 0, width: StyleSheet.hairlineWidth, backgroundColor: 'rgba(255,255,255,0.35)' },
-  padDot: { position: 'absolute', backgroundColor: colors.accent, borderWidth: 2, borderColor: '#fff' },
+  padDot: { position: 'absolute', borderWidth: 2.5, borderColor: '#fff', shadowColor: '#000', shadowOpacity: 0.4, shadowRadius: 3, shadowOffset: { width: 0, height: 1 } },
   padAxis: { color: colors.textDim, fontSize: 12, fontWeight: '700', width: 12, textAlign: 'center' },
   padFooter: { flexDirection: 'row', gap: 14, alignItems: 'center' },
   padValue: { color: colors.text, fontSize: 13, fontVariant: ['tabular-nums'] },
