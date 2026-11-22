@@ -123,6 +123,9 @@ export function RecipeSwitchSheet({ visible, onClose }: { visible: boolean; onCl
               />
             </View>
             <SectionList
+              // flex: the list gets the space left under the header and scrolls; without it the list
+              // took its full content height and the sheet clipped the bottom rows
+              style={styles.listBox}
               sections={sections}
               keyExtractor={(r, i) => `${r.id}-${i}`}
               keyboardShouldPersistTaps="handled"
@@ -216,6 +219,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   search: { flex: 1, color: colors.text, fontSize: 16 },
+  listBox: { flex: 1 },
   list: { paddingBottom: 30 },
   hint: {
     color: colors.textDim,
