@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   FlatList,
   PanResponder,
   Pressable,
@@ -86,6 +87,13 @@ export default function GalleryScreen() {
   const [columnStep, setColumnStep] = useState(0);
   const pinchStart = useRef<number | null>(null);
   const pinchRatio = useRef(1);
+  const pinchFocus = useRef({ pageX: 0, pageY: 0 });
+  // Live pinch like Photos: the grid scales under the fingers, then settles on a column count
+  const [pinchScale] = useState(() => new Animated.Value(1));
+  const [pinchOrigin, setPinchOrigin] = useState({ x: 0, y: 0 });
+  const [pinching, setPinching] = useState(false);
+  /** Where a re-laid-out grid opens, so the photo under the fingers stays put. */
+  const [startOffset, setStartOffset] = useState(0);
 
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
@@ -318,10 +326,7 @@ export default function GalleryScreen() {
   const [dragResponder] = useState(() =>
     PanResponder.create({
       onMoveShouldSetPanResponderCapture: (e, g) =>
-        live.current.selecting &&
-        e.nativeEvent.touches.length === 1 &&
-        Math.abs(g.dx) > 10 &&
-        Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+        live.current.selecting && e.nativeEvent.touches.length === 1 && Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (_, g) => {
         const start = cellAt(g.x0, g.y0);
@@ -350,28 +355,47 @@ export default function GalleryScreen() {
   );
   useEffect(() => stopAutoScroll, []);
 
-  // Pinch: raw touches, so the grid keeps scrolling normally while two fingers move
+  // Pinch: raw touches (the list keeps its own gestures). While two fingers are down the grid scales
+  // live around their midpoint; on release it snaps to the nearest column count, keeping the photo
+  // that was under the fingers in place, and the scale eases from where the fingers left it.
   const pinchHandlers = {
     onTouchStart: (e: GestureResponderEvent) => {
       const d = touchDistance(e);
-      if (d) {
-        pinchStart.current = d;
-        pinchRatio.current = 1;
-      }
+      if (!d) return;
+      const [a, b] = e.nativeEvent.touches;
+      pinchStart.current = d;
+      pinchRatio.current = 1;
+      pinchFocus.current = { pageX: (a.pageX + b.pageX) / 2, pageY: (a.pageY + b.pageY) / 2 };
+      setPinchOrigin({ x: pinchFocus.current.pageX - gridOrigin.current.x, y: pinchFocus.current.pageY - gridOrigin.current.y });
+      setPinching(true);
+      pinchScale.setValue(1);
     },
     onTouchMove: (e: GestureResponderEvent) => {
       const d = touchDistance(e);
-      if (d && pinchStart.current) pinchRatio.current = d / pinchStart.current;
+      if (!d || !pinchStart.current) return;
+      pinchRatio.current = Math.max(0.35, Math.min(3, d / pinchStart.current));
+      pinchScale.setValue(pinchRatio.current);
     },
     onTouchEnd: () => {
       if (pinchStart.current === null) return;
       const ratio = pinchRatio.current;
       pinchStart.current = null;
+      setPinching(false);
       // One step per PINCH_STEP of spread; spreading means fewer, bigger thumbnails
       const steps = Math.round(Math.log(ratio) / Math.log(PINCH_STEP));
-      if (steps !== 0) {
-        setColumnStep((prev) => Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, baseColumns + prev - steps)) - baseColumns);
+      const next = Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, columns - steps));
+      if (next !== columns && entries.length) {
+        const anchor = cellAt(pinchFocus.current.pageX, pinchFocus.current.pageY);
+        const nextSize = (width - GAP * (next - 1)) / next;
+        const focusY = pinchFocus.current.pageY - gridOrigin.current.y;
+        const offset = Math.max(0, headerH.current + Math.floor(anchor / next) * (nextSize + GAP) + nextSize / 2 - focusY);
+        scrollY.current = offset;
+        setStartOffset(offset);
+        setColumnStep(next - baseColumns);
+        // Thumbnails were size × ratio on screen; start the new grid at that size and ease to 1
+        pinchScale.setValue((size * ratio) / nextSize);
       }
+      Animated.spring(pinchScale, { toValue: 1, useNativeDriver: true, speed: 18, bounciness: 4 }).start();
     },
   };
 
@@ -395,9 +419,7 @@ export default function GalleryScreen() {
         ? '폰으로 받는 중…'
         : `폰에 ${copies.length}장 · 마지막으로 받음 ${ago(syncStatus.lastRun)}${syncStatus.pending > 0 ? ` · ${syncStatus.pending}장 남음` : ''}`;
 
-  const progressFraction = saving
-    ? (saving.done + (saving.file && saving.file.total > 0 ? saving.file.written / saving.file.total : 0)) / saving.count
-    : 0;
+  const progressFraction = saving ? (saving.done + (saving.file && saving.file.total > 0 ? saving.file.written / saving.file.total : 0)) / saving.count : 0;
 
   return (
     <View style={styles.screen}>
@@ -411,105 +433,110 @@ export default function GalleryScreen() {
         }
         {...pinchHandlers}
         {...dragResponder.panHandlers}>
-        <FlatList
-          ref={list}
-          // numColumns can't change on a mounted list
-          key={columns}
-          style={styles.screen}
-          data={entries}
-          numColumns={columns}
-          keyExtractor={(entry) => entry.key}
-          columnWrapperStyle={columns > 1 ? { gap: GAP } : undefined}
-          contentContainerStyle={{ gap: GAP, paddingBottom: selecting ? TOOLBAR_H + insets.bottom : 0 }}
-          onScroll={(e) => {
-            scrollY.current = e.nativeEvent.contentOffset.y;
-          }}
-          scrollEventThrottle={16}
-          refreshControl={
-            <RefreshControl refreshing={loading && items.length === 0} onRefresh={refresh} tintColor={colors.textDim} />
-          }
-          ListHeaderComponent={
-            <View style={styles.status} onLayout={(e) => (headerH.current = e.nativeEvent.layout.height + GAP)}>
-              <Ionicons name={connected ? 'phone-portrait-outline' : 'cloud-offline-outline'} size={14} color={connected ? colors.ok : colors.textDim} />
-              <Text style={styles.statusText}>{statusLine}</Text>
-              {syncStatus.lastError ? <Text style={styles.statusError}>{syncStatus.lastError}</Text> : null}
-            </View>
-          }
-          ListEmptyComponent={
-            loading ? null : (
-              <View style={styles.empty}>
-                <Ionicons name="images-outline" size={42} color={colors.textDim} />
-                <Text style={styles.emptyTitle}>{connected ? '사진이 없어요' : '아직 폰에 받은 사진이 없어요'}</Text>
-                <Text style={styles.emptyText}>
-                  {connected
-                    ? '카메라로 찍으면 여기에 나오고, 자동으로 폰에도 받아 둬요.'
-                    : '카메라에 연결되면 사진이 나오고, 폰으로 받은 사진은 카메라가 꺼져 있어도 여기서 볼 수 있어요.'}
-                </Text>
+        <Animated.View style={[styles.screen, { transform: [{ scale: pinchScale }], transformOrigin: [pinchOrigin.x, pinchOrigin.y, 0] }]}>
+          <FlatList
+            ref={list}
+            // numColumns can't change on a mounted list; the new one opens where the pinch was
+            key={columns}
+            contentOffset={{ x: 0, y: startOffset }}
+            scrollEnabled={!pinching}
+            style={styles.screen}
+            data={entries}
+            numColumns={columns}
+            keyExtractor={(entry) => entry.key}
+            columnWrapperStyle={columns > 1 ? { gap: GAP } : undefined}
+            contentContainerStyle={{ gap: GAP, paddingBottom: selecting ? TOOLBAR_H + insets.bottom : 0 }}
+            onScroll={(e) => {
+              scrollY.current = e.nativeEvent.contentOffset.y;
+            }}
+            scrollEventThrottle={16}
+            refreshControl={<RefreshControl refreshing={loading && items.length === 0} onRefresh={refresh} tintColor={colors.textDim} />}
+            ListHeaderComponent={
+              <View style={styles.status} onLayout={(e) => (headerH.current = e.nativeEvent.layout.height + GAP)}>
+                <Ionicons name={connected ? 'phone-portrait-outline' : 'cloud-offline-outline'} size={14} color={connected ? colors.ok : colors.textDim} />
+                <Text style={styles.statusText}>{statusLine}</Text>
+                {syncStatus.lastError ? <Text style={styles.statusError}>{syncStatus.lastError}</Text> : null}
               </View>
-            )
-          }
-          onEndReachedThreshold={1.5}
-          onEndReached={() => {
-            if (connected && total !== null && items.length < total) load(false);
-          }}
-          ListFooterComponent={
-            loading && items.length > 0 ? (
-              <ActivityIndicator style={styles.footer} color={colors.textDim} />
-            ) : error ? (
-              <Text style={styles.error}>{error}</Text>
-            ) : entries.length ? (
-              <Text style={styles.count}>{connected && total !== null ? `카메라 ${total}장 · ` : ''}{`폰 ${copies.length}장`}</Text>
-            ) : null
-          }
-          extraData={selected}
-          renderItem={({ item: entry }) => {
-            const photo = entry.photo;
-            const isSelected = selecting && !!photo && selected.has(photo.id);
-            const cell = { width: size, height: size, backgroundColor: colors.panel };
-            return (
-              <Pressable
-                onPress={() => {
-                  if (selecting) return photo ? toggle(photo.id) : toast('폰에만 있는 사진은 고를 수 없어요', 'info');
-                  if (photo && connected) router.push(`/photo/${photo.id}`);
-                  else router.push({ pathname: '/library/[key]', params: { key: entry.key } });
-                }}
-                onLongPress={() => {
-                  // Long press starts selecting with this photo
-                  if (!selecting && photo && connected) {
-                    setSelecting(true);
-                    setSelected(new Set([photo.id]));
-                  }
-                }}
-                accessibilityLabel={`사진, ${WHERE_LABEL[entry.where]}`}
-                style={selecting && !photo ? { opacity: 0.35 } : undefined}>
-                {/* The phone's copy when there is one (works offline, no download); "small" is already upright */}
-                {entry.copy?.thumb ? (
-                  <Image source={{ uri: entry.copy.thumb }} style={cell} contentFit="cover" recyclingKey={entry.key} />
-                ) : photo ? (
-                  <ThumbImage client={client} item={photo} style={cell} />
-                ) : (
-                  <View style={cell} />
-                )}
-                <View style={[styles.where, entry.where === 'camera' && styles.whereCamera]} pointerEvents="none">
-                  <Ionicons name={WHERE_ICON[entry.where]} size={10} color="#fff" />
+            }
+            ListEmptyComponent={
+              loading ? null : (
+                <View style={styles.empty}>
+                  <Ionicons name="images-outline" size={42} color={colors.textDim} />
+                  <Text style={styles.emptyTitle}>{connected ? '사진이 없어요' : '아직 폰에 받은 사진이 없어요'}</Text>
+                  <Text style={styles.emptyText}>
+                    {connected
+                      ? '카메라로 찍으면 여기에 나오고, 자동으로 폰에도 받아 둬요.'
+                      : '카메라에 연결되면 사진이 나오고, 폰으로 받은 사진은 카메라가 꺼져 있어도 여기서 볼 수 있어요.'}
+                  </Text>
                 </View>
-                {photo?.raw && (
-                  <View style={styles.badge}>
-                    <Text style={styles.badgeText}>RAW</Text>
+              )
+            }
+            onEndReachedThreshold={1.5}
+            onEndReached={() => {
+              if (connected && total !== null && items.length < total) load(false);
+            }}
+            ListFooterComponent={
+              loading && items.length > 0 ? (
+                <ActivityIndicator style={styles.footer} color={colors.textDim} />
+              ) : error ? (
+                <Text style={styles.error}>{error}</Text>
+              ) : entries.length ? (
+                <Text style={styles.count}>
+                  {connected && total !== null ? `카메라 ${total}장 · ` : ''}
+                  {`폰 ${copies.length}장`}
+                </Text>
+              ) : null
+            }
+            extraData={selected}
+            renderItem={({ item: entry }) => {
+              const photo = entry.photo;
+              const isSelected = selecting && !!photo && selected.has(photo.id);
+              const cell = { width: size, height: size, backgroundColor: colors.panel };
+              return (
+                <Pressable
+                  onPress={() => {
+                    if (selecting) return photo ? toggle(photo.id) : toast('폰에만 있는 사진은 고를 수 없어요', 'info');
+                    if (photo && connected) router.push(`/photo/${photo.id}`);
+                    else router.push({ pathname: '/library/[key]', params: { key: entry.key } });
+                  }}
+                  onLongPress={() => {
+                    // Long press starts selecting with this photo
+                    if (!selecting && photo && connected) {
+                      setSelecting(true);
+                      setSelected(new Set([photo.id]));
+                    }
+                  }}
+                  accessibilityLabel={`사진, ${WHERE_LABEL[entry.where]}`}
+                  style={selecting && !photo ? { opacity: 0.35 } : undefined}>
+                  {/* The phone's copy when there is one (works offline, no download); "small" is already upright */}
+                  {entry.copy?.thumb ? (
+                    <Image source={{ uri: entry.copy.thumb }} style={cell} contentFit="cover" recyclingKey={entry.key} />
+                  ) : photo ? (
+                    <ThumbImage client={client} item={photo} style={cell} />
+                  ) : (
+                    <View style={cell} />
+                  )}
+                  <View style={[styles.where, entry.where === 'camera' && styles.whereCamera]} pointerEvents="none">
+                    <Ionicons name={WHERE_ICON[entry.where]} size={10} color="#fff" />
                   </View>
-                )}
-                {isSelected && (
-                  <>
-                    <View style={styles.selectedTint} pointerEvents="none" />
-                    <View style={styles.check} pointerEvents="none">
-                      <Ionicons name="checkmark" size={14} color="#fff" />
+                  {photo?.raw && (
+                    <View style={styles.badge}>
+                      <Text style={styles.badgeText}>RAW</Text>
                     </View>
-                  </>
-                )}
-              </Pressable>
-            );
-          }}
-        />
+                  )}
+                  {isSelected && (
+                    <>
+                      <View style={styles.selectedTint} pointerEvents="none" />
+                      <View style={styles.check} pointerEvents="none">
+                        <Ionicons name="checkmark" size={14} color="#fff" />
+                      </View>
+                    </>
+                  )}
+                </Pressable>
+              );
+            }}
+          />
+        </Animated.View>
       </View>
 
       {selecting && (
@@ -554,9 +581,7 @@ export default function GalleryScreen() {
       )}
 
       {saveMessage && !saving && (
-        <Pressable
-          style={[styles.toast, { bottom: (selecting ? TOOLBAR_H + insets.bottom : 0) + 12 }]}
-          onPress={() => setSaveMessage(null)}>
+        <Pressable style={[styles.toast, { bottom: (selecting ? TOOLBAR_H + insets.bottom : 0) + 12 }]} onPress={() => setSaveMessage(null)}>
           <Text style={styles.toastText}>{saveMessage}</Text>
         </Pressable>
       )}
@@ -609,7 +634,8 @@ const styles = StyleSheet.create({
     bottom: 5,
     width: 22,
     height: 22,
-    borderRadius: 11, borderCurve: 'continuous',
+    borderRadius: 11,
+    borderCurve: 'continuous',
     backgroundColor: colors.accent,
     borderWidth: 1.5,
     borderColor: '#fff',
@@ -642,7 +668,8 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 20, borderCurve: 'continuous',
+    borderRadius: 20,
+    borderCurve: 'continuous',
     backgroundColor: 'rgba(40,40,42,0.95)',
   },
   toastText: { color: colors.text, fontSize: 14 },

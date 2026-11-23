@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Form';
@@ -18,6 +18,7 @@ export default function LibraryItemScreen() {
   const { items } = useSyncState();
   const item = items.find((i) => i.key === key);
   const [message, setMessage] = useState<string | null>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
   if (!item) return <Text style={styles.missing}>사진이 없어요</Text>;
   const uri = item.preview ?? item.thumb;
   // Photo dates are the camera's wall clock read as UTC: show them in UTC to show that wall clock
@@ -36,7 +37,18 @@ export default function LibraryItemScreen() {
 
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom + 12 }]}>
-      <Image source={uri ? { uri } : null} style={styles.image} contentFit="contain" />
+      {/* Pinch to zoom, like Photos: the image is laid out at the view's size and the scroll view zooms it */}
+      <ScrollView
+        style={styles.image}
+        onLayout={(e) => setBox({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}
+        maximumZoomScale={5}
+        minimumZoomScale={1}
+        bouncesZoom
+        centerContent
+        showsHorizontalScrollIndicator={false}
+        showsVerticalScrollIndicator={false}>
+        <Image source={uri ? { uri } : null} style={{ width: box.w, height: box.h }} contentFit="contain" />
+      </ScrollView>
       <View style={styles.info}>
         <Text style={styles.text}>{date}</Text>
         <Text style={styles.dim}>{item.preview ? '미리보기 사본' : '썸네일 사본'} · 카메라 사진 #{item.id}</Text>
