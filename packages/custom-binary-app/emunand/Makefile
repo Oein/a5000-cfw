@@ -9,3 +9,14 @@ build/loop_attach: loop_attach.c | build
 	file $@
 clean:
 	rm -rf build
+
+# Kernel module (probe/tripwire). ld -r like the a6400 emunand_guard recipe.
+ko: build/a5k_nandguard.ko
+build/a5k_nandguard.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -Wall -c a5k_nandguard.c -o build/a5k_nandguard.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard.o build/a5k_nandguard_mod.o -o $@
+	arm-linux-gnueabi-readelf -S $@ | grep -iE 'modinfo|this_module|symtab'
+	file $@
