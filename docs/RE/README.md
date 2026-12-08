@@ -10,7 +10,7 @@ Confidence notation: `observed` (observed on the device) · `derived` (staticall
 | Category | One-line status | Notes |
 |---|---|---|
 | [display](display/README.md) | GPU compositing, present, panel routing, Rigel client, OSD submission paths, cached mapping, GPU handoff (0007), metering/display aids (0008), **simultaneous HDMI+LCD (0009)** | Stock OSD=GLES2; metering=CVPDM g22/SDCom 270, grid/histogram/DISP are ch53, no electronic level; **simultaneous HDMI+LCD=HW capable, SW policy (possible conditional on keeping route-b reversible)** |
-| [imaging](imaging/README.md) | Live-view pipeline (AIF/ISP/RC/VDF/VPH) · control plane · lean stack · **engine blobs (0005)** · **video kernel modules (0006): stream/stream2=`/dev/stream*` physical-buffer mmap, mcmn_drv=storage media · ldec=NAND (not video), sabin loading=userland av-cam.bin** | Image generation=preserved from Sony, display/OSD=can be dominated |
+| [imaging](imaging/README.md) | Live-view pipeline (AIF/ISP/RC/VDF/VPH) · control plane · lean stack · **engine blobs (0005)** · **video kernel modules (0006)** · **SPICA scaler coefficients decoded (0007): 100-phase cascaded polyphase FIR, 15-bit signed taps** | Image generation=preserved from Sony; 0007 begins recovering BIONZ processing algorithms from coefficients (1:1 goal, AI_DOCS/0004) |
 | [camera](camera/README.md) | Camera read gate, mode enum, etc. — reports exist | Owned by another agent |
 | [settings](settings/README.md) | Setting application path, CVPDM group table, etc. — reports exist | Owned by another agent |
 | [input](input/README.md) | evdev keymap observed, ABT 436B message derived, dial direction=degree sign (corrected on device) | Trash/Fn/DISP codes unconfirmed |
