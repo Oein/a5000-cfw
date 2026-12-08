@@ -6,6 +6,7 @@
 | 0002 | [순정 메뉴 실측 인벤토리](0002.%20stock-menu-inventory-device-verified.md) | observed (실기 20장) |
 | 0003 | [메뉴의 앱 실행과 액션 항목](0003.%20app-launch-and-action-items.md) | derived. openView 오프셋·비행기 토글 확정, ABT cmd 숫자 미확정 |
 | 0004 | [메뉴 항목 구현 경로 맵](0004.%20menu-item-implementation-map.md) | 트랙 A 현황 + 네이티브 전용 분류 |
+| 0005 | [UI 오브젝트/뷰 프레임워크](0005.%20ui-object-view-framework.md) | static RE(Ghidra). libObj=`ux::`툴킷+`ViewBase`/viewManagerIf, viewUnified2=UI본체(최상위 MENU=`ViewGlobalMenu`@0x1492d2), CAMERA_SCN=엔진(UI아님), zakoMenuUtil=메뉴빌더. seam=route-b(진입봉쇄+오버레이) 검증 |
 
 ## 열린 항목
 - 탭4 진입 시 실제 ABT_set_state 인자 시퀀스(실기 관찰)
