@@ -18,7 +18,23 @@ Most of the investigation confirmed the path through static RE (av-cam.bin, libO
 | 0008 | [BIONZ SA DSP operation catalog & request interface](<0008. sa-dsp-operation-catalog.md>) | **Engine processing catalog recovered**: all SA-DSP ops (SPICA scale, BFNR/KKNR/LFNR/YKNR noise-reduction, SFTFCS soft-focus, BOKS/BDEX/STAR/TBOX/PreDCV, DUALREC, NFLASH/GOLFSHOT) via `sa_func_<OP>_{acquire,init,start,release}` + uniform `cha_mbx0..3` request (= the live-captured SA mailbox). Pixel math stays in DSP microcode → functional/replay model |
 | 0009 | [Engine control plane — AE/shading+WB/AF](<0009. engine-control-plane-ae-awb-af.md>) | **3A control algorithms mapped**: AE (`b1_AutoExpose_Req` + shutter/AGC/iris drive SM), SHD (lens/sensor shading + per-Bayer-channel WB gains `gain_r/g1/g2/b`, per-lens-mount), AF (island-grid contrast + focal-plane PDAF + tracking). ARM-side → Ghidra-tractable; formulas = next decompile pass |
 | 0010 | [Engine op blob stage structure (NR/defect/sharpen)](<0010. engine-op-blob-stage-structure.md>) | **Processing algorithms recovered at stage level**: KKNR = PRE+KK1+KK2+KK3+PST (5-stage), defect-detect = ZIT hist→det→unit→Z1C→thin, defect/sharpen/soft-focus/LFNR/tracker stages. Per-stage pixel math = DSP microcode (opaque) → functional/replay |
-| 0011 | [av-cam 3A/SPICA recovered formulas (Ghidra)](<0011. avcam-3a-spica-recovered-formulas.md>) | **First formula-level recovery (ARM side)**: lens-shading gain `sat8(interp(lenspos)×base_ch)` + 4×32-pt radial curves (`FUN_4387d9b4`), WB/shading gain-curve lerp `base+(f×(tgt−base))>>4` f∈±16 ×4 Bayer planes (`FUN_4387b468`), engine YC/shading param-block layout (`FUN_4383e830`), SPICA job geometry W·H·2 + engine cmds 0x50/51/52 (`FUN_43a893f6`). Full av-cam Ghidra project (35034 funcs) now reusable for on-demand decompile |
+| 0011 | [av-cam 3A/SPICA recovered formulas (Ghidra)](<0011. avcam-3a-spica-recovered-formulas.md>) | **Formula-level recovery (ARM side)**: lens-shading gain + radial curves (`FUN_4387d9b4`), WB/shading gain-curve lerp (`FUN_4387b468`), **lens-mount shading** `base×mount(6/7/9)×0.9×2^e` (`0x4387abc8`), YC/shading param-block layout (`FUN_4383e830`), **DCV core `FUN_43825b1c`** (2×2 Q14 tilt + mini-float log-domain gain), SPICA job geometry (`FUN_43a893f6`). Full av-cam Ghidra project (35034 funcs) reusable |
+| 0012 | [Still-capture geometric processing pipeline](<0012. capture-geometric-processing-pipeline.md>) | **Capture geometric path recovered**: `Capture::rcct_*` descriptor marshallers (DistCorrection H/V, Resize, Fill, Copy — ImageParam→interleaved word/halfword grid descriptor) + `prc_start` 5-stage staged-buffer layout (raw→dist-H→dist-V→resize→out, offsets B+0x96000/0xBB800/0xC6C00/0xCA800). Grid params exposed; resample kernel engine-side |
+
+## Processing-algorithm fidelity ledger (the "all algorithms" axis)
+Honest status of every recovered processing algorithm, by fidelity tier:
+
+| tier | meaning | algorithms |
+|---|---|---|
+| **A — executable & tested** | runnable C, headless self-test, bit-stable | round-div, interpolation, lens-shading gain, WB gain-curve + rate-base saturation, DCV mini-float decode, DCV 2×2 tilt, lens-mount shading scale (`packages/emulator/tools/sa_procmodel`, 34/34) |
+| **B — formula recovered** | exact ARM math documented, not yet wrapped in the test harness | DCV core full control flow (0011 §6), WB per-Bayer gains (0011 §2/3.1), SHD param-block assembly, lens-mount 64-pt Q14 curve, libclema geohash-grid clustering (binaries/0005, fully re-implementable) |
+| **C — structure / descriptor only** | request/descriptor layout + stage order known; the transform runs in the engine | SA-DSP op catalog (0008), op-blob stage structure (0010), capture geometric pipeline + grid descriptors (0012), SPICA 3-stage PRE/MAP/POST (0007) |
+| **D — opaque (replay/functional only)** | per-pixel microcode, no closed form | SPICA tap kernels, NR (BFNR/KKNR/LFNR/YKNR), soft-focus, distortion/resize resamplers, DUALREC — model by request→replay (M2/M5) |
+| **open** | located but not extracted | AE loop `b1_AutoExpose_Req` (no av-cam symbol; photometry is engine-side, see binaries/0010), `DCV::job_YC_CalcParam` PSF (indirect string addressing) |
+
+The lean-stack verdict (0004) stands: tiers C/D = Sony imaging core (preserve); tiers A/B
+are the parts fully ours to reproduce. The 1:1 emulator reproduces A/B exactly and C/D by
+request-replay; bit-exact D parity needs real-device captures (M5, hardware).
 
 ## Cross-References (no duplication)
 - Panel ch51⊕ch53 composition itself: [../display/0003](<../display/0003. panel-routing.md>), present: [../display/0002](<../display/0002. present-pipeline.md>)
