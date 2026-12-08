@@ -434,6 +434,8 @@ typedef unsigned char u8;
 #define SH_N      2048u          /* shadow hash entries (~8.4 MB data) */
 
 #define INSN_LDR_PC_M4  0xe51ff004u   /* ldr pc, [pc, #-4] */
+#define INSN_MOV_R0_0   0xe3a00000u   /* mov r0, #0  (return 0 = success) */
+#define INSN_BX_LR      0xe12fff1eu   /* bx  lr      */
 
 enum { ST_EMPTY = 0, ST_DATA = 1, ST_TOMB = 2 };
 struct sh_slot { u32 state; u32 row; };
@@ -680,8 +682,18 @@ int sh_e_grp(u32 *grp, u32 *out)
 }
 
 /* --- leaf trampoline install --- */
+/* fn != NULL -> trampoline to our handler; fn == NULL -> sink-patch
+ * (mov r0,#0; bx lr): the leaf returns success without touching NAND.
+ * Sink is used for the auxiliary write/erase leaves (lowerpages / extra /
+ * dbg_raw / PNAND_*) that the SINK diagnostic proved also reach the ARM7
+ * NAND command path but that the main data path does NOT route normal
+ * /setting writes through. Sinking them guarantees oracle == 0 on every
+ * physical path; see boot/0008 §8.2. (If the native-QEMU acceptance test
+ * ever shows real data flowing through a sunk leaf -- a shadowed read of
+ * those pages would then miss -- that leaf must be upgraded to a full
+ * shadow handler like the main write path.) */
 struct hk { const char *name; void *fn; u32 *addr; u32 save[2]; int on; };
-static struct hk g_hk[6];
+static struct hk g_hk[16];
 static int g_nhk;
 
 static int patch_cb(void *u)
@@ -690,8 +702,13 @@ static int patch_cb(void *u)
     for (i = 0; i < g_nhk; i++) {
         g_hk[i].save[0] = g_hk[i].addr[0];
         g_hk[i].save[1] = g_hk[i].addr[1];
-        g_hk[i].addr[0] = INSN_LDR_PC_M4;
-        g_hk[i].addr[1] = (u32)(ulong)g_hk[i].fn;
+        if (g_hk[i].fn) {                       /* trampoline to handler */
+            g_hk[i].addr[0] = INSN_LDR_PC_M4;
+            g_hk[i].addr[1] = (u32)(ulong)g_hk[i].fn;
+        } else {                                /* sink: return 0, no NAND cmd */
+            g_hk[i].addr[0] = INSN_MOV_R0_0;
+            g_hk[i].addr[1] = INSN_BX_LR;
+        }
         if (g_flush) g_flush((ulong)g_hk[i].addr, (ulong)g_hk[i].addr + 8);
         g_hk[i].on = 1;
     }
@@ -722,6 +739,26 @@ static void add_hook(const char *name, void *fn)
     g_hk[g_nhk].name = name; g_hk[g_nhk].fn = fn; g_hk[g_nhk].addr = p;
     g_hk[g_nhk].on = 0; g_nhk++;
     printk("a5k_nandguard: hook %s @ %08lx\n", name, a);
+}
+
+/* sink-patch an auxiliary write/erase leaf: overwrite its first two words
+ * with (mov r0,#0; bx lr) so it returns success without issuing an ARM7
+ * NAND command. No trampoline, no call to the original, so (unlike add_hook)
+ * it does not require the standard mov-ip,sp prologue -- any resolved entry
+ * is accepted and its two words saved for restore. */
+static void add_sink(const char *name)
+{
+    ulong a = kallsyms_lookup_name(name);
+    u32 *p;
+    if (g_nhk >= (int)(sizeof(g_hk) / sizeof(g_hk[0]))) {
+        printk("a5k_nandguard: hook table full, skip sink %s\n", name);
+        return;
+    }
+    if (!a) { printk("a5k_nandguard: sink %s NOT FOUND, skip\n", name); return; }
+    p = (u32 *)(a & ~1UL);
+    g_hk[g_nhk].name = name; g_hk[g_nhk].fn = 0; g_hk[g_nhk].addr = p;
+    g_hk[g_nhk].on = 0; g_nhk++;
+    printk("a5k_nandguard: sink %s @ %08lx (was %08x %08x)\n", name, a, p[0], p[1]);
 }
 
 #ifndef A5K_SHADOW_HOSTTEST    /* host unit test (test_shadow.c) supplies its own main */
@@ -765,6 +802,16 @@ int init_module(void)
     add_hook("mumin_devif_read_pages_in_pblkgroup",  (void *)sh_r_grp);
     add_hook("mumin_devif_erase_pblk",               (void *)sh_e_pblk);
     add_hook("mumin_devif_erase_pblkgroup",          (void *)sh_e_grp);
+    /* auxiliary physical write/erase leaves: sink to 0 so NO path reaches the
+     * ARM7 NAND command engine (oracle must stay 0). See boot/0008 §8.2 and
+     * the g_hk sink note above. NOT FOUND is harmless (skipped). */
+    add_sink("mumin_devif_write_lowerpages_in_pblk");
+    add_sink("mumin_devif_write_lowerpages_in_pblkgroup");
+    add_sink("mumin_devif_write_extra_of_page");
+    add_sink("mumin_devif_write_extra_of_lowerpage");
+    add_sink("mumin_devif_dbg_write_raw_page");
+    add_sink("PNAND_WritePage");
+    add_sink("PNAND_ErasePBlock");
     if (g_nhk == 0) {
         printk("a5k_nandguard: no leaves hooked, abort\n");
         k_vfree(g_slot); k_vfree(g_data);
