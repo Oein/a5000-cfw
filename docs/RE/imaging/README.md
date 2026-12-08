@@ -14,7 +14,7 @@ Most of the investigation confirmed the path through static RE (av-cam.bin, libO
 | 0004 | [lean-stack-feasibility](<0004. lean-stack-feasibility.md>) | Video generation=Sony magic (preserve), display/OSD/input/control=ours to dominate. Keeping av-cam + OSD only is recommended |
 | 0005 | [Engine standalone blobs (sabin)](0005.%20engine-firmware-blobs-sabin.md) | Full catalog of 63 SPICA·AVCD·codec blobs, a6400 spica/vcdcodec confirmed |
 | 0006 | [video-pipeline kernel modules](<0006. video-pipeline-kernel-modules.md>) | stream/stream2=`/dev/stream*` physical-buffer mmap channel, mcmn_drv=storage media (not video), sabin loader confirmed to be userland av-cam.bin |
-| 0007 | [SPICA scaler coefficient format & algorithm](<0007. spica-scaler-coefficient-format.md>) | **SPICA resize decoded**: 100-phase cascaded (step1/2) separable polyphase FIR, luma/chroma, 15-bit signed fixed-point taps (bit15 reserved, 100% confirmed); container magic `AA0A1391`. First BIONZ block recovered from coefficients |
+| 0007 | [SPICA scaler coefficient blob format](<0007. spica-scaler-coefficient-format.md>) | **Format confirmed, operation open**: sabin tap blobs = raw **15-bit signed** coeffs (bit15 unused, 100%), **100-fold periodic blocks** (luma 240 / chroma 200), container magic `AA0A1391`. "Polyphase FIR" reading *refuted* (dense/oscillating/non-normalized); operation undetermined → hypotheses (transform-domain / 3-lane interleave / 2-D) + descriptor decode next |
 
 ## Cross-References (no duplication)
 - Panel ch51⊕ch53 composition itself: [../display/0003](<../display/0003. panel-routing.md>), present: [../display/0002](<../display/0002. present-pipeline.md>)
