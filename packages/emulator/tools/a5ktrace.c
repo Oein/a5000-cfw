@@ -20,6 +20,14 @@
  * Output goes to the QEMU log (-D file).
  */
 #include <glib.h>
+
+/* sub-second mtime field differs by platform: macOS uses st_mtimespec,
+ * Linux/glibc uses st_mtim. Normalise to A5KT_MTIM_NSEC. */
+#ifdef __APPLE__
+#define A5KT_MTIM_NSEC(st) ((st).st_mtimespec.tv_nsec)
+#else
+#define A5KT_MTIM_NSEC(st) ((st).st_mtim.tv_nsec)
+#endif
 #include <glib/gstdio.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -387,10 +395,10 @@ static bool fn_reload(void)
     }
     fn_checked = now;
     if (g_stat(fnpath, &st) != 0 || (gint64)st.st_mtime * 1000000 +
-        st.st_mtimespec.tv_nsec / 1000 == fn_mtime) {
+        A5KT_MTIM_NSEC(st) / 1000 == fn_mtime) {
         return false;
     }
-    fn_mtime = (gint64)st.st_mtime * 1000000 + st.st_mtimespec.tv_nsec / 1000;
+    fn_mtime = (gint64)st.st_mtime * 1000000 + A5KT_MTIM_NSEC(st) / 1000;
     g_autofree char *txt = NULL;
     if (!g_file_get_contents(fnpath, &txt, NULL, NULL)) {
         return false;
