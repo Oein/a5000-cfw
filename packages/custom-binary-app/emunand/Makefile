@@ -20,3 +20,14 @@ build/a5k_nandguard.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard.o build/a5k_nandguard_mod.o -o $@
 	arm-linux-gnueabi-readelf -S $@ | grep -iE 'modinfo|this_module|symtab'
 	file $@
+
+# GUARD build (sinks physical write/erase). Separate output name.
+guard: build/a5k_nandguard_sink.ko
+build/a5k_nandguard_sink.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -DA5K_GUARD_SINK -Wall -c a5k_nandguard.c -o build/a5k_nandguard_sink.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_sink.o build/a5k_nandguard_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+	file $@
