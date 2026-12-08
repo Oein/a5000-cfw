@@ -185,6 +185,37 @@ static uint32_t sa_rd32(uint64_t pa)
     return (uint32_t)w[0] | w[1] << 8 | w[2] << 16 | (uint32_t)w[3] << 24;
 }
 
+/* --- recovered ARM-side compute model (docs/RE/imaging/0011) -----------------
+ * Kept byte-identical to packages/emulator/tools/sa_procmodel/ (that standalone
+ * copy carries the 31-check headless self-test; keep the two in sync).  Embedded
+ * here rather than linked because the QEMU meson.build lives in the gitignored
+ * qemu/ tree and would not persist through the overlay. */
+static int32_t sa_pm_round_div(int32_t a, int32_t b)
+{
+    int neg = 0;
+    if (b == 0) {
+        return 0;
+    }
+    if (b < 0) { b = -b; a = -a; }
+    if (a < 0) { neg = 1; a = -a; }
+    int32_t q = (a + b / 2) / b;
+    return neg ? -q : q;
+}
+
+/* SHD::CalcLensShdGainAdj @0x4387d9b4: gain = round(interp_val*base/255) */
+static int32_t sa_pm_lensshd_gain(int32_t interp_val, int32_t base_ch)
+{
+    return sa_pm_round_div(interp_val * base_ch, 255);
+}
+
+/* FUN_43825b1c kernel B: 8-exp/8-mant mini-float decode, lin=(1<<e)*(m+256) */
+static uint64_t sa_pm_minifloat_decode(uint16_t v)
+{
+    uint32_t e = (v >> 8) & 0xff;
+    uint32_t m = (v & 0xff) + 0x100;
+    return ((uint64_t)1u << e) * m;
+}
+
 /* Decode the nested SA request, grounded in confirmed RE (subsystems/0005 §3.4 and
  * the ARM-side assembler docs/RE/imaging/0011 §5.1):
  *   cha_mbx1 -> param block { u32 flag; u32 rsv; u32 size; u32 ptr; }
@@ -204,11 +235,28 @@ static void sa_decode_request(CxdSaState *s)
 
     if (mbx1) {
         uint64_t pa = base + mbx1;
+        uint32_t flag = sa_rd32(pa), rsv = sa_rd32(pa + 4);
+        uint32_t size = sa_rd32(pa + 8), ptr = sa_rd32(pa + 12);
         qemu_log_mask(LOG_UNIMP,
             "cxd90014-sa%u: request param-block @PA 0x%09" PRIx64
             " { flag=0x%x rsv=0x%x size=0x%x ptr=0x%08x }\n",
-            s->index, pa, sa_rd32(pa), sa_rd32(pa + 4),
-            sa_rd32(pa + 8), sa_rd32(pa + 12));
+            s->index, pa, flag, rsv, size, ptr);
+        /* Compute-model probe: run the recovered ARM-side formulas on the live
+         * decoded param words.  This exercises the compute model inside the
+         * emulator path (not pixels - those are opaque DSP).  The field->input
+         * mapping is PROVISIONAL (confirming it needs a device param capture,
+         * M5); the arithmetic itself is the verified sa_procmodel.  Logged so a
+         * trace shows the model running on real request data. */
+        if (ptr) {
+            uint32_t cal = sa_rd32(base + ptr); /* first cal word the ARM wrote */
+            int32_t gain = sa_pm_lensshd_gain((int32_t)(cal & 0xff),
+                                              (int32_t)((cal >> 8) & 0xff));
+            uint64_t lin = sa_pm_minifloat_decode((uint16_t)(cal >> 16));
+            qemu_log_mask(LOG_UNIMP,
+                "cxd90014-sa%u: [procmodel] cal0=0x%08x -> lensshd_gain=%d "
+                "minifloat=%" PRIu64 " (field map provisional)\n",
+                s->index, cal, gain, lin);
+        }
     }
     if (mbx0) {
         uint64_t pa = base + mbx0;
