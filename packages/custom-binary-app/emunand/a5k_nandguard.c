@@ -383,6 +383,409 @@ void cleanup_module(void)
     printk("a5k_nandguard: COW restored (%u sectors shadowed), unloaded\n", g_cow_count);
 }
 
+#elif defined(A5K_GUARD_SHADOW)
+
+/* FTL physical page-shadow guard -- the PRODUCTION design (docs/RE/boot/0008,
+ * 0007 s4.7). Unlike SINK (corrupts FTL meta) and COW (block-layer hang), this
+ * hooks the lld.ko MUMIN *physical leaf* functions and makes each one SUCCEED
+ * (return 0, ARM7 command NOT issued) while reading/writing a RAM page shadow
+ * keyed by NAND row (pblk<<6 | page). The FTL above runs and completes normally
+ * (it only consumes the leaf's synchronous return value), its logical->physical
+ * map stays self-consistent (writes go to a fresh (pblk,page) which we also
+ * serve on read), and the physical NAND is never programmed/erased -> the QEMU
+ * oracle (do_write/erase_blk) stays flat and the module is rmmod-reversible.
+ *
+ * Leaves (all in lld.ko; resolved by kallsyms, which reinterprets the names the
+ * nand.ko ELF leaves UND):
+ *   write: mumin_devif_write_pages_in_pblk / _pblkgroup   (ARM7 cmd 9 / 8)
+ *   read : mumin_devif_read_pages_in_pblk  / _pblkgroup   (ARM7 cmd 6 / 5)
+ *   erase: mumin_devif_erase_pblk          / _pblkgroup   (ARM7 cmd 0xc / 0xb)
+ * Both entry points of each op are hooked: the FTL reaches the leaf through an
+ * indirect device-if ops vtable, so which one it uses can't be pinned
+ * statically (0008 s8.2); hooking both is safe.
+ *
+ * Signatures (0008 s4/s6):
+ *   write/read_pages_in_pblk(PPAGE* p, u32 npages, u32* out, SG* sg, u32* extra)
+ *   write_pages_in_pblkgroup(PAGEGROUP* g, u32 npages, u32* out, SG* sg,
+ *                            u32* extra, u32* out2)   // out2 = fail-block mask
+ *   read_pages_in_pblkgroup (PAGEGROUP* g, u32 npages, u32* out, SG* sg, u32* extra)
+ *   erase_pblk(PBLK* blk)        erase_pblkgroup(PBLKGROUP* grp, u32* out)
+ *   PPAGE{PBLK* blk; u32 page}  PBLK{die;plane;pblk}  SG{u32 count; SGE* e}
+ *   SGE{u32 len; u32 addr(kernel VA, lowmem -- memcpy directly)}
+ *   PAGEGROUP{die;plane;page;PBLKGROUP*}  PBLKGROUP{g0;GINFO*}  GINFO{i0;n;pblks*}
+ *   row = pblk<<6 | page ; page=4096B ; 64 pages/block ; extra(OOB)=8B/page.
+ *
+ * On a read that is NOT fully shadowed, the original leaf is invoked through a
+ * 4-word trampoline stub in module_alloc'd RWX memory [saved0, saved1,
+ * ldr pc,[pc,#-4], orig+8] (the saved prologue words mov ip,sp / push are
+ * position-independent), then the shadowed pages are overlaid.
+ *
+ * Shadow store is RAM (vmalloc) here -- enough for an emulator session; the
+ * production evolution backs it with the SD vdisk (loop_attach + vdisk_fat).
+ * Acceptance (0007 s3 / 0008 s8.4): oracle delta 0, guest I/O clean, rmmod OK.
+ */
+typedef unsigned char u8;
+
+#define PAGE_SZ   4096u
+#define OOB_SZ    8u
+#define ENT_SZ    (PAGE_SZ + OOB_SZ)
+#define PPB       64u            /* pages per block (row = pblk<<6 | page) */
+#define NBLK      2048u          /* total blocks (0x800) */
+#define SH_N      2048u          /* shadow hash entries (~8.4 MB data) */
+
+#define INSN_LDR_PC_M4  0xe51ff004u   /* ldr pc, [pc, #-4] */
+
+enum { ST_EMPTY = 0, ST_DATA = 1, ST_TOMB = 2 };
+struct sh_slot { u32 state; u32 row; };
+static struct sh_slot *g_slot;        /* SH_N */
+static u8             *g_data;         /* SH_N * ENT_SZ */
+static u32             g_erased[NBLK / 32];   /* erased-block bitmap */
+static u32             g_sh_count, g_sh_full;
+
+/* debug trace (QEMU monitor `x/16x <va>`), for the 0008 s6 one-time runtime
+ * verification of PBLK/PPAGE field offsets and pout_data meaning:
+ * [0]=w_pblk [1]=w_grp [2]=r_pblk [3]=r_grp [4]=e_pblk [5]=e_grp calls
+ * [6]=last pblk [7]=last page [8]=last npages
+ * [9]=sh_count [10]=read served-whole [11]=read fell-through [12]=overflow drops
+ * [13]=last ppage word0 [14]=last ppage word1 [15]=last SG.count */
+static volatile u32 g_tr[16];
+
+static void *(*k_vmalloc)(ulong);
+static void  (*k_vfree)(const void *);
+static int   (*k_stop_machine)(int (*)(void *), void *, const void *);
+static void  (*g_flush)(ulong, ulong);
+static void *(*k_module_alloc)(ulong);
+
+static void mset(u8 *d, u8 v, u32 n) { while (n--) *d++ = v; }
+static void mcpy(u8 *d, const u8 *s, u32 n) { while (n--) *d++ = *s++; }
+
+static int blk_erased(u32 pblk) { return (g_erased[pblk >> 5] >> (pblk & 31)) & 1; }
+static void set_erased(u32 pblk) { g_erased[pblk >> 5] |= 1u << (pblk & 31); }
+static void clr_erased(u32 pblk) { g_erased[pblk >> 5] &= ~(1u << (pblk & 31)); }
+
+/* tombstone-safe open addressing. create: reuse first tomb/empty. */
+static u32 sh_find(u32 row, int create)
+{
+    u32 h = (row * 2654435761u) % SH_N, i, tomb = SH_N;
+    for (i = 0; i < SH_N; i++) {
+        u32 s = (h + i) % SH_N;
+        if (g_slot[s].state == ST_DATA && g_slot[s].row == row) return s;
+        if (g_slot[s].state == ST_TOMB) { if (tomb == SH_N) tomb = s; continue; }
+        if (g_slot[s].state == ST_EMPTY) {
+            if (!create) return SH_N;
+            s = (tomb != SH_N) ? tomb : s;
+            g_slot[s].state = ST_DATA; g_slot[s].row = row; g_sh_count++;
+            return s;
+        }
+    }
+    if (create && tomb != SH_N) {
+        g_slot[tomb].state = ST_DATA; g_slot[tomb].row = row; g_sh_count++;
+        return tomb;
+    }
+    g_sh_full++; return SH_N;
+}
+static void sh_del(u32 row)
+{
+    u32 s = sh_find(row, 0);
+    if (s < SH_N) { g_slot[s].state = ST_TOMB; if (g_sh_count) g_sh_count--; }
+}
+static u8 *ent(u32 s) { return g_data + (ulong)s * ENT_SZ; }
+
+/* is (pblk,page) serviceable from shadow (written page, or page of an erased
+ * block with no later write)? */
+static int page_shadowed(u32 pblk, u32 page)
+{
+    if (sh_find((pblk << 6) | page, 0) < SH_N) return 1;
+    return blk_erased(pblk);
+}
+
+/* copy npages*4096 bytes between the SG byte-stream and a per-page callback.
+ * dir: 0 = SG->shadow (write capture), 1 = shadow->SG (read serve/overlay).
+ * cb(pageidx, within_off, buf, len, to_sg): moves one contiguous chunk. */
+struct sgw { u32 pblk, page0, npages; };
+static void sg_stream(u32 *sg, u32 npages,
+                      void (*cb)(struct sgw *, u32 pageidx, u32 within, u8 *p, u32 len),
+                      struct sgw *ctx)
+{
+    u32 nseg = sg[0];
+    u32 *e   = (u32 *)(ulong)sg[1];     /* SGE[] */
+    u32 off  = 0, total = npages * PAGE_SZ, seg;
+    for (seg = 0; seg < nseg && off < total; seg++) {
+        u32 len = e[seg * 2 + 0];
+        u8 *p   = (u8 *)(ulong)e[seg * 2 + 1];
+        while (len && off < total) {
+            u32 pageidx = off / PAGE_SZ, within = off % PAGE_SZ;
+            u32 room = PAGE_SZ - within, chunk = len < room ? len : room;
+            if (chunk > total - off) chunk = total - off;
+            cb(ctx, pageidx, within, p, chunk);
+            p += chunk; off += chunk; len -= chunk;
+        }
+    }
+}
+static void cb_capture(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
+{
+    u32 s = sh_find(((c->pblk) << 6) | (c->page0 + pi), 1);
+    if (s < SH_N) mcpy(ent(s) + within, p, len);
+    else g_tr[12]++;
+}
+static void cb_serve(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
+{
+    u32 row = ((c->pblk) << 6) | (c->page0 + pi);
+    u32 s = sh_find(row, 0);
+    if (s < SH_N) mcpy(p, ent(s) + within, len);
+    else if (blk_erased(c->pblk)) mset(p, 0xFF, len);   /* erased page reads 0xFF */
+    /* else: not shadowed -> leave original flash bytes (overlay case) */
+}
+
+/* capture/serve the per-page 8B OOB (param_5 = contiguous npages*8 buffer) */
+static void oob_capture(u32 pblk, u32 page0, u32 npages, u8 *extra)
+{
+    u32 i;
+    if (!extra) return;
+    for (i = 0; i < npages; i++) {
+        u32 s = sh_find((pblk << 6) | (page0 + i), 1);
+        if (s < SH_N) mcpy(ent(s) + PAGE_SZ, extra + i * OOB_SZ, OOB_SZ);
+    }
+}
+static void oob_serve(u32 pblk, u32 page0, u32 npages, u8 *extra)
+{
+    u32 i;
+    if (!extra) return;
+    for (i = 0; i < npages; i++) {
+        u32 row = (pblk << 6) | (page0 + i), s = sh_find(row, 0);
+        if (s < SH_N) mcpy(extra + i * OOB_SZ, ent(s) + PAGE_SZ, OOB_SZ);
+        else if (blk_erased(pblk)) mset(extra + i * OOB_SZ, 0xFF, OOB_SZ);
+    }
+}
+
+static int all_shadowed(u32 pblk, u32 page0, u32 npages)
+{
+    u32 i;
+    for (i = 0; i < npages; i++)
+        if (!page_shadowed(pblk, page0 + i)) return 0;
+    return 1;
+}
+
+/* --- original read-leaf trampolines (module_alloc RWX) --- */
+typedef int (*rdfn)(u32 *, u32, u32 *, u32 *, u32 *);
+static rdfn g_orig_rd_pblk, g_orig_rd_grp;
+
+static rdfn make_stub(ulong orig)
+{
+    u32 *p = (u32 *)(ulong)orig;
+    u32 *st = (u32 *)k_module_alloc(16);
+    if (!st) return 0;
+    st[0] = p[0];                 /* saved mov ip,sp */
+    st[1] = p[1];                 /* saved push {...} */
+    st[2] = INSN_LDR_PC_M4;
+    st[3] = (u32)(orig + 8);      /* continue at 3rd original insn */
+    if (g_flush) g_flush((ulong)st, (ulong)st + 16);
+    return (rdfn)st;
+}
+
+/* === write hooks === */
+static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
+{
+    struct sgw c; c.pblk = pblk; c.page0 = page0; c.npages = npages;
+    g_tr[6] = pblk; g_tr[7] = page0; g_tr[8] = npages;
+    sg_stream(sg, npages, cb_capture, &c);
+    oob_capture(pblk, page0, npages, (u8 *)extra);
+    { u32 i; for (i = 0; i < npages; i++) clr_erased(pblk); }  /* page now has data */
+    g_tr[9] = g_sh_count;
+}
+int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra);
+int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
+{
+    u32 pblk, page0;
+    g_tr[0]++; g_tr[13] = ppage[0]; g_tr[14] = ppage[1]; g_tr[15] = sg ? sg[0] : 0;
+    page0 = ppage[1];                       /* PPAGE.page */
+    pblk  = ((u32 *)(ulong)ppage[0])[2];    /* PPAGE.blk -> PBLK.pblk */
+    do_write(pblk, page0, npages, sg, extra);
+    if (out) *out = npages;
+    return 0;
+}
+int sh_w_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra, u32 *out2);
+int sh_w_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra, u32 *out2)
+{
+    u32 pblk, page0, *pbg, *ginfo, *pblks;
+    g_tr[1]++;
+    page0 = pg[2];                           /* PAGEGROUP.page */
+    pbg   = (u32 *)(ulong)pg[3];             /* PBLKGROUP* */
+    ginfo = (u32 *)(ulong)pbg[1];            /* GINFO* */
+    pblks = (u32 *)(ulong)ginfo[2];          /* pblks[] */
+    pblk  = pblks[0];
+    do_write(pblk, page0, npages, sg, extra);
+    if (out)  *out  = npages;
+    if (out2) *out2 = 0;                      /* no failed block */
+    return 0;
+}
+
+/* === read hooks === */
+static int do_read(u32 pblk, u32 page0, u32 npages, u32 *out, u32 *sg,
+                   u32 *extra, rdfn orig, u32 *raw)
+{
+    struct sgw c; c.pblk = pblk; c.page0 = page0; c.npages = npages;
+    g_tr[6] = pblk; g_tr[7] = page0; g_tr[8] = npages;
+    if (all_shadowed(pblk, page0, npages)) {
+        g_tr[10]++;
+        sg_stream(sg, npages, cb_serve, &c);
+        oob_serve(pblk, page0, npages, (u8 *)extra);
+        if (out) *out = npages;
+        return 0;
+    }
+    /* partial: read real flash, then overlay the shadowed pages */
+    g_tr[11]++;
+    if (!orig) { if (out) *out = 0; return 0; }   /* no stub: serve what we have */
+    { int r = orig(raw, npages, out, sg, extra);
+      sg_stream(sg, npages, cb_serve, &c);        /* overlay shadowed only */
+      oob_serve(pblk, page0, npages, (u8 *)extra);
+      return r; }
+}
+int sh_r_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra);
+int sh_r_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
+{
+    u32 pblk = ((u32 *)(ulong)ppage[0])[2], page0 = ppage[1];
+    g_tr[2]++;
+    return do_read(pblk, page0, npages, out, sg, extra, g_orig_rd_pblk, ppage);
+}
+int sh_r_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra);
+int sh_r_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra)
+{
+    u32 *pbg   = (u32 *)(ulong)pg[3];
+    u32 *ginfo = (u32 *)(ulong)pbg[1];
+    u32 *pblks = (u32 *)(ulong)ginfo[2];
+    u32 pblk = pblks[0], page0 = pg[2];
+    g_tr[3]++;
+    return do_read(pblk, page0, npages, out, sg, extra, g_orig_rd_grp, pg);
+}
+
+/* === erase hooks === */
+static void do_erase(u32 pblk)
+{
+    u32 i;
+    for (i = 0; i < PPB; i++) sh_del((pblk << 6) | i);  /* invalidate page data */
+    set_erased(pblk);                                   /* reads now 0xFF */
+    g_tr[6] = pblk;
+}
+int sh_e_pblk(u32 *blk);
+int sh_e_pblk(u32 *blk) { g_tr[4]++; do_erase(blk[2]); return 0; }
+int sh_e_grp(u32 *grp, u32 *out);
+int sh_e_grp(u32 *grp, u32 *out)
+{
+    u32 *ginfo = (u32 *)(ulong)grp[1];
+    u32 *pblks = (u32 *)(ulong)ginfo[2];
+    g_tr[5]++; do_erase(pblks[0]);
+    if (out) *out = 0;
+    return 0;
+}
+
+/* --- leaf trampoline install --- */
+struct hk { const char *name; void *fn; u32 *addr; u32 save[2]; int on; };
+static struct hk g_hk[6];
+static int g_nhk;
+
+static int patch_cb(void *u)
+{
+    int i; (void)u;
+    for (i = 0; i < g_nhk; i++) {
+        g_hk[i].save[0] = g_hk[i].addr[0];
+        g_hk[i].save[1] = g_hk[i].addr[1];
+        g_hk[i].addr[0] = INSN_LDR_PC_M4;
+        g_hk[i].addr[1] = (u32)(ulong)g_hk[i].fn;
+        if (g_flush) g_flush((ulong)g_hk[i].addr, (ulong)g_hk[i].addr + 8);
+        g_hk[i].on = 1;
+    }
+    return 0;
+}
+static int unpatch_cb(void *u)
+{
+    int i; (void)u;
+    for (i = 0; i < g_nhk; i++) {
+        if (!g_hk[i].on) continue;
+        g_hk[i].addr[0] = g_hk[i].save[0];
+        g_hk[i].addr[1] = g_hk[i].save[1];
+        if (g_flush) g_flush((ulong)g_hk[i].addr, (ulong)g_hk[i].addr + 8);
+    }
+    return 0;
+}
+
+static void add_hook(const char *name, void *fn)
+{
+    ulong a = kallsyms_lookup_name(name);
+    u32 *p;
+    if (!a) { printk("a5k_nandguard: %s NOT FOUND, skip\n", name); return; }
+    p = (u32 *)(a & ~1UL);
+    if (p[0] != 0xe1a0c00du) {
+        printk("a5k_nandguard: %s prologue %08x unexpected, skip\n", name, p[0]);
+        return;
+    }
+    g_hk[g_nhk].name = name; g_hk[g_nhk].fn = fn; g_hk[g_nhk].addr = p;
+    g_hk[g_nhk].on = 0; g_nhk++;
+    printk("a5k_nandguard: hook %s @ %08lx\n", name, a);
+}
+
+int init_module(void)
+{
+    ulong rdp, rdg; u32 i;
+    printk("\na5k_nandguard: SHADOW mode (FTL physical page-shadow)\n");
+    g_flush        = (void (*)(ulong, ulong))kallsyms_lookup_name("v7_coherent_kern_range");
+    k_vmalloc      = (void *)kallsyms_lookup_name("vmalloc");
+    k_vfree        = (void *)kallsyms_lookup_name("vfree");
+    k_stop_machine = (void *)kallsyms_lookup_name("stop_machine");
+    k_module_alloc = (void *)kallsyms_lookup_name("module_alloc");
+    if (!k_vmalloc || !k_vfree || !k_stop_machine || !k_module_alloc) {
+        printk("a5k_nandguard: helper resolve failed vm=%p vf=%p sm=%p ma=%p\n",
+               k_vmalloc, k_vfree, k_stop_machine, k_module_alloc);
+        return -2;
+    }
+    g_slot = (struct sh_slot *)k_vmalloc(SH_N * sizeof(struct sh_slot));
+    g_data = (u8 *)k_vmalloc((ulong)SH_N * ENT_SZ);
+    if (!g_slot || !g_data) {
+        printk("a5k_nandguard: shadow alloc failed\n");
+        if (g_slot) k_vfree(g_slot);
+        if (g_data) k_vfree(g_data);
+        return -12;
+    }
+    for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
+    for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
+    g_sh_count = g_sh_full = 0;
+    for (i = 0; i < 16; i++) g_tr[i] = 0;
+
+    /* original read-leaf trampolines (for partial-shadow reads) */
+    rdp = kallsyms_lookup_name("mumin_devif_read_pages_in_pblk");
+    rdg = kallsyms_lookup_name("mumin_devif_read_pages_in_pblkgroup");
+    g_orig_rd_pblk = rdp ? make_stub(rdp) : 0;
+    g_orig_rd_grp  = rdg ? make_stub(rdg) : 0;
+
+    g_nhk = 0;
+    add_hook("mumin_devif_write_pages_in_pblk",      (void *)sh_w_pblk);
+    add_hook("mumin_devif_write_pages_in_pblkgroup", (void *)sh_w_grp);
+    add_hook("mumin_devif_read_pages_in_pblk",       (void *)sh_r_pblk);
+    add_hook("mumin_devif_read_pages_in_pblkgroup",  (void *)sh_r_grp);
+    add_hook("mumin_devif_erase_pblk",               (void *)sh_e_pblk);
+    add_hook("mumin_devif_erase_pblkgroup",          (void *)sh_e_grp);
+    if (g_nhk == 0) {
+        printk("a5k_nandguard: no leaves hooked, abort\n");
+        k_vfree(g_slot); k_vfree(g_data);
+        return -2;
+    }
+    k_stop_machine(patch_cb, 0, 0);
+    printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
+           g_nhk, (void *)g_tr);
+    return 0;
+}
+
+void cleanup_module(void)
+{
+    k_stop_machine(unpatch_cb, 0, 0);
+    k_vfree(g_slot);
+    k_vfree(g_data);
+    printk("a5k_nandguard: SHADOW restored (%u pages shadowed, %u overflow), "
+           "w=%u/%u r=%u/%u e=%u/%u served=%u orig=%u\n",
+           g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
+           g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
+}
+
 #else   /* PROBE build */
 
 int init_module(void)
