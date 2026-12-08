@@ -15,6 +15,8 @@ and imaging reports deepen.
 |---|---|---|
 | 0001 | [firmware-binary-inventory-and-api-surface](<0001. firmware-binary-inventory-and-api-surface.md>) | 645 ELF / 119,410 exported funcs across 4 partitions (nflasha3 av-cam · 7 base libs · 15 Sony middleware · 16 Android). Symbols C++-mangled → full API (name+args) recovered firmware-wide via `nm -D \| c++filt`. Process/daemon map + subsystem namespaces. Behavior = decompile, av-cam piloted |
 | 0002 | [scenario-plugin-behavior-catalog](<0002. scenario-plugin-behavior-catalog.md>) | **35 scenario plugins fully RE'd at function level**: each `scenario_run(uchar*args,int argc)` — AVBB(19 VDF/ADF/HDMI pipeline start-stop, engine msg 0x301/302/501), CAMERA(8 EE/movie/zoom/face), MPR(8 MprIf+media maintenance). argc, engine-msg codes, call sequences recovered |
+| 0003 | [nflasha15-middleware-library-map](<0003. nflasha15-middleware-library-map.md>) | **158 Sony middleware libraries classified by role**: OSAL (osal_uipc/utm/ulogio) · control (libsdcom=SDComMsg, libmpr=MprIf) · AVBB framework (libBizFw) · algorithms (libclema, libJiritsu=iAuto) · UI/view (viewUnified4/stella, Track-B replacement surface) · Infra services (DLNA/PTP/USB/HDMI/GPS/remote) · Updater(7, brick-class) |
+| 0004 | [nflasha16-android-stack-and-camera-bridge](<0004. nflasha16-android-stack-and-camera-bridge.md>) | **Android partition split**: ~40 upstream AOSP/open-source (identify-skip) vs Sony camera bridge — `libcamera`=com_sony_scalar (CameraEx HAL, Track A), `libscalar_*`=SDComHelper/Scalar*If (settings/property/display/sysstatus over SDCom) + JNI. **All 645 ELF now role-characterized.** Android↔camera boundary = SDCom-mediated |
 
 ## Confidence
 `derived` (static from binaries). API surface = exact (from symbol tables). Role
