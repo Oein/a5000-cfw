@@ -58,5 +58,24 @@ Always stop background instances afterwards: `pkill -f qemu-system-arm`.
 - The "full QEMU build was never run" / cross-machine meson blocker — resolved here.
 - The "headless display" blocker — resolved with `-display none`.
 - The SA processing-model wiring (`sa_procmodel`) is now compiled into a **running** binary
-  (not just unit-tested standalone). Observing `[procmodel]` log lines during a capture is
-  now possible on this host (needs a liveview/capture trigger via `tools/a5kshell.py`).
+  (not just unit-tested standalone).
+
+## Runtime engine observation (2026-12-08, `-d unimp`)
+A 60 s headless cold boot with engine logging on (`-d unimp -D log`) shows which engine
+devices actually run (`packages/data/re/ghidra/emu_boot_unimp.log`, 191 821 lines):
+
+| device | hits in boot | meaning |
+|---|---|---|
+| `cxd90014-opd` | 1014 | output/OSD plane — active |
+| **`cxd90014-campig`** | **21** | **camera front-end frame block fires 21× → the camera frame engine is live** |
+| `cxd90014-sysctl` | 2 | system control |
+| `cxd90014-sa` | **0** | SA-DSP scaler/NR — **does not fire during liveview boot** |
+
+So the camera pipeline is genuinely running headless (campig produces frames), but the
+**SA-DSP path is capture-gated**, not liveview-driven — consistent with the op catalog
+(SPICA/NR/etc. run on capture, docs/RE/imaging/0008). Therefore the `[procmodel]` probe in
+`cxd90014_sa.c` will only log once a **still capture** is triggered; booting to liveview is
+not enough. The precise next runtime step is to drive a capture (SDCom capture command /
+shutter) via `tools/a5kshell.py` + the camera control path (binaries/0008 `sendCommand`),
+then grep the `-d unimp` log for `cxd90014-sa` / `[procmodel]`. Liveview-frame processing
+goes through the RC resize path (ch23→ch26, imaging/0002), a different device from SA.
