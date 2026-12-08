@@ -6,7 +6,11 @@
 |---|---|---|
 | 0001 | [바이너리·서브시스템 맵](0001.%20binary-subsystem-map.md) | a6400 채널→a5000 매핑, 58 .ko + 코어 .so 원장·우선순위 |
 
-진행중(서브에이전트): `dmm.ko`(→ memory/0003), AVBB/MPR scene(→ scene/0002).
+완료 분석(이 맵이 가리키는 바이너리별 보고서):
+- `dmm.ko` → [memory/0003](../memory/0003.%20dmm-ko-device-memory-manager.md)
+- AVBB/MPR scene → [scene/0002](../scene/0002.%20scn-avbb-mpr-framework.md)
+- `osal_uipc.ko` → [sdcom/0007](../sdcom/0007.%20osal-uipc-kernel-ipc-transport.md)
+- SPICA/AVCD/sabin 엔진 blob → [imaging/0005](../imaging/0005.%20engine-firmware-blobs-sabin.md)
 
 ## 다음
-맵 §4 우선순위대로: osal_uipc → stream/mcmn → ldec → 미확인 채널(def-output/vcdcodec/spica/idtdmm) 규명.
+맵 §4 우선순위대로: stream/mcmn_drv(영상 파이프·sabin 적재 주체) → ldec → 잔여 커널모듈 → `def-output`·`idt↔dmm` 규명.

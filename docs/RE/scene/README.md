@@ -6,6 +6,7 @@ a5000(ILCE-5000)의 **장면 인식/선택 + 피사체 검출** 계열을 end-to
 
 ## 문서
 - [0001. scene-auto-and-detection.md](<0001. scene-auto-and-detection.md>) — 기능별 제어 id + 엔진 메커니즘 + OSD/검출-이벤트 경로 + route-b 판정.
+- [0002. scn-avbb-mpr-framework.md](<0002. scn-avbb-mpr-framework.md>) — **scenario(SCN) 프레임워크**: `libtestcmd_scn.so` dlopen 디스패처 + 공통 `scenario_run`/`sid`(0x10a0000) ABI. AVBB 19개 AV 파이프라인 상태머신(라이브뷰=`START_PANELEVF`=VDF→패널). MPR 8개 유지보수(FLASH_BACKUP_INIT·INSTALL_MAP_DEMOMOVIE=flash 직접쓰기=벽돌 금지). libInfraScalarMpr=MPR 런타임. **static-confirmed**(Ghidra).
 
 ## 상태 요약 (기능별)
 
