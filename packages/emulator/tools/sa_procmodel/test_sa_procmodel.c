@@ -70,6 +70,11 @@ int main(void)
         CK("dcv_tilt[3]", o[3], 2);
     }
 
+    /* 8. lens-mount shading scale = round(v*mult*0.9) << exp */
+    CK("lensmount(100,6,0)", sa_lensmount_shd_scale(100,6,0), 541);
+    CK("lensmount(100,9,1)", sa_lensmount_shd_scale(100,9,1), 1622);
+    CK("lensmount(10,7,0)",  sa_lensmount_shd_scale(10,7,0),  64);
+
     printf("\n%d/%d passed, %d failed\n", total - fails, total, fails);
     return fails ? 1 : 0;
 }

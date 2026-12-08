@@ -58,6 +58,14 @@ uint64_t sa_minifloat_decode(uint16_t v)
     return ((uint64_t)1u << e) * m;
 }
 
+int32_t sa_lensmount_shd_scale(int32_t v, int mount_mult, int exp2)
+{
+    int32_t x = v * mount_mult;                 /* mount-class multiplier ×6/7/9 */
+    x = sa_round_div(x * 9 + 5, 10);            /* ×0.9, recovered rounded form  */
+    if (exp2 > 0) x <<= exp2;                   /* ×2^exp power-of-2 range         */
+    return x;
+}
+
 void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[4])
 {
     int32_t d0 = (((P[1] + P[0]) - Q[1] - Q[0]) * g) >> 1;  /* top-pair   H */

@@ -26,6 +26,7 @@ A change that diverges from the documented formula fails the build.
 | `sa_wb_rate_base` | `SHD::CalcRateBase` @0x4387c298 | WB gain apply + saturation |
 | `sa_minifloat_decode` | `FUN_43825b1c` kernel B | 8e/8m mini-float decode |
 | `sa_dcv_tilt` | `FUN_43825b1c` kernel A | 2×2 directional-gradient tilt (Q14) |
+| `sa_lensmount_shd_scale` | `SHD::job_LensMountSHD_GainCalc` @0x4387abc8 | lens-mount shading scale (v·mult·0.9·2^e) |
 
 ## Scope / honesty
 This verifies the model matches the **documented formula** (a regression guard), not yet

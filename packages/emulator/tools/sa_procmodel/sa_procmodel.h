@@ -47,4 +47,9 @@ uint64_t sa_minifloat_decode(uint16_t v);
  * P[4],Q[4] per-region arrays, gain g; writes 4 signed outputs out[4]. */
 void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[4]);
 
+/* SHD::job_LensMountSHD_GainCalc @0x4387abc8 — lens-mount shading scale (scalar
+ * part, before the 64-pt Q14 curve): v * mount_mult(6|7|9) * 0.9 * 2^exp.
+ * The 0.9 uses the recovered rounded form round_div(x*9+5,10). */
+int32_t sa_lensmount_shd_scale(int32_t v, int mount_mult, int exp2);
+
 #endif
