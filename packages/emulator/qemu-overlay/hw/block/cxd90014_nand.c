@@ -70,6 +70,14 @@ struct CXDNandState {
     char *file;
     uint8_t *mem;            /* mmap of the backing file */
     uint8_t scratch[0x20000];
+    /* emuNAND verification oracle: count every physical mutation of the
+     * backing store, readable by the host at the spare reg window 0xFF00
+     * (HWORD counters, never touched by the firmware). Not cleared on the
+     * stage-1 reboot (nand_reset), so a whole run is measured end to end.
+     * A reversible guard that intercepts all writes should keep these at 0. */
+    uint64_t oracle_write_ops;   /* do_write calls (page-program requests) */
+    uint64_t oracle_write_pages; /* data pages programmed */
+    uint64_t oracle_erase_blks;  /* blocks erased */
 };
 
 /* ---------------- backing store ---------------- */
@@ -106,6 +114,7 @@ static void prog_bytes(uint8_t *dst, const uint8_t *src, size_t n)
 
 static void erase_blk(CXDNandState *s, uint32_t blk)
 {
+    s->oracle_erase_blks++;
     memset(pg_data(s, blk, 0), 0xff, (size_t)PPB * PSZ);
     memset(pg_extra(s, blk, 0), 0xff, PPB * XSZ);
     for (int p = 0; p < PPB; p++) {
@@ -228,6 +237,8 @@ static uint32_t do_write(CXDNandState *s, uint32_t blk, uint32_t page,
     if (blk >= NBLK || page + n > PPB) {
         return AR_PARAM;
     }
+    s->oracle_write_ops++;
+    s->oracle_write_pages += n;
     sg_init(&c, sg);
     for (uint32_t i = 0; i < n; i++) {
         sg_xfer(&c, tmp, PSZ, false);
@@ -543,6 +554,16 @@ static void nandc_update_irq(CXDNandState *s)
 static uint64_t nreg_read(void *opaque, hwaddr off, unsigned size)
 {
     CXDNandState *s = opaque;
+    /* emuNAND oracle window (host read-only; firmware never reads here). */
+    switch (off) {
+    case 0xFF00: return (uint32_t)s->oracle_write_ops;
+    case 0xFF04: return (uint32_t)(s->oracle_write_ops >> 32);
+    case 0xFF08: return (uint32_t)s->oracle_write_pages;
+    case 0xFF0C: return (uint32_t)(s->oracle_write_pages >> 32);
+    case 0xFF10: return (uint32_t)s->oracle_erase_blks;
+    case 0xFF14: return (uint32_t)(s->oracle_erase_blks >> 32);
+    case 0xFFFC: return 0x4e414e44;     /* "NAND" magic: oracle present */
+    }
     return s->reg[off / 4];
 }
 
