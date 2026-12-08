@@ -423,6 +423,23 @@ static void sa_realize(DeviceState *dev, Error **errp)
         return;
     }
     memcpy(s->id, s->core_id, SA_IDLEN);
+
+    /* One-shot runtime self-check of the embedded compute model (sa_procmodel,
+     * docs/RE/imaging/0011).  Proves the recovered formulas, as compiled into THIS
+     * running qemu-system-arm, produce the unit-tested values at runtime - a
+     * deterministic, capture-independent check (distinct from observing them on a
+     * real SA request, which is capture-gated; see docs/BUILD_LINUX.md).  Fixed
+     * vector: cal0=0x0100FF80 -> interp=0x80(128), base=0xFF(255). */
+    if (s->index == 0) {
+        uint32_t cal = 0x0100FF80u;
+        int32_t gain = sa_pm_lensshd_gain((int32_t)(cal & 0xff),
+                                          (int32_t)((cal >> 8) & 0xff));
+        uint64_t lin = sa_pm_minifloat_decode((uint16_t)(cal >> 16));
+        qemu_log_mask(LOG_UNIMP,
+            "cxd90014-sa: [procmodel-selftest] lensshd_gain=%d (want 128) "
+            "minifloat=%" PRIu64 " (want 512) -> %s\n",
+            gain, lin, (gain == 128 && lin == 512) ? "PASS" : "FAIL");
+    }
 }
 
 static void sa_init(Object *obj)

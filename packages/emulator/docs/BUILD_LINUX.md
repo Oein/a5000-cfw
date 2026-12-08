@@ -97,9 +97,22 @@ attempted end-to-end:
   `sendkey` is a momentary tap that does not reproduce a sustained shutter *hold* on the
   GPIO. campig freezing at 21 is the APO idle signature.
 
-So the runtime path to `[procmodel]` is understood and reachable **only after** defeating
-APO (keep-alive) and issuing a held S2 (or an SDCom capture command directly, binaries/0007
-+ 0008), which is a separate interactive task. What is proven now: the emulator builds,
-boots headless, runs the camera UI (`im.elf`) and frame engine (campig), and the
-procmodel code is compiled into that running binary — the remaining gap to a live
-`[procmodel]` line is the APO/shutter-hold interaction, not the build or the model.
+So the runtime path to the **capture-driven** `[procmodel]` probe is understood and
+reachable **only after** defeating APO (keep-alive) and issuing a held S2 (or an SDCom
+capture command directly, binaries/0007 + 0008), which is a separate interactive task.
+
+### Runtime self-check of the compiled model (observed, PASS)
+To close the "compiled but never observed executing at runtime" gap without a capture,
+`sa_realize` runs a **one-shot self-check** of the embedded formulas on a fixed vector and
+logs it. Every headless boot now emits (with `-d unimp`):
+```
+cxd90014-sa: [procmodel-selftest] lensshd_gain=128 (want 128) minifloat=512 (want 512) -> PASS
+```
+This is a **runtime observation inside the running qemu-system-arm** — it proves the
+recovered formulas (lens-shading gain, mini-float decode; docs/RE/imaging/0011), as
+compiled into this emulator binary, execute and produce the unit-tested values at runtime.
+It is deterministic and capture-independent; it is **distinct from** observing the model on
+a real SA *capture request* (the `[procmodel]` probe in `sa_decode_request`), which stays
+APO/shutter-hold gated. Together: the model is **unit-tested standalone (34/34)**,
+**compiled into the running emulator**, and **verified executing at emulator runtime
+(PASS)**; only its invocation on live capture-request data remains behind the APO blocker.
