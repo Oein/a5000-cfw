@@ -622,8 +622,8 @@ returned by message **0x1002 (CameraGetParameters)** as an **Int**, encoded as *
 lens-serial frame), and is still the undecoded piece (§11.5).
 
 ### 11.1 Source (a) — SDCom param 267, device-verified
-* **Evidence (real a5000, fw 1.10):** `re/NOTES.md` §10.8 "카메라 설정 조회 (CameraGetParameters
-  0x1002) — 실기 성공". With the body set to M / AF-S / 1/640 / **f/1.8** / EV0 / ISO200, the 0x1002
+* **Evidence (real a5000, fw 1.10):** `re/NOTES.md` §10.8 "Camera settings query (CameraGetParameters
+  0x1002) — real-device success". With the body set to M / AF-S / 1/640 / **f/1.8** / EV0 / ISO200, the 0x1002
   reply (116 params) contained **`267 = 180` (= f/1.8)** and `268 = [1,640]` (= 1/640). Logged in
   `re/scalar/camera_params.tsv:12` (`267  <no name>  180`) and `268  <no name>  [1,640]`.
 * **Message:** `0x1002 CameraGetParameters` (`re/scalar/message_ids.tsv`; 146-id table, NOTES §9/§10).
@@ -718,7 +718,7 @@ aperture and 0x1002 returns 267 = 0 / "F--". To make a mounted virtual lens repo
    `A5K_FAKE_APERTURE`, so the UI path is testable without any lens model.)
 
 ### 11.6 Confidence
-* 267 = aperture, 0x1002, Int, F×100, device-measured 180=f/1.8: **high** (NOTES §10.8 실기 성공,
+* 267 = aperture, 0x1002, Int, F×100, device-measured 180=f/1.8: **high** (NOTES §10.8 real-device success,
   `camera_params.tsv`, catalog_gen).
 * "no ownership check, read while stock app open": **high** (NOTES §10.8).
 * OSD decode `F = x100/100`: **high** (shooting_osd.cpp source).
@@ -1006,7 +1006,7 @@ metering runs, `43661BC8` path active); lens recognition (prior §11.8: BL 0x07 
 in the emulator.
 
 **(5) Caveat + a live lead — `lens=ekit` does not reach live-view here.** With `lens=ekit` this agent's boots
-landed in a **persistent "Shooting Mode Switch" (촬영 모드 전환) overlay**: `AEfloat 4372A38C` spins (≥300,
+landed in a **persistent "Shooting Mode Switch" (촬영 모드 전환, as shown on screen) overlay**: `AEfloat 4372A38C` spins (≥300,
 capped) but `43546E40`/`437737D4` = 0 — i.e. full live-view / the EE image sequence is **not** entered at all
 with a lens attached (whereas `lens=none`, incl. the lv-source run, reaches normal live-view). So this agent
 could not reproduce §11.8's "ekit → live-view → handlers 0" datapoint directly; §11.8 (documented) stands for

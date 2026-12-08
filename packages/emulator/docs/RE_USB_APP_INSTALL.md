@@ -81,7 +81,7 @@ Task completed successfully
 | 00:04:10.88 | LibJniUsbDlApp | `POST /task/complete` `{"resultCode":0,"message":"Successfully completed"}`, `onBye code=0` |
 | 00:04:11.4-11.7 | DAConnectionManagerService | state 4 → 5; the usbdlapp temp dir is deleted; the camera goes back to normal operation |
 
-Screen: "설치 / 설치 중... 끄지 마십시오." ("Install / Installing... do not turn off") with a spinner while installing
+Screen: "설치 / 설치 중... 끄지 마십시오." (on-screen Korean text; "Install / Installing... do not turn off") with a spinner while installing
 (r3, screendump 10 s after start). After the session the camera is in playback ("메모리 카드 없음. 재생할 수 없음." = no
 memory card, cannot play back; no card was inserted), which is stock behaviour after a USB session from playback
 [? whether the real camera returns to playback or to shooting].

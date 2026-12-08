@@ -1,49 +1,49 @@
-# 카메라 ⇄ 폰 프로토콜
+# Camera ⇄ Phone Protocol
 
-> **상태: placeholder.** 실제 CFW 프로토콜은 아직 설계하지 않았다(나중에). 지금은 앱을 실기 없이 완성하기 위한 최소 규격이고, 앱은 `CameraClient`(HTTP)와 `EventLink`(이벤트) 두 경계만 통해 카메라와 말하므로 교체 범위가 작다.
+> **Status: placeholder.** The real CFW protocol has not been designed yet (later). For now this is the minimal spec needed to finish the app without a physical camera. The app talks to the camera only through two boundaries, `CameraClient` (HTTP) and `EventLink` (events), so the replacement scope is small.
 
-## v0 — HTTP (요청/응답)
-[sony-remote-reboot](https://github.com/Oein/sony-remote-reboot)의 ILCE Remote API 그대로, 포트 8080. 정의: `src/lib/camera.ts`.
+## v0 — HTTP (request/response)
+Identical to the ILCE Remote API of [sony-remote-reboot](https://github.com/Oein/sony-remote-reboot), port 8080. Definition: `src/lib/camera.ts`.
 
-| 경로 | 용도 |
+| Path | Purpose |
 |---|---|
-| `GET /api/info` | 모델·펌웨어 (+v0+ `clock`) |
-| `GET/POST /api/camera` | 상태 조회 / 설정 변경(`CameraChanges`) |
-| `POST /api/camera/{shutter,focus,focusdrive,zoom,magnify,movie}` | 촬영 조작 |
+| `GET /api/info` | Model, firmware (+ `clock` in v0+) |
+| `GET/POST /api/camera` | Read state / change settings (`CameraChanges`) |
+| `POST /api/camera/{shutter,focus,focusdrive,zoom,magnify,movie}` | Shooting controls |
 | `GET /api/liveview` | MJPEG |
-| `GET /api/photos`, `/api/photos/<id>[/small\|preview\|full\|raw]`, `POST /api/photos/delete` | 사진 |
-| `GET /api/movies`, `/api/movies/<id>/{thumb,file}` | 동영상(Range 지원) |
+| `GET /api/photos`, `/api/photos/<id>[/small\|preview\|full\|raw]`, `POST /api/photos/delete` | Photos |
+| `GET /api/movies`, `/api/movies/<id>/{thumb,file}` | Movies (Range supported) |
 
-**v0+ 추가 (mock만 구현)**
-- `GET /api/info` → `clock`: 카메라 벽시계를 UTC처럼 읽은 epoch ms (사진 `date`와 같은 규칙).
-- `POST /api/camera` 필드: `creativeStyle, saturation, contrast, sharpness, pictureEffect, pictureEffectOption, dro` (레시피). 상태에 `look`, `creativeStyleValues`, `pictureEffectValues`.
-- `GET /api/photos/<id>` → `gps`: 카메라가 EXIF에 기록한 위치(검증용).
+**v0+ additions (implemented in the mock only)**
+- `GET /api/info` → `clock`: the camera wall clock read as if it were UTC, as epoch ms (same rule as the photo `date`).
+- `POST /api/camera` fields: `creativeStyle, saturation, contrast, sharpness, pictureEffect, pictureEffectOption, dro` (recipe). The state gains `look`, `creativeStyleValues`, `pictureEffectValues`.
+- `GET /api/photos/<id>` → `gps`: the location the camera recorded in EXIF (for verification).
 
-## v0+ — 이벤트 채널 (WebSocket)
-`ws://<camera>:8080/api/events`, JSON 텍스트 프레임. **폰이 접속**한다(iOS 백그라운드에서 폰이 서버가 될 수 없음). 정의: `src/features/link/protocol.ts`.
+## v0+ — Event channel (WebSocket)
+`ws://<camera>:8080/api/events`, JSON text frames. **The phone connects** (on iOS the phone cannot act as a server in the background). Definition: `src/features/link/protocol.ts`.
 
-### 카메라 → 폰
-| type | 필드 | 의미 |
+### Camera → Phone
+| type | Fields | Meaning |
 |---|---|---|
-| `hello` | `v, model, clock, battery?` | 접속 직후 1회. `clock`으로 시계 오프셋 측정 |
-| `gps.request` | `reqId, shotId?, capturedAt` | 촬영 후 "그 시각 위치?". 응답 없으면(끊김) 큐에 두고 재접속 시 같은 `capturedAt`으로 재요청 |
-| `photo.added` | `item: PhotoItem` | 새 사진 (동기화 트리거) |
-| `status` | `battery?, shotsLeft?, mode?` | 상태 변화 |
-| `ping` | `t` | 15초마다. 폰은 45초 무응답이면 링크 사망 판정 |
+| `hello` | `v, model, clock, battery?` | Once right after connecting. The phone measures its clock offset from `clock` |
+| `gps.request` | `reqId, shotId?, capturedAt` | After a shot: "where were you at that time?". If there is no answer (link dropped), it stays in the queue and is re-requested with the same `capturedAt` on reconnect |
+| `photo.added` | `item: PhotoItem` | New photo (sync trigger) |
+| `status` | `battery?, shotsLeft?, mode?` | State change |
+| `ping` | `t` | Every 15 s. The phone declares the link dead after 45 s without a frame |
 
-### 폰 → 카메라
-| type | 필드 | 의미 |
+### Phone → Camera
+| type | Fields | Meaning |
 |---|---|---|
-| `hello` | `v, app, background` | 접속 직후 |
-| `gps.response` | `reqId, source: live\|track\|none, fix: {lat,lon,alt,acc,t}\|null, reason?` | 위치 답변. 카메라가 EXIF에 기록(`none`이면 위치 없이 둠) |
-| `phone.state` | `background` | 폰이 백그라운드면 카메라는 무거운 푸시를 자제 |
-| `pong` | `t` | ping 응답 |
+| `hello` | `v, app, background` | Right after connecting |
+| `gps.response` | `reqId, source: live\|track\|none, fix: {lat,lon,alt,acc,t}\|null, reason?` | Location answer. The camera records it in EXIF (for `none` it leaves the photo without a location) |
+| `phone.state` | `background` | When the phone is in the background, the camera refrains from heavy pushes |
+| `pong` | `t` | Reply to ping |
 
-## CFW 요구사항 (실제 프로토콜 설계 시 반드시 만족)
-1. **폰이 클라이언트**, 카메라가 서버(또는 카메라가 AP). 폰 백그라운드 제약 때문.
-2. 라이브뷰 중에도 이벤트 채널 유지. 순정은 라이브뷰 진입 시 Wi-Fi가 끊기는 현상이 실측됨 → CFW에서 해결 또는 우회 필요.
-3. `gps.request` 큐는 카메라 쪽에 영속(전원 껐다 켜도 남게) — 폰이 나중에 답할 수 있도록. EXIF 사후 기록은 카메라 파일 쓰기이므로 §1 벽돌 위험과 무관(SD 카드 파일)하지만 쓰기 실패·카드 교체 처리 필요.
-4. 이벤트 메시지는 작게(<1 KB), 폰이 백그라운드면 라이브뷰/대용량 푸시 금지.
-5. 시계: 카메라 벽시계 그대로 보내고 폰이 오프셋 보정(카메라에 타임존 개념 없음).
-6. 인증/페어링: 미정(현재 없음). 최소한 첫 페어링 시 토큰 교환 필요.
-7. 레시피 포맷은 Recipe Lab YAML/공유코드와 호환 유지(폰·카메라·Recipe Lab 간 이동).
+## CFW requirements (must be satisfied when designing the real protocol)
+1. **The phone is the client**, the camera is the server (or the camera is the AP), because of phone background constraints.
+2. Keep the event channel alive during live view too. On stock firmware, Wi-Fi was measured to drop when entering live view → the CFW must fix or work around this.
+3. The `gps.request` queue must persist on the camera side (surviving power cycles) so the phone can answer later. Writing EXIF after the fact is a camera file write, so it is unrelated to the §1 brick risk (it is a file on the SD card), but write failures and card swaps must be handled.
+4. Keep event messages small (<1 KB); no live view / large pushes while the phone is in the background.
+5. Clock: send the camera wall clock as-is and let the phone correct the offset (the camera has no concept of time zones).
+6. Authentication/pairing: undecided (none currently). At minimum a token exchange is needed on first pairing.
+7. Keep the recipe format compatible with Recipe Lab YAML/share codes (so recipes can move between phone, camera, and Recipe Lab).

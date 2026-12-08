@@ -569,8 +569,8 @@ for a follow-up once the trap is reachable (sink still `[?]`). Build HEAD: `sony
 
 **Why the harness stalled (tooling limits, all under host load ≈ 4 from a concurrent engine session).**
 1. **MENU navigation is unreliable.** The top tile menu renders fully (6 tiles: 카메라/사용자정의/무선/애플리케이션/
-   재생/설정) but the **arrow→ADC mapping navigates erratically**: a single `sendkey up` moved the highlight
-   *left* (설정→재생), `left` moved it down, etc., and presses queue and fire after my `screendump` so the shown
+   재생/설정 = Camera/Custom/Wireless/Application/Playback/Setup) but the **arrow→ADC mapping navigates erratically**: a single `sendkey up` moved the highlight
+   *left* (설정→재생, i.e. Setup→Playback), `left` moved it down, etc., and presses queue and fire after my `screendump` so the shown
    frame lags. The arrow ADC levels in `hw/arm/sony_a5000.c` (`up=182,left=356,down=520,right=686,centre=45` on ADC
    unit 1) are a hypothesis and may not match the firmware's menu key decode; this needs its own RE before menu
    automation is dependable. `ret` (centre) works on a modal dialog (AUTOREPAIR) but did not reliably enter a tile.
@@ -609,7 +609,7 @@ earlier "menu unreliable" blocker is gone. Steps that **worked**:
 
 * SD + AUTOREPAIR → DB created → shooting screen (SCN, RAW+J). `0x51000F = 01`.
 * **Enabled "렌즈 없이 촬영 = 가능" (Release w/o Lens = Enable)**: MENU → 사용자 정의 (Custom, tile col1/row0) →
-  page **3** (RIGHT ×2) → item 2 "렌즈 없이 촬영" → `ret` → 가능 → `ret`. Verified on screen (가능).
+  page **3** (RIGHT ×2) → item 2 "렌즈 없이 촬영" (Release w/o Lens) → `ret` → 가능 (Enable) → `ret`. Verified on screen (가능 = Enable).
 * **Half-press (S1) works**: `sendkey s <hold>` runs AE metering — the OSD changes `ISO AUTO → ISO 3200`. So the
   shutter GPIO (`a5k_shutter` p0.1/p0.11), AE, and live view are all fine, and AE does **not** circular-depend on the
   missing OPD data (it produced a value).
@@ -646,7 +646,7 @@ selector to render). Then resume at §5/§6 to confirm the sink and implement `o
 With `-M sony-a5000,shoot-mode=p` (RE_MODE_DIAL.md) the SCN gate is gone. New results:
 
 * **P mode boots** ("P"/"P*" OSD), out of SCN. DB reused from the SD image (no AUTOREPAIR).
-* **Release w/o Lens = 가능 enabled** (Custom tab page 3). The menu is reliable with the one-key + ~450ms hold +
+* **Release w/o Lens = 가능 (Enable) enabled** (Custom tab page 3). The menu is reliable with the one-key + ~450ms hold +
   **long settle** method, **but a fast menu nav under host load (~3.7) triggered the task-113 engine oops** once
   (klog "Entering exception monitor", `RE_ENGINE_OOPS.md`): the custom-settings list rendered blank, MENU stopped
   responding, the shell died. Re-booting and navigating **slowly** (5–8 s between keys, let each page render)
@@ -680,7 +680,7 @@ implemented and verified.
 Pursuing the §6.2 S2 blocker per the two hypotheses.
 
 **(b) Focus-priority / MF — could not set MF.**
-* FocusMode lives in the **Camera Settings** menu (카메라 설정), and **entering that menu reliably triggers the
+* FocusMode lives in the **Camera Settings** menu (카메라 설정 = Camera Settings), and **entering that menu reliably triggers the
   task-113 engine oops** (`RE_ENGINE_OOPS.md`): klog "Entering exception monitor", UI dead. It happened twice with
   slow nav (3–8 s settles); the load spikes to ~4.9 **from my own single VM's GPU** rendering that menu's live-view
   preview (the Custom/text menu of §6.2 never oopsed). The RE_ENGINE_OOPS GPU-under-BQL stall is unfixed, so the
@@ -821,7 +821,7 @@ decode leaf functions but not the message-passing gate: the shutter-event sender
 **generic alloc-copy-send helpers** (`sub_4355DAA0` alloc, copy 16/28 B, `sub_4355D9DC` send) — the gate is in the
 **receiver task**, which a manual Thumb trace across OSAL queues cannot practically reach.
 
-**Capture run (P mode, lens=none, SD, Release-w/o-Lens = 가능 set via the Custom menu — which works at load ≈ 4):**
+**Capture run (P mode, lens=none, SD, Release-w/o-Lens = 가능 (Enable) set via the Custom menu — which works at load ≈ 4):**
 `sendkey shift-s 400` (the integration team's method) fired **`EnterCap` once in ~40 presses**, and that capture
 aborted **before `RawDevInit`** (as in §6.4/§6.6); all other presses (shift-s, spc, S1-held+S2 overlap, at load
 3.97–5) fired **nothing**. During presses only the live-view/AE steps run (`StepCall` w[2] = `43546E41`, `437E02D9`)
