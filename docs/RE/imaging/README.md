@@ -26,8 +26,8 @@ Honest status of every recovered processing algorithm, by fidelity tier:
 
 | tier | meaning | algorithms |
 |---|---|---|
-| **A — executable & tested** | runnable C, headless self-test, bit-stable | round-div, interpolation, lens-shading gain, WB gain-curve + rate-base saturation, DCV mini-float decode, DCV 2×2 tilt, lens-mount shading scale (`packages/emulator/tools/sa_procmodel`, 34/34) |
-| **B — formula recovered** | exact ARM math documented, not yet wrapped in the test harness | **AE float step = least-squares response fit** (`FUN_4372a38c`: slope = −Sxy/Sxx, exposure adjust = slope×K; 0009 §1.5), DCV core full control flow (0011 §6), WB per-Bayer gains (0011 §2/3.1), SHD param-block assembly, lens-mount 64-pt Q14 curve, libclema geohash-grid clustering (binaries/0005, fully re-implementable) |
+| **A — executable & tested** | runnable C, headless self-test, bit-stable | round-div, interpolation, lens-shading gain, WB gain-curve + rate-base saturation, DCV mini-float decode, DCV 2×2 tilt, lens-mount shading scale, **AE least-squares exposure step** (`packages/emulator/tools/sa_procmodel`, 37/37) |
+| **B — formula recovered** | exact ARM math documented, not yet wrapped in the test harness | DCV core full control flow (0011 §6), WB per-Bayer gains (0011 §2/3.1), SHD param-block assembly, lens-mount 64-pt Q14 curve, libclema geohash-grid clustering (binaries/0005, fully re-implementable) |
 | **C — structure / descriptor only** | request/descriptor layout + stage order known; the transform runs in the engine | SA-DSP op catalog (0008), op-blob stage structure (0010), capture geometric pipeline + grid descriptors (0012), SPICA 3-stage PRE/MAP/POST (0007) |
 | **D — opaque (replay/functional only)** | per-pixel microcode, no closed form | SPICA tap kernels, NR (BFNR/KKNR/LFNR/YKNR), soft-focus, distortion/resize resamplers, DUALREC — model by request→replay (M2/M5) |
 | **open** | located but not extracted | `DCV::job_YC_CalcParam` PSF (indirect string addressing). *(AE gain step promoted to tier B — see below.)* |

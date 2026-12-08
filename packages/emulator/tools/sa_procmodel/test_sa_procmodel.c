@@ -75,6 +75,21 @@ int main(void)
     CK("lensmount(100,9,1)", sa_lensmount_shd_scale(100,9,1), 1622);
     CK("lensmount(10,7,0)",  sa_lensmount_shd_scale(10,7,0),  64);
 
+    /* 9. AE least-squares exposure step (docs/RE/imaging/0009 §1.5):
+     * x={0,2,4,6} mean 3, y={12,8,4,0} mean 6 (perfect line y=12-2x).
+     * Sxx = 9+1+1+9 = 20; Sxy = 6*-3 + 2*-1 + -2*1 + -6*3 = -40.
+     * slope = -Sxy/Sxx = 40/20 = 2.0; out = (short)(2.0*1000) = 2000. */
+    {
+        int32_t x[4] = {0,2,4,6}, y[4] = {12,8,4,0};
+        CK("ae_step(line -2)", sa_ae_exposure_step(x,y,4), 2000);
+        /* flat response -> slope 0 -> step 0 */
+        int32_t xf[3] = {0,1,2}, yf[3] = {5,5,5};
+        CK("ae_step(flat)",    sa_ae_exposure_step(xf,yf,3), 0);
+        /* degenerate (all x equal, Sxx=0) -> 0 */
+        int32_t xd[3] = {4,4,4}, yd[3] = {1,2,3};
+        CK("ae_step(Sxx=0)",   sa_ae_exposure_step(xd,yd,3), 0);
+    }
+
     printf("\n%d/%d passed, %d failed\n", total - fails, total, fails);
     return fails ? 1 : 0;
 }

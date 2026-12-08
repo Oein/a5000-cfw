@@ -13,7 +13,7 @@ formulas into runnable, verified code.
 make            # builds sa_test and runs it
 # or:  cc -O2 -Wall -o sa_test sa_procmodel.c test_sa_procmodel.c && ./sa_test
 ```
-`test_sa_procmodel.c` pins every formula to a hand-derived expected value (31 checks).
+`test_sa_procmodel.c` pins every formula to a hand-derived expected value (37 checks).
 A change that diverges from the documented formula fails the build.
 
 ## Formulas (each cites its recovered av-cam symbol)
@@ -27,6 +27,7 @@ A change that diverges from the documented formula fails the build.
 | `sa_minifloat_decode` | `FUN_43825b1c` kernel B | 8e/8m mini-float decode |
 | `sa_dcv_tilt` | `FUN_43825b1c` kernel A | 2×2 directional-gradient tilt (Q14) |
 | `sa_lensmount_shd_scale` | `SHD::job_LensMountSHD_GainCalc` @0x4387abc8 | lens-mount shading scale (v·mult·0.9·2^e) |
+| `sa_ae_exposure_step` | AE float path @0x4372a38c | least-squares exposure-response fit: step = (short)(−Sxy/Sxx · 1000) |
 
 ## Scope / honesty
 This verifies the model matches the **documented formula** (a regression guard), not yet

@@ -52,4 +52,13 @@ void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[
  * The 0.9 uses the recovered rounded form round_div(x*9+5,10). */
 int32_t sa_lensmount_shd_scale(int32_t v, int mount_mult, int exp2);
 
+/* AE float path @0x4372a38c: least-squares fit of the swept exposure response.
+ * Given n samples (x=control/iris position, y=measured luma):
+ *   mean_x = round_div(Sum x, n), mean_y = round_div(Sum y, n)   (FUN_4355c620)
+ *   Sxx = Sum (x-mean_x)^2,  Sxy = Sum (y-mean_y)(x-mean_x)
+ *   slope = -Sxy / Sxx
+ *   return (int16_t)(slope * 1000.0f)   (K = fRam4372a89c = 1000.0, exposure step).
+ * Sxx==0 (degenerate sweep) -> 0.  docs/RE/imaging/0009 §1.5. */
+int32_t sa_ae_exposure_step(const int32_t *x, const int32_t *y, int n);
+
 #endif

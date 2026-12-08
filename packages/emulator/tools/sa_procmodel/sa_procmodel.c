@@ -77,3 +77,26 @@ void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[
         out[k] = (int16_t)(acc[k] >> 14);   /* Q14 -> integer */
     }
 }
+
+/* AE float path @0x4372a38c — least-squares response fit (docs/RE/imaging/0009 §1.5).
+ * Sxy is accumulated as int (firmware stores iVar12 as int each step); Sxx as double
+ * (firmware keeps it in a float via an unsigned round-trip).  Means use the same rounded
+ * divide as the firmware (FUN_4355c620 == sa_round_div). */
+int32_t sa_ae_exposure_step(const int32_t *x, const int32_t *y, int n)
+{
+    if (n <= 0) return 0;
+    int32_t sx = 0, sy = 0;
+    for (int i = 0; i < n; i++) { sx += x[i]; sy += y[i]; }
+    int32_t mx = sa_round_div(sx, n);
+    int32_t my = sa_round_div(sy, n);
+    double  Sxx = 0.0;
+    int32_t Sxy = 0;                       /* int accumulator, matches iVar12 */
+    for (int i = 0; i < n; i++) {
+        double dx = (double)(x[i] - mx);
+        Sxx += dx * dx;
+        Sxy  = (int32_t)((double)Sxy + (double)(y[i] - my) * dx);
+    }
+    if (Sxx == 0.0) return 0;
+    double slope = -(double)Sxy / Sxx;     /* -Sxy / Sxx */
+    return (int32_t)(int16_t)(int)(slope * 1000.0);   /* K = 1000.0f */
+}
