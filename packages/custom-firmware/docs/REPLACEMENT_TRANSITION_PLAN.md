@@ -121,11 +121,14 @@ device experimentation safe:
 
 ## 5. Transition mechanism (preferred order, lowest risk first)
 
-1. **`/setting` LD_PRELOAD (persistence/0001).** No signing on CXD90014 (CRC32 +
+1. **`/setting` LD_PRELOAD (persistence/0001).** ✅ **Executed and verified in the
+   emulator (2026-12-08, persistence/0003).** No signing on CXD90014 (CRC32 +
    symmetric cipher, not RSA/ECDSA), so a cold-boot-surviving preload via
    `/setting` (`dmode`+`env.txt`) injects our code with **brick tier low** and a
-   clean revert (delete the file). This is the first and safest persistence rung:
-   the custom UI loads on every cold boot without any `/system`/`/usr` change.
+   clean revert (delete the file). Confirmed: cold reboot → `a5kinproc.so` mapped
+   into `im.elf` (no ptrace) → custom OSD rendered. This is the first and safest
+   persistence rung: the custom UI loads on every cold boot without any
+   `/system`/`/usr` change.
 2. **ramboot RAM handover (persistence/0002).** Hand control to the custom system
    in RAM *before* Android starts — no flash write at all (tier none). The av-cam
    oops on handover is the documented obstacle to solve in the emulator first.
@@ -142,10 +145,13 @@ device experimentation safe:
 ## 6. What is DONE vs what waits for the user
 
 - ✅ **Done (hardware-free):** the write guard is implemented and live-verified
-  (boot/0008); the recovery path is mapped (`RECOVERY_MAP.md`); the persistence
-  mechanisms are RE'd (persistence/0001, 0002); the SD vdisk substrate exists
-  (`emunand/vdisk_fat`); Track B runs and is device-validated (STATUS §7); the
-  precondition gate (§1) and the staged mechanism (§5) are specified.
+  (boot/0008); **rung 1 of the transition — `/setting` LD_PRELOAD cold-boot
+  persistence — is executed and verified end-to-end in the emulator with the real
+  route-b `.so` (persistence/0003): custom UI auto-loads into im.elf on cold boot,
+  no ptrace, custom OSD rendered;** the recovery path is mapped (`RECOVERY_MAP.md`);
+  the persistence mechanisms are RE'd (persistence/0001, 0002); the SD vdisk
+  substrate exists (`emunand/vdisk_fat`); Track B runs and is device-validated
+  (STATUS §7); the precondition gate (§1) and the staged mechanism (§5) are specified.
 - ⏸ **Waits for the user (CLAUDE.md §1, [DEVICE — user present]):** the NAND
   backup (§2), the recovery dry-run on the target (§3), arming the guard on the
   device and running stage 1 (`/setting` preload) with the user physically present,
