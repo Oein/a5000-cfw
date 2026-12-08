@@ -54,6 +54,14 @@ build/a5k_nandguard_shadow.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-readelf -s $@ | grep UND
 	file $@
 
+# Host unit test for the SHADOW core logic (runs on x86-64, no QEMU).
+shtest: build/test_shadow
+	./build/test_shadow
+build/test_shadow: test_shadow.c a5k_nandguard.c | build
+	cc -O1 -g -Wall -Wno-unused-function -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST \
+	  -o $@ test_shadow.c
+	file $@
+
 # FAT/exFAT raw file->LBA resolver (SD-VDisk backing).
 vdisk: build/vdisk_fat
 build/vdisk_fat: vdisk_fat.c | build

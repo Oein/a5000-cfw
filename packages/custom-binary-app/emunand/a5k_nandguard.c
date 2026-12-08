@@ -724,6 +724,7 @@ static void add_hook(const char *name, void *fn)
     printk("a5k_nandguard: hook %s @ %08lx\n", name, a);
 }
 
+#ifndef A5K_SHADOW_HOSTTEST    /* host unit test (test_shadow.c) supplies its own main */
 int init_module(void)
 {
     ulong rdp, rdg; u32 i;
@@ -785,6 +786,7 @@ void cleanup_module(void)
            g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
 }
+#endif /* !A5K_SHADOW_HOSTTEST */
 
 #else   /* PROBE build */
 

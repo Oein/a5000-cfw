@@ -1,0 +1,228 @@
+/* test_shadow.c — host unit test for the FTL page-shadow core logic of
+ * a5k_nandguard.c (A5K_GUARD_SHADOW). The real emulator acceptance test (QEMU
+ * oracle = 0) must run on the native-QEMU host; this test validates the pure
+ * shadow data-path logic (key extraction, SG walk, write-capture, read-serve,
+ * erase, partial overlay) on any x86-64 Linux, independent of the kernel/QEMU.
+ *
+ * It #includes the module source with A5K_SHADOW_HOSTTEST so the kernel-only
+ * init/cleanup are excluded, then drives the global leaf hooks directly.
+ *
+ * The leaf ABI passes some pointers as u32 fields (SGE.addr, PPAGE.blk, SG.e),
+ * matching the 32-bit ARM target. On x86-64 we satisfy that by carving every
+ * structure the hooks dereference through a u32 out of a MAP_32BIT arena (low
+ * 2 GiB), so a real pointer fits in the u32 field. The shadow store itself
+ * (g_slot/g_data) is reached only through native C pointers, so it uses plain
+ * malloc.
+ *
+ * Build/run:  make shtest   (cc -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST)
+ */
+#define _GNU_SOURCE 1   /* MAP_32BIT */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#define A5K_GUARD_SHADOW
+#define A5K_SHADOW_HOSTTEST
+#include "a5k_nandguard.c"
+
+/* ---- low-2GiB arena so u32 fields can hold real pointers ---- */
+static unsigned char *g_arena;
+static unsigned long  g_apos, g_asz;
+static void *lo_alloc(unsigned long n)
+{
+    void *p;
+    g_apos = (g_apos + 15) & ~15UL;            /* align */
+    if (g_apos + n > g_asz) { fprintf(stderr, "arena oom\n"); exit(2); }
+    p = g_arena + g_apos; g_apos += n;
+    if ((unsigned long)(size_t)p >> 32) { fprintf(stderr, "arena >4GiB!\n"); exit(2); }
+    return p;
+}
+static u32 lo(void *p) { return (u32)(ulong)p; }   /* pointer -> u32 field */
+
+/* build a PPAGE {PBLK* blk; u32 page} with PBLK {die,plane,pblk} in low mem */
+static u32 *mk_ppage(u32 pblk, u32 page)
+{
+    u32 *blk = (u32 *)lo_alloc(12); blk[0] = 0; blk[1] = 0; blk[2] = pblk;
+    u32 *pp  = (u32 *)lo_alloc(8);  pp[0] = lo(blk); pp[1] = page;
+    return pp;
+}
+/* build a PAGEGROUP {die,plane,page,PBLKGROUP*}; PBLKGROUP{g0,GINFO*};
+ * GINFO{i0,n_pblks,pblks*} */
+static u32 *mk_pagegroup(u32 pblk, u32 page)
+{
+    u32 *pblks = (u32 *)lo_alloc(4);  pblks[0] = pblk;
+    u32 *ginfo = (u32 *)lo_alloc(12); ginfo[0] = 0; ginfo[1] = 1; ginfo[2] = lo(pblks);
+    u32 *pbg   = (u32 *)lo_alloc(8);  pbg[0] = 0; pbg[1] = lo(ginfo);
+    u32 *pg    = (u32 *)lo_alloc(16); pg[0] = 0; pg[1] = 0; pg[2] = page; pg[3] = lo(pbg);
+    return pg;
+}
+/* build an SG {u32 count; SGE* e} with `nseg` segments of the given lengths,
+ * all pointing into one contiguous low-mem data buffer `buf`. */
+static u32 *mk_sg(u8 *buf, const u32 *lens, u32 nseg)
+{
+    u32 *e = (u32 *)lo_alloc((unsigned long)nseg * 8);
+    u32 i, off = 0;
+    for (i = 0; i < nseg; i++) { e[i*2] = lens[i]; e[i*2+1] = lo(buf + off); off += lens[i]; }
+    u32 *sg = (u32 *)lo_alloc(8); sg[0] = nseg; sg[1] = lo(e);
+    return sg;
+}
+
+/* mock original read leaf: simulate flash returning sentinel 0xAA */
+static int mock_orig_rd(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
+{
+    u32 nseg = sg[0], *e = (u32 *)(ulong)sg[1], s;
+    (void)ppage;
+    for (s = 0; s < nseg; s++) memset((void *)(ulong)e[s*2+1], 0xAA, e[s*2]);
+    if (extra) memset((void *)(ulong)(ulong)extra, 0xAA, npages * OOB_SZ);
+    if (out) *out = npages;
+    return 0;
+}
+
+static int g_fail;
+static void chk(const char *name, int ok)
+{
+    printf("  [%s] %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok) g_fail++;
+}
+static void pat_fill(u8 *p, u32 n, u32 seed)
+{ u32 i; for (i = 0; i < n; i++) p[i] = (u8)((i * 7 + seed) & 0xFF); }
+static int pat_ok(const u8 *p, u32 n, u32 seed)
+{ u32 i; for (i = 0; i < n; i++) if (p[i] != (u8)((i * 7 + seed) & 0xFF)) return 0; return 1; }
+static int all_byte(const u8 *p, u32 n, u8 v)
+{ u32 i; for (i = 0; i < n; i++) if (p[i] != v) return 0; return 1; }
+
+static void reset_shadow(void)
+{
+    u32 i;
+    for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
+    for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
+    for (i = 0; i < 16; i++) g_tr[i] = 0;
+    g_sh_count = g_sh_full = 0;
+    g_apos = 0;   /* reuse arena per test */
+}
+
+int main(void)
+{
+    g_asz = 64u * 1024 * 1024;
+    g_arena = mmap(NULL, g_asz, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (g_arena == MAP_FAILED) { perror("mmap MAP_32BIT"); return 2; }
+    g_slot = malloc(SH_N * sizeof(struct sh_slot));
+    g_data = malloc((size_t)SH_N * ENT_SZ);
+    if (!g_slot || !g_data) { fprintf(stderr, "malloc\n"); return 2; }
+    g_orig_rd_pblk = mock_orig_rd;
+    g_orig_rd_grp  = 0;   /* set per group test */
+
+    printf("== geometry ==\n");
+    chk("page=4096 oob=8 ppb=64", PAGE_SZ == 4096 && OOB_SZ == 8 && PPB == 64);
+    chk("row = pblk<<6|page (5,10)=330", ((5u << 6) | 10u) == 330);
+
+    /* S1: single-page write then full-shadow read */
+    printf("== S1 single page write/read ==\n");
+    reset_shadow();
+    {
+        u8 *wbuf = lo_alloc(PAGE_SZ), *wext = lo_alloc(OOB_SZ);
+        pat_fill(wbuf, PAGE_SZ, 11); pat_fill(wext, OOB_SZ, 200);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *pp = mk_ppage(5, 10), *sg = mk_sg(wbuf, lens1, 1), out = 0;
+        chk("write ret 0", sh_w_pblk(pp, 1, &out, sg, (u32 *)wext) == 0);
+        chk("write *out=1", out == 1);
+        chk("shadow has 1 page", g_sh_count == 1);
+
+        u8 *rbuf = lo_alloc(PAGE_SZ), *rext = lo_alloc(OOB_SZ);
+        memset(rbuf, 0, PAGE_SZ); memset(rext, 0, OOB_SZ);
+        u32 *pp2 = mk_ppage(5, 10), *sg2 = mk_sg(rbuf, lens1, 1), out2 = 0;
+        chk("read ret 0", sh_r_pblk(pp2, 1, &out2, sg2, (u32 *)rext) == 0);
+        chk("read served whole (tr10)", g_tr[10] == 1 && g_tr[11] == 0);
+        chk("read data matches", pat_ok(rbuf, PAGE_SZ, 11));
+        chk("read oob matches", pat_ok(rext, OOB_SZ, 200));
+    }
+
+    /* S2: 3-page write split across 2 non-page-aligned SGE segments */
+    printf("== S2 multi-page split SGE ==\n");
+    reset_shadow();
+    {
+        u32 npg = 3, tot = npg * PAGE_SZ;
+        u8 *wbuf = lo_alloc(tot), *wext = lo_alloc(npg * OOB_SZ);
+        pat_fill(wbuf, tot, 33); pat_fill(wext, npg * OOB_SZ, 77);
+        u32 lens2[2] = { 5000, tot - 5000 };          /* crosses page boundaries */
+        u32 *pp = mk_ppage(7, 0), *sg = mk_sg(wbuf, lens2, 2), out = 0;
+        chk("write ret 0", sh_w_pblk(pp, npg, &out, sg, (u32 *)wext) == 0);
+        chk("shadow has 3 pages", g_sh_count == 3);
+
+        u8 *rbuf = lo_alloc(tot), *rext = lo_alloc(npg * OOB_SZ);
+        memset(rbuf, 0, tot); memset(rext, 0, npg * OOB_SZ);
+        u32 lensr[1] = { tot };
+        u32 *pp2 = mk_ppage(7, 0), *sg2 = mk_sg(rbuf, lensr, 1), out2 = 0;
+        chk("read ret 0", sh_r_pblk(pp2, npg, &out2, sg2, (u32 *)rext) == 0);
+        chk("read served whole", g_tr[10] == 1 && g_tr[11] == 0);
+        chk("all 3 pages data match", pat_ok(rbuf, tot, 33));
+        chk("all 3 pages oob match", pat_ok(rext, npg * OOB_SZ, 77));
+    }
+
+    /* S3: erase then read -> 0xFF */
+    printf("== S3 erase then read ==\n");
+    reset_shadow();
+    {
+        u8 *wbuf = lo_alloc(PAGE_SZ); pat_fill(wbuf, PAGE_SZ, 5);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *pp = mk_ppage(5, 10), *sg = mk_sg(wbuf, lens1, 1), out = 0;
+        sh_w_pblk(pp, 1, &out, sg, 0);
+        chk("1 page shadowed pre-erase", g_sh_count == 1);
+
+        u32 *blk = (u32 *)lo_alloc(12); blk[0] = 0; blk[1] = 0; blk[2] = 5;
+        chk("erase ret 0", sh_e_pblk(blk) == 0);
+        chk("data tombstoned", g_sh_count == 0);
+        chk("blk 5 marked erased", blk_erased(5));
+
+        u8 *rbuf = lo_alloc(PAGE_SZ); memset(rbuf, 0, PAGE_SZ);
+        u32 *pp2 = mk_ppage(5, 10), *sg2 = mk_sg(rbuf, lens1, 1), out2 = 0;
+        chk("read erased ret 0", sh_r_pblk(pp2, 1, &out2, sg2, 0) == 0);
+        chk("read served whole", g_tr[10] == 1);
+        chk("erased page reads 0xFF", all_byte(rbuf, PAGE_SZ, 0xFF));
+    }
+
+    /* S4: partial read -> orig flash (0xAA) + overlay shadowed page only */
+    printf("== S4 partial overlay ==\n");
+    reset_shadow();
+    {
+        /* shadow only page 2 of a 4-page (0..3) range, pblk 9 */
+        u8 *wbuf = lo_alloc(PAGE_SZ); pat_fill(wbuf, PAGE_SZ, 99);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *ppw = mk_ppage(9, 2), *sgw = mk_sg(wbuf, lens1, 1), outw = 0;
+        sh_w_pblk(ppw, 1, &outw, sgw, 0);
+
+        u32 npg = 4, tot = npg * PAGE_SZ;
+        u8 *rbuf = lo_alloc(tot); memset(rbuf, 0, tot);
+        u32 lensr[1] = { tot };
+        u32 *ppr = mk_ppage(9, 0), *sgr = mk_sg(rbuf, lensr, 1), outr = 0;
+        chk("read ret 0 (orig mock)", sh_r_pblk(ppr, npg, &outr, sgr, 0) == 0);
+        chk("read fell through (tr11)", g_tr[11] == 1 && g_tr[10] == 0);
+        chk("page0 = flash 0xAA", all_byte(rbuf + 0 * PAGE_SZ, PAGE_SZ, 0xAA));
+        chk("page1 = flash 0xAA", all_byte(rbuf + 1 * PAGE_SZ, PAGE_SZ, 0xAA));
+        chk("page2 = shadow overlay", pat_ok(rbuf + 2 * PAGE_SZ, PAGE_SZ, 99));
+        chk("page3 = flash 0xAA", all_byte(rbuf + 3 * PAGE_SZ, PAGE_SZ, 0xAA));
+    }
+
+    /* S5: pblkgroup entry key extraction + high row value */
+    printf("== S5 pblkgroup entry + key math ==\n");
+    reset_shadow();
+    {
+        u8 *wbuf = lo_alloc(PAGE_SZ), *rbuf = lo_alloc(PAGE_SZ);
+        pat_fill(wbuf, PAGE_SZ, 42); memset(rbuf, 0, PAGE_SZ);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *pgw = mk_pagegroup(0x3FF, 0x3F), *sgw = mk_sg(wbuf, lens1, 1), outw = 0, out2 = 7;
+        chk("grp write ret 0", sh_w_grp(pgw, 1, &outw, sgw, 0, &out2) == 0);
+        chk("grp write *out2=0", out2 == 0);
+        chk("row 0x3FF<<6|0x3F present", sh_find(((0x3FFu << 6) | 0x3Fu), 0) < SH_N);
+
+        g_orig_rd_grp = mock_orig_rd;
+        u32 *pgr = mk_pagegroup(0x3FF, 0x3F), *sgr = mk_sg(rbuf, lens1, 1), outr = 0;
+        chk("grp read ret 0", sh_r_grp(pgr, 1, &outr, sgr, 0) == 0);
+        chk("grp read data match", pat_ok(rbuf, PAGE_SZ, 42));
+    }
+
+    printf("\n%s (fails=%d)\n", g_fail ? "SOME TESTS FAILED" : "ALL TESTS PASSED", g_fail);
+    return g_fail ? 1 : 0;
+}
