@@ -325,6 +325,25 @@ data is the zero body at `source+0x14…` / the NULL sub-pointer the marshaller 
 peripheral. (Header constants `0x15200`/`0x2E1` are candidate size/stride/geometry fields for a
 follow-up decode.) Logs: `packages/data/re/emu-probe/capture_trace6.log`.
 
+**The exact abort instruction decoded (static, pins the fix spec).** Disassembling `FUN_437904F8`
+at the oops, `4379067A` is **`bl 0x4355C3A8`** — a call, not a bare deref — where
+`0x4355C3A8` is the divide/normalise helper (imaging/0011 §5.1 Kernel B's companion). The two
+instructions before set its operands from a **result-element pointer** `r7 = [sp+0x10]`:
+```
+43790674: ldrh r1,[r7,#0]     ; r1 = elem.halfword0
+43790676: ldr  r0,[r7,#4]     ; r0 = elem.word4   (the value to normalise)
+43790678: strh r1,[r2,#0]     ; dest.halfword = elem.halfword0
+4379067A: bl   0x4355C3A8     ; normalise(r0 = elem.word4, …)   <-- abort
+```
+At runtime both are **zero** (`r0 = [r7+4] = 0`, `r1 = [r7+0] = 0`), so the marshaller feeds a
+**zero operand into the divide/normalise**, which asserts → the shared abort. This pins the gap to a
+precise spec: the **per-result-element fields `[elem+0]`/`[elem+4]` (elem = the result sub-array at
+`[sp+0x10]`, populated from the capture context `iVar2+0x4960…`) must be non-zero** — they are a
+count/denominator the develop normalises by. So the emulator's OPD/IDT passes must deposit real
+per-element result values (not just the header): a zero there is what the firmware treats as an
+invalid result and aborts on. That is the complete device-behaviour spec for this stop — no further
+peripheral, just the result-element payload.
+
 This also matches the warm-resume diagnosis (`RE_WARM_RESUME.md`): there too av-cam hit *its own*
 assert stub on missing post-thaw state — the same primitive, a different precondition.
 
