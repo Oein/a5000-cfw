@@ -1,0 +1,26 @@
+# binaries — Whole-firmware binary RE (what each does, API, arguments, functions)
+
+Systematic reverse-engineering of **every ELF binary** in the a5000 firmware: its role,
+the API it **exposes**, the API it **requires** (with argument types), and — per
+function — what it does. Driven by the goal of a 1:1 emulator + all processing
+algorithms (AI_DOCS/0004); this category is the breadth backbone that the per-subsystem
+and imaging reports deepen.
+
+**Layered approach** (see 0001):
+1. Inventory — classify all 645 ELFs (done).
+2. API surface — demangled exports/imports for all 645 (done; `packages/data/re/api/`).
+3. Per-function behavior — decompilation, prioritized camera-first (av-cam piloted).
+
+| No. | Title | One-line |
+|---|---|---|
+| 0001 | [firmware-binary-inventory-and-api-surface](<0001. firmware-binary-inventory-and-api-surface.md>) | 645 ELF / 119,410 exported funcs across 4 partitions (nflasha3 av-cam · 7 base libs · 15 Sony middleware · 16 Android). Symbols C++-mangled → full API (name+args) recovered firmware-wide via `nm -D \| c++filt`. Process/daemon map + subsystem namespaces. Behavior = decompile, av-cam piloted |
+
+## Confidence
+`derived` (static from binaries). API surface = exact (from symbol tables). Role
+classification = inferred from export namespaces. Behavior = decompiled where stated.
+
+## Cross-references
+- av-cam functions/formulas: [../imaging/0011](<../imaging/0011. avcam-3a-spica-recovered-formulas.md>)
+- Engine blobs (sabin, non-ELF): [../imaging/0005](<../imaging/0005. engine-firmware-blobs-sabin.md>)
+- Control plane (SDCom): [../sdcom/](../sdcom/README.md) · DMM carve-out: [../memory/0003]
+- Ghidra capability: memory [[avcam-ghidra-capability]], skill re-tools
