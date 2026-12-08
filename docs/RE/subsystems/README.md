@@ -8,6 +8,7 @@
 | 0002 | [a6000-fw-decomp cross-reference](0002.%20a6000-fw-decomp-crossref.md) | Validates our findings against the pioneer a6000 decomp (identical Sony source tree): boot/0008 FTL leaf contract confirmed line-for-line, all map rows confirmed, our page-shadow guard is novel |
 | 0003 | [idt ↔ dmm linkage](0003.%20idt-dmm-linkage.md) | The a6400 "idtdmm" channel = two subsystems: `sabin/idt_cam.bin` (engine blob) + `dmm.ko` carve-out allocator, joined only at runtime over UIPC (no static binding). Closes the 0001 open item |
 | 0004 | [engine/imaging device request→response ledger](<0004. engine-device-request-response-ledger.md>) | **1:1 M1+M3**: SA DSP (runs sa_* programs), IDT/FOPD develop, AIF/campig/opd modeled at register+IRQ fidelity but **zero pixel processing**. Request→response reg maps + functional-model design (decode request → process virtually w/ recovered algo e.g. SPICA, or replay → respond) |
+| 0005 | [first liveview request→response capture](<0005. first-liveview-request-response-capture.md>) | **1:1 M2 (observed)**: captured the liveview request stream via QEMU trace, no code change. SA DSP=8 init calls only (entry 0x1EC10600, fixed buffers), **campig=per-frame pipeline** (1092×825 + 1100×819), IDT silent in liveview. Reprioritizes campig/AIF over SA for liveview fidelity |
 
 Completed analyses (per-binary reports this map points to):
 - `dmm.ko` → [memory/0003](../memory/0003.%20dmm-ko-device-memory-manager.md)
