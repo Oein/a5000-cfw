@@ -9,6 +9,7 @@
 | 0005 | [Warm 부팅(WBI 스냅샷 재개) 복원 시퀀스·에뮬 구현](0005.%20warm-boot-restore.md) | 시퀀스 derived+observed, SS 커널·디바이스 재개 observed, im.elf UI 미도달 |
 | 0006 | [emuNAND — 실기에서 어디까지 가능한가](0006.%20emunand-on-real-camera-feasibility.md) | 저장 스택·loop/bind/SD 원시 읽기 observed(에뮬), 가드 훅 지점 derived, 유저랜드 전환 미검증 |
 | 0007 | [NAND 쓰기 가드 사양](0007.%20nand-write-guard-spec.md) | 훅 대상 derived(Ghidra), **프로브 모듈 insmod/rmmod 에뮬 검증·8 초크포인트 해석**, CoW 패치 미구현 |
+| 0008 | [FTL 물리 리프 호출 계약(lld.ko)](0008.%20ftl-physical-leaf-contract.md) | **confirmed**(Ghidra+ELF+라이브 3중검증): 리프=lld.ko(베이스 0x3f00f000), write/read/erase 인자·반환·(pblk,page) 키·섀도 훅 플랜 확정. 일부 필드의미 런타임 1회 확인 |
 
 ## 열린 항목
 - emuNAND([0006]/[0007]): ✅오라클(물리쓰기 카운터)·✅가드 사양(Ghidra)·✅loop 오프셋 도구(X5) 완료. 남음: `a5k_nandguard.ko` 구현+에뮬 insmod 검증, FAT/exFAT 파서, 콜드 부팅 SD 유저랜드 전환, 부트로더 덤프 유무
