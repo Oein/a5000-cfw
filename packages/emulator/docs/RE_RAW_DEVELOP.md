@@ -303,6 +303,28 @@ message the earlier states consume. The **exact field that reads zero at the sto
 live buffer at runtime** (a `pmemsave` of `iVar2+0x4960` at the trap) — that is the static ceiling
 for this path; the structure and data-flow are now fully mapped.
 
+**Runtime measurement of the result buffer at the trap (2026-12-08, Linux emulator + a5ktrace).**
+The runtime step the paragraph above asked for was taken (QEMU now builds/runs on the RE host; see
+`docs/RE/misc/0007`). Driving the lever-off capture (`sendkey o`) with `fn=` probes on the marshaller
+`FUN_437904F8`, the context resolver `FUN_43A59C60` and the oops site `4379067A` (`fnwords=16`),
+**the trap is reached and the buffer measured**:
+- Capture path confirmed firing: `Rdraw_After 437D45E0` ×1, `KickFOPD 439739F0` ×1.
+- **Marshaller `FUN_437904F8`** hit once (CPU2, task `kliro_76`): `r0 = 0x9CAB3458` (param_1 = result
+  **source**, in the DMM/engine-RAM bank `0x8C80_0000–0xA000_0000`), `r2 = 0x9CAB17BC` (param_3 =
+  dest). The 16 words **at the source** `0x9CAB3458` are:
+  `00000001 00000000 00015200 000002E1 00000001 00000000 ×11` — i.e. a **populated header**
+  (`w0=1, w2=0x15200, w3=0x2E1, w4=1`) followed by an **all-zero body from w5**.
+- **Oops site `4379067A`** hit immediately after (same task): `r0 = 0x00000000, r1 = 0x00000000`
+  — the marshaller is dereferencing a **NULL** field/sub-pointer, which lands in the shared abort
+  primitive. 
+So the result buffer is **allocated with a valid header but an unpopulated body / NULL result
+sub-pointer** — this is the first empirical confirmation (not just inference) of horn (a): the
+OPD/IDT passes never wrote the deeper result fields, so the marshaller aborts on the first zero
+sub-pointer. The still-capture row therefore moves from "unmeasured" to **measured**: the missing
+data is the zero body at `source+0x14…` / the NULL sub-pointer the marshaller reads, not a further
+peripheral. (Header constants `0x15200`/`0x2E1` are candidate size/stride/geometry fields for a
+follow-up decode.) Logs: `packages/data/re/emu-probe/capture_trace6.log`.
+
 This also matches the warm-resume diagnosis (`RE_WARM_RESUME.md`): there too av-cam hit *its own*
 assert stub on missing post-thaw state — the same primitive, a different precondition.
 
