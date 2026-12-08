@@ -38,7 +38,7 @@ Evidence:
 | Why the model never produces it (two causes) | (1) **`idt_cam.bin` is not in RAM.** The bootloader loads `\sabin\idt_cam.bin` to **PA 0x83501000** (Backup 0xFA0080 load table, §3). IDT init `4397BB1C` checks `(u16)*0x83501000 == 0x3D` (`4397BAF8`); it reads 0 → **"IDT : Init NG"** → the IDT interrupt handlers are never installed (slots `0x43D6FD64..74` stay 0) and IRQs 67–70/72 are never enabled (`43983668`). (2) **0xF3020400..0xFFF is plain register file** (`io-f0`): no device sets `+0x42C`, nothing raises IRQ 72. |
 | Proof | r3/r4/r5/r6: with `idt_cam.bin` loaded IDT init succeeds (`IdtChkV` r0 = 0x3D, `IdtReg 43983668`). Writing `+0x42C = 0x02003F00` and diverting a thread into ISR `436ACA24` → `IdtEv(0x02003F00)` → `43983020` → `F22_400 43A59E6A` → task 115 leaves `F22_wait(0x440)`, its step returns 0. Event 1 (`0x0100003F`) before event 2 also works (r4–r6). Without the loader line the same force jumps to a NULL handler (r1). |
 | What the capture waits on next | **IRQ 69** (OPD unit **0xF3030200**). Task 74's step `4385B90C` runs the second IDT pass `43973F50` (synchronous): enables `0xF3030208 = 0xFF`, starts the OPD block (`0xF303000C |= 2`, `436ADA9C`), and waits for a reply message on queue **0xB02C9** (`439740C2`). Forced IRQ 69 (`+0x204 = 1`) → `43983750` → deferred `439773BC` (task 77) → `+0x208 = 0` → callback `439738E0` → reply → task 74 continues (`IdtRel`, `sig_sem(21)`). |
-| After that | Task 74 hits a deliberate trap (`439B193C`, "strb r3,[r3]" with r3 = 0) shortly after, in the result handling `4385B9CC → 43A7B9A6 → 4379067A` → kernel oops; `sub-micro power off` not reached. Whether this is a consequence of the hand-forced events / unwritten result buffers or a further missing device is **not decoded** [?] (§6). |
+| After that | Task 74 hits a deliberate trap (`439B193C`, "strb r3,[r3]" with r3 = 0) shortly after, in the result handling `4385B9CC → 43A7B9A6 → 4379067A` → kernel oops; `sub-micro power off` not reached. **Decoded (2026-12-08, §6a):** `439B193C` is **not a result-handling-specific trap** — it is av-cam's shared **assert/abort primitive** (`*(char*)0 = 0`), the landing pad of ≥12 call sites (incl. the `default:` of TLV/LEB128 decoders = "invalid tag → abort"). The oops site `4379067A` is inside `FUN_437904f8`, a **capture-result marshaller** that copies the result source `param_1` into the output struct `param_3` (per-channel loops over `param_1+0x78/0x80/0xa38/0x1ec…`) while dereferencing engine-context globals (`**(int**)(iVar7+DAT_…)`). So reaching the abort means a result field/pointer failed a validity check — i.e. **the `param_1` result buffer was never properly populated**, consistent with the §6 "hand-forced events / unwritten result buffers" cause rather than a further missing device. 1:1 fix direction: make the OPD/IDT passes produce real result data, not model a new peripheral. |
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -263,6 +263,35 @@ detach
 zero because no model moves data; (b) side effects of forcing events from task 43 on CPU 1 instead of the hardware ISR
 on CPU 2, or IRQ 69 forced with an arbitrary status value. Re-check after the spec below is implemented; then decode
 `4379063x` (what it reads and which field is zero).
+
+### 6a. Static decode (2026-12-08, pyghidra on the preserved av-cam project) — candidate (a) confirmed
+
+Two findings resolve "not decoded" as far as static analysis can, and point at horn (a):
+
+1. **`439B193C` is av-cam's shared abort/assert primitive, not a result-path-specific trap.** The
+   bytes are `movs r3,#0; strb r3,[r3]` = a deliberate store to address 0 (forced data abort). Its
+   wrappers `FUN_439B1940`/`FUN_439B1952` (tiny `push;bl`) are called from **≥12 sites** across
+   av-cam, including the **`default:` arms of TLV/LEB128 field decoders** (e.g. `FUN_439389D4`,
+   `FUN_43938AAC` — "unknown encoding tag → abort"). So landing here universally means **an
+   internal `assert()`/"can't happen" fired**, never a normal return.
+
+2. **The oops site `4379067A` is inside `FUN_437904F8`, a capture-result marshaller.** It copies
+   the result source `param_1` into the output struct `param_3`: a fixed-field prologue
+   (`param_1+0x04/0x08/0x0C/0x10/0x54 → param_3+0xD54…`), an 8-iteration per-channel loop
+   (`param_1+0x78/0x80/0x88/0x90/0x98/0xA0`, AF/AE/WB arrays), and sensor/OPD coordinate blocks
+   (`param_1+0x1EC+ i*0x84`, via `FUN_43A5FD0E`/`FUN_43A5FC20`), all while dereferencing the engine
+   context `**(int**)(iVar7+DAT_…)` (reads a flag at `+0x29F`, geometry at `+0xFD..0xFF`).
+
+Together: the abort is an internal consistency check that fails because a field in the **`param_1`
+result buffer (or the engine-context globals it reads) is zero/invalid** — exactly horn (a): the
+IDT/OPD result data was never written (the passes were hand-forced, no model moves the pixels/stats
+into `0x9EC00000` / the OPD tables). It is **not** evidence of a further missing peripheral (horn b
+is a secondary trigger at most). **1:1 fix direction:** make the modelled IDT/OPD passes deposit
+real result data so `param_1` is well-formed, rather than add a new device. The exact zero field is
+the last mile and needs the live buffer at the stop (runtime), but the cause class is now settled.
+
+This also matches the warm-resume diagnosis (`RE_WARM_RESUME.md`): there too av-cam hit *its own*
+assert stub on missing post-thaw state — the same primitive, a different precondition.
 
 ---------------------------------------------------------------------------------------------------------------------
 
