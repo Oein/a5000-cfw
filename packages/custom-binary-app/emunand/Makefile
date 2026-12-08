@@ -42,3 +42,9 @@ build/a5k_nandguard_cow.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_cow.o build/a5k_nandguard_mod.o -o $@
 	arm-linux-gnueabi-readelf -s $@ | grep UND
 	file $@
+
+# FAT/exFAT raw file->LBA resolver (SD-VDisk backing).
+vdisk: build/vdisk_fat
+build/vdisk_fat: vdisk_fat.c | build
+	$(CC) $(CFLAGS) -std=gnu99 -o $@ vdisk_fat.c
+	file $@
