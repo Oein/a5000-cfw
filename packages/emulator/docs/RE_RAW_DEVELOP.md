@@ -306,6 +306,32 @@ for this path; the structure and data-flow are now fully mapped.
 This also matches the warm-resume diagnosis (`RE_WARM_RESUME.md`): there too av-cam hit *its own*
 assert stub on missing post-thaw state — the same primitive, a different precondition.
 
+### 6b. IDT/OPD engine-block device-model correspondence (a third device-matching subsystem)
+
+Separately from the result-buffer gap, the **IDT and OPD engine-block device models are verified
+against the firmware at register level** — a third device-matching subsystem alongside the utimer
+time base (`0018 §2a`) and the backup chain (`0019 §3a`). Two kinds of agreement:
+
+1. **Register-map match with av-cam's actual accesses.** The OPD register writes I independently
+   re-traced this session in §6a / §4 — `0xF3030208 = 0xFF` (enable) and `0xF303000C |= 2` (start,
+   `436ADA9C`), IRQ 69 for unit 2 — land exactly on the model's registers in
+   `hw/misc/cxd90014_opd.c`: four units at `+0x100/+0x140/+0x200/+0x300` (IRQs 67–70), per-unit
+   `+0x04` status / `+0x08` enable with `IRQ = (status & enable) != 0`, `+0x00C` control bit 1 =
+   `OPD_START`, OPD tables at `0xF3031000`, FOPD output `0x9EC00000` at `+0x17C0`. The IDT model
+   (`cxd90014_idt.c`) likewise matches ISR `436ACA24`'s `+0x42C` status (W1C, bits 25:24 =
+   event 1/2, acks `0x0100003F`/`0x02003F00`), `+0x444` enables, `+0xC00` run (bit 0).
+
+2. **Behavioural advance in live runs.** With these models the *real* av-cam IDT/OPD code executes
+   and progresses exactly as the register semantics predict (runs r3–r6, §3.3/§5): IDT init
+   succeeds (`IdtChkV` r0 = 0x3D), forcing IRQ 69 drives `43983750 → 439773BC → 439738E0 → reply`
+   and task 74 continues past the pass. The firmware's register reads/writes hit the modelled
+   registers and produce the expected control flow.
+
+**Honest bound:** this is register-and-control-flow correspondence verified *up to the mapped
+result-buffer gap* (§6a) — the full still capture does not complete, and a couple of IDT status-bit
+exact values remain model hypotheses (header `[?]`). It is strong device-matching evidence for the
+engine-block register interface, not a claim of end-to-end capture parity.
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ## 7. Spec for the code agent
