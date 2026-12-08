@@ -8,6 +8,7 @@
 | 0004 | [복구 경로와 복구 불변식](0004.%20recovery-paths-and-invariant.md) | derived, 실기 리허설 미검증 |
 | 0005 | [Warm 부팅(WBI 스냅샷 재개) 복원 시퀀스·에뮬 구현](0005.%20warm-boot-restore.md) | 시퀀스 derived+observed, SS 커널·디바이스 재개 observed, im.elf UI 미도달 |
 | 0006 | [emuNAND — 실기에서 어디까지 가능한가](0006.%20emunand-on-real-camera-feasibility.md) | 저장 스택·loop/bind/SD 원시 읽기 observed(에뮬), 가드 훅 지점 derived, 유저랜드 전환 미검증 |
+| 0007 | [NAND 쓰기 가드 사양](0007.%20nand-write-guard-spec.md) | 훅 대상·요청 구조 derived(Ghidra nand.ko), 구현 미착수 |
 
 ## 열린 항목
 - emuNAND([0006]): NAND 쓰기 가드 사양(`nand.ko` `muminblk_request`/ioctl/`wbi_write` 분석), 에뮬 NAND 물리 쓰기 카운터, 콜드 부팅에서 SD 유저랜드 전환, 부트로더 덤프 유무 확인
