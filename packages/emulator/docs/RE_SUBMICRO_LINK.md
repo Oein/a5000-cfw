@@ -351,12 +351,27 @@ delta in one boot settles it: `IRQ 133` = 190,219 at t≈100 s and 230,290 at t�
 cumulative count is not a boot-handshake artifact; the line really fires ~2k times a second in steady
 state. (Script: `packages/data/re/emu-probe/irq_delta.sh`.)
 
-**Mechanism — the leading explanation.** `a5k_submicro_tick` itself only does ~40 `qemu_set_irq`
-calls/s (two per 50 ms cycle), so the 2 kHz rate cannot come from the timer's edges alone. The most
-likely cause is that the **p0.12 → GIC 133 line is treated level-sensitive**, so the deliberate
-**1 ms HIGH window** (the comment: "p0.12 must be LOW when the engine tick samples it … give a 1 ms
-strobe") re-asserts the GIC continuously for that whole millisecond — the handler runs, EOIs, finds
-the line still high, and re-enters, thousands of times per second across the twenty 1 ms windows.
+**Mechanism — traced to the exact code path (confirmed, not just hypothesised).** `a5k_submicro_tick`
+does only ~40 `qemu_set_irq`/s on the p0.12 *pin level* (two per 50 ms cycle), so the 2 kHz rate is
+not pin edges. The storm is in `hw/gpio/cxd90014_gpio.c`: `gpio_set_ext` → `edges()` → **`pulse()`**
+(line 72). For p0.12 `pulse()` does `qemu_set_irq(s->irq[n], 1)` and arms a drop timer for **`SCALE_MS`
+(1 ms)** (lines 82–83), with its own comment: *"hold the line 1 ms so a level-configured GIC input
+sees it."* So **every p0.12 edge holds the GIC line high for a full millisecond**, and because the
+guest configures GIC 133 **level-sensitive** the handler services it, EOIs, finds the line still high,
+and re-enters — ~50 times per 1 ms window × ~40 windows/s ≈ the observed ~2 kHz. Crucially the engine
+reads the **pin level** separately via the GPIO data register (`pin_in`, `gpio_read` off 0x10), and
+that level is held by the sub-micro's own 1 ms/49 ms strobe — **so the 1 ms IRQ-line hold is not what
+the engine samples**; it exists only to make a level GIC latch the strobe, and it is the sole cause of
+the re-fire.
+
+**Fix target and why it is focused-worktree work.** The change is localized to `pulse()` /
+`SCALE_MS` in `cxd90014_gpio.c` (and the sibling pulsed lines p1.0–6 → IRQ 137+): shorten the hold so a
+level GIC latches the strobe exactly once, or model the line as a true edge (`qemu_irq_pulse`-style)
+if GIC 133's `ICFGR` config allows. But it is **GIC-trigger-semantics-sensitive** (too short and the
+CPU can miss a level assertion → the engine skips its slot-A exchange, "FrtComSkip", and live-view
+stalls), so it needs empirical tuning across build+boot cycles with **two acceptance gates**: live-view
+still reaches ~650 `AEfloat` (handshake intact) **and** IRQ 133 drops to ~20–40/s, `load` falls. That
+is deliberate QEMU work, not an autonomous boot loop.
 
 **Fix caution (why this is a careful, verified change, not a blind edit).** The 1 ms HIGH is
 **load-bearing** per its own comment (the engine must sample p0.12 HIGH or it skips its slot-A
