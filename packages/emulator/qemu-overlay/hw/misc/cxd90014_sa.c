@@ -192,7 +192,10 @@ static uint32_t sa_rd32(uint64_t pa)
  * This is the "decode request" half of the functional model: it names the request
  * fields the ARM side built.  It does NOT process pixels - that transform lives in
  * the SA DSP microcode (opaque; imaging/0008 §3.1), so a true 1:1 output needs the
- * recovered parameter formulas fed to a replay/compute model, tracked separately. */
+ * recovered parameter formulas fed to a replay/compute model, tracked separately.
+ * That compute model is implemented and unit-tested headless in
+ * ../../../tools/sa_procmodel/ (the recovered ARM-side formulas, docs/RE/imaging/0011);
+ * wiring decoded param values through it is the next step toward functional output. */
 static void sa_decode_request(CxdSaState *s)
 {
     uint64_t base = R(SA_PROG) ? R(SA_PROG) : A5K_DDR_BASE;

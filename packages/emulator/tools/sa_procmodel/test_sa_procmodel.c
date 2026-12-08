@@ -1,0 +1,75 @@
+/* test_sa_procmodel — headless self-test pinning each recovered formula to a
+ * hand-derived expected value (docs/RE/imaging/0011).  No QEMU / no display:
+ *   cc -O2 -Wall -o test sa_procmodel.c test_sa_procmodel.c && ./test
+ */
+#include "sa_procmodel.h"
+#include <stdio.h>
+#include <inttypes.h>
+
+static int fails = 0, total = 0;
+#define CK(expr, got, want) do {                                            \
+    long long g = (long long)(got), w = (long long)(want); total++;         \
+    if (g != w) { fails++;                                                  \
+        printf("FAIL %-28s got=%lld want=%lld\n", expr, g, w);              \
+    } else printf("ok   %-28s = %lld\n", expr, g);                          \
+} while (0)
+
+int main(void)
+{
+    /* 1. round_div: round half away from zero, div-0 guard */
+    CK("round_div(10,3)",  sa_round_div(10,3),  3);
+    CK("round_div(11,3)",  sa_round_div(11,3),  4);
+    CK("round_div(10,4)",  sa_round_div(10,4),  3);   /* 2.5 -> 3 */
+    CK("round_div(-10,3)", sa_round_div(-10,3), -3);
+    CK("round_div(10,-4)", sa_round_div(10,-4), -3);  /* -2.5 -> -3 */
+    CK("round_div(5,0)",   sa_round_div(5,0),   0);
+
+    /* 2. interpolation (ascending knots, clamped ends) */
+    {
+        int32_t xs2[] = {0,100}, ys2[] = {0,1000};
+        CK("interp@50",  sa_interp(xs2,ys2,2,50),  500);
+        CK("interp@25",  sa_interp(xs2,ys2,2,25),  250);
+        CK("interp@-5",  sa_interp(xs2,ys2,2,-5),  0);    /* clamp low */
+        CK("interp@200", sa_interp(xs2,ys2,2,200), 1000); /* clamp high */
+        int32_t xs3[] = {0,100,200}, ys3[] = {0,1000,1200};
+        CK("interp3@150", sa_interp(xs3,ys3,3,150), 1100);
+    }
+
+    /* 3. lens-shading gain = round(interp*base/255) */
+    CK("lensshd(200,255)", sa_lensshd_gain(200,255), 200);
+    CK("lensshd(128,255)", sa_lensshd_gain(128,255), 128);
+    CK("lensshd(200,128)", sa_lensshd_gain(200,128), 100);
+
+    /* 4. WB gain curve = base + (f*(tgt-base))>>4, f in [-16,16] */
+    CK("wbcurve f=16",  sa_wb_gain_curve(100,200,16),  200);
+    CK("wbcurve f=0",   sa_wb_gain_curve(100,200,0),   100);
+    CK("wbcurve f=8",   sa_wb_gain_curve(100,200,8),   150);
+    CK("wbcurve f=-16", sa_wb_gain_curve(100,200,-16), 0);
+    CK("wbcurve clampN",sa_wb_gain_curve(100,200,32),  200); /* clamp 32->16 */
+
+    /* 5. WB rate-base = clamp(base*dg*uwb >>16) to depth */
+    CK("rate 1.0x d8",  sa_wb_rate_base(100,256,256,8),   100);
+    CK("rate sat d8",   sa_wb_rate_base(200,512,256,8),   255);  /* 400 -> 0xFF */
+    CK("rate 2x d11",   sa_wb_rate_base(200,512,256,11),  400);
+    CK("rate uwb2x d11",sa_wb_rate_base(100,256,512,11),  200);
+
+    /* 6. mini-float decode: lin = (1<<e)*(m+256) */
+    CK("mf 0x0000", (long long)sa_minifloat_decode(0x0000), 256);
+    CK("mf 0x0100", (long long)sa_minifloat_decode(0x0100), 512);
+    CK("mf 0x01FF", (long long)sa_minifloat_decode(0x01FF), 1022);
+    CK("mf 0x0800", (long long)sa_minifloat_decode(0x0800), 65536);
+
+    /* 7. DCV 2x2 tilt (Q14): H pair >>1, V pair not */
+    {
+        int32_t P[4] = {16384,16384,16384,16384}, Q[4] = {0,0,0,0};
+        int16_t o[4];
+        sa_dcv_tilt(P,Q,1,o);
+        CK("dcv_tilt[0]", o[0], 1);
+        CK("dcv_tilt[1]", o[1], 1);
+        CK("dcv_tilt[2]", o[2], 2);
+        CK("dcv_tilt[3]", o[3], 2);
+    }
+
+    printf("\n%d/%d passed, %d failed\n", total - fails, total, fails);
+    return fails ? 1 : 0;
+}
