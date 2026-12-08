@@ -321,6 +321,23 @@ Observed (unmodified firmware, pristine NAND, no SD; BL Info at PA 0x83D707C8):
   pre-change first-boot flow (area → date/time → PlayMemories → shooting OSD). The README's earlier "lens warning"
   step could not be reproduced at `cbe7bd3`. With SD the boot stays black at 45 s on the pre-change build as well,
   so the SD + no-lens case (where the caution would be expected) was not checked.
+
+* **The caution IS now reproduced — on `lens=ekit` + SD, at capture (2026-12-08).** With the Linux emulator,
+  a card (the DB modal confirmed → full live-view, AE ~645, P-mode RAW+J) and `lens=ekit`, a held S1→S2
+  release (QMP `input-send-event`, S held + Space) raises *"렌즈가 장착되었는지 확인하십시오 … '렌즈 없이
+  촬영'을 '가능'으로"*. So the gate fires **even with the lens detected and power acknowledged** (state 1),
+  i.e. it is not Stage-A "no lens" — the release is refused on incomplete lens data (aperture/focal still
+  undecoded, `F--`, open question #4) rather than absence. This partly answers **open question #5**: the
+  caution is the av-cam S2 pre-capture lens-gate, and it rejects *before* the capture pipeline runs (no
+  DCV/Rdraw/KickFOPD probe fires; only `AEfloat`). Repro: `packages/data/re/emu-probe/capture_nr3.py`.
+
+* **Close path for the capture gate, and its cost.** "Release w/o Lens" = liro **0x4085** (PARAMID 0x2EC,
+  value 594=on; §6). In av-cam `0x4085` is **not a code immediate** (a scan of all 1.55 M instructions found
+  0 sites, vs 6 for the sibling lens command `0x4049` at the `436fad00` sender region), so it is
+  **table-dispatched** on the `0x40193` command queue — finding the flag it sets (to poke per
+  RE_CAPTURE_COMPLETION §594) needs the queue dispatcher RE, not a constant search. That, or recovering the
+  Backup id by a real-body diff, is the focused next task that unblocks the first-ever emulator JPEG
+  develop (and with it the NR CalcParam observation, imaging/0011 §6.1).
 * **How far `lens=ekit` gets.** Trace on `436b7a98` (the §2.4 sequencer): it is **event-driven, not polled every
   5 ms**. Event 1 → P5.4 := 1. The echoed P0.5 edge (GPIO IRQ 126) → event 2 → P2.11 := 1, and P2.10 is echoed.
   After that the sequencer is **never called again**: no event 3, no `436b7a44` (UART1 open), no `4399387c`
