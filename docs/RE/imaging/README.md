@@ -12,6 +12,7 @@
 | 0002 | [aif-isp-vdf-path](<0002. aif-isp-vdf-path.md>) | P2S(센서)·CamCore Pig·RC(ch23→ch26)·AIF 채널·VDF→VPH 레지스터 상세. ch51=Y8 1024×516 pitch1152 |
 | 0003 | [sdcom-imaging-control](<0003. sdcom-imaging-control.md>) | 제어면: 라이브뷰/노출/AF/캡처 SDCom 명령. YC출력은 명령이 아니라 모드 상태 시퀀스 |
 | 0004 | [lean-stack-feasibility](<0004. lean-stack-feasibility.md>) | 영상생성=Sony 마법(보존), 표시/OSD/입력/제어=우리 지배 가능. av-cam 유지+OSD만이 권장 |
+| 0005 | [엔진 standalone 블롭(sabin)](0005.%20engine-firmware-blobs-sabin.md) | SPICA·AVCD·코덱 63블롭 전수 카탈로그, a6400 spica/vcdcodec 확정 |
 
 ## 교차 참조 (중복 금지)
 - 패널 ch51⊕ch53 합성 자체: [../display/0003](<../display/0003. panel-routing.md>), present: [../display/0002](<../display/0002. present-pipeline.md>)
