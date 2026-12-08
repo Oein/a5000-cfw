@@ -5,6 +5,7 @@
 | # | Report | Status |
 |---|---|---|
 | 0001 | [Binary/Subsystem Map](0001.%20binary-subsystem-map.md) | a6400 channel→a5000 mapping, ledger and priorities of 58 .ko + core .so |
+| 0002 | [a6000-fw-decomp cross-reference](0002.%20a6000-fw-decomp-crossref.md) | Validates our findings against the pioneer a6000 decomp (identical Sony source tree): boot/0008 FTL leaf contract confirmed line-for-line, all map rows confirmed, our page-shadow guard is novel |
 
 Completed analyses (per-binary reports this map points to):
 - `dmm.ko` → [memory/0003](../memory/0003.%20dmm-ko-device-memory-manager.md)

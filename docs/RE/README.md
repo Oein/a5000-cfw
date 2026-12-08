@@ -30,7 +30,7 @@ Confidence notation: `observed` (observed on the device) · `derived` (staticall
 | [flash](flash/README.md) | **Flash mode/emission (0001)** — mode param 264, compensation 278, red-eye 277; pop-up/charge=engine (charge event 0x1352) | set ✅, emission=shooting passthrough |
 | [sensor](sensor/README.md) | **Body orientation reading (0001)** — accel.ko (MMA845x)→libdig_level (atan2 4 quadrants 0/1/2/3)→SDCom `StartDigitalLevel` + `SDEVENT_DIGITALLEVEL_ANGLE_UPDATE` subscription / Android SensorManager (sensors.diadem HAL) | All reads/subscriptions=brick 0; no kernel node (via OSAL/HAL); msgId·axis mapping awaiting on-device confirmation |
 | [system](system/README.md) | **Maintenance/misc (0001)** — demo/version/certification logo/media info/DB restore; sensor cleaning=absent on the a5000 | All brick 0 (read views/safe toggles), the rest of the system is in menu/backup/settings |
-| [subsystems](subsystems/README.md) | **Binary exhaustive map (0001)** — a6400 channel→a5000 mapping, ledger and priorities of 58 .ko + core .so | Low-level binary layer (beneath the feature-oriented RE) |
+| [subsystems](subsystems/README.md) | **Binary exhaustive map (0001)** — a6400 channel→a5000 mapping, ledger and priorities of 58 .ko + core .so · **a6000 cross-ref (0002)** confirms findings (identical Sony source tree) | Low-level binary layer (beneath the feature-oriented RE) |
 | [misc](misc/README.md) | RE scope ledger, Track B critical path, device workflow, UI resources, operating constraints | |
 
 ## Suggested Reading Order
