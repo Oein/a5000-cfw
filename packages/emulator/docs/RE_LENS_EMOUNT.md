@@ -338,6 +338,22 @@ Observed (unmodified firmware, pristine NAND, no SD; BL Info at PA 0x83D707C8):
   RE_CAPTURE_COMPLETION §594) needs the queue dispatcher RE, not a constant search. That, or recovering the
   Backup id by a real-body diff, is the focused next task that unblocks the first-ever emulator JPEG
   develop (and with it the NR CalcParam observation, imaging/0011 §6.1).
+
+* **Command-send template recovered, and the delivery constraint (2026-12-08).** Decompiling the `0x4049`
+  sender `FUN_436fad28` shows the av-cam internal-command format and send call:
+  ```
+  buf = { [0]=type 0x05, [2:4]=cmd id (0x4049), [4]=0, [8]=value (e.g. mask 0x17), [0xC]=flag 0x01 }
+  FUN_43a51620(&buf, DAT_436fad54, DAT_436fad58);   // DAT_* = the queue handle/dest
+  ```
+  So `0x4085`/594 would be the same buffer with cmd=0x4085, value=594 — `FUN_43a51620` is the send
+  primitive. **But** `0x40193` is also not an immediate (0 sites), and more importantly **av-cam runs as a
+  kernel thread (the LIRO RTOS image), not a userland process**, so `a5kinject` (userland ptrace) cannot
+  call `FUN_43a51620` or poke LIRO data directly. The viable closes are therefore: (i) drive the **userland**
+  libObj param-set for PARAMID 0x2EC = 594 inside `im.elf` (ptrace-reachable) so the stock path emits
+  `0x4085`; or (ii) attach the **QEMU gdb stub (`-s`)** / a write-capable TCG plugin and poke the av-cam
+  release-allowed flag once the dispatcher RE pins its address; or (iii) finish the lens-info decode (Q#4)
+  so the gate never fires. All three are focused tasks; (i) and (ii) are the most direct to a one-off
+  emulator JPEG develop.
 * **How far `lens=ekit` gets.** Trace on `436b7a98` (the §2.4 sequencer): it is **event-driven, not polled every
   5 ms**. Event 1 → P5.4 := 1. The echoed P0.5 edge (GPIO IRQ 126) → event 2 → P2.11 := 1, and P2.10 is echoed.
   After that the sequencer is **never called again**: no event 3, no `436b7a44` (UART1 open), no `4399387c`
