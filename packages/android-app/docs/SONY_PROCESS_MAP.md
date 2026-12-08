@@ -1,237 +1,237 @@
-# Sony 프로세스·스레드·커널모듈 지도 — "무엇을 남기고 무엇을 들어낼 수 있나" (Track B)
+# Sony process · thread · kernel-module map — "what to keep and what can be removed" (Track B)
 
-> 작성 2026-11-15, **RE 전용**(코드 커밋·펌웨어 수정·실기 접촉 없음). 측정은 전부 **에뮬레이터**(`emulator/`,
-> QEMU `sony-a5000`, 순정 펌웨어 1.10 무수정, 사용자 NAND pristine 클론, `A5K_SHELL` UART2 루트 셸)에서.
-> 표기: **[V]** = 에뮬 동작 관찰, **[S]** = 정적(디컴파일/IMDB/심볼) 근거, **[?]** = 미확정.
-> 배경: CLAUDE.md §1(벽돌 위험)·§2(두 트랙)·§5; `re/NOTES.md` §8·§10·§11; `re/static/SUMMARY.md`;
-> `app/docs/NATIVE_PORT_PLAN.md`·`NATIVE_DEPLOY.md`·`TRACKB_RUNTIME.md`; `emulator/docs/RE_USERLAND_SUBCPU.md`.
-> **CPU 수치는 에뮬 상대값**(에뮬은 실기 ~0.35× 속도, HZ 집계도 다름). 비율(%)만 의미. 메모리는 /proc 실측(KB).
-
----
-
-## 0. 한 줄 결론 + 사용자 지침 반영
-
-목표 = **Sony의 소프트웨어 "처리"는 100% 그대로**(카메라 엔진·이미지 파이프라인·JPEG/RAW/동영상 인코딩·AF/AE/AWB·
-렌즈/센서 제어·미디어 DB·화질), **UI 레이어(순정 뷰/메뉴)·Android·그 외 군더더기만** 교체/제거. 각 항목을
-**`[유지=Sony 처리]`** / **`[교체·제거=UI/Android/군더더기]`** 로 분류하고, 유지 항목에는 **"동일 출력 보장하 최적화 가능?"**
-열(아이디어 + 에뮬에서 등가성 증명법)과 **flash 변경 필요(벽돌 티어, 설계만)** 표시를 달았다.
-
-**핵심 측정(순정 Diadem 촬영화면 유휴, §1):**
-- 유휴 전체 CPU 중 **av-cam 엔진(liro, 127 ITRON 태스크) ≈ 28%**, **im.elf ≈ 24%**, **커널스레드 ≈ 7%**,
-  **Android 전체 ≈ 0.2%** [V]. → Android는 유휴 시 CPU를 거의 안 쓰지만 **RAM을 ~77 MB 점유**(아래).
-- 메모리(PSS): **Android 13개 프로세스 합계 = 77.3 MB** [V] (총 175 MB 중 44%). im.elf 자체 RSS ≈ 28.8 MB
-  (+ `/dev/stream` 엔진 DMA 매핑 ~34 MB는 하드웨어 버퍼라 순 RAM 아님).
-- **런타임 제거 실험 [V]**: `kill -STOP`으로 **zygote·system_server·mediaserver·vold·netd·installd 전부 동결** →
-  **순정 촬영화면이 그대로 렌더되고 엔진(liro)·im.elf는 정상 계속**(스크린덤프 `r5/stop.png`, 엔진 22%/im.elf 19%).
-  ⇒ **Diadem(촬영) 경로에서 Android는 critical path가 아니다** = 런타임 제거 가능. (단 Scalar "앱 모드" 진입 =
-  SDCom D2A·순정 런처 UI에는 Android가 관여 — §4.)
+> Written 2026-11-15, **RE only** (no code commits · firmware modification · real-device contact). All measurements were taken in the **emulator** (`emulator/`,
+> QEMU `sony-a5000`, stock firmware 1.10 unmodified, user NAND pristine clone, `A5K_SHELL` UART2 root shell).
+> Notation: **[V]** = behavior observed on the emulator, **[S]** = static (decompile/IMDB/symbol) evidence, **[?]** = unconfirmed.
+> Background: CLAUDE.md §1 (brick risk) · §2 (two tracks) · §5; `re/NOTES.md` §8·§10·§11; `re/static/SUMMARY.md`;
+> `app/docs/NATIVE_PORT_PLAN.md` · `NATIVE_DEPLOY.md` · `TRACKB_RUNTIME.md`; `emulator/docs/RE_USERLAND_SUBCPU.md`.
+> **CPU figures are emulator-relative** (the emulator runs at ~0.35× real-device speed, and HZ accounting also differs). Only ratios (%) are meaningful. Memory is measured from /proc (KB).
 
 ---
 
-## 1. 전체 프로세스/모듈 표 (측정 + 분류)
+## 0. One-line conclusion + reflecting the user's guidance
 
-메모리 PSS(KB), CPU = 65.7 s 유휴 윈도에서 전체-CPU(4코어) 대비 %. "제거?"는 **런타임**(플래시 비기록) 기준.
+Goal = **keep Sony's software "processing" 100% unchanged** (camera engine · image pipeline · JPEG/RAW/movie encoding · AF/AE/AWB ·
+lens/sensor control · media DB · image quality) and **replace/remove only the UI layer (stock views/menus), Android, and other cruft**. Each item is
+classified as **`[Keep = Sony processing]`** / **`[Replace·Remove = UI/Android/cruft]`**; for kept items we added a column **"Optimizable while guaranteeing identical output?"**
+(idea + how to prove equivalence on the emulator) and a **flash-change-required (brick tier, design only)** marker.
 
-### 1.1 네이티브(비-Android) 사용자 프로세스
+**Key measurements (stock Diadem shooting screen, idle, §1):**
+- Of total idle CPU, the **av-cam engine (liro, 127 ITRON tasks) ≈ 28%**, **im.elf ≈ 24%**, **kernel threads ≈ 7%**,
+  **all of Android ≈ 0.2%** [V]. → Android uses almost no CPU when idle, but **occupies ~77 MB of RAM** (below).
+- Memory (PSS): **the sum of the 13 Android processes = 77.3 MB** [V] (44% of the 175 MB total). im.elf's own RSS ≈ 28.8 MB
+  (+ the `/dev/stream` engine DMA mapping ~34 MB is a hardware buffer, not net RAM).
+- **Runtime removal experiment [V]**: with `kill -STOP`, **zygote · system_server · mediaserver · vold · netd · installd all frozen** →
+  **the stock shooting screen kept rendering as is and the engine (liro) · im.elf continued normally** (screen dump `r5/stop.png`, engine 22%/im.elf 19%).
+  ⇒ **Android is not on the critical path of the Diadem (shooting) route** = removable at runtime. (However, Scalar "app mode" entry =
+  SDCom D2A · the stock launcher UI involves Android — §4.)
 
-| 프로세스 | 역할 | PSS(KB) | CPU% | 필요 주체 | 분류 | 런타임 제거? (증거) |
+---
+
+## 1. Full process/module table (measured + classified)
+
+Memory PSS (KB), CPU = % of total CPU (4 cores) over a 65.7 s idle window. "Removable?" is on a **runtime** basis (no flash writes).
+
+### 1.1 Native (non-Android) user processes
+
+| Process | Role | PSS(KB) | CPU% | Needed by | Class | Runtime-removable? (evidence) |
 |---|---|---:|---:|---|---|---|
-| **im.elf** (pid≈145) | Sony 메인 멀티스레드 프로세스: Rigel Window Server·ScalarDaemon(SDCom)·엔진 object 에이전트(ObjCamera/Renderer/Player/MovieRecorder)·미디어/네트워크 Infra·**그리고 순정 UI(appFw+MINT+viewUnified)**. §3 내부 분해 | 64931\*(RSS 28872) | ~24 | 거의 전부 | **혼합** — 대부분 유지, UI 스레드만 교체 | ✗ 통째 제거 불가(엔진·Rigel·SDCom 숙주). UI 부분만 교체(§3) |
-| **av-cam** (liro-kliro_N, 127 ITRON 태스크, `liro.ko`가 커널 내 실행) | **카메라 엔진 RTOS**: 센서/ISP, AF/AE/AWB, 노출 시퀀스, 캡처/현상, 라이브뷰 VDF, 렌즈·서브마이컴 링크 | 커널(§1.3) | ~28 | 촬영 전부 | **유지(Sony 처리 코어)** | ✗ 절대 불가(엔진 그 자체) |
-| **bootin.elf** (130) | im.elf 부트 스테이지 전달자(IMDB `0x940005` system()) | 575 | ~0 | im.elf 기동 | 유지(부팅 글루) | ✗(부팅 전용, 유휴 무해) |
-| KIKILOG_* (157/566) | Sony 로그 링버퍼 | 소 | ~0 | 진단 | 군더더기(진단) | △ 런타임 제거 가능하나 무해, 저비용 |
+| **im.elf** (pid≈145) | Sony's main multithreaded process: Rigel Window Server · ScalarDaemon (SDCom) · engine object agents (ObjCamera/Renderer/Player/MovieRecorder) · media/network Infra · **and the stock UI (appFw+MINT+viewUnified)**. Internal breakdown in §3 | 64931\* (RSS 28872) | ~24 | Almost everything | **Mixed** — mostly keep, replace only the UI threads | ✗ Cannot remove as a whole (hosts engine · Rigel · SDCom). Replace only the UI part (§3) |
+| **av-cam** (liro-kliro_N, 127 ITRON tasks, run in-kernel by `liro.ko`) | **Camera engine RTOS**: sensor/ISP, AF/AE/AWB, exposure sequence, capture/development, live-view VDF, lens · sub-MCU link | kernel (§1.3) | ~28 | All of shooting | **Keep (Sony processing core)** | ✗ Never (it is the engine itself) |
+| **bootin.elf** (130) | im.elf boot-stage forwarder (IMDB `0x940005` system()) | 575 | ~0 | im.elf startup | Keep (boot glue) | ✗ (boot only, harmless when idle) |
+| KIKILOG_* (157/566) | Sony log ring buffer | small | ~0 | Diagnostics | Cruft (diagnostics) | △ Removable at runtime but harmless, low cost |
 
-\* im.elf PSS 64931 KB는 smaps 합(= `/dev/stream` 엔진 DMA 매핑 34 MB 포함). 순 익명+라이브러리 RSS는 28.8 MB.
+\* im.elf PSS 64931 KB is the smaps sum (includes the 34 MB `/dev/stream` engine DMA mapping). Net anonymous+library RSS is 28.8 MB.
 
-### 1.2 Android(chroot `/android`, CPU3 핀, memcg 113 MB) — **전부 "군더더기" 후보**
+### 1.2 Android (chroot `/android`, pinned to CPU3, memcg 113 MB) — **all "cruft" candidates**
 
-| 프로세스 | 역할 | PSS(KB) | CPU% | 왜 존재 | 분류 | 런타임 제거? |
+| Process | Role | PSS(KB) | CPU% | Why it exists | Class | Runtime-removable? |
 |---|---|---:|---:|---|---|---|
-| **system_server** (424, 47스레드) | Android 프레임워크(Window/Input/Power/Battery Manager 등) | **40277** | 0.1 | SF+앱 런처 구동 토대 | 교체·제거 | ✓ 동결해도 엔진/UI 무사 [V] |
-| **zygote** (172) | Dalvik VM 포크 토대(surfaceflinger 내장) | 13633 | 0 | 앱·SF 프로세스 생성 | 교체·제거 | ✓ [V] |
-| **scalaralauncher** (497, 9스레드) | 순정 "애플리케이션 목록" 런처 앱 | 9872 | 0 | 앱 모드 UI | 교체·제거 | ✓ [V] |
-| **arasoftkeyboard** (475, 7스레드) | 소프트 키보드(네트워크 입력 등) | 6014 | 0 | 텍스트 입력 | 교체·제거 | ✓ [V] |
-| **avindex.process** (492, 7스레드) | Android측 미디어 인덱싱 보조 | 4301 | 0 | 갤러리/공유 | 교체·제거(※DB 본체는 네이티브 InfraDatabase) | ✓ [V] |
-| **mediaserver** (173, 5스레드) | Android StageFright(스트리밍/썸네일 보조) | 2249 | 0 | Wi-Fi 전송/재생 | 교체·제거 | ✓ [V] |
-| vold/netd/installd/servicemanager/debuggerd/ueventd/init | Android init 계열 | ~1000 합 | 0 | Android 부트 | 교체·제거 | ✓ [V] |
-| **Android 합계** | | **77333** | ~0.2 | | **교체·제거** | ✓ 전부 동결 시 촬영화면·엔진 정상 [V] |
+| **system_server** (424, 47 threads) | Android framework (Window/Input/Power/Battery Manager etc.) | **40277** | 0.1 | Foundation for running SF + the app launcher | Replace·Remove | ✓ Engine/UI survive freezing [V] |
+| **zygote** (172) | Dalvik VM fork foundation (surfaceflinger built in) | 13633 | 0 | App · SF process creation | Replace·Remove | ✓ [V] |
+| **scalaralauncher** (497, 9 threads) | Stock "application list" launcher app | 9872 | 0 | App-mode UI | Replace·Remove | ✓ [V] |
+| **arasoftkeyboard** (475, 7 threads) | Soft keyboard (network input etc.) | 6014 | 0 | Text input | Replace·Remove | ✓ [V] |
+| **avindex.process** (492, 7 threads) | Android-side media indexing helper | 4301 | 0 | Gallery/sharing | Replace·Remove (※the DB itself is the native InfraDatabase) | ✓ [V] |
+| **mediaserver** (173, 5 threads) | Android StageFright (streaming/thumbnail helper) | 2249 | 0 | Wi-Fi transfer/playback | Replace·Remove | ✓ [V] |
+| vold/netd/installd/servicemanager/debuggerd/ueventd/init | Android init family | ~1000 total | 0 | Android boot | Replace·Remove | ✓ [V] |
+| **Android total** | | **77333** | ~0.2 | | **Replace·Remove** | ✓ Shooting screen · engine normal with everything frozen [V] |
 
-> **런타임 제거 실험(§0)**: Android 6개 프로세스 `kill -STOP` 후 `r5/stop.png` = 완전한 촬영 OSD, 엔진·im.elf 정상.
-> **Diadem 경로에 Android 불필요**. Android가 실제로 필요한 유일 경로 = **Scalar 앱 모드 진입(SDCom D2A/런처)**,
-> 그리고 이는 Track B에서 **네이티브 런처 APK + 네이티브 UI**로 대체(§4, `TRACKB_RUNTIME.md` §3).
+> **Runtime removal experiment (§0)**: after `kill -STOP` of the 6 Android processes, `r5/stop.png` = a complete shooting OSD, engine · im.elf normal.
+> **Android is unnecessary on the Diadem path**. The only path where Android is actually required = **Scalar app-mode entry (SDCom D2A/launcher)**,
+> and in Track B this is replaced by the **native launcher APK + native UI** (§4, `TRACKB_RUNTIME.md` §3).
 
-### 1.3 커널 모듈(lsmod, 33개) — Sony 드라이버
+### 1.3 Kernel modules (lsmod, 33) — Sony drivers
 
-| 모듈 | 크기 | 역할 | 분류 | 제거? |
+| Module | Size | Role | Class | Removable? |
 |---|---:|---|---|---|
-| **dmm** | 2.41 MB | **DRAM 관리자**(엔진 물리연속 버퍼 할당) | 유지(엔진 필수) | ✗ |
-| **liro** | 50 KB | av-cam 엔진 로더/커널내 실행 호스트 | 유지(엔진) | ✗ |
-| **backup** | 59 KB | `/setting/Backup.bin` propId R/W (영구 설정) | 유지(설정 영속) | ✗ |
-| **osal_uipc/osal_utm/osal_ulogio/utimer** | 86 KB | OSAL IPC 메시지큐·타이머(SDCom·Rigel·엔진 전송계층) | 유지(IPC 백본) | ✗ |
-| **grm_ma / grm_gles** | 27 KB | GPU 메모리(물리연속)·GLES2 커널 | 유지(합성/디스플레이) | ✗ |
-| **nand / lld / ldec / dmac / devno** | ~190 KB | NAND FTL·LZ 디코더·DMA | 유지(저장/부팅) | ✗ |
-| **ms_drv / mmc_drv / mcmn_drv** | 319 KB | SD/MS 카드 드라이버 | 유지(저장매체) | ✗ |
-| **sprop** | 10 KB | 센서 prop | 유지(센서) | ✗ |
-| **input / indctr / sircs / i2c / udate** | 64 KB | evdev 입력·인디케이터·리모컨·I2C·RTC | 유지(입력/HW) | ✗(input=우리 UI도 event0로 사용) |
-| **hdmi / cec** | 171 KB | HDMI 출력·CEC | 유지(처리/IO) | △ HDMI 미사용 시 비로드 가능(부팅 트리밍, flash) |
-| **usb_portMonitor / usbg_sen / usb_extcmd** | 51 KB | USB 게이트웨이(MTP/충전/확장명령) | 유지(USB) | △ |
-| **nfc** | 9 KB | NFC 리소스 | 유지(무선) | △ NFC 미사용 시 비로드(flash) |
-| **accel / mag / compass** | 18 KB | 자이로/지자기(손떨림·수평계·지오태그) | 유지(처리) | △ |
-| **stream / stream2** | 3 KB | 엔진 영상 스트림 노드(`/dev/stream*`) | 유지(라이브뷰/캡처) | ✗ |
-| **kikilog** | 24 KB | 진단 로그 | 군더더기(진단) | △(flash 트리밍) |
+| **dmm** | 2.41 MB | **DRAM manager** (allocates the engine's physically contiguous buffers) | Keep (engine-required) | ✗ |
+| **liro** | 50 KB | av-cam engine loader / in-kernel execution host | Keep (engine) | ✗ |
+| **backup** | 59 KB | `/setting/Backup.bin` propId R/W (persistent settings) | Keep (settings persistence) | ✗ |
+| **osal_uipc/osal_utm/osal_ulogio/utimer** | 86 KB | OSAL IPC message queues · timers (transport layer for SDCom · Rigel · engine) | Keep (IPC backbone) | ✗ |
+| **grm_ma / grm_gles** | 27 KB | GPU memory (physically contiguous) · GLES2 kernel | Keep (compositing/display) | ✗ |
+| **nand / lld / ldec / dmac / devno** | ~190 KB | NAND FTL · LZ decoder · DMA | Keep (storage/boot) | ✗ |
+| **ms_drv / mmc_drv / mcmn_drv** | 319 KB | SD/MS card drivers | Keep (storage media) | ✗ |
+| **sprop** | 10 KB | Sensor props | Keep (sensors) | ✗ |
+| **input / indctr / sircs / i2c / udate** | 64 KB | evdev input · indicators · remote · I2C · RTC | Keep (input/HW) | ✗ (input = our UI also uses event0) |
+| **hdmi / cec** | 171 KB | HDMI output · CEC | Keep (processing/IO) | △ Could be left unloaded if HDMI is unused (boot trimming, flash) |
+| **usb_portMonitor / usbg_sen / usb_extcmd** | 51 KB | USB gateway (MTP/charging/extension commands) | Keep (USB) | △ |
+| **nfc** | 9 KB | NFC resources | Keep (wireless) | △ Could be left unloaded if NFC is unused (flash) |
+| **accel / mag / compass** | 18 KB | Gyro/magnetometer (shake/level/geotag) | Keep (processing) | △ |
+| **stream / stream2** | 3 KB | Engine video stream nodes (`/dev/stream*`) | Keep (live view/capture) | ✗ |
+| **kikilog** | 24 KB | Diagnostic log | Cruft (diagnostics) | △ (flash trimming) |
 
-**결론(모듈)**: 33개 중 **"UI 전용" 모듈은 없다**. 전부 엔진·저장·입력·IO 처리 계층. 제거 가능한 것은
-**미사용 주변장치(HDMI/CEC/NFC/kikilog)뿐이고 그나마 IMDB 비로드 = flash 변경(벽돌 티어)**. 런타임 이득 ≈ 0.
-
----
-
-## 2. 분류 요약: "Sony 처리 — 유지" vs "UI/Android/군더더기 — 교체·제거"
-
-### 2.1 유지 (Sony 소프트웨어 처리, 출력 동일 보장 필수)
-- **av-cam 엔진 전체**(liro 127 태스크): 센서/ISP, AF/AE/AWB, 노출·캡처 시퀀스, RAW 현상, 라이브뷰.
-- **im.elf 내 처리 서비스**: ObjCamera/ObjRenderer/ObjPlayer/ObjMovieRecorder/ObjStillRecorder/ObjAudio* (엔진 object
-  에이전트), libmpr(동영상/정지화 코덱·DCF 미디어매니저), InfraStillPool/Database/CacheMgr(미디어 DB), InfraMediaConfig/
-  Common/Fsys/Mount/Detect(저장), InfraAvbbc/MovieEncoder/StillEncoder/Decoder(인코딩), libsencore(센서코어),
-  libScalarDaemon(SDCom 서버), **Rigel Window Server + libObj GPU 드라이버**(합성/디스플레이), InputServant(evdev 생성),
-  네트워크/USB/HDMI Infra(IO).
-- **커널 모듈 33개 중 32개**(§1.3).
-
-### 2.2 교체·제거 (UI 레이어 + Android + 진단 군더더기)
-- **Android 전체(77 MB)**: zygote/system_server/scalaralauncher/arasoftkeyboard/avindex/mediaserver/vold/netd/installd/…
-  → Track B 네이티브 UI + (필요시) 네이티브 런처 APK로 대체. 최종 standalone 단계에선 완전 제거.
-- **im.elf 내부 순정 UI 레이어**(§3.2): appFw.so + MINT(libmintx) + viewUnified2-8 + cmn_view_*/BizFw + Caution*.
-  → 우리 UI(Rigel 클라이언트)가 대체. **단 im.elf 통째 교체 = flash(벽돌 티어)**; 런타임에는 "유휴화"만 가능(§3.3).
-- **진단**: kikilog/KIKILOG(저비용, 선택적 flash 트리밍).
-
-### 2.3 혼합(주의)
-- **im.elf**: 한 프로세스 안에 처리 서비스(유지)와 UI(교체)가 **같은 주소공간**. 런타임엔 분리 불가 — 프로세스를 죽이면
-  엔진 글루·Rigel·SDCom까지 죽는다. §3 참조.
-- **libObj.so**(15 MB 파일, RSS 8 MB): GPU 드라이버 + Rigel WindowServer + 엔진 object 에이전트 + 일부 렌더 = **대부분 유지**.
-  순수 "뷰 트리"는 viewUnified*/appFw 쪽이고 libObj는 그 아래 처리/합성 계층.
-- **avindex.process**(Android): 인덱싱 "보조"일 뿐, **미디어 DB 본체는 네이티브 InfraDatabase/StillPool**(유지). avindex는 제거.
+**Conclusion (modules)**: of the 33, **none is "UI-only"**. All are engine · storage · input · IO processing layers. The only removable ones are
+**unused peripherals (HDMI/CEC/NFC/kikilog), and even that — leaving them unloaded in IMDB — is a flash change (brick tier)**. Runtime gain ≈ 0.
 
 ---
 
-## 3. im.elf 내부 분해 (UI 스레드/라이브러리 vs 우리 UI가 필요한 서비스)
+## 2. Classification summary: "Sony processing — keep" vs "UI/Android/cruft — replace·remove"
 
-im.elf = 158 스레드. 이름·소속 라이브러리는 `re/ida/libIMDB.imdb_raw.txt`(IMDB 스테이지 테이블) + `/proc/145/maps`
-smaps + 스레드명 실측(`r1`, `r5`)으로 교차 확인.
+### 2.1 Keep (Sony software processing, identical output must be guaranteed)
+- **The entire av-cam engine** (liro 127 tasks): sensor/ISP, AF/AE/AWB, exposure · capture sequences, RAW development, live view.
+- **Processing services inside im.elf**: ObjCamera/ObjRenderer/ObjPlayer/ObjMovieRecorder/ObjStillRecorder/ObjAudio* (engine object
+  agents), libmpr (movie/still codecs · DCF media manager), InfraStillPool/Database/CacheMgr (media DB), InfraMediaConfig/
+  Common/Fsys/Mount/Detect (storage), InfraAvbbc/MovieEncoder/StillEncoder/Decoder (encoding), libsencore (sensor core),
+  libScalarDaemon (SDCom server), **Rigel Window Server + libObj GPU driver** (compositing/display), InputServant (evdev creation),
+  network/USB/HDMI Infra (IO).
+- **32 of the 33 kernel modules** (§1.3).
 
-### 3.1 유휴 촬영화면에서 CPU를 쓰는 im.elf 스레드 [V]
+### 2.2 Replace·Remove (UI layer + Android + diagnostic cruft)
+- **All of Android (77 MB)**: zygote/system_server/scalaralauncher/arasoftkeyboard/avindex/mediaserver/vold/netd/installd/…
+  → replaced by the Track B native UI + (if needed) a native launcher APK. Fully removed in the final standalone stage.
+- **The stock UI layer inside im.elf** (§3.2): appFw.so + MINT (libmintx) + viewUnified2-8 + cmn_view_*/BizFw + Caution*.
+  → replaced by our UI (Rigel client). **But replacing im.elf as a whole = flash (brick tier)**; at runtime only "idling" is possible (§3.3).
+- **Diagnostics**: kikilog/KIKILOG (low cost, optional flash trimming).
 
-| 스레드(tid명) | 전체-CPU% | 소속 | 성격 |
+### 2.3 Mixed (caution)
+- **im.elf**: processing services (keep) and UI (replace) live in **the same address space** in one process. They cannot be separated at runtime — killing the process
+  kills the engine glue · Rigel · SDCom as well. See §3.
+- **libObj.so** (15 MB file, RSS 8 MB): GPU driver + Rigel WindowServer + engine object agents + some rendering = **mostly keep**.
+  The pure "view tree" is on the viewUnified*/appFw side, and libObj is the processing/compositing layer beneath it.
+- **avindex.process** (Android): merely an indexing "helper"; **the media DB itself is the native InfraDatabase/StillPool** (keep). Remove avindex.
+
+---
+
+## 3. Breakdown inside im.elf (UI threads/libraries vs services our UI needs)
+
+im.elf = 158 threads. Names and owning libraries were cross-checked with `re/ida/libIMDB.imdb_raw.txt` (IMDB stage table) + `/proc/145/maps`
+smaps + measured thread names (`r1`, `r5`).
+
+### 3.1 im.elf threads that use CPU on the idle shooting screen [V]
+
+| Thread (tid name) | Total-CPU% | Owner | Nature |
 |---|---:|---|---|
-| **THREAD_INFRA0** | ~11 | libObj/Infra 워커 | 합성/디스플레이·엔진 글루 (OSD→GRM→VDF 매 프레임). **대부분 유지** |
-| **Appframework** | ~11 | **appFw.so** | **순정 UI 애플리케이션 프레임워크**(뷰/메뉴 엔진). 유휴에도 OSD 재그리기. **교체 대상** |
-| grm_dn_vdf_if | ~1 | libObj(grm) | GRM→VDF 디스플레이 인터페이스. 유지(Rigel 경로) |
-| I-InputRepeat / monio(input) | ~0.5 | InputServant | evdev 입력. 유지 |
-| uipc_proxy_0..3 | ~0 | osal_uipc | IPC. 유지 |
+| **THREAD_INFRA0** | ~11 | libObj/Infra worker | Compositing/display · engine glue (OSD→GRM→VDF every frame). **Mostly keep** |
+| **Appframework** | ~11 | **appFw.so** | **Stock UI application framework** (view/menu engine). Redraws the OSD even when idle. **Replacement target** |
+| grm_dn_vdf_if | ~1 | libObj (grm) | GRM→VDF display interface. Keep (Rigel path) |
+| I-InputRepeat / monio (input) | ~0.5 | InputServant | evdev input. Keep |
+| uipc_proxy_0..3 | ~0 | osal_uipc | IPC. Keep |
 
-> **의미**: 순정은 **아무 조작 없는 촬영화면에서도 Appframework가 ~11% CPU를 상시 소모**(OSD 상태 재그리기). 이게
-> UI 교체로 줄일 수 있는 CPU의 핵심. 엔진(28%)과 합성(THREAD_INFRA0 11%)은 유지라 남는다.
+> **Meaning**: even on a shooting screen with no operation, the stock **Appframework constantly burns ~11% CPU** (redrawing OSD state). This is
+> the core of the CPU that a UI replacement can cut. The engine (28%) and compositing (THREAD_INFRA0 11%) stay because they are kept.
 
-### 3.2 im.elf 주소공간의 **순정 UI 라이브러리**(= 교체 대상) [S, smaps]
+### 3.2 The **stock UI libraries** in im.elf's address space (= replacement targets) [S, smaps]
 
-| 라이브러리 | 파일크기 | RSS(KB) | 내용 |
+| Library | File size | RSS(KB) | Contents |
 |---|---:|---:|---|
-| **appFw.so** | — | (소) | 앱 프레임워크(Application_System_Init, AppConfig.so 로드) — UI 수명/뷰 시스템 |
-| **libmintx.so** (MINT) | 1.49 MB | 868 | Sony **MINT UI 툴킷**(MintUser/MintString/MintMap, 위젯/씬) |
-| **viewUnified2.so** | 4.72 MB | 3136 | **메인 메뉴/뷰 트리 본체**(6탭/20페이지/106항목; ViewBase/CmnView) |
-| viewUnified3-8.so | 0.23–0.55 MB | ~0.2 each | 하위 뷰(재생/설정/네트워크 등) |
-| cmn_view_processDataMgr / cmnviewViewModel / CmnViewIroiroConDataMgr / cmnviewMRUtil | 0.56 MB+ | 소 | 뷰 데이터 모델/유틸 |
-| libBizFw.so / libBizFw2.so | 0.31 MB | 260/196 | 뷰-비즈니스 로직 |
-| CautionConfig / CautionRsrcConfig / ModelCautionConfig | 1.61 MB | 1404 | 경고/주의 다이얼로그 |
-| `/usr/share/app/*.uxc,.uxb` | — | ~1.4 MB(디스크) | UI 리소스(이미지/문자열/스타일/레이아웃) |
+| **appFw.so** | — | (small) | App framework (Application_System_Init, loads AppConfig.so) — UI lifetime/view system |
+| **libmintx.so** (MINT) | 1.49 MB | 868 | Sony **MINT UI toolkit** (MintUser/MintString/MintMap, widgets/scenes) |
+| **viewUnified2.so** | 4.72 MB | 3136 | **Main menu/view tree body** (6 tabs/20 pages/106 items; ViewBase/CmnView) |
+| viewUnified3-8.so | 0.23–0.55 MB | ~0.2 each | Sub-views (playback/settings/network etc.) |
+| cmn_view_processDataMgr / cmnviewViewModel / CmnViewIroiroConDataMgr / cmnviewMRUtil | 0.56 MB+ | small | View data model/utilities |
+| libBizFw.so / libBizFw2.so | 0.31 MB | 260/196 | View–business logic |
+| CautionConfig / CautionRsrcConfig / ModelCautionConfig | 1.61 MB | 1404 | Warning/caution dialogs |
+| `/usr/share/app/*.uxc,.uxb` | — | ~1.4 MB (disk) | UI resources (images/strings/styles/layouts) |
 
-이들이 **순수 UI** = Track B에서 우리 Rigel 클라이언트 UI로 대체. 합계 RSS ≈ 6–7 MB + 리소스.
+These are the **pure UI** = replaced in Track B by our Rigel-client UI. Total RSS ≈ 6–7 MB + resources.
 
-### 3.3 im.elf 서비스 라이브러리(= 우리 UI가 의존, 유지)
-libObj(Rigel WS+GPU+엔진 에이전트), libScalarDaemon(SDCom), libmpr/libmprctrl/libclema(코덱·미디어), libSysDef,
-libMWF, InputServant, libInfra*(Database/StillPool/CacheMgr/Media*/Fsys/Usb*/Hdmi/Nfc/Wlan/Net/LiveViewClient…),
-libHapiLib/libStm(Scalar HAPI = Android 카메라 HAL 브리지), libsencore, arbiter(ABT), libosal_*.
+### 3.3 im.elf service libraries (= our UI depends on them, keep)
+libObj (Rigel WS+GPU+engine agents), libScalarDaemon (SDCom), libmpr/libmprctrl/libclema (codecs · media), libSysDef,
+libMWF, InputServant, libInfra* (Database/StillPool/CacheMgr/Media*/Fsys/Usb*/Hdmi/Nfc/Wlan/Net/LiveViewClient…),
+libHapiLib/libStm (Scalar HAPI = Android camera HAL bridge), libsencore, arbiter (ABT), libosal_*.
 
-### 3.4 im.elf UI를 **런타임에 유휴화**할 수 있나? vs flash 필요
-- **런타임 가능(벽돌 위험 0)**: UI를 "안 그리게" 만들려면 **Scalar(앱) 모드 진입** = im.elf가 순정 뷰 대신 외부
-  클라이언트(우리 Rigel 창)를 합성. 이때 appFw의 메인 서피스가 떨어지고(`ctx+8=0→유효`) 우리 창이 최상단
-  합성됨 [V, `TRACKB_RUNTIME.md` §1.3]. 순정 뷰 스레드(Appframework)는 여전히 상주하지만 **전면 그리기를 멈춰 CPU↓**.
-  단 "앱 모드"로 바꾸는 정식 트리거는 런처 APK(Android) 또는 외부 `ABT SET_A`([V]지만 상태머신 파손 위험, §4 주의).
-- **flash 필요(벽돌 티어, 설계만)**: appFw/viewUnified를 **아예 로드하지 않게** 하려면 IMDB 스테이지 테이블(스테이지 `a`,
-  row 102 `appFw.so Application_System_Init`)을 수정 → **im.elf 교체 or `/usr` flash**. 이건 CLAUDE.md §1 **최고 위험(진짜
-  벽돌)**. standalone 전환 단계 전까지 금지. 런타임 유휴화로 CPU 대부분을 이미 회수 가능하므로 우선순위 낮음.
+### 3.4 Can the im.elf UI be **idled at runtime**? vs. flash required
+- **Possible at runtime (brick risk 0)**: to make the UI "stop drawing", **enter Scalar (app) mode** = im.elf composites an external
+  client (our Rigel window) instead of the stock view. Then appFw's main surface is dropped (`ctx+8=0→valid`) and our window is composited
+  topmost [V, `TRACKB_RUNTIME.md` §1.3]. The stock view thread (Appframework) remains resident but **stops foreground drawing, lowering CPU**.
+  However, the official trigger for switching to "app mode" is the launcher APK (Android) or an external `ABT SET_A` ([V] but with the risk of damaging the state machine, see the §4 caution).
+- **Flash required (brick tier, design only)**: to make appFw/viewUnified **not load at all**, modify the IMDB stage table (stage `a`,
+  row 102 `appFw.so Application_System_Init`) → **replace im.elf or `/usr` flash**. This is CLAUDE.md §1 **highest risk (a real
+  brick)**. Forbidden until the standalone switch-over stage. Since runtime idling already recovers most of the CPU, the priority is low.
 
 ---
 
-## 4. Android가 실제로 필요한 유일 경로 + Track B 대체
+## 4. The only path where Android is actually needed + Track B replacements
 
-| 순정 기능 | Android 의존 | Track B 대체 | 상태 |
+| Stock feature | Android dependence | Track B replacement | Status |
 |---|---|---|---|
-| Scalar 앱 모드 진입(SDCom `connect` 허용 = D2A state 5) | im.elf가 "앱 목록" 진입 시 arbiter `SET_A`→ScalarDaemon open | **네이티브가 ABT cmd=2 직접 송신**(앱 없이 SDCom 오픈) [V] / 정식은 투명 런처 APK | [V] (단독 SET_A는 상태머신 파손 위험 → 런처 APK가 안전, `TRACKB_RUNTIME.md` §3.3) |
-| 전 키 수신(MENU/셔터/재생/줌) | 전면 앱의 `AppInfoReceive`→ABT cmd 3 | 투명 런처 APK + 네이티브 event0 읽기(+직접 ABT cmd 3) | [V] (§`TRACKB_RUNTIME.md` §2.3) |
-| SurfaceFlinger 합성 | zygote/system_server | **불필요** — Rigel WindowClient 직접(`rglCreateWindow("UX_DEBUG_CLIENT")`) | [V] (SF는 Rigel 클라 하나일 뿐) |
-| 화면 출력 | — | libObj/libdihal dlopen(bionic, chroot 안 root 실행) | [V] |
-| 네이티브 UI 프로세스 실행 | OpenMemories 백도어(nativeExec, chroot 밖 root) | APK 번들 바이너리 → tmpfs → exec | [V] (`NATIVE_DEPLOY.md`) |
+| Scalar app-mode entry (SDCom `connect` allowed = D2A state 5) | im.elf, on "app list" entry, arbiter `SET_A`→ScalarDaemon open | **Native sends ABT cmd=2 directly** (SDCom opens without an app) [V] / officially a transparent launcher APK | [V] (a lone SET_A risks damaging the state machine → the launcher APK is safe, `TRACKB_RUNTIME.md` §3.3) |
+| Receiving all keys (MENU/shutter/playback/zoom) | Foreground app's `AppInfoReceive`→ABT cmd 3 | Transparent launcher APK + native event0 reading (+ direct ABT cmd 3) | [V] (§`TRACKB_RUNTIME.md` §2.3) |
+| SurfaceFlinger compositing | zygote/system_server | **Unnecessary** — directly a Rigel WindowClient (`rglCreateWindow("UX_DEBUG_CLIENT")`) | [V] (SF is just one Rigel client) |
+| Screen output | — | libObj/libdihal dlopen (bionic, run as root inside the chroot) | [V] |
+| Running the native UI process | OpenMemories backdoor (nativeExec, root outside the chroot) | APK-bundled binary → tmpfs → exec | [V] (`NATIVE_DEPLOY.md`) |
 
-⇒ **현실적 Track B**(실기 벽돌 위험 0): Android **대부분**(system_server/launcher/keyboard/avindex/mediaserver)은
-`kill -STOP`/미기동으로 유휴화 가능하고 엔진·UI에 무해 [V]. 단 **얇은 Android 런처 APK 1개**는 남겨
-앱 모드 진입·전키·백도어 실행을 담당(투명 Activity). **완전 standalone(Android 0)**은 im.elf가 Android 없이
-ScalarBase+서피스를 붙이는 진입 메시지 RE 미완([?], `TRACKB_RUNTIME.md` §3.3 단서) + WBI 콜드부트 RE 필요 → flash 티어.
+⇒ **Realistic Track B** (real-device brick risk 0): **most** of Android (system_server/launcher/keyboard/avindex/mediaserver) can be idled via
+`kill -STOP`/not started, and is harmless to the engine · UI [V]. But **one thin Android launcher APK** is kept
+to handle app-mode entry · all keys · backdoor execution (transparent Activity). **Fully standalone (Android 0)** requires the RE of the entry message for im.elf to attach
+ScalarBase+surface without Android (incomplete [?], `TRACKB_RUNTIME.md` §3.3 clues) + WBI cold-boot RE → flash tier.
 
 ---
 
-## 5. "유지" 항목별 — 동일 출력 보장하 최적화 가능? (+ 에뮬 등가성 증명법)
+## 5. Per "keep" item — optimizable while guaranteeing identical output? (+ emulator equivalence proofs)
 
-> 원칙: Sony 처리의 **출력/동작은 비트 동일**해야 함. 아래는 그 전제에서의 자원 절감 아이디어와 **증명 방법**.
-> **flash** 표시 = 벽돌 티어(설계만, standalone 전까지 금지).
+> Principle: the **output/behavior of Sony processing must be bit-identical**. Below are resource-saving ideas under that premise and **how to prove it**.
+> A **flash** marker = brick tier (design only, forbidden until standalone).
 
-| 유지 항목 | 최적화 아이디어(출력 불변) | 등가성 증명법(에뮬 A/B) | flash? |
+| Kept item | Optimization idea (output unchanged) | Equivalence proof (emulator A/B) | flash? |
 |---|---|---|---|
-| **av-cam 엔진** | 손대지 않음(엔진=출력 그 자체). 유일 여지: 미사용 모듈 비로드로 엔진 외 부하↓ | 해당 없음(엔진 코드 불변) | — |
-| **im.elf UI 상시 재그리기(Appframework 11%)** | 앱 모드로 전환해 순정 뷰 전면그리기 중단, 우리 UI는 **변경 프레임만** post(dirty-rect) | A: 순정 OSD / B: 우리 UI. `-trace dmp_smaph_job`의 `p3d-draw <target>` **프레임 카운트 A/B 비교** → 우리 쪽이 적어야 하고, **SDCom 메시지 트레이스 동일**(설정/촬영 명령) | 런타임(앱모드)=아니오 / 완전 비로드=**flash** |
-| **Rigel 합성(THREAD_INFRA0/grm 11%)** | 유지. 단 우리 UI가 **투명 영역(alpha0)**로 라이브뷰 평면을 가리지 않으면 OSD만 소량 합성 | 패널 레지스터 `0xF3440144`(YUV/OSD on 비트) + ch51/ch53 base **A/B 동일** 확인(라이브뷰 평면 불변), OSD 합성량만 비교 | 아니오(런타임) |
-| **미디어 DB(InfraDatabase/StillPool)** | 유지. Android `avindex.process` 보조만 제거 | SD에 생성되는 **DB 파일(DCF/인덱스) 바이트 동일** diff(avindex 유/무 A/B) | 아니오 |
-| **동영상/정지화 인코딩(libmpr/Avbbc/Encoder)** | 유지(화질 불변). Android mediaserver(StageFright) 보조만 제거 | 동일 촬영 입력으로 **생성 JPEG/MP4 바이트/해시 A/B 동일** 확인 | 아니오 |
-| **설정 적용 경로(SDCom)** | 유지. 우리 UI→SDCom 메시지를 순정과 **동일 msgId/param**으로 | 순정 메뉴 토글 전후 **SDCom 트레이스 + Backup.bin diff** vs 우리 명령 → 바이트 동일 (`re/scalar/*.tsv` 맵) | 아니오 |
-| **미사용 주변장치(HDMI/CEC/NFC)** | IMDB에서 해당 Infra 스테이지·`.ko` 비로드 → RAM·부팅시간↓ | 부팅 로그·lsmod A/B, 촬영/재생/설정 **기능 회귀 없음** 확인(해당 기능 미사용 전제) | **flash**(IMDB/`/usr` 수정) |
-| **진단 로그(kikilog/ULOGIO)** | 비로드 또는 `dmesg -n 1`급으로 억제 | 기능 회귀 없음 + RAM/CPU A/B | **flash**(비로드) / 런타임(억제) |
-| **Android 전체(77 MB RAM)** | 유휴화(kill -STOP) → 최종 비기동 | §0 실험: 동결 후 **촬영화면·엔진·SDCom A/B 정상**(`r5/stop.png`) | 런타임=아니오 / 부팅서 비기동=**flash**(init 스크립트) |
-| **im.elf 자체를 경량 프로세스로 재작성** | 처리 서비스만 담은 slim im.elf (UI 라이브러리 제외) → RAM↓ | 전 SDCom/Rigel/엔진 **메시지 트레이스 + 캡처 출력 바이트 A/B 동일** | **flash**(바이너리 교체=진짜 벽돌, standalone 전까지 금지) |
+| **av-cam engine** | Do not touch (engine = the output itself). The only room: reduce non-engine load by leaving unused modules unloaded | N/A (engine code unchanged) | — |
+| **im.elf UI constant redraw (Appframework 11%)** | Switch to app mode to stop the stock view's foreground drawing; our UI posts **only changed frames** (dirty-rect) | A: stock OSD / B: our UI. Compare **frame counts A/B** via `p3d-draw <target>` in `-trace dmp_smaph_job` → ours should be fewer, and the **SDCom message trace identical** (settings/shooting commands) | Runtime (app mode) = no / full non-load = **flash** |
+| **Rigel compositing (THREAD_INFRA0/grm 11%)** | Keep. But if our UI does not cover the live-view plane with a **transparent region (alpha0)**, only a small amount of OSD is composited | Confirm panel register `0xF3440144` (YUV/OSD-on bits) + ch51/ch53 base are **identical A/B** (live-view plane unchanged), compare only the OSD compositing amount | No (runtime) |
+| **Media DB (InfraDatabase/StillPool)** | Keep. Remove only Android's `avindex.process` helper | Byte-identical **DB files (DCF/index)** diff created on SD (with/without avindex A/B) | No |
+| **Movie/still encoding (libmpr/Avbbc/Encoder)** | Keep (image quality unchanged). Remove only Android's mediaserver (StageFright) helper | With identical shooting input, confirm **generated JPEG/MP4 bytes/hash identical A/B** | No |
+| **Settings apply path (SDCom)** | Keep. Make our UI→SDCom messages use **the same msgId/param** as stock | **SDCom trace + Backup.bin diff** before/after a stock menu toggle vs. our command → byte-identical (`re/scalar/*.tsv` map) | No |
+| **Unused peripherals (HDMI/CEC/NFC)** | Leave the corresponding Infra stages · `.ko` unloaded in IMDB → RAM · boot time ↓ | Boot log · lsmod A/B, confirm **no functional regression** in shooting/playback/settings (assuming those features are unused) | **flash** (IMDB/`/usr` modification) |
+| **Diagnostic logs (kikilog/ULOGIO)** | Leave unloaded or suppress at `dmesg -n 1` level | No functional regression + RAM/CPU A/B | **flash** (non-load) / runtime (suppression) |
+| **All of Android (77 MB RAM)** | Idle (kill -STOP) → finally don't start | §0 experiment: after freezing, **shooting screen · engine · SDCom A/B normal** (`r5/stop.png`) | Runtime = no / not starting at boot = **flash** (init script) |
+| **Rewrite im.elf itself as a lightweight process** | A slim im.elf containing only the processing services (excluding UI libraries) → RAM ↓ | **Message traces of all SDCom/Rigel/engine + capture output bytes A/B identical** | **flash** (binary replacement = a real brick, forbidden until standalone) |
 
 ---
 
-## 6. Track B standalone 단계 권장 최소 집합
+## 6. Recommended minimal set for the Track B standalone stage
 
-### 6.1 유지(필수, 벽돌 위험 0으로 실기 가능)
-- 커널 + 33 모듈(미사용 주변장치 제외는 flash라 **일단 전부 유지**).
-- **av-cam 엔진**(liro) — 불가침.
-- **im.elf** 전체 프로세스(Rigel WS·ScalarDaemon·엔진 에이전트·Infra·HAPI). UI 라이브러리는 **상주하되 유휴**(앱 모드).
-- **우리 네이티브 UI**: bionic 바이너리(chroot `/android` root 실행) = Rigel 클라이언트 + event0 + SDCom(glibc 헬퍼).
-- **얇은 런처 APK 1개**(투명 Activity): 앱 모드 진입·전키·백도어 exec 담당.
+### 6.1 Keep (required, feasible on a real device with brick risk 0)
+- Kernel + 33 modules (excluding unused peripherals is flash, so **keep everything for now**).
+- **av-cam engine** (liro) — inviolable.
+- The whole **im.elf** process (Rigel WS · ScalarDaemon · engine agents · Infra · HAPI). UI libraries **stay resident but idle** (app mode).
+- **Our native UI**: bionic binary (run as root in the chroot `/android`) = Rigel client + event0 + SDCom (glibc helper).
+- **One thin launcher APK** (transparent Activity): handles app-mode entry · all keys · backdoor exec.
 
-### 6.2 런타임 제거(벽돌 위험 0) — 실기 즉시 적용 가능
-- Android 중 **system_server/scalaralauncher/arasoftkeyboard/avindex/mediaserver** 유휴화 또는 미기동 →
-  **~65 MB RAM 회수**(런처 APK용 zygote 최소분은 유지 가정). 엔진·UI 무사 [V].
+### 6.2 Runtime removal (brick risk 0) — immediately applicable on a real device
+- Idle or don't start the Android **system_server/scalaralauncher/arasoftkeyboard/avindex/mediaserver** →
+  **reclaim ~65 MB RAM** (assuming the minimum zygote for the launcher APK is kept). Engine · UI survive [V].
 
-### 6.3 flash 변경 필요(벽돌 티어 — 설계만, 전면 검증·NAND 복구경로 확보 전 금지)
-- IMDB 스테이지 테이블에서 **appFw/viewUnified 비로드**(순정 UI 완전 제거) → im.elf 교체 or `/usr` flash.
-- **Android 완전 비기동**(init `s_start_android.sh` 수정) → 77 MB 전부 회수.
-- 미사용 모듈(HDMI/CEC/NFC/kikilog) 비로드 → RAM·부팅시간.
-- slim im.elf(UI 제외) 재작성 → 추가 RAM.
-- **전부 `/system`·`/usr`·NAND flash = CLAUDE.md §1 최고 위험**. standalone 전환 단계에서만, WBI 재생성 RE 완료 후.
+### 6.3 Flash change required (brick tier — design only, forbidden before full verification · securing a NAND recovery path)
+- **Don't load appFw/viewUnified** in the IMDB stage table (complete removal of the stock UI) → replace im.elf or `/usr` flash.
+- **Don't start Android at all** (modify init `s_start_android.sh`) → reclaim all 77 MB.
+- Leave unused modules (HDMI/CEC/NFC/kikilog) unloaded → RAM · boot time.
+- Rewrite a slim im.elf (excluding UI) → additional RAM.
+- **All are `/system` · `/usr` · NAND flash = CLAUDE.md §1 highest risk**. Only at the standalone switch-over stage, after the WBI regeneration RE is complete.
 
 ---
 
-## 7. 재현 (이 세션)
-- 바이너리: `<scratchpad>/re-procs/qemu-procs`(=shared `qemu-system-arm-sgc1m`), pristine NAND 클론 per run.
-- 기동: `A5K_SHELL=46581 A5K_NAND=… A5K_QEMU=… ./run.sh -display none -monitor tcp:127.0.0.1:46580,server,nowait -M usb-socket=127.0.0.1:46582`.
-- 측정 도구(스크래치 `re-procs/`): `src/psnap.c`(단일 프로세스 /proc 스냅샷: 수백 fork 없이 전 태스크 stat/smaps 덤프 —
-  ARM musl static, `psnap c`=CPU, `m`=메모리, `s PID`=매핑별), `tools/parse.py`·`agg.py`(CPU 윈도·그룹 집계), `tools/run.py`.
-- 데이터: `r5/cw_a.txt`·`cw_b.txt`(65.7 s CPU 윈도), `r5/mem_diadem.txt`(메모리), `r5/stop_*.txt`·`r5/stop.png`(Android 동결 실험),
-  `r2/smaps_im.txt`(im.elf 매핑별), `re/ida/libIMDB.imdb_raw.txt`(스테이지 테이블).
-- 주의: 호스트 부하 높으면 엔진 oops `PC 0x4394aa4c, liro-kliro_113`(에뮬 vCPU 기아, `emulator/docs/RE_ENGINE_OOPS.md`,
-  펌웨어/우리코드 무관) → Exception 모니터로 떨어짐. 유휴 5분 후 전원절약(키 주입으로 유지).
+## 7. Reproduction (this session)
+- Binary: `<scratchpad>/re-procs/qemu-procs` (= shared `qemu-system-arm-sgc1m`), pristine NAND clone per run.
+- Startup: `A5K_SHELL=46581 A5K_NAND=… A5K_QEMU=… ./run.sh -display none -monitor tcp:127.0.0.1:46580,server,nowait -M usb-socket=127.0.0.1:46582`.
+- Measurement tools (scratch `re-procs/`): `src/psnap.c` (single-process /proc snapshot: dumps stat/smaps for all tasks without hundreds of forks —
+  ARM musl static, `psnap c`=CPU, `m`=memory, `s PID`=per mapping), `tools/parse.py` · `agg.py` (CPU window · group aggregation), `tools/run.py`.
+- Data: `r5/cw_a.txt` · `cw_b.txt` (65.7 s CPU window), `r5/mem_diadem.txt` (memory), `r5/stop_*.txt` · `r5/stop.png` (Android freeze experiment),
+  `r2/smaps_im.txt` (im.elf per mapping), `re/ida/libIMDB.imdb_raw.txt` (stage table).
+- Caution: under high host load the engine oops `PC 0x4394aa4c, liro-kliro_113` (emulator vCPU starvation, `emulator/docs/RE_ENGINE_OOPS.md`,
+  unrelated to firmware/our code) → drops to the Exception monitor. After 5 minutes idle, power saving (keep alive via key injection).
 
-## 8. 남은 unknown [?]
-1. Android 없는 정식 Scalar 진입 메시지(im.elf가 ScalarBase+서피스 attach) — standalone 핵심(`TRACKB_RUNTIME.md` §3.3 단서).
-2. WBI 콜드부트/스냅샷 재생성(standalone 부팅) — `re/static/SUMMARY.md` §5.
-3. THREAD_INFRA0 11% 중 "합성(유지)" vs "appFw 렌더 글루(교체)" 정확한 분해 — 스레드명이 세분 안 됨.
-4. 미사용 모듈 비로드 시 엔진 부작용 유무(HDMI/CEC/NFC가 엔진 초기화에 암묵 의존하는지) — flash 전 실측 필요.
+## 8. Remaining unknowns [?]
+1. The official Scalar-entry message without Android (im.elf attaches ScalarBase+surface) — the standalone crux (`TRACKB_RUNTIME.md` §3.3 clues).
+2. WBI cold-boot/snapshot regeneration (standalone boot) — `re/static/SUMMARY.md` §5.
+3. The exact breakdown of THREAD_INFRA0's 11% into "compositing (keep)" vs "appFw render glue (replace)" — thread names are not granular enough.
+4. Whether leaving unused modules unloaded has engine side effects (whether HDMI/CEC/NFC are implicit dependencies of engine initialization) — needs measurement before flash.
