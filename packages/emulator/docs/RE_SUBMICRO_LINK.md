@@ -345,11 +345,25 @@ rate of ~20/s and ~40 `qemu_set_irq` calls/s is expected in steady state.
 is a baseline, not SD-induced; it is also *not* the cause of the SD-attach live-view stall, which was
 separately ruled out — see imaging/0011 §6.1).
 
-**Open question (needs a focused QEMU-model look):** is this 90× a real over-fire (e.g. the p0.12
-GPIO→GIC line being treated level-sensitive so a 1 ms HIGH window re-asserts many times, or the boot
-handshake pulsing p0.12 far more than the 20 Hz heartbeat), or is it dominated by the heavy sub-micro
-**boot** handshaking (slot-A/B + command frames, §2–§4) that tapers after init? Distinguishing needs a
-**steady-state delta** — read `IRQ 133` at two late timestamps and divide — rather than the cumulative
-count (which includes the boot phase). If it is a genuine steady-state storm, reducing it would cut the
-emulator's baseline load (~48) substantially and likely give av-cam enough CPU headroom to survive the
-SD-attach case. Probe scripts: `packages/data/re/emu-probe/diag_stall*.sh`, `baseline_nosd.sh`.
+**Resolved — it is a genuine steady-state storm, not boot traffic (2026-12-08).** A two-timestamp
+delta in one boot settles it: `IRQ 133` = 190,219 at t≈100 s and 230,290 at t≈120 s, i.e.
+**Δ = 40,071 / 20 s ≈ 2,000/s**, sustained long after init — ~100× the 20 Hz strobe design. So the
+cumulative count is not a boot-handshake artifact; the line really fires ~2k times a second in steady
+state. (Script: `packages/data/re/emu-probe/irq_delta.sh`.)
+
+**Mechanism — the leading explanation.** `a5k_submicro_tick` itself only does ~40 `qemu_set_irq`
+calls/s (two per 50 ms cycle), so the 2 kHz rate cannot come from the timer's edges alone. The most
+likely cause is that the **p0.12 → GIC 133 line is treated level-sensitive**, so the deliberate
+**1 ms HIGH window** (the comment: "p0.12 must be LOW when the engine tick samples it … give a 1 ms
+strobe") re-asserts the GIC continuously for that whole millisecond — the handler runs, EOIs, finds
+the line still high, and re-enters, thousands of times per second across the twenty 1 ms windows.
+
+**Fix caution (why this is a careful, verified change, not a blind edit).** The 1 ms HIGH is
+**load-bearing** per its own comment (the engine must sample p0.12 HIGH or it skips its slot-A
+exchange, "FrtComSkip"). A fix must keep the engine able to sample the strobe while stopping the GIC
+re-fire — e.g. make GIC 133 edge-triggered in the machine wiring, or pulse a single edge and latch the
+"event 0" differently — and must be verified against both the handshake (live-view still reaches ~650
+`AEfloat`) and the storm (IRQ 133 back to ~20/s, load drops). That belongs in a focused QEMU worktree,
+not an autonomous boot loop. If it works, the baseline load (~48) should fall sharply and likely give
+av-cam enough CPU headroom to survive the SD-attach case (the NR develop blocker, imaging/0011 §6.1).
+Probe scripts: `packages/data/re/emu-probe/diag_stall*.sh`, `baseline_nosd.sh`, `irq_delta.sh`.
