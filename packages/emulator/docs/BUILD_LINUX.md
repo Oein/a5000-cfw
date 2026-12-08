@@ -79,3 +79,27 @@ not enough. The precise next runtime step is to drive a capture (SDCom capture c
 shutter) via `tools/a5kshell.py` + the camera control path (binaries/0008 `sendCommand`),
 then grep the `-d unimp` log for `cxd90014-sa` / `[procmodel]`. Liveview-frame processing
 goes through the RC resize path (ch23→ch26, imaging/0002), a different device from SA.
+
+### Capture-trigger attempt (2026-12-08) — hit the known APO/sendkey blocker
+Driving a still capture to make the SA device (and the `[procmodel]` probe) fire was
+attempted end-to-end:
+- Booted headless with the guest root shell (`A5K_SHELL=10023`) + HMP monitor
+  (`-monitor tcp:127.0.0.1:10024`) + `-d unimp`. **The guest shell works**
+  (`tools/a5kshell.py --port 10023 run '…'`): confirmed **`im.elf` running (pid 146)** —
+  the camera UI process is up.
+- Shutter mapping (from `hw/arm/sony_a5000.c`): host key **S** = half-press (S1), **Shift+S
+  / S+Space** = full-press (S2), driven onto GPIO p0.1/p0.11 (S1) and p1.5/p0.13 (S2).
+- Injected `sendkey s` / `sendkey shift-s` sequences over HMP. **Result: no capture** —
+  `cxd90014-sa` stayed at 0 and `cxd90014-campig` stayed frozen at 21 frames (the engine
+  had already gone idle).
+- **Cause = the documented interaction blocker** (prior session, memory
+  `replacement-transition-rung1`): **APO (auto-power-off) idles the engine**, and HMP
+  `sendkey` is a momentary tap that does not reproduce a sustained shutter *hold* on the
+  GPIO. campig freezing at 21 is the APO idle signature.
+
+So the runtime path to `[procmodel]` is understood and reachable **only after** defeating
+APO (keep-alive) and issuing a held S2 (or an SDCom capture command directly, binaries/0007
++ 0008), which is a separate interactive task. What is proven now: the emulator builds,
+boots headless, runs the camera UI (`im.elf`) and frame engine (campig), and the
+procmodel code is compiled into that running binary — the remaining gap to a live
+`[procmodel]` line is the APO/shutter-hold interaction, not the build or the model.
