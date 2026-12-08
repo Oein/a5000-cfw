@@ -7,5 +7,7 @@
 | 0003 | [Device Access and Native Test Workflow](0003.%20device-access-and-native-test-workflow.md) | observed |
 | 0004 | [UI Resource Formats](0004.%20ui-resource-formats.md) | Strings complete, images partial |
 | 0005 | [Real-Device Operational Constraints](0005.%20device-operational-constraints.md) | observed |
+| 0006 | [Camera Feature Coverage Map](<0006. camera-feature-coverage-map.md>) | feature → RE coverage cross-map |
+| 0007 | [Emulator 1:1 Fidelity Ledger](<0007. emulator-1to1-fidelity-ledger.md>) | **consolidated device-matching inventory** — per-subsystem tier (V/R/P/O) + evidence; PMCA external acceptance as ILCE-5000 = strong end-to-end 1:1 signal; named gaps (live-view ISP, capture result buffer, lens Info, DSP kernels) |
 
 Out of scope (material moved to other categories): Rigel window server/client and present pipeline (display), shooting OSD/still capture/MF distance (camera), settings tree and read/write paths (settings).
