@@ -232,6 +232,38 @@ static void do_pokes(unsigned int cpu)
     npokes = 0;
 }
 
+/*
+ * "ctxpoke=PC:REG:OFF:VAL" (repeatable): on every execution of PC, read general
+ * register REG (0..15), and write the single byte VAL to guest vaddr [REG+OFF].
+ * Forces an in-RAM gate byte (e.g. the AE job-context [ctx+0x23] read by
+ * FUN_43a6eafc, ctx = r0) so a dormant engine job schedules. The first 24 hits
+ * are logged as "A5KCP" lines; the poke itself keeps firing.
+ */
+#define MAXCP 8
+static struct { uint64_t pc; int reg; uint32_t off; uint8_t val; int hits; } cpokes[MAXCP];
+static int ncpokes;
+
+static void cp_hit(unsigned int cpu, void *udata)
+{
+    int i = GPOINTER_TO_INT(udata);
+    uint32_t base = rd_reg(cpu, cpokes[i].reg);
+    if (base < 0x1000u) {
+        return;
+    }
+    GByteArray *b = g_byte_array_new();
+    g_byte_array_append(b, &cpokes[i].val, 1);
+    bool ok = qemu_plugin_write_memory_vaddr(base + cpokes[i].off, b);
+    g_byte_array_free(b, TRUE);
+    cpokes[i].hits++;
+    if (cpokes[i].hits <= 24) {
+        g_autofree char *t = g_strdup_printf(
+            "A5KCP cpu%u pc=%08" PRIx64 " [r%d=%08x +%x]=%02x %s hit=%d\n",
+            cpu, cpokes[i].pc, cpokes[i].reg, base, cpokes[i].off, cpokes[i].val,
+            ok ? "ok" : "FAIL", cpokes[i].hits);
+        qemu_plugin_outs(t);
+    }
+}
+
 static void hit(unsigned int cpu, void *udata)
 {
     if (want_libobj && (!libobj_base || vma_rescan)) {
@@ -489,6 +521,12 @@ static void tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
                     insn, fn_hit, QEMU_PLUGIN_CB_R_REGS, f);
             }
         }
+        for (int i = 0; i < ncpokes; i++) {
+            if (cpokes[i].pc == va) {
+                qemu_plugin_register_vcpu_insn_exec_cb(
+                    insn, cp_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
+            }
+        }
     }
 }
 
@@ -530,6 +568,13 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
             char *e;
             pokes[npokes][0] = g_ascii_strtoull(argv[i] + 5, &e, 16);
             pokes[npokes++][1] = *e == ':' ? g_ascii_strtoull(e + 1, NULL, 16) : 1;
+        } else if (!strncmp(argv[i], "ctxpoke=", 8) && ncpokes < MAXCP) {
+            char *e;
+            cpokes[ncpokes].pc = g_ascii_strtoull(argv[i] + 8, &e, 0);
+            cpokes[ncpokes].reg = *e == ':' ? strtol(e + 1, &e, 0) : 0;
+            cpokes[ncpokes].off = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
+            cpokes[ncpokes].val = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 1;
+            ncpokes++;
         } else if (!strncmp(argv[i], "fnwords=", 8)) {
             fnwords = atoi(argv[i] + 8);
         } else if (!strncmp(argv[i], "fnr1w=", 6)) {
