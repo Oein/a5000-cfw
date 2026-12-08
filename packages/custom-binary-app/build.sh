@@ -1,5 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Build helper for the a5kui tree (libuicore + platform adapters).
+# (bash, not POSIX sh: the a5000-inproc case uses "${@:2}" arg slicing.)
 #   ./build.sh host            host simulator (local clang)
 #   ./build.sh a5000-ndk       a5000 bionic ARM (a5k-ndk docker) -> platform/a5000/build/ndk
 #   ./build.sh a5000-cross     a5000 glibc ARM (a5k-cross docker)
