@@ -23,6 +23,8 @@
 #                            start
 #      A5K_DIRECT=1          old direct boot: host kernel + stock initrd
 #      A5K_SD=<img>          SD card image (FAT32, e.g. state/sd.img)
+#      A5K_LENS=ekit         attach the HLE E-mount lens model (lens=ekit); needed
+#                            for full live-view AE. Default: no lens.
 #      A5K_QEMU=<binary>     qemu-system-arm to run (default qemu/build/qemu-system-arm)
 #      A5K_LOADER=<cpio>     stage-1 loader initramfs (default provision/loader.cpio)
 #      A5K_HANDOFF=<file>    bootloader hand-off page (default data/handoff_80021000.bin)
@@ -68,6 +70,6 @@ fi
 [ -n "${A5K_LOADER:-}" ] || [ -f "$LOADER" ] || python3 -I "$E/provision/mkinitramfs.py" "$E/provision/loader.cpio" loader.sh >/dev/null
 WBISNAP="${A5K_WBI_SNAPSHOT:+,wbi-snapshot=$A5K_WBI_SNAPSHOT}"
 exec "$QEMU" \
-  -M "$M,submicro=on,submicro-frames=${A5K_SMFRAMES:-$E/data/submicro_frames.bin},nand=$NAND,loader=$LOADER,preload=${A5K_HANDOFF:-$E/data/handoff_80021000.bin}@0x80021000$WBISNAP" \
+  -M "$M,submicro=on,submicro-frames=${A5K_SMFRAMES:-$E/data/submicro_frames.bin},nand=$NAND,loader=$LOADER,preload=${A5K_HANDOFF:-$E/data/handoff_80021000.bin}@0x80021000$WBISNAP${A5K_LENS:+,lens=$A5K_LENS}" \
   -m 512M -kernel "$F/vmlinux.bin" \
   ${A5K_SD:+-drive if=sd,file=$A5K_SD,format=raw} ${SER[@]+"${SER[@]}"} "$@"
