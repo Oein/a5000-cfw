@@ -364,21 +364,40 @@ that level is held by the sub-micro's own 1 ms/49 ms strobe — **so the 1 ms IR
 the engine samples**; it exists only to make a level GIC latch the strobe, and it is the sole cause of
 the re-fire.
 
-**Fix target and why it is focused-worktree work.** The change is localized to `pulse()` /
-`SCALE_MS` in `cxd90014_gpio.c` (and the sibling pulsed lines p1.0–6 → IRQ 137+): shorten the hold so a
-level GIC latches the strobe exactly once, or model the line as a true edge (`qemu_irq_pulse`-style)
-if GIC 133's `ICFGR` config allows. But it is **GIC-trigger-semantics-sensitive** (too short and the
-CPU can miss a level assertion → the engine skips its slot-A exchange, "FrtComSkip", and live-view
-stalls), so it needs empirical tuning across build+boot cycles with **two acceptance gates**: live-view
-still reaches ~650 `AEfloat` (handshake intact) **and** IRQ 133 drops to ~20–40/s, `load` falls. That
-is deliberate QEMU work, not an autonomous boot loop.
+**Fix experiment — tried, measured, then reverted (2026-12-08).** The localized change *was* tried:
+`GPIO_IRQ_HOLD = SCALE_MS / 50` (20 µs) in `pulse()`, rebuilt, and compared to the stock 1 ms build via
+the **guest shell** (the reliable channel here — see the tooling note below). Result, two boots, no SD:
 
-**Fix caution (why this is a careful, verified change, not a blind edit).** The 1 ms HIGH is
-**load-bearing** per its own comment (the engine must sample p0.12 HIGH or it skips its slot-A
-exchange, "FrtComSkip"). A fix must keep the engine able to sample the strobe while stopping the GIC
-re-fire — e.g. make GIC 133 edge-triggered in the machine wiring, or pulse a single edge and latch the
-"event 0" differently — and must be verified against both the handshake (live-view still reaches ~650
-`AEfloat`) and the storm (IRQ 133 back to ~20/s, load drops). That belongs in a focused QEMU worktree,
-not an autonomous boot loop. If it works, the baseline load (~48) should fall sharply and likely give
-av-cam enough CPU headroom to survive the SD-attach case (the NR develop blocker, imaging/0011 §6.1).
-Probe scripts: `packages/data/re/emu-probe/diag_stall*.sh`, `baseline_nosd.sh`, `irq_delta.sh`.
+| metric (shell) | stock (1 ms) | patched (20 µs) |
+|---|---|---|
+| IRQ 133 rate | ~2,000/s (storm) | **~21/s** (≈ the 20 Hz strobe design) |
+| `im.elf` CPU @ t≈100 s | 1:08 | **1:11** (unchanged) |
+| `liro-kliro_*` engine kthreads | active | active (unchanged) |
+| `/proc/loadavg` (1 min) | 50.9 | **50.4 (unchanged)** |
+
+**Two findings, both reliable:** (1) the hold cut brings IRQ 133 from ~100× down to the **design
+~20 Hz rate and the engine is unharmed** — `im.elf` and the `liro` kthreads are as busy as stock, and
+the handshake now fires at exactly its designed cadence, so it is a *correct, safe* fidelity cleanup,
+not the FrtComSkip breakage feared above. (2) **But baseline load is unchanged (~50)** — so the
+IRQ-133 storm was **not** the source of the baseline load (that is `im.elf` itself, ~72 % of one core),
+and therefore **this fix does not give av-cam more headroom and does not unblock the SD-attach
+stall / NR develop** (imaging/0011 §6.1). The storm and the SD-attach stall are **decoupled**; the
+stall's cause is elsewhere and still undiagnosed.
+
+**Why it was reverted rather than committed.** Its motivating benefit (load → SD unblock) was
+disproven, and the ideal gate-2 confirmation — a direct `AEfloat` live-view count via the TCG plugin —
+could not be obtained this session (plugin output issue, below), so engine health rests on the shell
+proxy only. Given no benefit and incomplete ideal-verification, the behavioural change was **not**
+committed to `qemu-overlay/`; the live tree was restored to match the overlay. A future focused session
+with working plugin tracing can re-apply the one-liner (`SCALE_MS` → `SCALE_MS/50` in `pulse()`, same
+for the p1.0–6 / IRQ 137+ siblings) as a standalone fidelity cleanup if desired, confirm `AEfloat`, and
+commit it on its own merits — it is *not* on the NR critical path.
+
+**Tooling note — the TCG `AEfloat` probe returned 0 this session.** `liba5ktrace.so` with
+`pc=4372a38c` produced no `pc=` output (6-line logs) across stock, patched, fresh-NAND and
+`off`-state-NAND boots alike, whereas `capture_trace7` logged 25 hits earlier the same day. The cause
+was not isolated (not the gpio edit, not NAND state, not `-monitor`); it is a separate
+plugin-output/probe-reachability issue to chase before relying on `AEfloat` again. Shell-based
+`/proc/interrupts` + `ps` was used instead and is trustworthy. Probe scripts:
+`packages/data/re/emu-probe/diag_stall*.sh`, `baseline_nosd.sh`, `irq_delta.sh`, `health*.sh`,
+`ae_*.sh`.
