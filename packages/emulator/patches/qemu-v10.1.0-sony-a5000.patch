@@ -1,5 +1,5 @@
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 2aa4b5d..2c503c9 100644
+index 2aa4b5d7..2c503c93 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -692,3 +692,27 @@ config ARMSSE
@@ -31,7 +31,7 @@ index 2aa4b5d..2c503c9 100644
 +    select AR6003_SDIO
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index dc68391..02fcce7 100644
+index dc683913..02fcce7e 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -85,3 +85,4 @@ arm_common_ss.add(files('boot.c'))
@@ -40,7 +40,7 @@ index dc68391..02fcce7 100644
  hw_common_arch += {'arm': arm_common_ss}
 +arm_common_ss.add(when: 'CONFIG_SONY_A5000', if_true: files('sony_a5000.c'))
 diff --git a/hw/block/Kconfig b/hw/block/Kconfig
-index 737dbcd..c28b38b 100644
+index 737dbcdb..c28b38be 100644
 --- a/hw/block/Kconfig
 +++ b/hw/block/Kconfig
 @@ -32,3 +32,6 @@ config VHOST_USER_BLK
@@ -51,7 +51,7 @@ index 737dbcd..c28b38b 100644
 +config CXD90014_NAND
 +    bool
 diff --git a/hw/block/meson.build b/hw/block/meson.build
-index 43ed296..8de9406 100644
+index 43ed296c..8de94067 100644
 --- a/hw/block/meson.build
 +++ b/hw/block/meson.build
 @@ -19,3 +19,4 @@ specific_ss.add(when: 'CONFIG_VHOST_USER_BLK', if_true: files('vhost-user-blk.c'
@@ -60,7 +60,7 @@ index 43ed296..8de9406 100644
  subdir('dataplane')
 +system_ss.add(when: 'CONFIG_CXD90014_NAND', if_true: files('cxd90014_nand.c'))
 diff --git a/hw/block/trace-events b/hw/block/trace-events
-index cc9a9f2..b1cb667 100644
+index cc9a9f24..b1cb667c 100644
 --- a/hw/block/trace-events
 +++ b/hw/block/trace-events
 @@ -101,3 +101,7 @@ swim_iwmctrl_read(int reg, const char *name, unsigned size, uint64_t value) "reg
@@ -72,7 +72,7 @@ index cc9a9f2..b1cb667 100644
 +cxd_nand_arm7_cmd(uint32_t cmd, uint32_t res, uint32_t out) "ARM7 cmd %u -> result %u out %u"
 +cxd_nand_op(const char *op, uint32_t blk, uint32_t page, uint32_t n) "%s blk 0x%x page %u n %u"
 diff --git a/hw/cpu/a9mpcore.c b/hw/cpu/a9mpcore.c
-index 64bebbd..2f497e5 100644
+index 64bebbd1..2f497e5b 100644
 --- a/hw/cpu/a9mpcore.c
 +++ b/hw/cpu/a9mpcore.c
 @@ -63,8 +63,9 @@ static void a9mp_priv_realize(DeviceState *dev, Error **errp)
@@ -88,7 +88,7 @@ index 64bebbd..2f497e5 100644
                     "Cortex-A9MPCore peripheral can only use Cortex-A9 CPU");
          return;
 diff --git a/hw/display/Kconfig b/hw/display/Kconfig
-index 1e95ab2..b9fc215 100644
+index 1e95ab28..b9fc2159 100644
 --- a/hw/display/Kconfig
 +++ b/hw/display/Kconfig
 @@ -149,3 +149,9 @@ config MAC_PVG_PCI
@@ -102,7 +102,7 @@ index 1e95ab2..b9fc215 100644
 +config CXD90014_HDMI
 +    bool
 diff --git a/hw/display/meson.build b/hw/display/meson.build
-index 90e6c04..9c1bae4 100644
+index 90e6c041..9c1bae4c 100644
 --- a/hw/display/meson.build
 +++ b/hw/display/meson.build
 @@ -145,3 +145,7 @@ endif
@@ -114,7 +114,7 @@ index 90e6c04..9c1bae4 100644
 +system_ss.add(when: 'CONFIG_DMP_SMAPH', if_true: files('cxd90014_vph.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_hdmi.c'))
 diff --git a/hw/display/trace-events b/hw/display/trace-events
-index 52786e6..f83538c 100644
+index 52786e6e..f83538cd 100644
 --- a/hw/display/trace-events
 +++ b/hw/display/trace-events
 @@ -224,3 +224,12 @@ apple_gfx_iosfc_unmap_memory(void *a, void *b, void *c, void *d, void *e, void *
@@ -131,7 +131,7 @@ index 52786e6..f83538c 100644
 +cxd90014_hdmi_tmds(int on, unsigned vic) "tmds %d (AVI VIC %u)"
 +cxd90014_hdmi_ddc_read(unsigned addr, unsigned segm, unsigned off, unsigned count, int nack) "DDC read addr 0x%02x segm %u offset 0x%02x count %u nack %d"
 diff --git a/hw/dma/Kconfig b/hw/dma/Kconfig
-index 98fbb1b..76e58f5 100644
+index 98fbb1bb..76e58f52 100644
 --- a/hw/dma/Kconfig
 +++ b/hw/dma/Kconfig
 @@ -30,3 +30,6 @@ config SIFIVE_PDMA
@@ -142,7 +142,7 @@ index 98fbb1b..76e58f5 100644
 +config CXD90014_DMAC
 +    bool
 diff --git a/hw/dma/meson.build b/hw/dma/meson.build
-index cc7810b..50434c1 100644
+index cc7810be..50434c1e 100644
 --- a/hw/dma/meson.build
 +++ b/hw/dma/meson.build
 @@ -12,3 +12,6 @@ system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_dma.c', 'soc_dma.c'))
@@ -153,7 +153,7 @@ index cc7810b..50434c1 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_mdma.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_aif.c'))
 diff --git a/hw/dma/trace-events b/hw/dma/trace-events
-index 4c09790..f7b93e4 100644
+index 4c09790f..f7b93e46 100644
 --- a/hw/dma/trace-events
 +++ b/hw/dma/trace-events
 @@ -47,3 +47,17 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
@@ -175,7 +175,7 @@ index 4c09790..f7b93e4 100644
 +cxd_mdma_periph_rx_arm(int ch, uint32_t dst, uint64_t len) "ch%d fifo -> 0x%08x armed len %" PRIu64
 +cxd_mdma_periph_rx(int ch, uint32_t dst, uint64_t len) "ch%d fifo -> 0x%08x %" PRIu64 " bytes"
 diff --git a/hw/gpio/meson.build b/hw/gpio/meson.build
-index 7484061..bde66bb 100644
+index 74840619..bde66bbd 100644
 --- a/hw/gpio/meson.build
 +++ b/hw/gpio/meson.build
 @@ -18,3 +18,4 @@ system_ss.add(when: 'CONFIG_STM32L4X5_SOC', if_true: files('stm32l4x5_gpio.c'))
@@ -184,7 +184,7 @@ index 7484061..bde66bb 100644
  system_ss.add(when: 'CONFIG_PCF8574', if_true: files('pcf8574.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_SYSCTL', if_true: files('cxd90014_gpio.c'))
 diff --git a/hw/gpio/trace-events b/hw/gpio/trace-events
-index cea896b..f7a5229 100644
+index cea896b2..f7a5229b 100644
 --- a/hw/gpio/trace-events
 +++ b/hw/gpio/trace-events
 @@ -46,3 +46,6 @@ stm32l4x5_gpio_read(char *gpio, uint64_t addr) "GPIO%s addr: 0x%" PRIx64 " "
@@ -195,7 +195,7 @@ index cea896b..f7a5229 100644
 +# cxd90014_gpio.c
 +cxd90014_gpio_in(int port, uint32_t value) "P%d in 0x%08x"
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index 4e35657..7452c9c 100644
+index 4e356574..7452c9c7 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
 @@ -236,3 +236,18 @@ config XLNX_VERSAL_TRNG
@@ -218,7 +218,7 @@ index 4e35657..7452c9c 100644
 +config CXD90014_SYSCTL
 +    bool
 diff --git a/hw/misc/arm_l2x0.c b/hw/misc/arm_l2x0.c
-index 8b4b61e..7659e95 100644
+index 8b4b61ee..7659e951 100644
 --- a/hw/misc/arm_l2x0.c
 +++ b/hw/misc/arm_l2x0.c
 @@ -43,6 +43,7 @@ struct L2x0State {
@@ -255,7 +255,7 @@ index 8b4b61e..7659e95 100644
          return;
      case 0xF60:
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index b1d8d8e..715f1cc 100644
+index b1d8d8e5..715f1cca 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
 @@ -161,3 +161,19 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
@@ -279,7 +279,7 @@ index b1d8d8e..715f1cc 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index e3f64c0..b56e8c2 100644
+index e3f64c0f..b56e8c2f 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
 @@ -403,3 +403,59 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
@@ -343,7 +343,7 @@ index e3f64c0..b56e8c2 100644
 +a5k_lens_reply(uint64_t len, uint64_t pos, uint64_t taken, int id, int64_t us) "reply len %" PRIu64 " at %" PRIu64 " taken %" PRIu64 " first block 0x%02x t=%" PRId64
 +a5k_lens_in(int n, int level, int64_t us) "in%d = %d t=%" PRId64
 diff --git a/hw/net/meson.build b/hw/net/meson.build
-index e6759e2..665cf75 100644
+index e6759e26..665cf75e 100644
 --- a/hw/net/meson.build
 +++ b/hw/net/meson.build
 @@ -72,3 +72,4 @@ system_ss.add(when: 'CONFIG_ROCKER', if_true: files(
@@ -352,7 +352,7 @@ index e6759e2..665cf75 100644
  subdir('can')
 +system_ss.add(when: 'CONFIG_AR6003_SDIO', if_true: files('ar6003_fw.c'))
 diff --git a/hw/net/trace-events b/hw/net/trace-events
-index 72b69c4..d56ffb6 100644
+index 72b69c4a..d56ffb67 100644
 --- a/hw/net/trace-events
 +++ b/hw/net/trace-events
 @@ -517,3 +517,15 @@ xen_netdev_rx(int dev, int idx, int status, int flags) "vif%u idx %d status %d f
@@ -372,7 +372,7 @@ index 72b69c4..d56ffb6 100644
 +ar6003_eapol(const char *what, int vif, int msg) "EAPOL %s vif %d msg %d"
 +ar6003_net(const char *what, int vif, uint32_t len) "net %s vif %d len %u"
 diff --git a/hw/sd/Kconfig b/hw/sd/Kconfig
-index 633b9af..9f70cfd 100644
+index 633b9afe..9f70cfdb 100644
 --- a/hw/sd/Kconfig
 +++ b/hw/sd/Kconfig
 @@ -23,3 +23,7 @@ config SDHCI_PCI
@@ -384,7 +384,7 @@ index 633b9af..9f70cfd 100644
 +    bool
 +    select SD
 diff --git a/hw/sd/core.c b/hw/sd/core.c
-index d3c9017..b659c83 100644
+index d3c90174..b659c83d 100644
 --- a/hw/sd/core.c
 +++ b/hw/sd/core.c
 @@ -32,6 +32,14 @@ static inline const char *sdbus_name(SDBus *sdbus)
@@ -546,7 +546,7 @@ index d3c9017..b659c83 100644
  
      sdbus_set_inserted(from, false);
 diff --git a/hw/sd/meson.build b/hw/sd/meson.build
-index b43d45b..2ec1be3 100644
+index b43d45bc..2ec1be34 100644
 --- a/hw/sd/meson.build
 +++ b/hw/sd/meson.build
 @@ -10,3 +10,4 @@ system_ss.add(when: 'CONFIG_ASPEED_SOC', if_true: files('aspeed_sdhci.c'))
@@ -555,7 +555,7 @@ index b43d45b..2ec1be3 100644
  system_ss.add(when: 'CONFIG_CADENCE_SDHCI', if_true: files('cadence_sdhci.c'))
 +system_ss.add(when: 'CONFIG_AR6003_SDIO', if_true: files('ar6003_sdio.c'))
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 3c897e5..16529e1 100644
+index 3c897e54..16529e19 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -217,10 +217,26 @@ static uint8_t sdhci_slotint(SDHCIState *s)
@@ -610,7 +610,7 @@ index 3c897e5..16529e1 100644
  }
  
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index 8d49840..acdcc37 100644
+index 8d498409..acdcc378 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
 @@ -73,3 +73,11 @@ pl181_data_engine_idle(void) "data engine idle"
@@ -626,7 +626,7 @@ index 8d49840..acdcc37 100644
 +ar6003_irq(int level) "card irq %d"
 +ar6003_cccr_res(void) "CCCR RES"
 diff --git a/hw/timer/Kconfig b/hw/timer/Kconfig
-index b3d823c..44c8809 100644
+index b3d823ce..44c8809a 100644
 --- a/hw/timer/Kconfig
 +++ b/hw/timer/Kconfig
 @@ -65,3 +65,6 @@ config STELLARIS_GPTM
@@ -637,7 +637,7 @@ index b3d823c..44c8809 100644
 +config CXD4115_TIMER
 +    bool
 diff --git a/hw/timer/meson.build b/hw/timer/meson.build
-index 178321c..cd8a014 100644
+index 178321c0..cd8a0140 100644
 --- a/hw/timer/meson.build
 +++ b/hw/timer/meson.build
 @@ -34,3 +34,4 @@ specific_ss.add(when: 'CONFIG_IBEX', if_true: files('ibex_timer.c'))
@@ -646,7 +646,7 @@ index 178321c..cd8a014 100644
  specific_ss.add(when: 'CONFIG_AVR_TIMER16', if_true: files('avr_timer16.c'))
 +system_ss.add(when: 'CONFIG_CXD4115_TIMER', if_true: files('cxd4115_timer.c'))
 diff --git a/hw/timer/trace-events b/hw/timer/trace-events
-index c5b6db4..1e3ced9 100644
+index c5b6db49..1e3ced97 100644
 --- a/hw/timer/trace-events
 +++ b/hw/timer/trace-events
 @@ -120,3 +120,7 @@ hpet_ram_write_invalid_tn_cmp(void) "invalid HPET_TN_CMP + 4 write"
@@ -658,7 +658,7 @@ index c5b6db4..1e3ced9 100644
 +cxd4115_write(uint32_t ch, uint32_t off, uint32_t val) "ch%u +0x%x = 0x%08x"
 +cxd4115_fire(uint32_t ch, uint32_t ctrl) "ch%u match ctrl=0x%x"
 diff --git a/hw/usb/Kconfig b/hw/usb/Kconfig
-index 69c663b..cd352cf 100644
+index 69c663be..cd352cfb 100644
 --- a/hw/usb/Kconfig
 +++ b/hw/usb/Kconfig
 @@ -147,3 +147,6 @@ config XLNX_USB_SUBSYS
@@ -669,7 +669,7 @@ index 69c663b..cd352cf 100644
 +config CXD90014_USBHDC
 +    bool
 diff --git a/hw/usb/meson.build b/hw/usb/meson.build
-index 17360a5..a8d3150 100644
+index 17360a5b..a8d31500 100644
 --- a/hw/usb/meson.build
 +++ b/hw/usb/meson.build
 @@ -90,3 +90,6 @@ endif
@@ -680,7 +680,7 @@ index 17360a5..a8d3150 100644
 +# Sony a5000 (CXD90014) device controller + HDMAC + VBUS glue
 +system_ss.add(when: 'CONFIG_CXD90014_USBHDC', if_true: files('cxd90014_usbhdc.c'))
 diff --git a/hw/usb/trace-events b/hw/usb/trace-events
-index dd04f14..4351fd0 100644
+index dd04f14a..4351fd0d 100644
 --- a/hw/usb/trace-events
 +++ b/hw/usb/trace-events
 @@ -368,3 +368,17 @@ canokey_handle_data_out(uint8_t ep_out, uint32_t out_len) "ep %d len %d"
@@ -702,7 +702,7 @@ index dd04f14..4351fd0 100644
 +cxd_usbhdc_au_tx(uint8_t type, uint8_t ep, uint32_t id, uint32_t arg, uint32_t len) "A5KU tx type 0x%x ep 0x%x id %u arg 0x%x len %u"
 +cxd_usbhdc_req_done(uint8_t type, uint8_t ep, uint32_t id, uint32_t status) "request type 0x%x ep 0x%x id %u status %u"
 diff --git a/include/hw/sd/sd.h b/include/hw/sd/sd.h
-index 55d363f..755bd13 100644
+index 55d363f5..755bd13b 100644
 --- a/include/hw/sd/sd.h
 +++ b/include/hw/sd/sd.h
 @@ -155,6 +155,11 @@ struct SDBusClass {
@@ -725,7 +725,7 @@ index 55d363f..755bd13 100644
  
  #endif /* HW_SD_H */
 diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
-index 51fb30e..4a40702 100644
+index 51fb30ea..4a40702b 100644
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
 @@ -105,6 +105,9 @@ struct SDHCIState {
@@ -739,7 +739,7 @@ index 51fb30e..4a40702 100644
  typedef struct SDHCIState SDHCIState;
  
 diff --git a/target/arm/cpu.c b/target/arm/cpu.c
-index e2b2337..87ca75e 100644
+index e2b23373..87ca75ea 100644
 --- a/target/arm/cpu.c
 +++ b/target/arm/cpu.c
 @@ -1516,6 +1516,10 @@ static const Property arm_cpu_reset_cbar_property =
@@ -763,7 +763,7 @@ index e2b2337..87ca75e 100644
  
      if (arm_feature(&cpu->env, ARM_FEATURE_V8)) {
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
-index dc9b6dc..92689be 100644
+index dc9b6dce..92689be8 100644
 --- a/target/arm/cpu.h
 +++ b/target/arm/cpu.h
 @@ -1090,6 +1090,12 @@ struct ArchCPU {
@@ -780,7 +780,7 @@ index dc9b6dc..92689be 100644
  
      /*
 diff --git a/target/arm/tcg/cpu32.c b/target/arm/tcg/cpu32.c
-index a2a23ea..6736165 100644
+index a2a23eae..67361653 100644
 --- a/target/arm/tcg/cpu32.c
 +++ b/target/arm/tcg/cpu32.c
 @@ -454,6 +454,53 @@ static void cortex_a9_initfn(Object *obj)
@@ -846,7 +846,7 @@ index a2a23ea..6736165 100644
      { .name = "cortex-a15",  .initfn = cortex_a15_initfn },
      { .name = "cortex-r5",   .initfn = cortex_r5_initfn },
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index f7d6d8c..e878498 100644
+index f7d6d8ce..e878498b 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
 @@ -2928,6 +2928,7 @@ static void do_coproc_insn(DisasContext *s, int cpnum, int is64,
@@ -914,7 +914,7 @@ index f7d6d8c..e878498 100644
      dc->be_data = EX_TBFLAG_ANY(tb_flags, BE_DATA) ? MO_BE : MO_LE;
      condexec = EX_TBFLAG_AM32(tb_flags, CONDEXEC);
 diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
-index f974996..d49abb0 100644
+index f974996f..d49abb01 100644
 --- a/target/arm/tcg/translate.h
 +++ b/target/arm/tcg/translate.h
 @@ -128,6 +128,8 @@ typedef struct DisasContext {
@@ -927,7 +927,7 @@ index f974996..d49abb0 100644
      bool align_mem;
      /* True if PSTATE.IL is set */
 diff --git a/ui/cocoa.m b/ui/cocoa.m
-index 23b7a73..aa8ef70 100644
+index 23b7a736..aa8ef70d 100644
 --- a/ui/cocoa.m
 +++ b/ui/cocoa.m
 @@ -1004,21 +1004,22 @@ - (bool) handleEventLocked:(NSEvent *)event

@@ -68,7 +68,19 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qom/object.h"
+#include "exec/cpu-common.h"      /* cpu_physical_memory_read (buffer observation) */
 #include "trace.h"
+
+/*
+ * Buffer observation (1:1 request/response strategy, docs/RE/subsystems/0005).
+ * The SA start mailbox words cha_mbx0..3 are DDR-base-relative offsets: the real
+ * PA = prog_base(+0x008, =0x80000000) + cha_mbxN (subsystems/0005 §3.3).  This
+ * lets the model READ the guest's engine buffers (carve-out 0x8C800000..0xA0000000)
+ * so the engine's requests can be observed with their data, the prerequisite for a
+ * functional/replay model (subsystems/0004 §3).  Read-only; logging only.
+ */
+#define A5K_DDR_BASE 0x80000000ULL
+#define A5K_SA_OBS_SUM 0x1000     /* bytes to checksum per buffer (bounded) */
 
 #define TYPE_CXD_SA "cxd90014-sa"
 OBJECT_DECLARE_SIMPLE_TYPE(CxdSaState, CXD_SA)
@@ -139,12 +151,44 @@ static void sa_done(void *opaque)
     sa_update(s);
 }
 
+/* Observe a mailbox-referenced engine buffer: resolve PA = base + off, read a
+ * sample + checksum from guest RAM, and log.  base = prog-base reg if set, else the
+ * DDR base.  off==0 means "unused" (skip). */
+static void sa_observe_buf(CxdSaState *s, const char *tag, uint32_t off)
+{
+    if (off == 0) {
+        return;
+    }
+    uint64_t base = R(SA_PROG) ? R(SA_PROG) : A5K_DDR_BASE;
+    uint64_t pa = base + off;
+    uint8_t head[16];
+    cpu_physical_memory_read(pa, head, sizeof head);
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < A5K_SA_OBS_SUM; i += 4) {
+        uint8_t w[4];
+        cpu_physical_memory_read(pa + i, w, 4);
+        sum += (uint32_t)w[0] | w[1] << 8 | w[2] << 16 | (uint32_t)w[3] << 24;
+    }
+    qemu_log_mask(LOG_UNIMP,
+        "cxd90014-sa%u: %s off 0x%08x -> PA 0x%09" PRIx64
+        " head %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x"
+        " sum[0x%x]=0x%08x\n", s->index, tag, off, pa,
+        head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7],
+        head[8], head[9], head[10], head[11], head[12], head[13], head[14],
+        head[15], A5K_SA_OBS_SUM, sum);
+}
+
 static void sa_start(CxdSaState *s)
 {
     s->starts++;
     trace_cxd_sa_start(s->index, s->starts, R(SA_ENTRY), R(SA_PROG),
                        R(SA_MBOX_A), R(SA_MBOX_A + 4), R(SA_MBOX_A + 8),
                        R(SA_MBOX_A + 12));
+    /* observe the referenced engine buffers (read-only, subsystems/0005) */
+    sa_observe_buf(s, "cha_mbx0", R(SA_MBOX_A));
+    sa_observe_buf(s, "cha_mbx1", R(SA_MBOX_A + 4));
+    sa_observe_buf(s, "cha_mbx2", R(SA_MBOX_A + 8));
+    sa_observe_buf(s, "cha_mbx3", R(SA_MBOX_A + 12));
     qemu_log_mask(LOG_UNIMP, "cxd90014-sa%u: start #%u entry 0x%08x "
                   "+0x008 0x%08x mbox %08x %08x %08x %08x (null SA: "
                   "completes with factor A 0x01, no data)\n",
