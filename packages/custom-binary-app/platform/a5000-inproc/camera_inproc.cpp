@@ -397,6 +397,10 @@ static const short kRawColorSpace[]={ 0, 1 };          // #54 [standard,expanded
 static const short kRawSoftSkin[] = { 0, 3, 2, 1 };    // #57 [off,low,middle,high] SoftSkin ev32 {Off0,High1,Mid2,Low3}
 static const short kRawWindNoise[]= { 1, 0, -1 };      // #9  [off,on,auto]   MovieWindNoiseReduction ev46 (no 'auto' raw)
 static const short kRawTracking[] = { 0, 1 };          // #55 [off,on]        ObjectTracking ev29 {Off0,On1}
+// #105 monitor brightness (settings/0001): stock SetupLCDBrightness = CVPDM group 120, raw
+// Auto0/Manual1/Sunny2/Normal3/Bright4. Our 4 options [auto,low,mid,high] -> raw {0,1,3,4}.
+// 'low'->Manual(1) is the closest fixed-level raw [device-seal]; read-back guard rejects mismatches.
+static const short kRawBrightness[] = { 0, 1, 3, 4 };
 static const GroupApply kGroupApply[] = {
     // item, eventId, conv, semantic, note, rawByOpt, nOpt   (eventId = DISASM/settings_tree PROVEN)
     { 17, 8,   GCONV_IDENTITY,  'P', "flash-mode ev8 (SET_STROBE_MODE_CMD): A-side{off0,auto1,fill2}==raw PROVEN", 0, 0 },
@@ -406,6 +410,7 @@ static const GroupApply kGroupApply[] = {
     { 46, 26,  GCONV_IDENTITY,  'S', "picture-effect ev26 PROVEN; raw=ArtFilter enum w/ sub-variants (A-side!=raw past off)", 0, 0 },
     { 59, 208, GCONV_IDENTITY,  'S', "x-steadyshot ev208 PROVEN boolean{on1,off0}; off=0 OK, on mapping device-seal", 0, 0 },
     { 80, 208, GCONV_IDENTITY,  'S', "anti-blur ev208 PROVEN boolean{on1,off0}; off=0 OK, onetime=2 invalid->REJECTED (safe)", 0, 0 },
+    { 105, 120, GCONV_IDENTITY, 'S', "monitor-brightness ev120 (settings/0001) {auto0,low->manual1,mid->normal3,high->bright4}", kRawBrightness, 4 },
     // --- option-index raw map (settings_tree §15 label-matched; read-back guarded) --------------
     { 20, 12,  GCONV_IDENTITY,  'P', "red-eye-reduction ev12 {on0,off1} settings_tree RedEyeReduction", kRawRedEye,    2 },
     { 37, 27,  GCONV_IDENTITY,  'P', "long-exposure-NR ev27 {off1,on0} settings_tree StillLongExposureNR", kRawLongExpNR, 2 },

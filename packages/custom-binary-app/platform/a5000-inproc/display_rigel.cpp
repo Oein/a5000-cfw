@@ -159,8 +159,9 @@ struct HandToStock {
     int                sawChange;   // current view changed away from preOpen (view came up)
     long               startMs;     // begin() time (for the fail-safe timeout)
     int                passthrough; // 1 = INDEFINITE stock-shooting passthrough (no view-close/timeout resume)
+    int                autoStock;   // 1 = funcMode gate handed us to stock (stock funcMode 21/23 or non-native); auto-resumes
 };
-HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0 };
+HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0 };
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
 static const long HTS_TIMEOUT_MS = 60000;                 // fail-safe: never hand off forever
 static long hts_mono_ms() {
@@ -169,6 +170,40 @@ static long hts_mono_ms() {
 }
 
 int my_vdfSend(const void *recs, int count);
+
+// ---- funcMode gating + menu present-disable (display/0005 §4, 0007 §7, camera/0001) ----
+// Cached stock funcMode (getCurrentFuncEventMode @0x394924), refreshed by funcModeTick() from the
+// worker's poll(). -1 = unknown. Shooting is NOT a single value (camera/0001: 3..8,1,...); the stock
+// views we must never fight are 21 (playback) and 23 (menu / DISP info view, path-B FbContainer).
+static volatile int g_funcMode = -1;
+static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23; }
+
+// UpdateManager present-disable word (mgr+100). RAM-only; restored when we hand back to stock.
+// Kill switch: `touch /android/a5k/no_presentdisable` (skips the write) in case disabling the stock
+// present also starves the detour-swap carrier (my_vdfSend only runs on stock submits).
+static volatile unsigned *g_pdWord = 0;
+static unsigned           g_pdSaved = 0;
+static int                g_pdSet   = 0;
+static void presentDisable(bool on) {
+    a5kinproc::Engine *e = g_hts.eng;
+    if (on) {
+        if (g_pdSet || !e || !e->ok()) return;
+        if (access("/android/a5k/no_presentdisable", F_OK) == 0) return;
+        typedef void *(*fn_mg)();
+        void *mgr = ((fn_mg)((e->libObj() + a5kinproc::OFF_fbc_mgr_get) | 1))();
+        if (!mgr) return;                                   // singleton absent -> no-op
+        g_pdWord  = (volatile unsigned *)((unsigned char *)mgr + a5kinproc::UPDATEMGR_PRESENT_DISABLE_WORD);
+        g_pdSaved = *g_pdWord;
+        *g_pdWord = 1;
+        g_pdSet   = 1;
+        plog("hts: menu present-disable ON (mgr+%d: %u->1)", a5kinproc::UPDATEMGR_PRESENT_DISABLE_WORD, g_pdSaved);
+    } else if (g_pdSet) {
+        if (g_pdWord) *g_pdWord = g_pdSaved;
+        g_pdSet = 0;
+        plog("hts: menu present-disable OFF (mgr+%d=%u restored)", a5kinproc::UPDATEMGR_PRESENT_DISABLE_WORD, g_pdSaved);
+    }
+}
+
 
 void vh_write_patch() {
     unsigned char *t = (unsigned char *)g_vh.target;
@@ -1214,6 +1249,7 @@ void handToStock_begin(Engine *eng) {
     g_hts.startMs     = hts_mono_ms();
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend now step back
+    presentDisable(false);               // stock must composite its own view
     handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
     uicore::logf("hts: BEGIN preOpenView=0x%08x (suspend present + release input)", g_hts.preOpen);
     plog("hts: BEGIN preOpenView=0x%08x", g_hts.preOpen);
@@ -1226,6 +1262,7 @@ void handToStock_begin(Engine *eng) {
 void handToStock_poll() {
     if (!g_hts.active) return;
     if (g_hts.passthrough) return;      // indefinite stock-shooting: only stockShooting_end() resumes
+    if (g_hts.autoStock) return;        // funcMode gate: only funcModeTick() resumes
     long age = hts_mono_ms() - g_hts.startMs;
     unsigned cur = g_hts.curViewAddr ? *(volatile unsigned *)g_hts.curViewAddr : g_hts.preOpen;
     if (cur != g_hts.preOpen) g_hts.sawChange = 1;           // stock view actually came up
@@ -1234,6 +1271,7 @@ void handToStock_poll() {
     if (reverted || timedout) {
         g_hts.active = 0;
         __sync_synchronize();
+        presentDisable(true);            // our UI is back: keep the stock widget present off
         uicore::logf("hts: RESUME (%s) curView=0x%08x age=%ldms -> restore present + input",
                      reverted ? "view-closed" : "timeout", cur, age);
         plog("hts: RESUME (%s) curView=0x%08x age=%ldms", reverted ? "view-closed" : "timeout", cur, age);
@@ -1242,6 +1280,8 @@ void handToStock_poll() {
 
 // Force resume (teardown / fail-safe). Safe to call when inactive.
 void handToStock_end() {
+    presentDisable(false);                // teardown/fail-safe: always give the stock present back
+    g_hts.autoStock = 0;
     if (g_hts.active) {
         g_hts.active = 0;
         g_hts.passthrough = 0;
@@ -1258,11 +1298,60 @@ void handToStock_end() {
 // opens. Brick-0: RAM-only, fully reversible; if our worker dies here the panel + input simply
 // stay with the stock camera (the safe state).
 bool stockShooting_active() { return g_hts.passthrough != 0; }
+// Current stock funcMode (cached; live read as fallback). -1 = unknown. (camera/0001)
+int currentFuncMode() {
+    int m = g_funcMode;
+    if (m < 0 && g_hts.eng && g_hts.eng->ok()) m = g_hts.eng->currentFuncEventMode();
+    return m;
+}
+
+// Should the passthrough input hook swallow DISP? Only while the stock camera is in a native
+// SHOOTING funcMode (known and not 21/23): swallowing keys inside a stock view would trap the
+// user in it. Unknown mode -> false (fail-safe: pass through). (display/0005 §4-①)
+bool stockShooting_consumeDisp() {
+    if (!g_hts.passthrough) return false;
+    int m = g_funcMode;
+    return m >= 0 && !funcModeIsStockView(m);
+}
+
+// funcMode gate (issue 1). Called every frame from poll() (worker thread, ~80ms throttled).
+// If the stock camera is in a stock view (21 playback / 23 menu+DISP info) or Android/non-native
+// is foreground while OUR UI is engaged, step back: our swap/present stop and keys go to stock
+// (the user can exit the stock view). Auto-resumes when stock returns to a shooting funcMode.
+void funcModeTick() {
+    Engine *e = g_hts.eng;
+    if (!e || !e->ok()) return;
+    long now = hts_mono_ms();
+    static long last = 0;
+    if (now - last < 80) return;
+    last = now;
+    int m = e->currentFuncEventMode();
+    g_funcMode = m;
+    bool stockView = funcModeIsStockView(m) || !e->viewIsNative();
+    if (stockView && !g_hts.active) {
+        g_hts.autoStock = 1;
+        __sync_synchronize();
+        g_hts.active = 1;
+        presentDisable(false);
+        handToStock_forceReleaseInput();
+        uicore::logf("hts: funcMode gate -> STOCK (funcMode=%d) our overlay off", m);
+    } else if (!stockView && g_hts.autoStock) {
+        g_hts.autoStock = 0;
+        if (!g_hts.passthrough) {
+            g_hts.active = 0;
+            __sync_synchronize();
+            presentDisable(true);
+        }
+        uicore::logf("hts: funcMode gate -> back to shooting (funcMode=%d)", m);
+    }
+}
+
 void stockShooting_begin(Engine *eng) {
     g_hts.eng = eng;
     g_hts.passthrough = 1;
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend step back -> stock OSD shows
+    presentDisable(false);               // shooting = stock OSD: stock present must run
     handToStock_forceReleaseInput();     // keys to the stock camera now
     uicore::logf("hts: STOCK-SHOOTING begin (stock OSD + input; our overlay dormant)");
 }
@@ -1271,6 +1360,9 @@ void stockShooting_end() {
     g_hts.passthrough = 0;
     g_hts.active = 0;                     // re-engage our present + re-grab input next poll
     __sync_synchronize();
+    // MENU fix (display/0005 §4-②): while OUR menu is up keep the stock UpdateManager widget present
+    // off (mgr+100=1) so a path-B stock widget cannot overwrite ch53. Restored in stockShooting_begin.
+    presentDisable(true);
     uicore::logf("hts: STOCK-SHOOTING end (engage our UI)");
 }
 }

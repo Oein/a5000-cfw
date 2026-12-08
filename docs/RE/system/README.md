@@ -1,43 +1,43 @@
-# system — 시스템 / 유지보수 (Setup 탭 잔여 항목) RE
+# system — System / Maintenance (Remaining Setup Tab Items) RE
 
-> a5000(ILCE-5000) **Setup(공구) 탭**에서 다른 카테고리가 아직 다루지 않은 **시스템/유지보수** 항목을 매핑한다: 데모 모드, 센서 클리닝(존재 여부), 버전 표시, 인증 로고, 이미지 DB 복원, 미디어 정보 표시. 그리고 "이미 매핑된 시스템 항목"은 재작업하지 않고 해당 문서를 가리킨다.
+> Maps the **system/maintenance** items of the a5000 (ILCE-5000) **Setup (toolbox) tab** that other categories have not yet covered: demo mode, sensor cleaning (whether it exists), version display, certification logo, image DB recovery, and media info display. "Already mapped system items" are not reworked; they point to the corresponding documents.
 
-공통 모델: 이 항목들은 대부분 **값 토글(Backup propId / 설정노드)** 아니면 **뷰 실행(open-view Event)** 이다 — 실시간 카메라 데이터면이 아니다. 실행형은 [menu/0003](<../menu/0003. app-launch-and-action-items.md>)의 ViewManager open-view Event 경로를 그대로 탄다.
+Common model: most of these items are either **value toggles (Backup propId / setting node)** or **view launches (open-view Event)** — not real-time camera data surfaces. Executable ones follow the ViewManager open-view Event path of [menu/0003](<../menu/0003. app-launch-and-action-items.md>) as is.
 
-상태: **정적 분석 확정**(`packages/data/re/ida/` Hex-Rays 캐시 + 디바이스 실측 메뉴 inventory `packages/data/re/static/inventory.md` + `docs/RE/menu/0002` 교차). 영구 쓰기 안전등급은 [backup](../backup/README.md).
+Status: **statically confirmed** (cross-checked against the `packages/data/re/ida/` Hex-Rays cache + the device-measured menu inventory `packages/data/re/static/inventory.md` + `docs/RE/menu/0002`). The safety grade of persistent writes is in [backup](../backup/README.md).
 
-## 문서
-- [0001. maintenance-and-misc.md](<0001. maintenance-and-misc.md>) — 데모/클리닝/버전/인증로고/이미지DB복원/미디어정보 control + 기구 + route-b 판정, 그리고 "이미 커버됨" 매핑.
+## Documents
+- [0001. maintenance-and-misc.md](<0001. maintenance-and-misc.md>) — control + mechanism + route-b verdict for demo/cleaning/version/certification logo/image DB recovery/media info, and the "already covered" mapping.
 
-## 한 줄 결론
+## One-line conclusions
 
-| 항목 | control | 기구 | route-b 판정 | 커버 위치 |
+| Item | control | Mechanism | route-b verdict | Covered in |
 |---|---|---|---|---|
-| **데모 모드** `SetupDemoMode` | 영구 토글 On=0/Off=1 (Backup/설정노드) + 실행 `viewDemoMoviePb` | 아이들 시 데모 동영상 재생 | ✅ 토글+뷰 실행(안전) | **신규(여기)** + 실행경로 menu/0003 |
-| **센서 클리닝** `SetupCleaningMode` | — | 펌웨어엔 `ModelCleaning`/`MSGID_CLEANING_MODE_CMD`/`SeqCleaningMode` 존재하나 **a5000 메뉴엔 노출 안 됨** | ⛔ a5000 미노출(구현 불필요) | **신규(여기) — 핵심 발견** |
-| **버전** `SetupVersion` | 읽기전용 뷰 `ViewVersionNumberToInstance`(viewUnified6) | 펌웨어/렌즈 버전 문자열 표시 | ✅ 뷰 실행(읽기) | **신규(여기)** + menu/0003 |
-| **인증 로고** `CertificationLogo` | 읽기전용 뷰 `view/CERTIFICATIONLOGO`(viewUnified6) | 규제 인증 아이콘 표시 | ✅ 뷰 실행(읽기) | **신규(여기)** + menu/0003 |
-| **이미지 DB 복원** `MemoryCardRecoverImageDB` | 실행 뷰 `view/MANUALREPAIR`/`AUTOREPAIR`(viewUnified8) | SD 이미지DB(.MDB 등) 재작성(원본 보존) | 🔶 뷰 실행(장시간, 자동실행 금지) | menu/0003(경로) + 여기(기구) |
-| **미디어 정보 표시** `MemoryCardDisplayCardSpace` | 읽기전용 뷰 | SD 잔여 용량 표시 | ✅ 뷰 실행(읽기) | **신규(여기)** |
-| PAL/NTSC `SettingSetupNtscPalSEL` | 영구+재부팅 | TV 포맷 전환 | ⚠️ 순정 뷰 경유 권장(Tier B) | menu/0004(native-only) |
-| USB 연결/LUN, HDMI 해상도/제어 | 영구 토글/뷰 | — | ✅ 순정 뷰/토글 | menu/0003·0004, connectivity |
+| **Demo mode** `SetupDemoMode` | Persistent toggle On=0/Off=1 (Backup/setting node) + execute `viewDemoMoviePb` | Plays a demo movie when idle | ✅ Toggle + view launch (safe) | **New (here)** + execution path menu/0003 |
+| **Sensor cleaning** `SetupCleaningMode` | — | `ModelCleaning`/`MSGID_CLEANING_MODE_CMD`/`SeqCleaningMode` exist in firmware but are **not exposed in the a5000 menu** | ⛔ Not exposed on a5000 (no implementation needed) | **New (here) — key finding** |
+| **Version** `SetupVersion` | Read-only view `ViewVersionNumberToInstance` (viewUnified6) | Displays firmware/lens version strings | ✅ View launch (read) | **New (here)** + menu/0003 |
+| **Certification logo** `CertificationLogo` | Read-only view `view/CERTIFICATIONLOGO` (viewUnified6) | Displays regulatory certification icons | ✅ View launch (read) | **New (here)** + menu/0003 |
+| **Image DB recovery** `MemoryCardRecoverImageDB` | Execution view `view/MANUALREPAIR`/`AUTOREPAIR` (viewUnified8) | Rewrites the SD image DB (.MDB, etc.) (originals preserved) | 🔶 View launch (long-running, no auto-execution) | menu/0003 (path) + here (mechanism) |
+| **Media info display** `MemoryCardDisplayCardSpace` | Read-only view | Displays SD remaining capacity | ✅ View launch (read) | **New (here)** |
+| PAL/NTSC `SettingSetupNtscPalSEL` | Persistent + reboot | TV format switch | ⚠️ Via stock view recommended (Tier B) | menu/0004 (native-only) |
+| USB connection/LUN, HDMI resolution/control | Persistent toggle/view | — | ✅ Stock view/toggle | menu/0003·0004, connectivity |
 
-범례: ✅ 안전(토글/읽기뷰) · 🔶 실행형 주의 · ⚠️ 민감(영구/재부팅) · ⛔ a5000 미노출.
+Legend: ✅ safe (toggle/read view) · 🔶 executable, caution · ⚠️ sensitive (persistent/reboot) · ⛔ not exposed on a5000.
 
-## 이미 다른 RE가 커버한 시스템 항목 (재작업 안 함)
-- **포맷 / 설정 리셋(Initialize) / 파일 번호 / REC 폴더·새 폴더·폴더명 / USB 연결·LUN / HDMI 해상도·제어 / 언어 / 지역·날짜시간 / 클리닝·캘리브레이션 실행경로** → [menu/0003](<../menu/0003. app-launch-and-action-items.md>)(view-launch + 위험/게이트), [menu/0004](<../menu/0004. menu-item-implementation-map.md>)(네이티브 전용 ~13항목 목록).
-- **모니터 밝기** → [settings/0001](<../settings/0001. monitor-brightness-apply.md>)(group 120).
-- **절전 시작 시간 / 음량 / 오디오 신호 / 삭제 확인 / 타일 메뉴** 등 설정-노드 토글 enum → [menu/0002](<../menu/0002. stock-menu-inventory-device-verified.md>)(실측 inventory) + [backup](../backup/README.md)(영구 propId·쓰기 안전집합).
-- **영구 저장 안전등급**(propId Tier A/B/C) → [backup/0001](<../backup/0001. backup-bin-structure-and-write-safety.md>)·[0002](<../backup/0002. propid-mapping-measured.md>).
+## System items already covered by other RE (not reworked)
+- **Format / settings reset (Initialize) / file number / REC folder·new folder·folder name / USB connection·LUN / HDMI resolution·control / language / region·date-time / cleaning·calibration execution path** → [menu/0003](<../menu/0003. app-launch-and-action-items.md>) (view-launch + risk/gates), [menu/0004](<../menu/0004. menu-item-implementation-map.md>) (list of ~13 native-only items).
+- **Monitor brightness** → [settings/0001](<../settings/0001. monitor-brightness-apply.md>) (group 120).
+- **Power save start time / volume / audio signals / delete confirmation / tile menu** and other setting-node toggle enums → [menu/0002](<../menu/0002. stock-menu-inventory-device-verified.md>) (measured inventory) + [backup](../backup/README.md) (persistent propIds, write-safe set).
+- **Persistent storage safety grade** (propId Tier A/B/C) → [backup/0001](<../backup/0001. backup-bin-structure-and-write-safety.md>)·[0002](<../backup/0002. propid-mapping-measured.md>).
 
-## 핵심 결론
-- Setup 탭 잔여 항목은 **실시간 엔진 데이터면이 아니다** — 값 토글(영구=backup propId, 휘발=설정노드) 또는 뷰 실행이다. route-b는 전부 **순정 뷰를 open-view Event로 띄우거나**(menu/0003 경로) **안전한 토글**만 하면 된다. 벽돌 위험 0.
-- **센서 클리닝은 a5000에서 메뉴에 없다**(핵심 발견): 공유 펌웨어엔 `SetupCleaningMode`/`ModelCleaning`/`MSGID_CLEANING_MODE_CMD`/`SeqCleaningMode`가 컴파일돼 있으나, 디바이스 실측 Setup 탭(inventory, menu/0002)엔 항목이 없다 → a5000은 초음파 더스트 제거 하드웨어가 없어 노드가 게이트오프. 우리 UI에 넣을 것 없음.
-- 버전/인증로고/미디어정보 = 읽기전용 뷰. 데모 모드 = 영구 On/Off + 데모재생 뷰. 이미지DB복원 = 실행형(장시간, 자동실행 금지).
+## Key conclusions
+- The remaining Setup tab items are **not real-time engine data surfaces** — they are value toggles (persistent = backup propId, volatile = setting node) or view launches. route-b only needs to **launch stock views via the open-view Event** (menu/0003 path) or perform **safe toggles**. Brick risk 0.
+- **Sensor cleaning is not in the a5000 menu** (key finding): the shared firmware has `SetupCleaningMode`/`ModelCleaning`/`MSGID_CLEANING_MODE_CMD`/`SeqCleaningMode` compiled in, but the device-measured Setup tab (inventory, menu/0002) has no such item → the a5000 has no ultrasonic dust-removal hardware, so the node is gated off. Nothing to put in our UI.
+- Version/certification logo/media info = read-only views. Demo mode = persistent On/Off + demo playback view. Image DB recovery = executable (long-running, no auto-execution).
 
-## device-only / 미확정
-1. `SetupDemoMode` / PAL·NTSC 등 영구 토글의 정확한 **Backup propId**(subsystem 0x107 인덱스) — backup/0002 측정표와 대조해 확정(실기 메뉴-쓰기 덤프).
-2. `SetupVersion`이 읽는 펌웨어/렌즈 버전 문자열 **소스**(system model query 경로 상세) — 읽기전용이라 route-b 영향 없음, 필요 시 IDA.
-3. 센서 클리닝 게이트 조건(InhFeatureCheck 모델 플래그) — a5000 미노출만 확인됨, 게이트 분기 상세는 미확정(불필요).
+## device-only / unconfirmed
+1. The exact **Backup propId** (subsystem 0x107 index) of persistent toggles such as `SetupDemoMode` / PAL·NTSC — confirm by comparing against the backup/0002 measurement table (device menu-write dump).
+2. The **source** of the firmware/lens version strings read by `SetupVersion` (details of the system model query path) — read-only, so no route-b impact; IDA if needed.
+3. The sensor cleaning gate condition (InhFeatureCheck model flag) — only a5000 non-exposure is confirmed; gate branch details are unconfirmed (unnecessary).
 
-관련: [menu](../menu/README.md), [settings](../settings/README.md), [backup](../backup/README.md), [connectivity](../connectivity/README.md), [playback](../playback/README.md).
+Related: [menu](../menu/README.md), [settings](../settings/README.md), [backup](../backup/README.md), [connectivity](../connectivity/README.md), [playback](../playback/README.md).

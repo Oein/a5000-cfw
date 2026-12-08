@@ -1,16 +1,16 @@
-# backup — Backup.bin / BKID 영속 설정
+# backup — Backup.bin / BKID Persistent Settings
 
-`/setting/Backup.bin` 구조, 안전 쓰기 집합(Tier A/B/C), 설정↔propId 실측 매핑. (CVPDM 그룹 쓰기 경로와 설정 옵션 트리는 settings 카테고리 소관.)
+The `/setting/Backup.bin` structure, the safe write set (Tier A/B/C), and the measured setting↔propId mapping. (The CVPDM group write path and the setting option tree belong to the settings category.)
 
-| 번호 | 보고서 | 상태 |
+| No. | Report | Status |
 |---|---|---|
-| 0001 | [Backup.bin 구조와 쓰기 안전 등급](0001.%20backup-bin-structure-and-write-safety.md) | derived + observed |
-| 0002 | [설정 ↔ propId 실측 매핑](0002.%20propid-mapping-measured.md) | observed (6개 확정) |
-| 0003 | [제브라 라이브 적용 경로](0003.%20zebra-live-apply-path.md) | derived (SDCom 불가) |
+| 0001 | [Backup.bin structure and write-safety tiers](0001.%20backup-bin-structure-and-write-safety.md) | derived + observed |
+| 0002 | [Measured setting ↔ propId mapping](0002.%20propid-mapping-measured.md) | observed (6 confirmed) |
+| 0003 | [Zebra live apply path](0003.%20zebra-live-apply-path.md) | derived (not possible via SDCom) |
 
-## 열린 항목
-- Tier B(PAL/언어/지역) propId, Superior Auto propId
-- 유효 값 범위가 필요한 새 값 쓰기
-- 제브라 PARAMID 수치, BKID 심볼 정합
+## Open items
+- Tier B (PAL/language/region) propIds, Superior Auto propId
+- Writing new values that need a valid value range
+- Zebra PARAMID numbers, BKID symbol reconciliation
 
-원본 Backup.bin 파싱 결과, 173개 목록, BKID 심볼 목록(197)은 `packages/data/re/`(비공개).
+The original Backup.bin parse result, the 173 list, and the BKID symbol list (197) are in `packages/data/re/` (private).

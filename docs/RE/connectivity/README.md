@@ -1,31 +1,30 @@
-# connectivity — 무선/USB/앱 "기능 플로우" (사용자 기능 단위)
+# connectivity — Wireless/USB/app "feature flows" (per user-facing feature)
 
-> 순정 연결 기능(스마트폰 전송·스마트폰 제어/Smart Remote·TV 보기/DLNA·NFC 원터치·PlayMemories 앱·USB MTP/PC리모트)이
-> **진입점 → 어느 데몬/서비스 → 전송 프로토콜**로 어떻게 동작하는지, 그리고 route-b(주입 UI)가 각각을 **구동할 수 있나/
-> 순정·Android로 둬야 하나**를 정리. 스택 자체(AR6003/wpa_supplicant/USB 컨트롤러)·AF중 Wi-Fi 끊김은 아래 선행 문서 소관.
+> Documents how the stock connectivity features (send to smartphone, smartphone control/Smart Remote, view on TV/DLNA, NFC one-touch, PlayMemories apps, USB MTP/PC Remote) work as
+> **entry point → which daemon/service → transport protocol**, and whether route-b (the injected UI) **can drive each of them or should leave them to stock/Android**. The stacks themselves (AR6003/wpa_supplicant/USB controller) and the Wi-Fi drop during AF are covered by the prior documents below.
 
-| 번호 | 보고서 | 상태 |
+| No. | Report | Status |
 |---|---|---|
-| 0001 | [Wi-Fi·NFC·USB·앱 기능 플로우 + route-b 판정](0001.%20wifi-nfc-usb-apps.md) | derived(정적) + emulator-observed. 6개 기능 플로우 전수 매핑. orb-server(WebAPI :10000) 신규 RE 포함 |
+| 0001 | [Wi-Fi/NFC/USB/app feature flows + route-b verdict](0001.%20wifi-nfc-usb-apps.md) | derived (static) + emulator-observed. Full mapping of the 6 feature flows. Includes new RE of orb-server (WebAPI :10000) |
 
-## 현재 요약 (한 줄씩)
-- **스마트폰 제어 / Smart Remote** = Sony **Camera Remote API**(`orb-server` 독립 데몬, TCP **:10000**, 엔드포인트 `/sony/camera|guide|system`, 라이브뷰 MJPEG **:60152**). im.elf WebApiAddon이 실제 카메라 명령 처리, orb-server는 HTTP↔im.elf 브리지. route-b가 **직접 띄울 수 있음**(RAM 바이너리).
-- **TV 보기** = UPnP/**DLNA DMS**(MediaServer:1, ContentDirectory+ConnectionManager) + Sony **XPushList** 서비스로 DMR(TV)에 푸시. 서버는 **im.elf 내부**(`libInfraDlnaControl`), 독립 데몬 아님.
-- **스마트폰 전송 / 컴퓨터 전송** = Wi-Fi Direct GO(카메라=AP 10.0.0.1) 뒤 im.elf 내부 전송 서버가 PlayMemories Mobile/PlayMemories Home에 이미지 제공. 전송 와이어 세부는 device-only.
-- **NFC 원터치** = FeliCa Plug 동적 태그(읽기전용 NDEF: Wi-Fi Direct SSID/PW + PlayMemories AAR). 상세는 `emulator/docs/RE_NFC.md`. route-b는 on/off·handover 구독만 가능, 태그 응답은 im.elf 내부 InfraNfc 고정.
-- **PlayMemories 앱(PMCA)** = `/android` chroot 안 Android 2.3.7 액티비티. 실행=ABT 월드 스위치(`menu/0003`). 설치=USB 앱다운로드 가젯(`emulator/docs/RE_USB_APP_INSTALL.md`). OpenMemories 중단 → 우리 자작 설계로 대체.
-- **USB MTP vs PC리모트** = 같은 F_USB20HDC 가젯, PID만 다름(MTP 0x047D계열 / PC-Remote 0x0641). 모드 선택 = `view/USBAUTO|USBMASSSTORAGE|USBMTP|USBREMOTEPC`. 컨트롤러는 `emulator/docs/RE_USB*`.
+## Current summary (one line each)
+- **Smartphone control / Smart Remote** = Sony **Camera Remote API** (`orb-server` standalone daemon, TCP **:10000**, endpoints `/sony/camera|guide|system`, live view MJPEG **:60152**). The im.elf WebApiAddon handles the actual camera commands; orb-server is an HTTP↔im.elf bridge. route-b **can launch it directly** (RAM binary).
+- **View on TV** = UPnP/**DLNA DMS** (MediaServer:1, ContentDirectory+ConnectionManager) + the Sony **XPushList** service pushing to a DMR (TV). The server is **inside im.elf** (`libInfraDlnaControl`), not a standalone daemon.
+- **Send to smartphone / send to computer** = behind the Wi-Fi Direct GO (camera = AP 10.0.0.1), a transfer server inside im.elf serves images to PlayMemories Mobile/PlayMemories Home. Transfer wire details are device-only.
+- **NFC one-touch** = FeliCa Plug dynamic tag (read-only NDEF: Wi-Fi Direct SSID/PW + PlayMemories AAR). Details in `emulator/docs/RE_NFC.md`. route-b can only subscribe to on/off and handover; the tag response is fixed inside im.elf InfraNfc.
+- **PlayMemories apps (PMCA)** = Android 2.3.7 activities inside the `/android` chroot. Launching = ABT world switch (`menu/0003`). Installation = USB app-download gadget (`emulator/docs/RE_USB_APP_INSTALL.md`). OpenMemories is discontinued → replaced by our own design.
+- **USB MTP vs PC Remote** = the same F_USB20HDC gadget, only the PID differs (MTP 0x047D family / PC-Remote 0x0641). Mode selection = `view/USBAUTO|USBMASSSTORAGE|USBMTP|USBREMOTEPC`. The controller is in `emulator/docs/RE_USB*`.
 
-## 선행/인접 문서 (중복 작성 금지)
-- `packages/emulator/docs/RE_WIFI.md` — AR6003 스택·wpa_supplicant·CT 서비스·에뮬 모델 스펙.
-- `packages/emulator/docs/RE_NFC.md` — NFC 칩/드라이버/NDEF/handover 전수.
-- `packages/emulator/docs/RE_USB.md` · `RE_USB_DEVICE_CONTROLLER.md` · `RE_STORAGE_USB.md` · `RE_USB_APP_INSTALL.md` — USB 가젯/컨트롤러/앱설치.
-- `docs/RE/network/0001` — AF중 Wi-Fi 끊김(스케줄링 기아). **본 카테고리는 이걸 다시 다루지 않음.**
-- `docs/RE/menu/0003` — 앱 실행(ABT 월드 스위치)·액션 항목·무선 메뉴 트리거.
-- `packages/android-app/docs/NATIVE_PORT_PLAN.md §5` — Wi-Fi 자작 설계(W1~W6).
+## Prior/adjacent documents (do not duplicate)
+- `packages/emulator/docs/RE_WIFI.md` — AR6003 stack, wpa_supplicant, CT services, emulator model spec.
+- `packages/emulator/docs/RE_NFC.md` — full NFC chip/driver/NDEF/handover coverage.
+- `packages/emulator/docs/RE_USB.md` · `RE_USB_DEVICE_CONTROLLER.md` · `RE_STORAGE_USB.md` · `RE_USB_APP_INSTALL.md` — USB gadget/controller/app install.
+- `docs/RE/network/0001` — Wi-Fi drop during AF (scheduling starvation). **This category does not cover it again.**
+- `docs/RE/menu/0003` — app launching (ABT world switch), action items, wireless menu triggers.
+- `packages/android-app/docs/NATIVE_PORT_PLAN.md §5` — our own Wi-Fi design (W1~W6).
 
-## 열린 항목 (device-only)
-- Camera Remote API의 실제 getEvent/liveview 바이트, orb-server↔im.elf IPC 메시지 포맷(정적 심볼은 확보, 런타임 캡처 필요).
-- "스마트폰 전송" 이미지 전송 와이어 프로토콜(DLNA pull인지 Sony 전용 push인지) — 실기/폰앱 캡처.
-- ABT `ANDROID_*` cmd 숫자값과 프로덕션 호출 시퀀스(`menu/0003` 미확정).
-- PC Remote(USBREMOTEPC) PTP 벤더 오퍼레이션 세트.
+## Open items (device-only)
+- The actual getEvent/liveview bytes of the Camera Remote API, and the orb-server↔im.elf IPC message format (static symbols obtained; runtime capture needed).
+- The wire protocol for "send to smartphone" image transfer (DLNA pull or Sony-specific push) — real device/phone-app capture.
+- The numeric values of the ABT `ANDROID_*` cmds and the production call sequence (`menu/0003` unresolved).
+- The PC Remote (USBREMOTEPC) PTP vendor operation set.

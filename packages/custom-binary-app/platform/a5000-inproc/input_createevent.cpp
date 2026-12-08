@@ -37,7 +37,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); void handToStock_poll(); bool stockShooting_active(); }
+namespace a5kinproc { bool handToStock_active(); void handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -119,6 +119,9 @@ static long mono_ms() {
     return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#ifndef A5K_DISP_KEY_CODE
+#define A5K_DISP_KEY_CODE 0x07u   // DISP = wheel-UP tact key (display/0005); unverified on device
+#endif
 static int codeToIsv(unsigned code);     // fwd: "do we handle this key?" gate for consume
 
 typedef void (*evctor_fn)(void *, unsigned int, unsigned char, unsigned char);
@@ -143,6 +146,14 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         // peek the MENU button so our UI can open. Consume only MENU (so the stock menu does not
         // also open); the id was recorded to the ring above, so poll() delivers it to our app.
         if (!g_own && code == 0x11u && a5kinproc::stockShooting_active())
+            return 0;
+        // DISP (display/0005 §3-§4①, 0008): a leaked DISP makes stock enter funcMode 23
+        // (ViewShootingInfoDisp, path-B FbContainer submit) which our detour-swap cannot cover and
+        // which then sticks. Swallow it while stock is in a native SHOOTING funcMode. On the a5000
+        // DISP is the control-wheel UP tact key (KEY_TACT_UP = 0x07, same code codeToIsv maps to
+        // NAV_UP) [UNVERIFIED on device: if DISP is another code, set A5K_DISP_KEY_CODE]. Never
+        // consumed inside a stock view (funcMode 21/23) or when the mode is unknown.
+        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp())
             return 0;
     }
     void *e = malloc(0x10);                   // pass-through: reimplement the stock function
@@ -323,6 +334,7 @@ public:
         g_hb_ms = mono_ms();
         // Hand-to-stock: while a stock view (openView) owns the panel, RELEASE input
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
+        a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
         if (a5kinproc::handToStock_active()) g_own = 0;
         else if (g_patched) g_own = 1;            // own input only once the hook is live
         // No-reboot teardown: `touch /android/a5k/stop` makes the worker quit

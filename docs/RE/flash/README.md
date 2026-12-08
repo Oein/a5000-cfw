@@ -1,38 +1,38 @@
-# flash — 내장 팝업 플래시 (스트로보) RE
+# flash — Built-in Pop-up Flash (Strobe) RE
 
-> a5000(ILCE-5000)의 **내장 팝업 플래시**를 end-to-end로 매핑한다: 플래시 모드(끔/자동/강제/저속동기/후막동기), 플래시 보정(광량), 적목 감소, 그리고 팝업·충전·발광(fire) 기구와 OSD용 상태 이벤트.
+> Maps the a5000 (ILCE-5000) **built-in pop-up flash** end to end: flash modes (off/auto/fill/slow sync/rear sync), flash compensation (light amount), red-eye reduction, and the pop-up · charge · fire mechanism with the status events for the OSD.
 
-공통 모델 = focus/shooting/scene와 동일한 **엔진-소유 데이터면**이다: 플래시의 충전·팝업·발광 타이밍은 **순정 엔진(libObj `ObjCamera`/`CamMgr` + 전원 서브보드)** 이 소유하고, 뷰(UI)는 **모드/보정/적목 set + 상태 read**만 한다. 발광은 촬영 시퀀스에서 엔진이 셔터와 동기해 수행 — route-b는 건드릴 필요가 없다(촬영 passthrough).
+The common model = the same **engine-owned data plane** as focus/shooting/scene: the flash's charging, pop-up, and fire timing are owned by the **stock engine (libObj `ObjCamera`/`CamMgr` + the power sub-board)**, and the view (UI) only does **mode/compensation/red-eye set + state read**. The engine performs the firing synchronized with the shutter in the shooting sequence — route-b does not need to touch it (shooting passthrough).
 
-상태: **정적 분석 확정**(로컬 Hex-Rays 캐시 `packages/data/re/ida/libObj.so.c` + SDCom 카탈로그 `packages/data/re/scalar/`). 저수준 HV 충전/트리거(발광 소자 구동)는 디컴파일 집합(av-cam)에 **없음** → 전원 서브보드/서브MCU 소유로 device-only. enum 일부 raw 수치는 실기 라이브덤프 필요(문서에 명시).
+Status: **Static analysis confirmed** (local Hex-Rays cache `packages/data/re/ida/libObj.so.c` + SDCom catalog `packages/data/re/scalar/`). The low-level HV charge/trigger (driving the flash element) is **not in** the decompiled set (av-cam) → owned by the power sub-board/sub-MCU, so device-only. Some raw enum values need a real-device live dump (noted in the document).
 
-## 문서
-- [0001. flash-modes-and-fire.md](<0001. flash-modes-and-fire.md>) — 플래시 모드/보정/적목 control id + enum + 팝업/충전/발광 기구 + OSD 상태 경로 + route-b 판정.
+## Documents
+- [0001. flash-modes-and-fire.md](<0001. flash-modes-and-fire.md>) — flash mode/compensation/red-eye control ids + enums + pop-up/charge/fire mechanism + OSD state path + route-b verdict.
 
-## 한 줄 결론 (feature별 control id + 기구 + route-b)
+## One-line conclusions (control id + mechanism + route-b per feature)
 
-| 기능 | control id (우리가 set) | 엔진 기구 | OSD/이벤트(read) | route-b 판정 |
+| Feature | control id (we set) | Engine mechanism | OSD/event (read) | route-b verdict |
 |---|---|---|---|---|
-| 플래시 모드 | **SDCom param 264 `strobeModeType`** (set=`CameraSetParameters 0x1003`), 반영본 `276 strobeModeType2` / 엔진 `PARAMID_STROBE_MODE` · `MSGID_SET_STROBE_MODE_CMD` | 엔진이 모드에 따라 발광/동기(앞막·뒤막) 타이밍 결정 | SDCom 이벤트 `0x1319`(+`0x1346 0x134b`), `CameraEventFlashModeParamList` | ✅ set(SDCom 직결), enum=inventory 확정 |
-| 플래시 보정(광량) | **SDCom param 278 `strobeEvShift`** / 엔진 `PARAMID_STROBE_EV_SHIFT` · `MSGID_SET_STROBE_EV_SHIFT_CMD` (스텝=`PARAMID_STROBE_EV_STEP`) | 발광량 보정(±3.0EV) | — | ✅ set(SDCom 직결), enum 32값 확정 |
-| 적목 감소 | **SDCom param 277 `redEyeReduction`** / 엔진 `PARAMID_RED_EYE_REDUCTION_MODE` · `MSGID_SET_RED_EYE_REDUCTION_MODE_CMD` | 본발광 전 예비발광 | 상태 `NID_AUTO_RED_EYE_REDUCTION_STATUS` | ✅ set(On/Off), raw값 주의(§아래) |
-| 팝업 상태(올림/내림) | 엔진 `PARAMID_STROBE_POPUP` (set=`MSGID_SET_STROBE_POPUP_CMD`) | 팝업 모터(엔진/서브보드 소유) | **`NID_STROBE_POPUP`**(EID `0x201E`) = 0 내림/1 올림 → PARAMID 38396(bool) | 🔶 read로 OSD 표시, 올림은 엔진 위임 |
-| 충전 상태(발광 준비) | — (read 전용) | 커패시터 충전(전원 서브보드), 과열 보호 `OFF_BY_CHARGE_MOTOR_THERMAL` | **`NID_STROBE_CHARGE`**(EID `0x201F`) = 0/1/2 (미충전/충전중/완료) → PARAMID `0x95FD`; SDCom 이벤트 `0x1352` `CameraEventFlashChargeEventList` | 🔶 read로 "발광준비" OSD 가능 |
-| 자동발광 예측 | — (read 전용) | AE가 자동모드서 발광 여부 결정 | **`NID_AUTO_STROBE_STATUS`** | 🔶 read로 자동모드 발광 아이콘 |
-| 발광(fire)/동기 | (제어 불필요) | 엔진 촬영 시퀀스가 셔터와 동기 발광; 앞막=일반, 뒤막=모드4/5, EXIF 플래그 `PARAMID_NOTIFY_EXIF_FLASH`(EXIF 0x980A) | 엔진 | ✅ 순정 유지(촬영 passthrough), 조치 불필요 |
-| 테스트 발광 | 엔진 `MSGID_SYNC_STROBE_TEST_CMD`(cat `0x3100` msg `0x6512`) | 즉시 1회 발광 | — | ⚠️ 호출 가능하나 불필요 |
+| Flash mode | **SDCom param 264 `strobeModeType`** (set=`CameraSetParameters 0x1003`), reflected copy `276 strobeModeType2` / engine `PARAMID_STROBE_MODE` · `MSGID_SET_STROBE_MODE_CMD` | The engine decides fire/sync (front/rear curtain) timing according to the mode | SDCom event `0x1319` (+`0x1346 0x134b`), `CameraEventFlashModeParamList` | ✅ set (SDCom direct), enum = inventory confirmed |
+| Flash compensation (light amount) | **SDCom param 278 `strobeEvShift`** / engine `PARAMID_STROBE_EV_SHIFT` · `MSGID_SET_STROBE_EV_SHIFT_CMD` (step=`PARAMID_STROBE_EV_STEP`) | Fire amount compensation (±3.0EV) | — | ✅ set (SDCom direct), 32-value enum confirmed |
+| Red-eye reduction | **SDCom param 277 `redEyeReduction`** / engine `PARAMID_RED_EYE_REDUCTION_MODE` · `MSGID_SET_RED_EYE_REDUCTION_MODE_CMD` | Pre-flash before the main flash | State `NID_AUTO_RED_EYE_REDUCTION_STATUS` | ✅ set (On/Off), mind the raw value (§below) |
+| Pop-up state (up/down) | engine `PARAMID_STROBE_POPUP` (set=`MSGID_SET_STROBE_POPUP_CMD`) | Pop-up motor (owned by engine/sub-board) | **`NID_STROBE_POPUP`** (EID `0x201E`) = 0 down/1 up → PARAMID 38396 (bool) | 🔶 show via read on OSD, raising delegated to the engine |
+| Charge state (fire ready) | — (read-only) | Capacitor charging (power sub-board), overheat protection `OFF_BY_CHARGE_MOTOR_THERMAL` | **`NID_STROBE_CHARGE`** (EID `0x201F`) = 0/1/2 (uncharged/charging/complete) → PARAMID `0x95FD`; SDCom event `0x1352` `CameraEventFlashChargeEventList` | 🔶 "fire-ready" OSD possible via read |
+| Auto-fire prediction | — (read-only) | AE decides whether to fire in auto mode | **`NID_AUTO_STROBE_STATUS`** | 🔶 auto-mode fire icon via read |
+| Fire/sync | (no control needed) | The engine shooting sequence fires synchronized with the shutter; front curtain = normal, rear curtain = modes 4/5, EXIF flag `PARAMID_NOTIFY_EXIF_FLASH` (EXIF 0x980A) | Engine | ✅ keep stock (shooting passthrough), no action needed |
+| Test fire | engine `MSGID_SYNC_STROBE_TEST_CMD` (cat `0x3100` msg `0x6512`) | One immediate fire | — | ⚠️ callable but unnecessary |
 
-범례: ✅ 설정 경로 확정 · 🔶 엔진 위임/read만 · ⚠️ 가능하나 미사용.
+Legend: ✅ set path confirmed · 🔶 delegated to engine/read only · ⚠️ possible but unused.
 
-## 핵심 결론
-- **플래시 모드/보정/적목은 SDCom `0x1003` param(264/278/277)으로 직접 set** — shooting 파라미터와 완전히 같은 검증된 경로. route-b GREEN.
-- **팝업·충전·발광은 전부 순정 엔진/전원 서브보드 소유**. 우리는 상태(`NID_STROBE_POPUP`/`NID_STROBE_CHARGE`/`NID_AUTO_STROBE_STATUS`)를 **read해서 OSD 아이콘**(팝업됨/충전완료/자동발광예정)에만 쓴다. 발광 타이밍(앞막/뒤막)은 모드가 결정하며 촬영은 순정 그대로.
-- **a5000은 핫슈/외장 스트로보 하드웨어가 없다**. 펌웨어엔 `CA_EXT_STROBE`/`HOTSHOE_STROBE`/`WIRELESS`/`HSS`/`FEL`/manual-level(모드 7~21) 경로가 전부 있으나 **a5000 바디에선 inert**(공유 펌웨어 잔재). a5000 유효 모드 = 0 끔·1 자동·2 강제·3 저속동기·4/5 후막동기 + 22~24 적목 변형.
+## Key conclusions
+- **Flash mode/compensation/red-eye are set directly with SDCom `0x1003` params (264/278/277)** — exactly the same verified path as the shooting parameters. route-b GREEN.
+- **Pop-up, charge, and fire are all owned by the stock engine/power sub-board.** We only **read the state** (`NID_STROBE_POPUP`/`NID_STROBE_CHARGE`/`NID_AUTO_STROBE_STATUS`) and use it for **OSD icons** (popped up/charge complete/auto-fire expected). The fire timing (front/rear curtain) is decided by the mode, and shooting stays stock.
+- **The a5000 has no hot-shoe/external strobe hardware**. The firmware has all of the `CA_EXT_STROBE`/`HOTSHOE_STROBE`/`WIRELESS`/`HSS`/`FEL`/manual-level (modes 7~21) paths, but they are **inert on the a5000 body** (shared-firmware leftovers). Valid a5000 modes = 0 off · 1 auto · 2 fill · 3 slow sync · 4/5 rear sync + 22~24 red-eye variants.
 
-## device-only / 미확정
-1. **저수준 HV 충전·트리거 구동**(발광 소자 GPIO/전원 레일): av-cam 디컴파일에 없음 → 전원 서브보드/서브MCU 소유. 정적 불가, 실기 계측 필요(촬영 passthrough면 불필요).
-2. `strobeModeType`(264)의 **런타임 raw enum ↔ inventory 메뉴 enum** 대응 — 기준 바디덤프 `264=2`(강제)와 inventory `2=Fill-flash` 일치하나 전체 매핑은 라이브덤프로 확정.
-3. `redEyeReduction`(277) 기준덤프 **raw=2** 관측 vs inventory `On=0/Off=1` — raw 2 = "N/A(팝업 내림)" 추정, 실기 토글 덤프로 확정.
-4. `NID_STROBE_CHARGE` 3값(0/1/2)의 정확한 의미(미충전/충전중/완료 추정) — 실기 발광 후 이벤트 캡처로 확정.
+## device-only / unconfirmed
+1. **Low-level HV charge · trigger drive** (flash element GPIO/power rail): not in the av-cam decompile → owned by the power sub-board/sub-MCU. Not statically possible, real-device measurement needed (unnecessary with shooting passthrough).
+2. **Runtime raw enum ↔ inventory menu enum** correspondence of `strobeModeType` (264) — the reference body dump `264=2` (fill) matches inventory `2=Fill-flash`, but the full mapping is to be confirmed by a live dump.
+3. `redEyeReduction` (277) reference dump **raw=2** observation vs inventory `On=0/Off=1` — raw 2 = presumed "N/A (popped down)", to be confirmed by a real-device toggle dump.
+4. The exact meaning of the 3 values (0/1/2) of `NID_STROBE_CHARGE` (presumed uncharged/charging/complete) — to be confirmed by capturing events after a real-device fire.
 
-관련: [shooting](../shooting/README.md), [sdcom](../sdcom/README.md)(이벤트 구독 0004), [camera](../camera/README.md), [scene](../scene/README.md), [settings](../settings/README.md), [menu](../menu/README.md).
+Related: [shooting](../shooting/README.md), [sdcom](../sdcom/README.md) (event subscription 0004), [camera](../camera/README.md), [scene](../scene/README.md), [settings](../settings/README.md), [menu](../menu/README.md).

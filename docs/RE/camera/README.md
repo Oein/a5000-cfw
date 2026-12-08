@@ -1,8 +1,8 @@
 # docs/RE/camera
 
-카메라 상태(뷰 모드, 모델 정보 읽기) 관련 역설계 보고서. 상태: 2건 작성, 정적 분석 중심 + 실기 일부 확인.
+Reverse-engineering reports on camera state (view mode, model info reads). Status: 2 reports written, mostly static analysis plus some real-device confirmation.
 
-| 번호 | 제목 | 한 줄 요약 |
+| No. | Title | One-line summary |
 |---|---|---|
-| 0001 | [funcevent-mode-enum](<0001. funcevent-mode-enum.md>) | getCurrentFuncEventMode 코드표와 IsViewModeDiadem |
-| 0002 | [model-camera-read-gate](<0002. model-camera-read-gate.md>) | getModelInfo가 라이브뷰 off에서 -1인 이유(model[+8] 범위 게이트) |
+| 0001 | [funcevent-mode-enum](<0001. funcevent-mode-enum.md>) | getCurrentFuncEventMode code table and IsViewModeDiadem |
+| 0002 | [model-camera-read-gate](<0002. model-camera-read-gate.md>) | Why getModelInfo returns -1 with live view off (model[+8] range gate) |

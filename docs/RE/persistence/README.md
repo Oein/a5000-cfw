@@ -1,18 +1,18 @@
-# persistence — 콜드 부팅 영속화 타당성(플래시 쓰기 가정 시)
+# persistence — Cold-Boot Persistence Feasibility (Assuming Flash Writes)
 
-route-b 패치를 전원 off 이후에도(콜드 부팅) 매번 자동 실행시키는 방법과, 그것을 막는 무결성/진위 검사를 조사하는 카테고리. **CLAUDE.md §1 최고 벽돌 위험 경로의 타당성 조사**이며 익스플로잇/플래시 절차서가 아니다.
+A category investigating how to auto-run the route-b patch on every cold boot after power-off, and the integrity/authenticity checks that block it. This is a **feasibility study of the highest-brick-risk path in CLAUDE.md §1** and not an exploit/flashing procedure.
 
-| 번호 | 보고서 | 상태 |
+| No. | Report | Status |
 |---|---|---|
-| 0001 | [콜드 부팅 영속화 타당성 지도](0001.%20cold-boot-patch-feasibility.md) | 스킴 derived(로컬+공개 fwtool 교차확인), 자동 실행 observed(에뮬), 플래시 쓰기 실기 미검증 |
-| 0002 | [a6400 형제 프로젝트 CFW 교훈](0002.%20a6400-sibling-cfw-lessons.md) | 형제 저장소 문헌조사(derived), a5000 적용성 inferred |
+| 0001 | [Cold-boot persistence feasibility map](0001.%20cold-boot-patch-feasibility.md) | Scheme derived (local + cross-checked against public fwtool), auto-execution observed (emulator), flash writes unverified on real hardware |
+| 0002 | [a6400 sibling project CFW lessons](0002.%20a6400-sibling-cfw-lessons.md) | Sibling-repository literature survey (derived), a5000 applicability inferred |
 
-## 한 줄 결론
-a5000(CXD90014)은 **전자 서명이 없다** — 보호는 공개 키 대칭 AES + CRC/체크섬(위조 가능)뿐. 따라서 "서명 장벽"은 없으나, **권장 영속화는 플래시 무수정 `/setting` LD_PRELOAD(벽돌 위험 0)**이고, 플래시를 실제 고칠 때의 진짜 블로커는 서명이 아니라 **WBI 정합성 + 복구 불변식**이다.
+## One-Line Conclusion
+The a5000 (CXD90014) **has no digital signature** — protection is only public-key symmetric AES + CRC/checksums (forgeable). So there is no "signature barrier", but the **recommended persistence is the flash-unmodified `/setting` LD_PRELOAD (brick risk 0)**, and the real blocker when actually modifying flash is not signatures but **WBI consistency + the recovery invariant**.
 
-## 열린 항목
-- 부트로더 모드 결정 소스(FAT 플래그 vs 서브-LSI) 실기 판별
-- 콜드 부팅 `wbi_memclr`/부트 유닛 프리로드 실제 값(실기 RAM 덤프)
-- warm 재개 하 `/setting` 자동 실행 트리거 시점(실기)
-- 비-플래그 부트로더 복구 진입(키 홀드) 존재 여부
-- anti-rollback/퓨즈 부재의 확정(부트로더 덤프 필요)
+## Open Items
+- Determine the bootloader mode decision source (FAT flag vs sub-LSI) on real hardware
+- Actual values of cold-boot `wbi_memclr`/boot-unit preload (real-hardware RAM dump)
+- When `/setting` auto-execution triggers under warm resume (real hardware)
+- Whether a non-flag bootloader recovery entry (key hold) exists
+- Confirm the absence of anti-rollback/fuses (bootloader dump needed)
