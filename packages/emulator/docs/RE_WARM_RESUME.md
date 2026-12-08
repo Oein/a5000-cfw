@@ -276,8 +276,12 @@ Kernel log after `pc = 0x800523CC` (klog ring, w3):
                from osal_uipc __default_cb <- __osal_snd_sync_msg <- av-cam 0x4355DA0B
 ```
 
-`__default_cb` is the osal_uipc callback for a message to a queue without a registered handler: an av-cam task sent a
-sync message right after the thaw to a receiver that is not (yet / any more) registered [?]. Candidate causes, to be
+`__default_cb` was decompiled from `osal_uipc.ko` (see docs/RE/binaries/0017 §4a): it is **not** a "no handler" stub —
+it is the standard queue dispatcher `__default_cb(msg,cb,queue)` = `unlock; (*(cb+0x14))(msg+0xc, cb+0x18); lock`,
+i.e. it **invokes the registered handler**. So the chain `__osal_snd_sync_msg → __default_cb → av-cam 0x439B193E`
+means the av-cam sync handler **did run and then jumped to av-cam's own fatal stub** (`strb r3,[r3]`, r3=0). The fault
+is therefore **missing post-thaw state the handler expected**, not an unregistered/NULL receiver in osal. An av-cam task sent a
+sync message right after the thaw to a handler that aborted for lack of that state. Candidate causes, to be
 checked once the board does the real HOT power-on (devices and CPUs reset, sub-micro link restarted):
 1. w3 artefact: the sub-micro model was left in its "powered off" state (power-off request acknowledged, off data
    latched) and the SIO/timer devices were not reset, so the micro never sends its power-on frames;
