@@ -178,6 +178,45 @@ static void sa_observe_buf(CxdSaState *s, const char *tag, uint32_t off)
         head[15], A5K_SA_OBS_SUM, sum);
 }
 
+static uint32_t sa_rd32(uint64_t pa)
+{
+    uint8_t w[4];
+    cpu_physical_memory_read(pa, w, 4);
+    return (uint32_t)w[0] | w[1] << 8 | w[2] << 16 | (uint32_t)w[3] << 24;
+}
+
+/* Decode the nested SA request, grounded in confirmed RE (subsystems/0005 §3.4 and
+ * the ARM-side assembler docs/RE/imaging/0011 §5.1):
+ *   cha_mbx1 -> param block { u32 flag; u32 rsv; u32 size; u32 ptr; }
+ *   cha_mbx0 -> descriptor list { u32 self; u32 ptr[]... } (scatter list)
+ * This is the "decode request" half of the functional model: it names the request
+ * fields the ARM side built.  It does NOT process pixels - that transform lives in
+ * the SA DSP microcode (opaque; imaging/0008 §3.1), so a true 1:1 output needs the
+ * recovered parameter formulas fed to a replay/compute model, tracked separately. */
+static void sa_decode_request(CxdSaState *s)
+{
+    uint64_t base = R(SA_PROG) ? R(SA_PROG) : A5K_DDR_BASE;
+    uint32_t mbx1 = R(SA_MBOX_A + 4);
+    uint32_t mbx0 = R(SA_MBOX_A);
+
+    if (mbx1) {
+        uint64_t pa = base + mbx1;
+        qemu_log_mask(LOG_UNIMP,
+            "cxd90014-sa%u: request param-block @PA 0x%09" PRIx64
+            " { flag=0x%x rsv=0x%x size=0x%x ptr=0x%08x }\n",
+            s->index, pa, sa_rd32(pa), sa_rd32(pa + 4),
+            sa_rd32(pa + 8), sa_rd32(pa + 12));
+    }
+    if (mbx0) {
+        uint64_t pa = base + mbx0;
+        qemu_log_mask(LOG_UNIMP,
+            "cxd90014-sa%u: request descriptor @PA 0x%09" PRIx64
+            " self=0x%08x p0=0x%08x p1=0x%08x p2=0x%08x\n",
+            s->index, pa, sa_rd32(pa), sa_rd32(pa + 4),
+            sa_rd32(pa + 8), sa_rd32(pa + 12));
+    }
+}
+
 static void sa_start(CxdSaState *s)
 {
     s->starts++;
@@ -189,6 +228,7 @@ static void sa_start(CxdSaState *s)
     sa_observe_buf(s, "cha_mbx1", R(SA_MBOX_A + 4));
     sa_observe_buf(s, "cha_mbx2", R(SA_MBOX_A + 8));
     sa_observe_buf(s, "cha_mbx3", R(SA_MBOX_A + 12));
+    sa_decode_request(s);
     qemu_log_mask(LOG_UNIMP, "cxd90014-sa%u: start #%u entry 0x%08x "
                   "+0x008 0x%08x mbox %08x %08x %08x %08x (null SA: "
                   "completes with factor A 0x01, no data)\n",
