@@ -290,6 +290,19 @@ is a secondary trigger at most). **1:1 fix direction:** make the modelled IDT/OP
 real result data so `param_1` is well-formed, rather than add a new device. The exact zero field is
 the last mile and needs the live buffer at the stop (runtime), but the cause class is now settled.
 
+**Where the result lands (one level up, `FUN_43A86C4E` = task 74's step dispatcher).** The step
+function switches on the job sub-state (`FUN_43A6EAFC()`) and resolves the capture-context object
+via `iVar2 = FUN_43A59C60(param_1)`. The results the marshaller later reads live **inside that
+context**: a result sub-struct pointer at `iVar2+0x4960` (AF/coordinate fields written at
+`+0x16DC/0x16E0/0x16E4…`), a second sub-object at `iVar2+0x4964`, and per-region loops over
+`FUN_43A6FBAA(...)` that fill `iVar2+0x49E8/+0x44…`. So the data path is **OPD/IDT reply (queue
+0xB02C9 / HW buffers) → earlier sub-states populate the capture context (`iVar2+0x4960…`) →
+`FUN_437904F8` marshals context→`param_3`**. For the emulator this pins the target: the modelled
+passes must land real values in the context result sub-structs, delivered through the reply
+message the earlier states consume. The **exact field that reads zero at the stop still needs the
+live buffer at runtime** (a `pmemsave` of `iVar2+0x4960` at the trap) — that is the static ceiling
+for this path; the structure and data-flow are now fully mapped.
+
 This also matches the warm-resume diagnosis (`RE_WARM_RESUME.md`): there too av-cam hit *its own*
 assert stub on missing post-thaw state — the same primitive, a different precondition.
 
