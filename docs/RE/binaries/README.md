@@ -14,6 +14,7 @@ and imaging reports deepen.
 | No. | Title | One-line |
 |---|---|---|
 | 0001 | [firmware-binary-inventory-and-api-surface](<0001. firmware-binary-inventory-and-api-surface.md>) | 645 ELF / 119,410 exported funcs across 4 partitions (nflasha3 av-cam · 7 base libs · 15 Sony middleware · 16 Android). Symbols C++-mangled → full API (name+args) recovered firmware-wide via `nm -D \| c++filt`. Process/daemon map + subsystem namespaces. Behavior = decompile, av-cam piloted |
+| 0002 | [scenario-plugin-behavior-catalog](<0002. scenario-plugin-behavior-catalog.md>) | **35 scenario plugins fully RE'd at function level**: each `scenario_run(uchar*args,int argc)` — AVBB(19 VDF/ADF/HDMI pipeline start-stop, engine msg 0x301/302/501), CAMERA(8 EE/movie/zoom/face), MPR(8 MprIf+media maintenance). argc, engine-msg codes, call sequences recovered |
 
 ## Confidence
 `derived` (static from binaries). API surface = exact (from symbol tables). Role
