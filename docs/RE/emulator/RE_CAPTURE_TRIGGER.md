@@ -76,9 +76,14 @@ if (ctx+0x4a00 != 7) {   // *** sibling guard: post-capture RAW setup ***
     FUN_43756dec(ctx, stk); ...; FUN_43a46b4c(...); copies 5 bytes into *(local+0x23..0x27) ...
 }
 ```
-* **EnterCap gate** = `phase==0` **and** `FUN_436f9494()==0`. `FUN_436f9494` returns global byte
-  `*(DAT_436f949c+6)` (a capture-ready/one-shot flag); `FUN_436f94a0` (EnterCap) sets global
-  `*(DAT_436f94c4+..)=1` and, if `*(iif+0xa7) < 0`, logs. So EnterCap is a guarded one-shot entry.
+* **EnterCap gate** = `phase==0` **and** `FUN_436f9494()==0`. The gate flag is a **software one-shot byte**,
+  not a hardware register: `FUN_436f94a0` (EnterCap) sets the byte at **`0x43E5B9C7`** (= PIC `0x76bb1d +
+  0x436f94aa`) to 1, and `FUN_436f9494` reads a byte at the **same ~`0x43E5B9xx` object + 6** (PIC, exact
+  reader address not re-formed by the decompiler). So EnterCap is a strict guarded one-shot: it fires once,
+  sets the flag, and will not re-fire until the flag is reset (capture completion / mode change). Both also
+  test `*(status+0xa7)` (the capture-status object, sign bit / `0x40`). **Consequence for the emulator:** the
+  gate is *firmware* state, so capture cannot be triggered by satisfying a hardware model — it is **not a HW
+  gap**; the trigger must come from the command that drives this state machine (§3).
 * `ctx+0x4a00`: **not** the EnterCap gate. `!=0` → spin-wait for resource 0x1B (`FUN_436faef4(0x1b)`:
   queries service `0xd00c` for resource `0x1b` busy). `!=7` → run the post-capture RAW/metadata setup.
 * `ctx+0x1c0` (1st/retry), `ctx+0x1c8` (shoot-mode; `0x17`, `3`, `0x1c`, `9` special-cased) steer which phase
