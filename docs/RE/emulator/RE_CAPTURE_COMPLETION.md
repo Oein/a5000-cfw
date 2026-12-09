@@ -912,6 +912,20 @@ Tooling notes: `a5ktrace` `fncap` is **per-probe** and the `fn=` file **is reloa
 so capture-only probes are not exhausted by live view; HMP `xp` and `screendump` are reliable; `sendkey` for the ADC/
 sub-micro menu keys is reliable with the settle method, but the GPIO **full shutter** did not drive a capture in SCN.
 
+**`fn=` probe gotchas (re-learned 2026-12-09, cost a few reboots):**
+1. **Plugin output needs `-d plugin -D <logfile>`** on the QEMU command line. `qemu_plugin_outs()` goes to the
+   QEMU *log* stream, **not** the process stdout/stderr — without `-d plugin -D` the `A5KF …` lines are
+   silently discarded (the boot `info:` lines you see are the board model's, unrelated). This is the single
+   most common "probe produced nothing" cause.
+2. **The probe must load while code is translating.** `fn_reload()` only polls the `fn=` file from the
+   **TB-translation callback**; in **steady-state live view almost no new TBs translate**, so a probe written
+   *after* boot can sit unread for a long time. Reliable options: (a) **pre-populate the `fn=` file before
+   boot** so it loads during the heavy boot translation (how the 23 000× SHD counts were first seen); or
+   (b) after writing it, **drive the UI** (`sendkey menu/up/down/…`) to force translation — on load the plugin
+   calls `qemu_plugin_reset`, which flushes the whole TB cache so already-translated code (e.g. av-cam at
+   `0x43xxxxxx`) re-translates *with* the probe attached. Verified live 2026-12-09: SHD `0x4387c298` caught,
+   DCV `0x437be460` correctly 0 (capture-only). `imaging/0011` §3.2/§6.2.
+
 **State at stop.** Gate-3 divide **not reached**; the OPD result table `0xF3031000` = 0 and `0xF3031090/98/9C` =
 `0 / 0x11d49f00 / 0x11d4a000` as before; sink (a on-chip vs b DMA buffer) still `[?]`; `opd_done()` **not**
 implemented (unverifiable without the trap). **Next blocker to clear first:** make a still capture actually fire from
