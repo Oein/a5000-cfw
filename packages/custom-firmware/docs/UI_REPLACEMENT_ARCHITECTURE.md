@@ -134,11 +134,21 @@ finishing the implementation**, not fresh investigation. Current state, with poi
      does not exist in emulation. Confirming the actual frame-time win is a
      **[DEVICE]** measurement (emulator can only check functional correctness of the
      path: open/map/present/barriers).
-  2. **Full-screen ownership (funcMode 23).** detour-swap is **shooting-only**; MENU/
-     DISP/playback submit via a different widget path (`FbContainer` BMP handle@+28,
-     not `SenserIf` phys@+20) so our menu is not shown in funcMode 23 (`0005`). Fix =
-     block entry to funcMode 23 + disable stock present via `mgr+100`; partially
-     implemented (DISP swallow + `funcModeTick` gate in `input_createevent.cpp`).
+  2. **Full-screen ownership (funcMode 23) — an ①-only problem, MOOT in ②.** In the
+     inject/coexist approach, detour-swap is **shooting-only**; MENU/DISP/playback drive
+     ch53 through the stock widget path, so our menu is not shown in funcMode 23 (`0005`;
+     note the "+28 vs +20" root cause was **withdrawn** — the real reason the swap fails
+     in 23 is unconfirmed, but the fix sidesteps it). The fix — **block entry to funcMode
+     23 (consume DISP) + disable the stock UpdateManager present via `mgr+100`** — is
+     **already implemented** (brick-0, RAM-only): DISP-consume in
+     `input_createevent.cpp` (`stockShooting_consumeDisp`) and `presentDisable()` toggling
+     `UPDATEMGR_PRESENT_DISABLE_WORD` in `display_rigel.cpp`. Unverified bits are
+     device-only (the exact DISP key code `A5K_DISP_KEY_CODE`; the 23-swap root cause).
+     **Why it is moot in rung ②:** with no `im.elf`, there is no stock funcMode-23 view
+     contending for ch53 — our binary owns the OSD submit path outright (path A /
+     `SenserIf`-style full-screen record via `vdf_if_port_send_update`). So this
+     workaround only needs to hold for the ① interim; the ② end goal replaces the
+     contention with sole ownership (see RE item 3.3, liveview/display bring-up).
   3. **Per-row/dirty-rect present** as a CPU-side complement (`0002`).
 
 → Action is **enable+verify `/dev/stream` and finish the funcMode-23 path**, tracked in
