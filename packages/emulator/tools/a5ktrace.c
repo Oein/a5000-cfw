@@ -264,6 +264,41 @@ static void cp_hit(unsigned int cpu, void *udata)
     }
 }
 
+/*
+ * "wblock=PC:REG:OFF:WORDVAL:NWORDS" (repeatable): on every execution of PC,
+ * read general register REG, and write NWORDS little-endian 32-bit WORDVAL at
+ * guest vaddr [REG+OFF].  Injects a whole data block (e.g. a non-zero per-zone
+ * grid at ctx+0x1EC = [r0+0x1EC] to clear the Gate-3 divide-by-zero).  First 8
+ * hits logged "A5KWB"; keeps firing.
+ */
+#define MAXWB 8
+static struct { uint64_t pc; int reg; uint32_t off; uint32_t val; int nwords; int hits; } wblocks[MAXWB];
+static int nwblocks;
+
+static void wb_hit(unsigned int cpu, void *udata)
+{
+    int i = GPOINTER_TO_INT(udata);
+    uint32_t base = rd_reg(cpu, wblocks[i].reg);
+    if (base < 0x1000u) {
+        return;
+    }
+    GByteArray *b = g_byte_array_new();
+    for (int k = 0; k < wblocks[i].nwords; k++) {
+        uint32_t v = wblocks[i].val;
+        g_byte_array_append(b, (uint8_t *)&v, 4);
+    }
+    bool ok = qemu_plugin_write_memory_vaddr(base + wblocks[i].off, b);
+    g_byte_array_free(b, TRUE);
+    wblocks[i].hits++;
+    if (wblocks[i].hits <= 8) {
+        g_autofree char *t = g_strdup_printf(
+            "A5KWB cpu%u pc=%08" PRIx64 " [r%d=%08x +%x] %d words = %08x %s hit=%d\n",
+            cpu, wblocks[i].pc, wblocks[i].reg, base, wblocks[i].off,
+            wblocks[i].nwords, wblocks[i].val, ok ? "ok" : "FAIL", wblocks[i].hits);
+        qemu_plugin_outs(t);
+    }
+}
+
 static void hit(unsigned int cpu, void *udata)
 {
     if (want_libobj && (!libobj_base || vma_rescan)) {
@@ -527,6 +562,12 @@ static void tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
                     insn, cp_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
             }
         }
+        for (int i = 0; i < nwblocks; i++) {
+            if (wblocks[i].pc == va) {
+                qemu_plugin_register_vcpu_insn_exec_cb(
+                    insn, wb_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
+            }
+        }
     }
 }
 
@@ -575,6 +616,14 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
             cpokes[ncpokes].off = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
             cpokes[ncpokes].val = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 1;
             ncpokes++;
+        } else if (!strncmp(argv[i], "wblock=", 7) && nwblocks < MAXWB) {
+            char *e;
+            wblocks[nwblocks].pc = g_ascii_strtoull(argv[i] + 7, &e, 0);
+            wblocks[nwblocks].reg = *e == ':' ? strtol(e + 1, &e, 0) : 0;
+            wblocks[nwblocks].off = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
+            wblocks[nwblocks].val = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
+            wblocks[nwblocks].nwords = *e == ':' ? strtol(e + 1, &e, 0) : 1;
+            nwblocks++;
         } else if (!strncmp(argv[i], "fnwords=", 8)) {
             fnwords = atoi(argv[i] + 8);
         } else if (!strncmp(argv[i], "fnr1w=", 6)) {
