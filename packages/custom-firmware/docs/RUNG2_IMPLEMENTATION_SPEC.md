@@ -1690,3 +1690,36 @@ probe = `0x05398a8c`, `+0x20` = phys) to see what buffer our engine painted. The
 in software; only the final HW scanout programming is missing. Evidence:
 `packages/data/re/engine_live/present_chain_fires_host.txt` (3× vdf_send) + stock ch53 register
 `0xF3441320=0x8f7ee000` vs our all-zero.
+
+### 7.40 The present chain is "hollow" in our host: the functions fire but NO pixels are produced (display RAM all-zero) and ch53 is unprogrammed — the likely remaining need is the GL render context/compositor + panel HW bring-up (2026-12-09)
+
+To test whether our host's firing present chain (§7.39) actually produces pixels, I dumped the display-buffer
+region `0x8E000000–0x90000000` (32 MB, which **includes** stock's panel buffers `0x8f758000`/`0x8f7ee000`) over
+the QEMU monitor and scanned for a painted 640×480 buffer. Result: **the whole region is essentially zero**
+(sampled non-zero ≈ 4/131072; no non-zero-dense window anywhere). So despite `gles_swap`/`present_walk`/`vdf_send`
+each firing 3× (§7.39), **our host painted no buffer and programmed no scanout** — the present chain executes but is
+*hollow* (no pixels), whereas stock (same libObj code) paints `0x8f758000` to 11–12% and programs
+`0xF3441320=0x8f7ee000`.
+
+**Grounded facts of the render arc (final, honest):**
+1. View system comes up im.elf-free — `viewUnified` modules load as in stock (§7.36). ✓
+2. The emulator *can* render — stock paints the panel buffer and programs the ch53 scanout register (§7.37/§7.39). ✓
+3. Our host's present-chain *functions* fire (GLES swap, present walk, vdf_send ×3) (§7.39). ✓
+4. **But our host produces no pixels** — display RAM is all-zero and ch53 is unprogrammed (this section). ✗
+
+**Likely remaining need (stated as hypothesis, not proven — per the §7.30/§7.33/§7.38/§7.39 lesson about premature
+conclusions):** the pixel production and scanout depend on infrastructure our sole-owner im.elf-free host does not
+stand up — most plausibly the **GL rendering context / compositor** that stock provides through the Android-side
+stack (Rigel WindowServer `sub_6789E8`, EGL/GL surfaces; note `!!! GLES Vecgen disabled` at every init), and the
+**panel/VDF HW output bring-up** (ch51 panel channel + timing generator + the VDF pin-connect 0x50004 / video
+config 0x59000E of `display/0010`, all reading zero in our host). So the present chain runs but has no live GL
+surface to draw into and no connected panel path to scan out — it is driven but not *backed*.
+
+**Net, fully honest conclusion for this session's render work:** rung-② (im.elf-free) now gets as far as a live
+view system whose present chain executes end-to-end in software, but **actual pixels require bringing up the GL
+render context/compositor and the panel HW/VDF output path** — a substantial, Android-GL-adjacent piece, not a
+one-function fix. This is the precise, grounded frontier. **Track B (the project's primary route) already renders**
+because it runs inside im.elf, which supplies exactly that GL/compositor/panel infrastructure (`display/0002`:
+route-b OSD HW-composited over live view, emulator-validated). rung-② full render remains the long-term goal with
+its frontier now located at the GL-context + panel-output bring-up. Evidence: all-zero 32 MB display-region dump
+vs stock's painted buffer + programmed `0xF3441320`.
