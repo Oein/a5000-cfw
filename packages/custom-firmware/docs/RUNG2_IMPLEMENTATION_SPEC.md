@@ -1478,3 +1478,32 @@ under QEMU, and faults when the engine issues real 2D/framebuffer operations), n
 missing-module gap. Final pixel-level validation therefore requires either a fuller `dmm`/2D emulation or
 **real-device validation** (out of the emulator-only autonomous scope). Evidence:
 `packages/data/re/engine_live/dmm_kernel_exception_render.txt`.
+
+### 7.34 ★ CORRECTION to §7.33: the dmm fault is NOT proven to be an emulator-fidelity wall — stock runs dmm.ko stably, so it is more likely an incomplete display/dmm bring-up in our host (UNRESOLVED, in-scope) (2026-12-09)
+
+§7.33 called the `dmm.ko` NULL-deref "a genuine emulator graphics-fidelity wall" and read `!!! GLES Vecgen
+disabled` / `DMP_2D_Initialize : 0` as emulator stubs. **Both claims were over-stated — corrected here:**
+- **`udm_dmm` is a `dmm.ko` kernel worker thread, not a process** (`program: (null)`, `current->mm->mmap is NULL`
+  in the dump). So the fault is a dmm kernel thread dereferencing NULL while servicing a request — which only
+  tells us the request/context it got was bad, not that the driver is unemulatable.
+- **The `GLES Vecgen disabled` / `DMP_2D_Initialize : 0` lines come from shared libObj init code** (grm_init/DDS)
+  that runs identically under stock im.elf — they are normal init output, **not** emulator-specific stubs. Reading
+  them as "stubs" was wrong.
+- **Stock im.elf runs with the dmm kernel thread present and the system stable** (230 procs, shell responsive, no
+  exception monitor) — i.e. **`dmm.ko` does run in this emulator**. If it were fundamentally unemulatable the stock
+  camera bring-up would fault the same way, and it does not.
+
+**Honest status: the dmm NULL-fault is UNRESOLVED, and the evidence now points away from "fidelity wall" toward an
+incomplete display/dmm bring-up in our host.** The likely mechanism: stock's boot sets up a dmm client context /
+display buffer (via the full IMDB init order + the display/VDF setup) before the engine issues a 2D op; our
+13-init + `Application_System_Init` host reaches render without having registered that context, so the dmm kernel
+thread services a request with a NULL buffer/handle and faults. This would be **in emulator scope to fix**, not a
+real-device-only wall. It is not yet proven — it could still be an emulator gap exposed only by our path.
+
+**Next diagnostic (in scope) to settle it:** trace the dmm request path — what `udm_dmm`/dmm ioctl the engine
+issues just before the fault, and which pointer in `dmm.ko` @pc 0x3f0c70f4 is NULL — then compare against stock's
+pre-first-render display bring-up (the grm/DDS/DMP buffer + VDF-target registration) to find the setup step our
+host skips. Decompiling `dmm.ko` around 0x70f4 (relative to its 0x3f0c7000 load) names the NULL field; the stock
+side is the display/VDF bring-up already partly mapped in `docs/RE/display/0010`. Until that is done, §7.33's
+"terminus = fidelity wall" should be read as **"render reaches the dmm/display layer; the remaining fault there is
+most likely a missing host-side display setup, not a proven emulator limit."**
