@@ -24,6 +24,13 @@ Most of the investigation confirmed the path through static RE (av-cam.bin, libO
 ## Processing-algorithm fidelity ledger (the "all algorithms" axis)
 Honest status of every recovered processing algorithm, by fidelity tier:
 
+> **Live-verified against the running emulator (2026-12-09):** `SHD::CalcRateBase` (§3.1), `CalcLensShdGainAdj`
+> (§1) and `job_LensMountSHD_GainCalc` (§2.1) were caught executing with the recovered signatures/callers via
+> `a5ktrace fn=` probes (gain representation confirmed Q12, unity `0x1000`); `0011` §3.2. Cadence facts also
+> established: SHD/WB run every live-view frame, **DCV & NR `CalcParam` run only on still-capture** (`0011`
+> §6.2), and `CalcLensShdGainToy` (§2, WB-curve) is event-driven. So "live-verified" below means observed in
+> the executing firmware, not only statically recovered.
+
 | tier | meaning | algorithms |
 |---|---|---|
 | **A — executable & tested** | runnable C, headless self-test, bit-stable | round-div, interpolation, lens-shading gain, WB gain-curve + rate-base saturation, DCV mini-float decode, DCV 2×2 tilt, lens-mount shading scale, **AE least-squares exposure step** (`packages/emulator/tools/sa_procmodel`, 37/37) |
