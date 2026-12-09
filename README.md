@@ -8,7 +8,7 @@ A project to replace the stock camera UI of the Sony **α5000 (ILCE-5000)** with
 
 ![Sony a5000 reverse-engineering coverage](docs/assets/re-progress.svg)
 
-<sub>Qualitative RE-coverage estimate (not a hard metric): 100% = interfaces identified + behaviour recovered + verified on device/emulator. Firmware interfaces are near-complete; the long tail is the imaging engine's pixel algorithms (DSP kernels are hardware-bound) and full 1:1 emulator fidelity. Source: [`docs/RE/README.md`](docs/RE/README.md), package STATUS files.</sub>
+<sub>Qualitative RE-coverage estimate (not a hard metric): 100% = interfaces/behaviour reverse-engineered + verified on device/emulator. The **overall figure spans both firmware RE and emulator RE** (reversing the hardware's behaviour into working QEMU device models — that is RE too, so it counts toward the project total); delivery tracks are implementation and are shown for context but excluded from the RE average. Firmware interfaces are near-complete; the long tail is the imaging engine's pixel algorithms (DSP kernels are hardware-bound). Source: [`docs/RE/README.md`](docs/RE/README.md), [`packages/emulator/docs/`](packages/emulator/docs/), package STATUS files.</sub>
 
 ## Layout (monorepo)
 ```
