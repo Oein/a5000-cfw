@@ -5,6 +5,8 @@
  *   "G V"      -> cvpdm group G write internal V, read-back -> cmd.out
  *   "R G"      -> read group G only
  *   "MODE E"   -> requestModelExecute("model/CAMERA",0x10,{0x12A=E}) (P=1,A=2,S=3,M=4,SCN=6)
+ *   "CAP [ms]" -> still capture: requestModelExecute("model/STILL_REC",7,{0x265=0,0x109=0})
+ *                 [hold ms] then (...,8,...) — S2 press/release (hw-button key-type).
  * It does NOT suppress the stock UI, so the stock OSD renders the live setting and
  * the host can screendump after each write to read the semantic (which option an
  * internal value is). Guarded derefs (abort out-of-range). RAM-only, reverts nothing
@@ -55,6 +57,15 @@ static int model_set1(unsigned long cmd,unsigned int pid,int val){
   typedef void*(*plc)(void*);typedef void*(*ipc)(void*,int);typedef void(*pla)(void*,unsigned long,void*);typedef int(*req)(const char*,unsigned long,void*);
   plc c=(plc)((gl+PLC)|1);pla a=(pla)((gl+PLADD)|1);ipc i=(ipc)((gv+IP_CTOR)|1);req rq=(req)((gl+REQ)|1);
   void*list=malloc(8);void*p=malloc(0x10);if(!list||!p)return -1;c(list);i(p,val);a(list,pid,p);return rq("model/CAMERA",cmd,list);}
+/* still capture via model/STILL_REC (=@M00F): cmd 7=START (S2 press), 8=STOP (S2 up).
+ * params: 0x265=CAPTURE_KEY_TYPE (0=hardware shutter button), 0x109=flag(0). */
+static int model_cap(unsigned long cmd){
+  typedef void*(*plc)(void*);typedef void*(*ipc)(void*,int);typedef void(*pla)(void*,unsigned long,void*);typedef int(*req)(const char*,unsigned long,void*);
+  plc c=(plc)((gl+PLC)|1);pla a=(pla)((gl+PLADD)|1);ipc i=(ipc)((gv+IP_CTOR)|1);req rq=(req)((gl+REQ)|1);
+  void*list=malloc(8);if(!list)return -1;c(list);
+  void*p1=malloc(0x10);if(!p1)return -1;i(p1,0);a(list,0x265,p1);   /* CAPTURE_KEY_TYPE=0 (hw button) */
+  void*p2=malloc(0x10);if(!p2)return -1;i(p2,0);a(list,0x109,p2);   /* flag=0 */
+  return rq("model/STILL_REC",cmd,list);}
 static int read_mode(void){
   typedef void*(*plc)(void*);typedef int(*gmi)(const char*,unsigned long,void*,void*,void*);typedef void*(*plg)(void*,unsigned int);
   plc c=(plc)((gl+PLC)|1);gmi g=(gmi)((gl+GETMI)|1);plg pg=(plg)((gv+PLGET)|1);
@@ -63,6 +74,7 @@ static int read_mode(void){
 static void handle(char*line){
   while(*line==' ')line++;
   if(line[0]=='M'){int e=atoi(line+5);int r=model_set1(0x10,0x12A,e);nap(300);int md=-1;for(int i=0;i<30;i++){nap(200);md=read_mode();if(md==e)break;}outf("MODE %d ret=%d modeD=%d\n",e,r,md);return;}
+  if(line[0]=='C'){int hold=atoi(line+3);if(hold<=0)hold=400;int r1=model_cap(7);nap(hold);int r2=model_cap(8);outf("CAP start(7)=%d hold=%dms stop(8)=%d\n",r1,hold,r2);return;}
   if(line[0]=='R'){int g=atoi(line+2);int v=-1;int r=grp_read(g,&v);outf("R g%d ret=%d v=%d\n",g,r,v);return;}
   int g=0,val=0;if(sscanf(line,"%d %d",&g,&val)==2){int rw=grp_write(g,val);nap(400);int v=-1;int rr=grp_read(g,&v);outf("W g%d=%d wret=%d -> read(ret=%d)=%d\n",g,val,rw,rr,v);}
 }
