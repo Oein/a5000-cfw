@@ -262,6 +262,28 @@ precondition fixable from the input side). Combined with §3.1/§3.2, the captur
 (and the `0x1008`→engine-capture-API glue) is the single remaining item for #5; no further input-level
 experiment is worth running.
 
+### 3.6 The SDCom trigger is reachable in-emulator via route-b .so injection (2026-12-09)
+Key enabler confirmed from the emulator boot architecture (`packages/emulator/README.md`): the QEMU machine
+boots the **full stock stack** — `init → rootfs → 33 kernel modules → Android → LIRO starts av-cam.bin →
+**im.elf** creates the input devices and GLES`. So **`im.elf` runs inside the emulator**, and the Track-B
+route-(b) tooling (`a5kinject` ptrace loader + an in-process `.so`) can issue engine commands from inside it —
+exactly the layer where `TakePicture 0x1008` originates. This upgrades #5 from "needs the untouched userland
+side" to **"viable in-emulator path identified"**:
+* **Mechanism** (from `tools/grpcmd_so.c`): a resident worker in `im.elf` calls
+  `viewManagerIf::requestModelExecute("model/CAMERA", cmd, ParamList{pid=val})` (libObj `0x3948E0`) — the same
+  enqueue path the mode dial uses (`model_set1(0x10, 0x12A, enum)`, `RE_MODE_DIAL`). A **capture payload** would
+  call the analogous capture command instead of `0x10`, driving the engine's capture API → the `CapSeqID×phase`
+  machine of §1. Injection is RAM-only / reboot-recoverable = brick-safe.
+* **Remaining static gap** (the one §3.1 named): the exact **`model/CAMERA` command (or CameraEx `sendCommand`)
+  for `TakePicture`** — i.e. what `im.elf` CommandProcessorCamera issues to the engine for `0x1008`. Finding it
+  in the `im.elf`/libObj decompile is the next increment; once known, a `grpcmd`-style `.so` triggers a
+  repeatable capture and unblocks the live DCV/NR/AE/WB `CalcParam` verification (the §6 "develop pass" —
+  one capture live-verifies all four recovered cores at once).
+
+So #5's path is now fully concrete end-to-end: **in-emulator `im.elf` → `requestModelExecute` capture cmd →
+engine capture API → stage machine**; only the capture command id (an `im.elf` decompile) and the payload build
+remain, no model/HW gap.
+
 ---
 
 ## Appendix — key functions
