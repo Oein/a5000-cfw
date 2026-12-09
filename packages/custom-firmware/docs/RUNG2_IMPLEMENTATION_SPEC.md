@@ -1166,3 +1166,40 @@ work and its entry points** (ObjRenderer_Create 0x1b4ee4, CreateObject/PTR_Creat
 Instance 0x5871c0, EE_START msg ids) for a future dedicated effort. It also re-confirms that the pragmatic custom
 UI is **Track B** (im.elf already runs this entire subsystem; the overlay only swaps the OSD plane). Evidence:
 `libObj_{objrenderer_factory,createobject_factory,objrenderer_ctor_scenario}.txt`.
+
+### 7.25 CORRECTION to §7.22 + factory infra is already up — the real ordering wall is engine-release-before-connect (2026-12-09)
+
+Two corrections after closer reading of the §7.22 capture and a static check of the factory path:
+
+**(1) §7.22 overclaimed "openView executes".** Re-grepping `sg_out.txt`: every "openView" hit is the *vdf_bringup*
+log line `"... deferred to openView cascade"`. The **step-9 return log `[step9] viewManagerIf::openView(...)=rc`
+never appears**, and neither does the `OSAL loop on q=...` line. So in the self-gate run, **step 9 (openView) was
+never reached** — the fault (`scheduling while atomic`) happens right after `[gate] wrote 'go'` + the 400 ms
+usleep, i.e. **on releasing the engine, before openView**. My §7.22 statement that "self-gate + openView execute"
+was wrong; only the self-gate executed.
+
+**(2) The object-factory infra is already present in the re-host** (refines §7.24's "large subsystem"
+framing — partly too pessimistic). `PTR_CreateObject` (libObj file+0xe70a34) is an **`R_ARM_JUMP_SLOT`** for
+`MWF::ObjIf::CreateObject`, i.e. the factory is **defined in libMWF** — which engine_host dlopens and `MWF_Init`s.
+And libObj's `.init_array` has **0x41c/4 = 263 static constructors**, all run by `dlopen(libObj)`. So the object
+*type/command/factory registration* largely stands up automatically in our re-host; it is **not** what is missing.
+
+**Refined model of the wall.** The VDF connect (`MWF::ObjPin::Connect` via `ObjRenderer::SequencePinConnect`,
+§7.23) must run *before* the engine fires the port. In stock that ordering is intrinsic: im.elf starts the engine
+tasks (idle — **no frames until `SetEE`**), then `openView → EE_START` runs the scenario that instantiates
+ObjRenderer and connects pins, and *only then* `SetEE/scn_mode` starts frame production. The connect precedes the
+first FIRE by construction. In our re-host, **releasing `entry_main` (the av-cam subcpu firmware loaded by liro)
+faults before step 9 can post the view event** — so the scenario never runs, the pin is never connected, and the
+released engine's path faults. Whether that fault is the unconnected-FIRE (§7.15) or the subcpu firmware's own
+startup touching unmodeled SA-DSP state is the **next thing to localize** (a trace of the post-release path, or
+reading `/setting/eh.log` out of the NAND vfat offline to dodge the CPU-pinned shell).
+
+**Consequence for sequencing.** engine_host cannot "release engine, sleep, then openView": the release faults
+first. It would have to post the openView/EE_START scenario **to the engine's queue and have the engine process
+it while frame production is still gated off** (mirroring im.elf's `SetEE`-last order) — i.e. drive the engine's
+own scenario with the exact stock interleave, not a fixed usleep. This is a more precise target than §7.24's
+"build the whole subsystem", but it still requires reproducing im.elf's view→EE_START→SetEE ordering against a
+live engine, and it hinges on whether the subcpu firmware runs far enough in the emulator outside the full stock
+boot (§7.17 shows it does under stock; untested under the engine_host re-host). The honest status is unchanged:
+**the im.elf-free render is not working and remains a substantial, now-better-localized effort; Track B is the
+working custom-UI path.** §7.22's self-gate claim is corrected above.
