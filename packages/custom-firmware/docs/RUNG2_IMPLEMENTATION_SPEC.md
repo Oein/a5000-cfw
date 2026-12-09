@@ -1849,3 +1849,49 @@ whether the appFw paint path fills the tiled target. If a UI dialog *does* rende
 purely to the engine live-view object-graph bring-up. Residual to capture: log the exact first-view name our host
 opens (the §7.31 console storm drowned it). Evidence: 224 `.uxc` present; engine PARKED in all runs; symptom ==
 RE_ENGINE_TICK §10 blank-while-waiting.
+
+### 7.44 Mechanism refined: the first engine view's activation is DEFERRED (stashed) pending EE_START, not synchronously blocked — which both explains the empty tiled target AND makes the non-engine-view isolation test viable (2026-12-09)
+
+Re-reading the activate handler `sub_70BF90` (subsystems/0009 §2) pins the exact mechanism behind §7.43's empty
+tiled target:
+
+```c
+v15 = sub_70A426(9, v11, v14);                               // ScalarAppfwIF for this view
+if ( ScalarAppfwIF::IsViewModeDiadem(v15) == 0
+  && (v71 == nullptr || (*(*(_DWORD*)v71 + 104))(v71) == 0) ) // plain/engine view: +104 default returns 0
+{
+  sub_709988(v64);        // STASH the activation Event into the deferred queue unk_F13D7C, byte_F13D74=1
+  return sub_7098E0();    // == ABT_set_state()  (SET_A — request the engine session)
+}
+```
+
+So the first engine/model-owning view does **not** block the appFw thread: its activation Event is **stashed in a
+deferred queue** and `SET_A` requests the engine session; the stashed activation is **replayed only once the engine
+session (EE_START) is up** (`sub_709904` then resets the one-time gate). With our engine **PARKED** (GATE_SKIP,
+§7.26/§7.43), EE_START never completes → the stashed activation is **never replayed** → the view is never activated
+→ it builds no widget tree → the tiled target stays empty while the appFw present loop keeps ticking blank frames.
+This is the precise form of §7.43's "waiting for the mode transition," and it confirms (engine side) that render is
+gated on the live-view session.
+
+**Why this makes the isolation test viable:** because the thread is *not* blocked, a view whose activation is
+**not** deferred — `IsViewModeDiadem(v15) != 0`, OR a view overriding `+104` to return non-zero, OR simply a
+**non-model-owning UI view** — would be activated **immediately** and build+draw its widget tree without any
+engine session. So opening such a view in our im.elf-free host is a clean way to prove the whole paint path
+(widget build → WidgetSystem raster → P3D → tiled target → PPF → panel) works without the engine.
+
+**Ready-to-run isolation test (for a clean-emulator session; blocked now by emulator degradation — this turn's
+probe hit the exception monitor + nondeterministic boot, consistent with the TODO §7.2 NAND-state deterioration):**
+1. In `engine_host` step 9, after `Application_System_Init`, add an explicit
+   `viewManagerIf::openView(name)` (`@libObj 0x394a1c`) for a **non-engine UI view** — candidates (subsystems/0010,
+   display/0008): a settings/menu view such as `view/FNMENU` / `view/COMMON_SHOOTING_SETTING` (viewUnified2), or a
+   modal dialog like `view/AUTOREPAIR` (RE_SD_MEDIA_SERVICE §245). Resolve the id with `IdGenerator::Get`
+   (`@0x37dcbc`); a non-model-owning view keeps `setModelRequest=false`, so it is not deferred.
+2. Build (`-DAPPFW_INIT`), deploy, run `engine_host --go </dev/null`, then HMP-dump the `gl_common` heap
+   `0x8D7A0000+8MB` and check the tiled OSD target for non-zero UI geometry (the §7.42 method).
+3. **Non-zero tiled target ⇒ the entire paint path works im.elf-free, isolating the remaining rung-② render gap
+   purely to the engine live-view object-graph bring-up (ObjRenderer + SequencePinConnect, §7.43). Zero ⇒ the paint
+   path itself also needs engine/GL-context setup our host omits.**
+
+This is the single most decisive remaining in-emulator experiment. It needs a clean NAND state first
+(`provision.sh`, which requires the device-private `data/NAND.BIN`, absent in this environment — TODO §7.2). It
+does not touch a real device (brick-0). Track B needs none of this — it renders by overlaying im.elf's own view.
