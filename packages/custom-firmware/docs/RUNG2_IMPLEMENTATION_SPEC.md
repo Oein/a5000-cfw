@@ -2072,3 +2072,61 @@ the one remaining dependency is the **engine's VDF panel connection / object-gra
 converge on the single known hard problem. Track B sidesteps it by letting im.elf establish the VDF panel
 connection + program ch53, then detouring the buffer phys. `so_boot2_pristine.nand` = the working clean sole-owner
 NAND for all of this.
+
+### 7.46 CONSOLIDATION — the definitive rung-② render terminus (§7.26→§7.45.1), and the autonomous-scope boundary
+
+This section consolidates the whole render arc into its final, honest terminus, so the record is single-sourced
+and the next (necessarily device-scope) effort has one precise target. The arc self-corrected many times; what
+survives, each grounded in a decisive stock comparison or a control run, is:
+
+1. **Engine re-hosts clean im.elf-free** (§7.26): releasing the av-cam subcpu firmware (liro `entry_main`) in the
+   sole-owner host does not fault; the earlier faults were openView's cascade, not the engine.
+2. **The appFw runtime comes up im.elf-free** (§7.29/§7.36): `Application_System_Init("AppConfig.so")` is the
+   correct non-faulting entry; it registers the ViewManager singleton (the §7.28 NULL root cause) and its thread
+   opens the first view, `dlopen`-ing the same `viewUnified2/8` modules as stock. No missing module (§7.30).
+3. **The emulator genuinely renders** (§7.37): stock paints 11–12 % of the panel buffer under the same QEMU; the
+   "graphics-fidelity wall" framing (§7.33) was wrong (corrected §7.34/§7.35/§7.36 — the dmm abort was
+   engine_host being absent via a missing busybox `setsid`, not a driver limit).
+4. **The present pipeline fires** (§7.39, correcting §7.38): GLES-swap→present-walk→`vdf_send` all run in our host.
+5. **A UI view PAINTS im.elf-free, control-confirmed and reproduced** (§7.45/§7.45.1): forcing Diadem
+   (`libObj+0xF13D84=0`) + `openView("view/BASE_MENU")` drives the widget tree → WidgetSystem raster → P3D →
+   tiled OSD target → PPF → panel buffer, all painted (vs an empty control with no BASE_MENU). **This is the
+   headline achievement: rung-② renders a UI/menu view's pixels into the panel buffer with no im.elf.**
+
+**The single remaining blocker, now definitive (both pieces converge on it):**
+- The appFw's *natural first view* is an **engine/live-view view** (ViewStlrec, model `STILL_REC`). In the
+  engine-released + `Application_System_Init` host it does **not** paint (§7.45 control: `vm_register`×1 but
+  `widget_draw`×0, tiled target empty).
+- The UI view that *does* paint still does **not** program the **ch53 scanout register** `0xF3441320` (stays 0 in
+  both good §7.45/§7.45.1 runs), so its painted buffer would not actually scan out.
+- Both have the **same root** (§7.23/§7.24, static RE, decisive): the VDF panel connection and the live-view
+  render are made by the **engine-internal `MWF::ObjPin::Connect`**, driven by **`ObjRenderer::SequencePinConnect`**
+  (file+0x215948), which only runs when the engine instantiates the **ObjRenderer** object (factory
+  `ObjRenderer_Create` file+0x1b4ee4) and runs its model-scenario via **`openView → Event(0x11012001) → EE_START →
+  scenario_run`**. The external-message PinConnect handler is a compiled-out **`halt` stub**
+  (`UPinCmdHandler::HandlePinConnectCmd` file+0xf18a0c) — so no outside injection can substitute. Instantiating
+  ObjRenderer + its PinMgr (owner of pin-mgr queue 0x50004) + running the connect scenario is **im.elf's
+  model/scenario/object-graph subsystem**, a large multi-component build, not a bounded call.
+
+**Attempted live trace of this blocker (this session), and why it is not the way to close it.** Tracing the
+object-graph path (`objrenderer_create`/`seqpinconnect`/`pinconnect` fn-probes) in the natural engine-view flow
+was attempted on `so_boot2_pristine` but repeatedly hit the sole-owner boot's exception monitor — the §7.45.1
+probe-induced boot nondeterminism, worse with these hot object-graph functions than with the `uiview_probes` set.
+More importantly, a live trace would only **re-confirm the static conclusion** already settled in §7.23/§7.24: the
+natural flow does not complete the connect because the ObjRenderer scenario is not driven to completion against our
+engine. The gate is not an unknown to be traced; it is a known subsystem to be re-hosted.
+
+**Autonomous-scope boundary (honest).** Re-hosting im.elf's ObjRenderer model/scenario/object-graph is precisely
+the **replacement-transition phase** (CLAUDE.md §4): it is the large slice of im.elf that Track B deliberately
+sidesteps by injecting into the already-running im.elf (which has built that graph and connected the VDF pins). The
+replacement transition is gated by §1/§4 on NAND backup, a recovery path, and **in-person device presence** — it is
+outside the emulator-only autonomous scope. Therefore the `/goal`'s remaining half (full im.elf-free live-view
+render) **cannot be completed autonomously**; it is a scope boundary, not an unfinished emulator task.
+
+**Net terminus.** rung-② render: **UI/menu-layer pixels achieved im.elf-free** (§7.45, the layer a simplified
+custom UI is built from) — a genuine advance this session. **Live-view render + the UI-view ch53 scanout** remain,
+both reduced to the single, fully-characterized ObjRenderer object-graph/scenario re-host, with every entry point
+named (`ObjRenderer_Create` 0x1b4ee4, `SequencePinConnect` 0x215948, `ConnectPinWrapper::Connect` 0x833b08 →
+`MWF::ObjPin::Connect`, `CreateObject`/libMWF JUMP_SLOT, EE_START msg ids 0xe2607c/0xe26770, `ModelScenarioClear-
+ToInstance` 0x5871c0) — the precise handoff for the device-scope replacement-transition effort. Track B remains the
+PRIMARY working custom-UI path. `so_boot2_pristine.nand` = the clean sole-owner NAND for any continuation.
