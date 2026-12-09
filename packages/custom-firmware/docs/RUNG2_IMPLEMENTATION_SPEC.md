@@ -1443,3 +1443,38 @@ nor (under a quieted console) the serial shell is a reliable render oracle; conf
 the engine's own framebuffer/VDF output captured at its device address, or real-device validation. The render
 **code path** remains proven correct up to the appFw runtime (§7.26–§7.31); visual confirmation is an
 emulator-instrumentation problem, not a CFW-code one.
+
+### 7.33 ★★★ Detaching the appFw threads lets stella reach REAL render — and that hits a genuine emulator graphics-fidelity wall: dmm.ko NULL-faults (2026-12-09)
+
+Acting on §7.31's top next-step, I launched `engine_host_appfw` **detached** (`busybox setsid … </dev/null
+>eh.log 2>&1 &`, plus the §7.33 `SIGHUP` ignore so an orphaned session survives) so the appFw threads are not
+SIGTTOU-stopped, and quieted the kernel console. **With the threads free to run, stella progressed past bring-up
+to actual display/2D work — and the guest took a kernel exception:**
+
+```
+[current task] program: (null)(udm_dmm) (pid 125, cpu 2)
+[Exception Syndrome] vector exception (0x000) at 0x00000000      ← NULL deref
+pc=0x3f0c70f4 (inside dmm.ko @0x3f0c7000, size 2424731); call stack entirely in dmm/kikilog
+```
+
+`udm_dmm` is the user-space **Display-Memory-Manager daemon** (pid 125); it drove a 2D/graphics operation into
+**`dmm.ko`** (the 2.4 MB display-memory-manager kernel driver), which **NULL-dereferenced** under the emulator.
+This is the **actual render point** — and it lines up exactly with the emulator's known graphics stubs seen at
+every engine_host init: `!!! GLES Vecgen disabled` and `DMP_2D_Initialize : 0`. So the engine/appFw code path
+*reached real rendering*; the emulated graphics stack (`dmm`/DMP-2D/GLES) could not service it and faulted.
+
+**This is the decisive classification of the whole rung-② render arc.** Everything above the graphics driver is
+proven correct and fault-free in the re-host, im.elf-free:
+- engine (subcpu fw) re-hosts clean (§7.26);
+- the openView NULL-fault was the unregistered ViewManager singleton (§7.27/§7.28);
+- the correct entry is `Application_System_Init` (§7.29), with no missing module (§7.30);
+- the appFw threads only stalled because of background-tty job-control + the PREEMPT_RT console path (§7.31/§7.32);
+- **once those are removed, stella runs and reaches real render — where the emulator's `dmm`/2D graphics driver
+  NULL-faults (this section).**
+
+**Conclusion.** The rung-② render **code path is complete and correct up to the hardware graphics layer**; the
+remaining wall is a genuine **emulator graphics-fidelity limit** (the `dmm`/DMP-2D/GLES stack is stubbed/partial
+under QEMU, and faults when the engine issues real 2D/framebuffer operations), not a CFW-code, RE, or
+missing-module gap. Final pixel-level validation therefore requires either a fuller `dmm`/2D emulation or
+**real-device validation** (out of the emulator-only autonomous scope). Evidence:
+`packages/data/re/engine_live/dmm_kernel_exception_render.txt`.

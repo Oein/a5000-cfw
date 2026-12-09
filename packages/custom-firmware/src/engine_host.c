@@ -255,6 +255,7 @@ int main(int argc, char **argv) {
     signal(SIGTTOU, SIG_IGN);
     signal(SIGTTIN, SIG_IGN);
     signal(SIGTSTP, SIG_IGN);
+    signal(SIGHUP,  SIG_IGN);   /* §7.33: survive setsid/orphaned-session SIGHUP when detached from the tty */
 
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--go")) go = 1;
