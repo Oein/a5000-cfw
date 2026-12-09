@@ -2245,3 +2245,70 @@ mount via `MprIf`/`MprCtrl` (libmprctrl); factory register via `SequenceManager:
 BizFw); scenario run via `testcmd_run_scenario`; the realize callbacks `ModelScenarioClearToInstance` (0x5871c0) /
 `ModelStillRecToInstance` (0x5acbdc); the leaf factories `ObjCamera_Create` (0x8bd524) / `ObjStillRecorder_Create`
 (0x825d18) / `ObjRenderer_Create` (0x1b4ee4); the connect site `SequencePinConnect` (0x215948).
+
+### 7.49 ★★★ SHARPENING of §7.48: the model/scenario DB is STATIC, IN libObj, dlsym-by-name — NO missing artifact; the bring-up is driven by libObj's OWN appFw thread + ModelManager state machine, so the re-host must RUN that machinery, not re-implement it. The gap = IMDB pre-appFw init-order completeness + posting the STILL_REC root event. (static RE, 2026-12-09)
+
+A second focused static-RE pass (local Ghidra; delegated to an opus subagent; integrated here per the repo rule)
+corrects and sharpens §7.48. §7.48 framed the orchestrator as "entirely external … no bounded entry." That was
+partly wrong about *where the driver lives* and about needing an external DB mount.
+
+**Headline — no opaque blob, no missing artifact; the model-DB is static in libObj.** The AVBBC model/scenario
+"DB" is **not** a libmprctrl/libmpr mount, not a partition, not a blob. It is **static `.rodata` + code inside
+libObj.so**, resolved **by name via dlsym** at runtime. Two §7.48/task candidates ruled out with evidence:
+`MprCtrl::GetModelName/Version` (libmprctrl) read `BKID_MODEL_NAME` = the **camera body-model identity from Backup
+flash**, and `MprIf::Mount` (libmpr) is **SD-card/filesystem** mount — neither touches the model/scenario tree;
+`testcmd_run_scenario` is defined only in **libtestcmd.so** (a diagnostic module), a UND import elsewhere — **not on
+the live-view path.** Every library the real path needs (libObj, libMWF, libBizFw/2) is present in the extract.
+
+**The real mechanism (all addresses libObj unless noted; file+0x = Ghidra−0x10000):**
+- **Object instances are created lazily by name** — `MWF::ObjIf::CreateObject(name,…)` (libMWF file+0x28c7c) →
+  `OpenLib`(dlopen) → `InitLib`(`dlsym(name+"_Init")`) → `dlsym(name+"_Create")` → call. So
+  `ObjRenderer_Create`/`ObjCamera_Create`/`ObjStillRecorder_Create` are reached by `CreateObject("ObjRenderer")`
+  etc. — **no registration table** (why §7.48 found zero static refs to them).
+- **Per-object Sequence/ExecCmd/AddPin factories self-register in each object's ctor** (libBizFw
+  `ObjActiveBaseAvbbc::AddCmdFactoryToSequenceManager` file+0x2bc41, `SequenceBase/SequenceManager::
+  RegistExecCmdFactory` file+0x2ca19/+0x2d06f) — confirming §7.47/§7.48's "ObjRenderer_Create = formed-but-unwired
+  orphan."
+- **Model realize is dlsym-by-name, from in-libObj data** — the model-DB is an `IdTable` built by `FUN_00317478`
+  (file+0x307478) and registered via `IdGenerator::SetTable` inside `FUN_003122a4` (file+0x3022a4); path strings
+  (`model/STILL_REC` file+0xbb9d22, …) and realize-symbol names (`ModelStillRecToInstance` file+0xb28add) are
+  static `.rodata`.
+- **The driver is libObj's own appFw thread + ModelManager state machine.** `Application_System_Init` (file+0x7029e8)
+  just spawns thread `FUN_00712978` (file+0x702978, cpu-affinity 0xf) → event pump `FUN_00712e3c` (file+0x702e3c,
+  **Diadem-gated** via `ScalarAppfwIF::IsViewModeDiadem` — matches §7.44.2/§7.45) → `FUN_0070859c`→`FUN_00715d60`
+  (file+0x705d60, the **ModelManager lifecycle state machine**, domain 0x40000) → `FUN_00718eb6` (file+0x708eb6,
+  the **realize dispatcher**): `dlopen(record[4]/*lib-path*/) ; p=dlsym(record[5]/*"ModelStillRecToInstance"*/) ;
+  record[7]=(*p)(modelId, params)` then wires it into the ViewManager. The ctor `ModelStillRec` (file+0x5ac9ec) sets
+  up the object-graph scenario (ObjCamera→ObjStillRecorder→ObjRenderer→ObjDisplay, PinOpen/ConnectInput/
+  PinDelivery), which the state machine drives to `SequencePinConnect` (file+0x215948, the §7.48 NULL-guard site)
+  with the pin members now populated.
+- **Initial trigger:** the STILL_REC root view opens — `ViewBase::openView` (file+0x394288) →
+  `ViewBase::requestModel(path)` (file+0x392980) → `IdGenerator::Get("model/STILL_REC")` (file+0x37dcbc, path→id via
+  the registered IdTable; also a fast `@<hexid>` form) → `View::requestModel(id)` (file+0x6fcb39), which posts the
+  model-request Event the state machine services.
+
+**Corrected re-host strategy — RUN libObj's machinery, don't re-implement it.** Because registration is lazy/by-name
+and the driver is in libObj, engine_host must not hand-roll mount/register/run. It must:
+1. Load libObj in the **global namespace** (done — the re-host dlopens it) so all `_Create`/`ToInstance` symbols are
+   dlsym-reachable.
+2. **Complete the IMDB pre-appFw init order** (subsystems/0007) so `EventIdFactory`, the ViewManager singleton
+   `pViewManager` (file+0xf03da4), `ScalarAppfwIF`, the arbiter and `ScalarDaemon` are all up **before** step 3.
+   **This is exactly §7.30/§7.47's "the 13-init list is too short"** — now named as the pivotal gap.
+3. Ensure the model-DB registration `FUN_003122a4` has run (see R1), then call `Application_System_Init` and **post
+   the initial STILL_REC root-view model-request event**. libObj's state machine then realizes the graph and runs
+   `SequencePinConnect` with populated pins.
+
+**Honest verdict (more bounded + hopeful than §7.48).** There is **no missing artifact and no external engine to
+re-implement** — the whole live-view machinery is present in libObj+libMWF+libBizFw, all loaded. The remaining work
+is **bounded in surface (run libObj's own appFw/ModelManager) but large in init-ordering correctness** —
+reproducing enough of im.elf's IMDB pre-appFw init that libObj's appFw thread's state machine succeeds. This is
+squarely **in-scope emulator/RE development**. Track B stays PRIMARY (im.elf already does all of this).
+
+**Precise open questions (the concrete next steps):**
+- **R1 (pivotal):** does the model-DB register `FUN_003122a4` run automatically at libObj `dlopen` (one of libObj's
+  263 `.init_array` ctors) or does it need an explicit appFw-init call? This decides whether the re-host's existing
+  dlopen already registers the DB. → walk libObj's `.init_array` for a path to file+0x3022a4, or a runtime trace.
+- **R2:** the model-descriptor record layout feeding `FUN_00718eb6` ([4]=lib-path, [5]=symbol-name confirmed; param/
+  vtable fields partially typed).
+- **R3:** the exact initial-event id/sequence that opens the STILL_REC root view (a runtime OSAL/event trace on the
+  appFw thread pins it; matches display/0010 §4 "runtime-only").
