@@ -254,3 +254,60 @@ or faults. **The kill-im.elf shortcut is NOT a valid `--go` bring-up.** The vali
 sole-owner boot** (`dmode=0`, im.elf never starts) on a **clean NAND** — which this session could not
 deploy to (degraded NAND + no `data/NAND.BIN` to re-provision; §7.2). Net: `--go` needs a clean
 sole-owner environment AND a reliable deploy channel, both unavailable in this session's emulator state.
+
+### 7.4 BREAKTHROUGH — clean-baseline boot + deterministic dmode=0 + the full engine bring-up recipe (2026-12-09)
+
+The prior §7.1–§7.3 walls were **environmental, not design**, and are now cleared:
+
+**(a) Degraded-NAND blocker BYPASSED.** `state/a5000.nand` was corrupted by this session's abrupt
+QEMU kills + torn `/setting` FAT writes. But `state/` holds **8 pre-damage NAND images** (2026-11-13/14,
+e.g. `try_v.nand`) — each a full, already-provisioned 537 MB image. Copying one to a working file
+(`a5000_clean.nand`) and launching with the correct env gives a **healthy full boot**:
+`A5K_QEMU=qemu/build-linux/qemu-system-arm` (the repo's default `qemu/build/` is a **macOS Mach-O**
+binary — unrunnable on this Linux host; this was the real reason earlier boots failed), plus
+`A5K_FW=<repo>/packages/data/firmware`, `-display none` (headless; default GTK aborts). Result:
+im.elf (PID 148), bootin.elf, scalaralauncher, liro up, `/android` tmpfs **writable**, 229 procs.
+(`busybox ps` is broken on this guest — enumerate `/proc/[0-9]*/comm` instead; the earlier
+"IMELF count 0" readings were this false negative, not suppression.)
+
+**(b) dmode=0 sole-owner boot is DETERMINISTIC on a clean NAND** (supersedes §7.1 "INCONSISTENT" — the
+inconsistency was the degraded FAT, not the mechanism). Set `/setting/mode/dmode`=`0` (1 byte), guest
+`sync`+`reboot` → cold boot where **im.elf / bootin / scalaralauncher are all absent** (69 procs vs 229),
+reproducibly. This is the correct rung-② sole-owner entry.
+
+**(c) The driver-load boundary.** In dmode=0 "kernel only", `/proc/modules` shows **only the storage
+stack**: `devno, dmac, ldec, lld, nand` (the `/kmod/*` modules baked into the initrd). The **engine**
+kernel modules and `/android` tmpfs are **NOT** present — so a bare dmode=0 boot is "too early" for
+engine_host (no live kernel engine, nothing to re-host over, and no writable deploy dir).
+
+**(d) The COMPLETE engine bring-up recipe** (extracted from `/sbin/init` `ko_insmod` on nflasha7 — the
+authoritative order). Full boot, after mounting `/usr`(ext2→cramfs→vfat fallback), `/system`, `/setting`:
+```
+# /kmod (initrd, storage — present in dmode=0):
+devno.ko dmac.ko ldec.ko lld.ko nand.ko
+# /usr/kmod (engine — ONLY in full boot, 33 modules, in this order):
+osal_utm osal_uipc utimer backup osal_ulogio(ulogio_initfile=/setting/ulogio.bin)
+input udate indctr i2c sircs stream stream2 usb_portMonitor usbg_sen usb_extcmd
+kikilog dmm(DmmConfig=/setting/DmmConfig.bin) upm nfc grm_ma grm_gles hdmi cec
+accel mag compass mcmn_drv ms_drv mmc_drv sata_drv msen_drv usbg_adb sprop
+```
+Then init execs, in order: `/usr/bin/swap_prepare.sh`, **`/usr/bin/bootin.elf`**, `/usr/bin/sen.elf`,
+`/usr/bin/s_start_android.sh`, `/usr/bin/net_cmdd.elf`. **`liro.ko` is NOT in init's list** — `bootin.elf`
+loads liro + starts the engine firmware (bootin strings: `: 2: LIRO`, `/proc/liro/start` path family) and
+then launches the `im.elf` role instances (`im.elf s|g|r|u|l|i|a &` + a final `im.elf`) = the userspace
+engine stack that engine_host re-hosts.
+
+**Rung-② conclusion — two concrete paths, both now fully specified:**
+- **Option A (sole-owner + reproduce bring-up):** boot dmode=0, then a launcher mounts `/usr`+`/system`,
+  insmods the 33 `/usr/kmod` modules in the order above, does what bootin does for the kernel engine
+  (insmod liro + start firmware), mounts an `/android` tmpfs (or deploys elsewhere), and finally runs
+  `engine_host --go` **in place of** the `im.elf` instances. No im.elf is ever started → no §7.3 conflict.
+- **Option B (replace the launcher):** keep the stock full boot (it brings up every driver + liro +
+  firmware exactly), but replace `/usr/bin/bootin.elf`'s `im.elf`-launch step — or im.elf itself — with
+  engine_host. Simplest runtime, but needs a persistent `/usr` write (nflasha16 ext2, behind the FTL +
+  compression) → emulator-only, and **forbidden on a real device** until the §1 replacement-transition
+  preconditions are met.
+
+The engine_host DRY-RUN (§6) already proved the userspace re-host loads cleanly (deps 9/9, init 12/12 +
+1 deferred). The remaining `--go` work is now a **well-specified kernel bring-up**, no longer an
+environmental dead end.
