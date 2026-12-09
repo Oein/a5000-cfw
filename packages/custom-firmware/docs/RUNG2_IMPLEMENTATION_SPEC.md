@@ -688,3 +688,50 @@ reads, and which earlier step (an init engine_host skips, or an im.elf-only setu
 subagent is REing libObj.so+0x37DCC4 for exactly this (function id, the NULL global, its initializer, and
 the minimal fix for engine_host). Once engine_host provides that one missing init/context, `--go` should
 continue to `ScalarDaemon_Init` and `openView("view/STLREC")`.
+
+### 7.14 openView ABI bug FIXED; authoritative blocker now the GRM/VDF/GLES graphics layer (2026-12-09)
+
+**The §7.13 crash was an ABI bug in engine_host.c, not a missing libObj init (RE'd + fixed).**
+`viewManagerIf::openView(const char*, int)` is effectively **static** — real ABI `r0=name, r1=variant`,
+no `this` (it pushes to the *global* ViewManager; subsystems/0009 §1/§5). engine_host step 9 modeled it as
+a non-static member and passed a dummy `self`, shifting `name` into r0=NULL → crash at
+`IdGenerator::Get` `ldrb r3,[r0]` (libObj+0x37DCC4). Register evidence was conclusive: r0=0,
+**r1=0x8e30 = the runtime address of the `"view/STLREC"` string** in the binary (0xE30 file + 0x8000 load
+base). Fixed in `src/engine_host.c` step 9: `typedef int(*openview_fn)(const char*,int); ov(FIRSTVIEW_KEY,0)`.
+
+**Authoritative run log after the fix (read back from the persisted `/setting/eh.log`, 1058 B):**
+```
+engine_host: LIVE --go
+  [dep] ok  libosal_uipc/utm, libbackup, libOnDemandLoader, libMWF, arbiter, libObj, libScalarDaemon  (8, ulogio-free)
+  [step2] osal_reg_sync_msg_queue_cb(q=0x94016a) = -1024        # OSAL err (0xfffffc00) — non-fatal, revisit
+  [init] CALL odl_init → MWF_Init → ABT_init → infra_input_init → infra_indctr_init
+         → infra_hotshoe_init → infra_dial_init → input_servant_init → uxengine_init → grm_init
+  !!! GLES Vecgen disabled.                                     # inside grm_init — log ends here
+```
+So the bring-up now reaches **grm_init (10th of 12)** and stops there. The fault this run:
+`program: im.elf(grm_dn_vdf_if) pid 335`, `pc=0x04aa2188 address=0x04aa2188 trap_no=0x0e
+error_code=0x80000017` (bit31 = **instruction fetch abort** — a jump to a bad/unmapped address; r3=0x04aa2189
+= pc with Thumb bit = it `blx r3` to a garbage pointer). `pc 0x04aa2188` is **below** this run's libObj base
+(0x059c1000) → the bad target is not in libObj; it is an **unregistered VDF/GLES callback pointer**. The
+thread name `grm_dn_vdf_if` = GRM *downstream VDF interface* (the video-display-framework / live-view path).
+
+**Reading.** `grm_init` brings up the GRM graphics-resource manager and spawns the VDF/GLES pipeline
+threads; headless (`-display none`, `GLES Vecgen disabled`) one of those threads calls through a
+function-pointer slot that nothing populated and jumps to garbage. This is the **graphics / VDF / GLES
+display layer** — a distinct domain from the OSAL/engine bring-up, and partly an **emulator-fidelity**
+matter (the QEMU machine does not model the GLES/VDF datapath the stock GRM expects). Note this is exactly
+the layer route-b's UI overlays via **VDF detour-swap**, so it is central to the UI goal, not incidental.
+(The §7.13 openView crash and this grm_init crash are both real: grm_init's VDF thread is racy — in the
+pre-fix run it did not take down the process before the main thread reached openView and crashed there on
+the ABI bug; with the ABI fixed, the grm_init VDF-thread crash is the earlier, now-dominant stop.)
+
+**Where rung-② stands (honest).** The userspace stack re-hosts and runs live outside im.elf through 10 of
+12 inits (odl→…→grm_init) on top of the live engine, with a working md5-verified deploy path — all
+validated and reproducible (`packages/data/re/engine_live/`, `full_go.py`/`passive_go.py`). The remaining
+path to a *rendered* live view is the GRM/VDF/GLES graphics datapath, which needs either (a) modelling the
+VDF/GLES callback surface the stock GRM expects (emulator + the grm_ma/grm_gles `.ko` + the detour route-b
+installs), or (b) RE of `grm_init`'s VDF-thread entry to find which callback pointer is NULL and register
+it (decode `0x04aa2188`/the `grm_dn_vdf_if` entry + the slot it reads), plus the `osal_reg_sync_msg_queue_cb
+= -1024` to fix the launcher-queue registration. This is a new, graphics-centric work phase; the "can the
+engine + userspace stack even run outside im.elf" question — the thing that blocked rung-② all along — is
+answered **yes**, through 10 inits.

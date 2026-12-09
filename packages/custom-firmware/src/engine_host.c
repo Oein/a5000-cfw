@@ -219,12 +219,15 @@ int main(int argc, char **argv) {
         if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
 
 #ifdef FIRSTVIEW_KEY
-        {   /* step 9: open the first view (exported symbol; mangled name is mandatory). The int
-             * variant arg is discarded by openView (subsystems/0009 §5) → pass 0. A stock model-owning
-             * engine view (e.g. "view/STLREC") raises live-view; our UI overlays route-b style. */
-            typedef int (*openview_fn)(void *self, const char *name, int variant);
+        {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
+             * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the
+             * GLOBAL ViewManager; subsystems/0009 §1/§5). An earlier version prepended a dummy self,
+             * which shifted name into r0=NULL and crashed at IdGenerator::Get `ldrb r3,[r0]`
+             * (libObj+0x37DCC4; confirmed by RE + the fault regs r0=0, r1=&"view/STLREC"=0x8e30 —
+             * SPEC §7.13/§7.14). The int variant arg is discarded by openView → pass 0. */
+            typedef int (*openview_fn)(const char *name, int variant);
             openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
-            if (ov) { int rc = ov((void *)0, FIRSTVIEW_KEY, 0);   /* self unused: internal pushes to global ViewManager */
+            if (ov) { int rc = ov(FIRSTVIEW_KEY, 0);   /* r0=name, r1=variant */
                       fprintf(stderr, "  [step9] viewManagerIf::openView(\"%s\")=%d -> Event 0x11012001 -> push -> (model-owning view) SET_A/EE_START/VDF\n", FIRSTVIEW_KEY, rc); }
             else fprintf(stderr, "  [step9] viewManagerIf::openView symbol unresolved\n");
         }
