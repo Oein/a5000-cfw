@@ -4,6 +4,12 @@ A project to replace the stock camera UI of the Sony **α5000 (ILCE-5000)** with
 
 > Project overview and rules: [`CLAUDE.md`](CLAUDE.md). Direction / next steps: [`docs/AI_DOCS/0002.TODO.md`](docs/AI_DOCS/0002.TODO.md). Korean version of this file: [`README_KO.md`](README_KO.md).
 
+## RE progress
+
+![Sony a5000 reverse-engineering coverage](docs/assets/re-progress.svg)
+
+<sub>Qualitative RE-coverage estimate (not a hard metric): 100% = interfaces identified + behaviour recovered + verified on device/emulator. Firmware interfaces are near-complete; the long tail is the imaging engine's pixel algorithms (DSP kernels are hardware-bound) and full 1:1 emulator fidelity. Source: [`docs/RE/README.md`](docs/RE/README.md), package STATUS files.</sub>
+
 ## Layout (monorepo)
 ```
 packages/

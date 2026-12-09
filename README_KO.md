@@ -6,6 +6,12 @@ Sony **α5000 (ILCE-5000)** 의 기본 카메라 UI를 더 단순한 커스텀 U
 
 > 프로젝트 전반·규칙은 [`CLAUDE.md`](CLAUDE.md), 방향/다음은 [`docs/AI_DOCS/0002.TODO.md`](docs/AI_DOCS/0002.TODO.md).
 
+## RE 진행도
+
+![Sony a5000 reverse-engineering coverage](docs/assets/re-progress.svg)
+
+<sub>정성적 RE 커버리지 추정치(엄밀한 지표 아님): 100% = 인터페이스 식별 + 동작 복원 + 기기/에뮬 검증 완료. 펌웨어 인터페이스는 거의 완성, 남은 긴 꼬리는 이미징 엔진의 픽셀 알고리즘(DSP 커널은 하드웨어 종속)과 완전한 1:1 에뮬레이터 충실도. 근거: [`docs/RE/README.md`](docs/RE/README.md), 각 패키지 STATUS.</sub>
+
 ## 구조 (monorepo)
 ```
 packages/
