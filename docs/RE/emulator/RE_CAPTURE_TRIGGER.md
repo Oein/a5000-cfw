@@ -714,3 +714,34 @@ to re-verify `MODE` via screendump was defeated by `a5kshell` serial-console fla
 finish; the shell stopped answering on port 6701), not by a negative result — so #2b is neither confirmed nor
 excluded. The pixel-static live-view is the strongest single piece of evidence gathered, and it points to the
 tier-D DSP wall rather than a trigger error.
+
+### 3.17 Decisive: the emulator's SA engine IS driven (null-output stub), correcting §3.16's "dormant" implication (2026-12-09)
+Booting with `-d plugin,unimp` (so the `cxd90014_sa` device's `qemu_log_mask(LOG_UNIMP,…)` is not
+suppressed) and observing **plain live view — no injection** settled §3.16's open question using the
+emulator's *own* logging, not the a5ktrace plugin:
+* **The SA hardware block is actively driven in live view: 49 `cxd90014-sa` events**, including repeated
+  `start #1, #2, …` with real engine mailbox buffers — `cha_mbx0` @PA `0x091cb0000`, `cha_mbx1` @PA
+  `0x090a1b000`, and decoded request param-blocks `{ flag=0x1 rsv=0x0 size=0x8dd7f ptr=0x11cb0000 }`.
+  So the engine→SA mailbox path **works in the emulator**; the SA block is not dormant.
+* **But the model is a "null SA":** each start logs `(null SA: completes with factor A 0x01, no data)` —
+  it accepts and acknowledges the request and advances the handshake, but **produces no output data**.
+  The per-pixel DSP compute is stubbed (exactly the tier-D opaque ZIMA microcode, imaging/0008 N).
+* **The compute model runs on live request data:** the device's init `[procmodel-selftest]` **PASSES**
+  (`lensshd_gain=128 … minifloat=512 … PASS`), and each live request logs a `[procmodel]` line
+  (`cal0=0x11cb0100 -> lensshd_gain=0 minifloat=60162048 (field map provisional)`). So `sa_procmodel`
+  (now 11 recovered formulas) is wired into the live SA path — the arithmetic executes on real engine
+  data; only the **field→input mapping is provisional** (which cal word feeds which formula input — the
+  M5 device-capture task).
+
+**This corrects §3.16.** The earlier "the emulator renders a frozen/synthetic live-view frame" is right
+about the *output* (no pixels) but its implication that the imaging engine is *dormant* is wrong: the SA
+engine is driven every live-view cycle (49 starts); the frozen frame is because the SA model **returns no
+data (null stub)**, i.e. the DSP compute is unimplemented — not because nothing runs. So the earlier CAP
+result (`EnterCap=0`) means the still-capture *trigger* did not reach the av-cam capture entry (routing/
+state, §3.16 #2/#3), **separately** from the DSP-compute stub; the live-view SA path itself is alive.
+
+**Concrete path this opens (M5).** A non-frozen emulator does not need the ZIMA microcode: it needs the
+`cxd90014_sa` null stub replaced by a compute step that runs the recovered `sa_procmodel` formulas with a
+*confirmed* field→input mapping, writing results back into the `cha_mbx`/output buffers. The mapping is
+the one remaining unknown (the `[procmodel] field map provisional`), pinnable by a single device param
+capture (M5). The engine plumbing, the mailbox decode, and 11 of the develop formulas are already in place.
