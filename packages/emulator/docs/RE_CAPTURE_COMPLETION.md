@@ -453,14 +453,21 @@ sink is wrong. The open pieces are the on-chip table per-zone **format/layout** 
 detection-window geometry the firmware programs. gdb watchpoint on the grid source (`unk_43D995B4+0x820`)
 during a capture remains the way to pin the exact table→grid transform.
 
-*Caveat for the static route (2026-12-09):* a force-disassemble of the producer stages in Ghidra
-(base 0x43541000) only partly took — `sub_43785F24` decompiled but its memcpy size (0xC6) does not match the
-grid's 1188, and `sub_437904F8`/`sub_43780DD8` would not force-create cleanly. This looks like the
-**address-base ambiguity** noted in this file (the capture-path addresses were read from the live dump at
-base **0x43500000**, 0x41000 below the IDA/`boot_avcam.bin.i64` base **0x43541000**). So the format reversal
-needs base reconciliation first (re-derive the producer VAs in whichever base the Ghidra image uses), then a
-clean decompile of the OPD-table→grid transform — or the gdb watchpoint above, which sidesteps the base
-question entirely. Either way it is dedicated-session RE.
+*Base confirmed + data-flow pinned (2026-12-09; supersedes an earlier mistaken base-ambiguity note).* A
+Ghidra decompile (base **0x43541000**, force-disassembled) **confirms the base and the data flow**:
+  * `sub_437904F8` (the divide) matches this section exactly — `local_40 = (u16*)(param_1 + row*0x84 +
+    0x1EC)` and `FUN_4355C3A8(*(u32*)(p+0x1F0), *(u16*)(p+0x1EC))` (count @ +0x1EC, sum @ +0x1F0),
+    unconditional. So the addresses here **are** 0x43541000-based; the earlier "0x43500000 vs 0x43541000"
+    caveat was wrong (the `0xC6` memcpy I first saw is just one of several in `sub_43785F24`).
+  * `sub_43785F24` contains the grid memcpy **`FUN_4394A9D0(param_17+0x78, param_15+0x334, 0x4A4)`** =
+    `(a17+240, a15+820, 1188)` — i.e. the 99×12 grid is copied from **`param_15 + 0x334` = the global
+    `unk_43D995B4 + 0x820`**. Confirmed source of the grid.
+  * The producer `sub_43780DD8` builds its output from struct pointers `param_1[k]+off` (intermediate
+    develop-param structs), not a direct `0xF303xxxx` read — so the OPD hardware results reach the grid
+    **several hops up** this chain. Pinning the exact hardware sink + per-zone format therefore wants a
+    **gdb write-watchpoint on `unk_43D995B4+0x820`** (now a confirmed static target) during a lever-off
+    capture, to catch the last writer and backtrack to the OPD read. That is the clean next step; it is
+    still dedicated-session RE, but the base question is settled and the grid source is pinned.
 
 ### 1. The divide (firmware)
 
