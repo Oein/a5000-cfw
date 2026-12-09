@@ -921,3 +921,17 @@ for a live-rendering `--go`: implement steps 1–4 in engine_host.c (the §7.16 
 + raw `osal_*`, with `SetEE`/`scn_mode` deferred to last) and validate on the emulator whose panel is now
 proven to render (§7.17). Evidence: `packages/data/re/engine_live/` (vdf_probes3.txt, swi-appfram sample,
 stock_ui_stlrec_osd_rendered.png).
+
+**Implementation landed (coded, compile-verified; UNVALIDATED):** `engine_host.c` now carries the recipe as
+`vdf_bringup()` behind `-DVDF_CONNECT` (not built by default). Right after the init loop (post-`grm_init`,
+pre-`openView`) it `osal_dynamic_id`s its own id, constructs over-allocated `DataflowInfraSender`/`Receiver`/
+`Msg` objects (symbols resolved from `/usr/lib/dataflowInfraFramework.so`, offsets confirmed by `nm -D`), and
+issues the §7.16 set: PinConnect→0x50004 (SRC{0,2,0,0x50004}/DST{0,1,0,0x59000E}, reply 0x8001) then VDF
+config→0x59000E (SetPathVDF 0x400 / PanelOut 0x100 / Mute 0x301 / Bright 0x102 / Color 0x104). Builds clean
+with `-DLAUNCHER_Q=0x94016A -DFIRSTVIEW_KEY='"view/STLREC"' -DVDF_CONNECT`. **Not yet run** — the live test +
+the four open assumptions (payload field widths byte-vs-word; C++ object sizes; member-call ABI; the
+grm_init-FIRE race vs issuing PinConnect after grm_init returns) need the OSAL-trace loop to confirm, which
+is gated on fixing a5ktrace's task→mm / vm_area_struct offsets for this 3.0 kernel (§7.18 tooling finding).
+**Clean next-session plan:** (1) fix a5ktrace mm offset → trace the working stock boot → read the exact VDF
+payload widths + the grm_init↔PinConnect↔SetEE timing; (2) correct `vdf_bringup()` to match; (3) build
+`-DVDF_CONNECT`, deploy (deploy_eh.py), gate engine, `--go`, screendump the panel (proven to render, §7.17).

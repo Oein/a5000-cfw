@@ -133,6 +133,93 @@ static void *resolve_sym(const char *lib, const char *sym) {
  * registered for the launcher queue before arbiter PRXY_init / libMWF / most libInfra inits. */
 static int launcher_sync_cb(int result) { (void)result; return 0; }
 
+#ifdef VDF_CONNECT
+/* ===== step 10: VDF live-view CONNECT/CONFIGURE (SPEC §7.16/§7.18, display/0010 §4) =====
+ * Issue the scenario_run case-33 message set so the VDF port grm_init creates has a CONNECTED
+ * downstream BEFORE the (gated) engine fires a frame into it — the §7.15 grm_dn_vdf_if crash is
+ * exactly that unconnected FIRE. Byte layouts are from the decompiled scene (SPEC §7.16); the
+ * 20-byte dataflow wire header (sig 0xA09C73E0) is built by DataflowInfraMsg::SetDataflowMsg —
+ * do NOT hand-roll it. SetEE/scn_mode (engine frame-start) stay LAST (openView's cascade, step 9).
+ *
+ *  !!! UNVALIDATED SCAFFOLD (not built by default; -DVDF_CONNECT to enable) !!!
+ *  Open assumptions to confirm with a working OSAL trace (fix a5ktrace task->mm offset first, §7.18):
+ *    (a) VDF payload field WIDTHS — coded here as BYTES at buf+8 per the "01 0A 00 00 (v5=1,v6=10)"
+ *        reading; could be dwords.  (b) DataflowInfraMsg/Sender/Receiver object SIZES (over-allocated
+ *        256 B each).  (c) member-call ABI (this in r0).  (d) that issuing PinConnect right after
+ *        grm_init wins the race vs the engine's first FIRE. */
+#define DFF "/usr/lib/dataflowInfraFramework.so"
+typedef void (*df_ctor_fn)(void *self);
+typedef int  (*df_setmsg_fn)(void *self, void *buf, unsigned short size);
+typedef int  (*df_setid_fn)(void *self, unsigned id);
+typedef int  (*df_send_fn)(void *self, unsigned dest, void *msg);
+typedef int  (*df_recv_fn)(void *self, unsigned myid, void *msg, unsigned long tmo);
+typedef int  (*osal_did_fn)(int a, int b, unsigned *out);
+
+static unsigned char g_sender[256], g_recv[256], g_msg[256], g_rmsg[256];
+static df_ctor_fn   df_msg_ctor, df_snd_ctor, df_rcv_ctor;
+static df_setmsg_fn df_msg_set;
+static df_setid_fn  df_msg_reply, df_msg_src;
+static df_send_fn   df_snd_async;
+static df_recv_fn   df_rcv_async;
+
+static int vdf_resolve(void) {
+    df_msg_ctor  = (df_ctor_fn) resolve_sym(DFF, "_ZN16DataflowInfraMsgC1Ev");
+    df_snd_ctor  = (df_ctor_fn) resolve_sym(DFF, "_ZN19DataflowInfraSenderC1Ev");
+    df_rcv_ctor  = (df_ctor_fn) resolve_sym(DFF, "_ZN21DataflowInfraReceiverC1Ev");
+    df_msg_set   = (df_setmsg_fn)resolve_sym(DFF, "_ZN16DataflowInfraMsg14SetDataflowMsgEPvt");
+    df_msg_reply = (df_setid_fn) resolve_sym(DFF, "_ZN16DataflowInfraMsg10SetReplyIdEj");
+    df_msg_src   = (df_setid_fn) resolve_sym(DFF, "_ZN16DataflowInfraMsg8SetSrcIdEj");
+    df_snd_async = (df_send_fn)  resolve_sym(DFF, "_ZN19DataflowInfraSender9SendASyncEjP16DataflowInfraMsg");
+    df_rcv_async = (df_recv_fn)  resolve_sym(DFF, "_ZN21DataflowInfraReceiver12ReceiveASyncEjP16DataflowInfraMsgm");
+    return df_msg_ctor && df_snd_ctor && df_rcv_ctor && df_msg_set &&
+           df_msg_reply && df_msg_src && df_snd_async && df_rcv_async;
+}
+
+static void vdf_send(unsigned myid, unsigned dest, void *buf, unsigned short size, int want_reply) {
+    df_msg_ctor(g_msg);
+    df_msg_set(g_msg, buf, size);
+    df_msg_reply(g_msg, myid);
+    df_msg_src(g_msg, myid);
+    df_snd_async(g_sender, dest, g_msg);
+    if (want_reply) { df_msg_ctor(g_rmsg); df_rcv_async(g_recv, myid, g_rmsg, 0xFFFFFFFFul); }
+}
+
+static void vdf_bringup(void) {
+    osal_did_fn did = (osal_did_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_dynamic_id");
+    unsigned myid = 0;
+    if (did) did(42, 220, &myid);
+    fprintf(stderr, "  [vdf] osal_dynamic_id -> myid=%#x\n", myid);
+    if (!vdf_resolve()) { fprintf(stderr, "  [vdf] dataflow symbols unresolved — abort\n"); return; }
+    df_snd_ctor(g_sender); df_rcv_ctor(g_recv);
+
+    /* 1. PinConnect (0x28) -> pin-mgr 0x50004; SRC{0,2,0,0x50004} DST{0,1,0,0x59000E}; reply 0x8001 */
+    {   unsigned char b[0x28]; memset(b, 0, sizeof b);
+        unsigned short *h = (unsigned short *)b; unsigned *d = (unsigned *)b;
+        h[0] = 0x1000; h[1] = 1; h[2] = 0x28; h[3] = 2;        /* msgId,ver,size,class */
+        d[2] = 0; d[3] = 2; d[4] = 0; d[5] = 0x50004u;         /* SRC desc @0x08 */
+        d[6] = 0; d[7] = 1; d[8] = 0; d[9] = 0x59000Eu;        /* DST desc @0x18 */
+        vdf_send(myid, 0x50004u, b, 0x28, 1);
+        fprintf(stderr, "  [vdf] 1 PinConnect -> 0x50004\n"); }
+
+    /* VDF configure -> 0x59000E: header {0x2001,msgId,0x80,1} + byte payload @+8 (assumption a) */
+#define VDFMSG(mid, reply, ...) do { \
+        unsigned char b[0x80]; memset(b, 0, sizeof b); \
+        unsigned short *h = (unsigned short *)b; \
+        h[0] = 0x2001; h[1] = (mid); h[2] = 0x80; h[3] = 1; \
+        unsigned char pay[] = { __VA_ARGS__ }; memcpy(b + 8, pay, sizeof pay); \
+        vdf_send(myid, 0x59000Eu, b, 0x80, (reply)); \
+        fprintf(stderr, "  [vdf]   VDF cfg msgId=%#x\n", (unsigned)(mid)); \
+    } while (0)
+    VDFMSG(0x400, 1, 1, 1, 4, 0, 0);                              /* SetPathVDF */
+    VDFMSG(0x100, 1, 1, 0, 0, 0);                                 /* SetEEPanelOutOn panel=1,evf=0 */
+    VDFMSG(0x301, 1, 1, 0, 0, 0, 0, 0, 0x7f, 0xc8, 0xc8);         /* Panel mute off */
+    VDFMSG(0x102, 1, 1, 0x0a, 0, 0);                              /* Brightness */
+    VDFMSG(0x104, 0, 1, 7, 0, 0);                                 /* Color (no reply) */
+#undef VDFMSG
+    fprintf(stderr, "  [vdf] connect/configure set issued (SetEE/scn_mode deferred to openView cascade)\n");
+}
+#endif /* VDF_CONNECT */
+
 static void *open_dep(const char *path, int global) {
     /* RTLD_LAZY, not RTLD_NOW: im.elf loads the engine libs with lazy function binding. Eager
      * (RTLD_NOW) relocation of the 15.6 MB libObj resolves millions of symbols up front, which under
@@ -200,6 +287,13 @@ int main(int argc, char **argv) {
 
     fprintf(stderr, "== summary: deps %d/%d, init syms resolved %d/%d (%d deferred to --go) ==\n",
             ok_deps, n_deps, resolved, n_init, deferred);
+
+#ifdef VDF_CONNECT
+    /* step 10 (SPEC §7.18 recipe): connect/configure the VDF port right after grm_init, BEFORE the
+     * gated engine fires a frame into it (the §7.15 unconnected-FIRE crash). openView (step 9) then
+     * runs its SET_A/EE_START cascade with the port already connected. UNVALIDATED — see vdf_bringup. */
+    if (go) { fprintf(stderr, "== step10: VDF connect/configure (-DVDF_CONNECT) ==\n"); vdf_bringup(); }
+#endif
 
     if (!go) {
         fprintf(stderr, "DRY-RUN done. Re-run with --go in the emulator (im.elf stopped) to bring the stack up.\n");
