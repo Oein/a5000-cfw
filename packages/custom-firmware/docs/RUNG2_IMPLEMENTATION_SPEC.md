@@ -1723,3 +1723,44 @@ because it runs inside im.elf, which supplies exactly that GL/compositor/panel i
 route-b OSD HW-composited over live view, emulator-validated). rung-② full render remains the long-term goal with
 its frontier now located at the GL-context + panel-output bring-up. Evidence: all-zero 32 MB display-region dump
 vs stock's painted buffer + programmed `0xF3441320`.
+
+### 7.41 ★★★ DECISIVE: the emulator's GPU/PPF path DOES produce OSD pixels (stock proves it) → the gap is IN-SCOPE, and pinned at the native-window / panel-buffer binding (2026-12-09)
+
+§7.40 left one question open: is the all-zero render because our host lacks a setup (in emulator scope), or because
+the DMP GPU simply isn't emulated (real-device-only)? Two probes resolve it.
+
+**Our host runs the ENTIRE GL/EGL/PPF/present chain** (probed libObj offsets, `--go </dev/null` run, view up): 
+`dmpegl_init`(0x5e8cd0) 1×, `dmp2d_egl_ctx`(0x63c600) 1×, `egl_swap_backend`(0x5ebfa0, the eglSwapBuffers backend
+whose PPF step is *"the point where the GPU writes to the ch53 buffer"*, `display/0007` §100) **3×**,
+`dmpnative_wedge`(0x5db588) 19×, `updatemgr`(0x5dcc1c) 3×, plus §7.39's `present_walk`/`vdf_send` 3×. The full
+software stack — EGL context init → swap backend → PPF → dmpNative → UpdateManager → present → vdf_send — executes.
+
+**Yet it produces no pixels anywhere.** Our host: GRM region `0x9A000000+32MB` (covers the `grm_sens_work` phys
+`0x9ac00000`, `display/0006` §59) = **0%**; panel `0x8F700000+1MB` = **0%**; ch53 register = **0** (§7.39).
+
+**Stock (stock_boot.nand) decisively shows the emulator CAN produce these pixels:**
+- ch53 register `0xF3441320` = `0x8f758000`, pitch `0x500` (640×2), height `0x1df` (479) — programmed.
+- panel OSD buffer `0x8F7EE000` = **11% non-zero**, `0x8F758000` = **12% non-zero** — each exactly `614400 B`
+  = 640×480×2 = one OSD frame. **The OSD pixels are real.**
+- GRM region `0x9A000000+32MB` = **0%** *even in stock* → `0x9ac00000` is NOT the render target (it is a
+  route-b/unused scratch); stock paints straight into the linear panel buffers.
+
+**Resolution:** the emulator's GPU/PPF/panel path is functional enough to paint the OSD (stock does it), so the
+remaining rung-② gap is **a setup our im.elf-free host does not perform — not a GPU-emulation/fidelity wall, and
+not a real-device-only item. It is in emulator scope.** Our host runs the same GL/EGL/PPF *functions* as stock but
+writes zero pixels and programs no scanout, which pins the gap at the **native-window / panel-buffer binding**: in
+stock the linear panel buffers `0x8F758000`/`0x8F7EE000` are allocated (by the display/dmm bring-up) and bound as
+the EGL native-window render target, so the PPF display-transfer lands there and the buffer phys is programmed into
+ch53. In our host those panel buffers are never allocated/bound, so the PPF writes nowhere and ch53 stays 0 —
+consistent with the §7.34 dmm observation (the display-memory-manager client context / panel buffer our host
+omits).
+
+**Precise remaining piece (in emulator scope, hypothesis to confirm next):** reproduce the **display/dmm
+panel-buffer allocation + EGL native-window binding** that stock performs before the first view — allocate the
+linear panel buffers and bind them as the DMP-EGL native window so `egl_swap_backend`'s PPF step (already firing)
+has a real target, after which `vdf_send`/UpdateManager (already firing) will program ch53. This is the single
+deepest layer of the present pipeline and the one concrete thing our host still omits. **Honest net:** the rung-②
+im.elf-free render now runs its entire software chain end-to-end and the only missing step is binding a real panel
+buffer as the GL/EGL render target — a precise, in-scope target, not a GPU wall. (Track B renders today because
+im.elf performs exactly this panel-buffer/native-window bring-up.) Evidence: stock `0x8F758000`=12% /
+`0x8F7EE000`=11% (614400 B each) + ch53=`0x8f758000` vs our all-zero, with the full EGL/PPF chain firing in both.
