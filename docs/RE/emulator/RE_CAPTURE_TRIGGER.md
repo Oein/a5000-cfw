@@ -341,6 +341,32 @@ injectable process. The pipeline is proven; the precise remaining work is the `S
 (option 1) or the owning-process / appFw-command question (options 2/3). `cap_so.c` is kept as the working
 payload skeleton (control-file-driven SDCom sender) for whichever option resolves the instance.
 
+### 3.9 Capture-trigger option landscape — fully characterised; each option is a focused project (2026-12-09)
+Inspecting the live process/library layout settled *why* the trigger is hard and what every real option costs:
+* **The capture SDCom senders are all bionic.** The processes that map `libsdcom.so` and would issue
+  `TakePicture 0x1008` — `scalaralauncher` (469), `HeapWorker` (485), `mediaserver` (173), `system_server`
+  (418) — all link **`/android/system/lib/libc.so` (bionic)**, not glibc `libc-2.11`. `im.elf` (145) is the
+  **only glibc (injectable) process**, and it holds `libObj`+`libsdcom` but no connected camera `SDComIPC`
+  and not `libcameraseq`/`CameraSeqUtil`. **`a5kinject` is glibc-only** (`__libc_dlopen_mode`), and **no bionic
+  injector exists in the tree**. So the clean SDCom sender cannot be reached by the current tooling, and the
+  GPIO-shutter chain that would reach it natively is non-functional in the emulator (§3.5).
+
+So triggering a real capture (hence the live DCV/NR/AE/WB develop pass) needs **one of four engineering
+projects**, each emulator-safe but none a one-liner — this is the honest shape of the remaining #5 work:
+
+| # | option | what it needs | risk/cost |
+|---|---|---|---|
+| A | **a5ktrace "call-on-hit" trampoline** → post the capture stage message directly in av-cam (call `FUN_438948b4`/set `CapSeqID` + invoke the stage handler from the TCG plugin, which already runs in av-cam CPU context) | extend `a5ktrace.c`: on a chosen live-view probe hit, save regs, set args, redirect PC to the target, restore on return | **most self-contained** (no bionic, no im.elf); guest-crash possible = reboot, emulator-safe |
+| B | **bionic injector** (new tool: `a5k-ndk` build + android ptrace `dlopen`) → inject the app/service and call `actTakePicture` / `CameraSeqUtil::sendSDComMsg(0x1008)` | write+debug a bionic ptrace loader (bionic linker `dlopen`, different from glibc `__libc_dlopen_mode`) | new tool, moderate |
+| C | **im.elf self-`SDComIPC`** → `SDComIPC(listener,…)`+`connect(channel,…)`+`send(SDComMsg(0x1008))` from a glibc payload (im.elf's `libsdcom @0x08dc3000`) | decode the engine SDCom **channel id** for `connect` + a minimal listener; uncertain **second-client** semantics (engine may only honour the registered camera client) | decode + semantic risk |
+| D | **QEMU input-model fix** so the GPIO shutter actually reaches the app→service→SDCom chain | deep `hw/arm/sony_a5000.c` input-path work | deep, uncertain |
+
+**Recommendation: option A** (the `a5ktrace` call-on-hit trampoline) — it stays entirely inside the emulator/
+av-cam layer I already instrument, needs no bionic tooling, and directly drives the `CapSeqID×phase` machine
+(§1) whose every function I have mapped. It is the cleanest route to firing the develop pass once and
+live-verifying DCV+NR+AE+WB together. Options B/C/D remain as alternatives. The `cap.so`/`cap_so.c` work (§3.8)
+stays valid for option B (reused in a bionic injector) or C (swap `CameraSeqUtil` for self-`SDComIPC`).
+
 ## Appendix — key functions
 
 | VA | role |
