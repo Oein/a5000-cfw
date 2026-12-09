@@ -85,13 +85,18 @@ Consequences:
 Ordered by how much each gates the end goal. All of this is static RE + emulator
 observation — no device.
 
-1. **The D2A trigger (TOP PRIORITY).** Find, on the engine / `im.elf` side, the code
-   that causes `ScalarDaemon::onD2ARequested` to run (either a `SwitchD2A` `0xF000`
-   SDCom message sent to the daemon, or a direct engine-internal call). Determine
-   whether a standalone process can reproduce it. The D2A machinery itself is fully
-   present in `libScalarDaemon.so` (`CommandProcessorSwitchD2A`, `onD2ARequested`
-   @`d232c`); what is missing is the **caller on the engine side**. → feeds a new
-   `docs/RE/sdcom/` report.
+1. **The D2A trigger (TOP PRIORITY).** ✅ **LOCATED — see `docs/RE/sdcom/0007`.** D2A is
+   driven by an **Arbiter (`ABT`) `SET_A`** notification, *not* an SDCom message: the
+   engine's `ScalarView` lifecycle (`sub_38D4B0` OpenScalar → `sub_38D934` ctor →
+   `ABT_set_state(SET_A)` → `osal_snd_msg(queue 21562385)`) → arbiter → the daemon's
+   `ArbiterObserver::updateCallback` (registered as arbiter resource `0x1540432`,
+   `UCmd==2`) → `onD2ARequested` → state 5. `ABT_set_state` is **exported** by
+   `libarbiter_proxy.so` and the receiver does **no sender authentication**, so a
+   replacement binary can in principle emit SET_A itself. The remaining sub-question is
+   the **arbiter state machine** (which states accept a crafted SET_A; the cold-start
+   handshake order; the exact `ABT_set_state_0` @`b74` packet layout) — follow-up RE in
+   progress (0007 §5), and **directly testable in the emulator** (ABT `osal_snd_msg` can
+   be issued from a guest tool). This makes rung ② look genuinely viable.
 2. **SDCom session ownership / app-slot occupancy.** `sdcom/0001 §6 #1`: does the
    engine still drive D2A when a non-Android, non-`im.elf` process occupies the app
    slot? What registration makes a client the *owner* (not just a reader)?
