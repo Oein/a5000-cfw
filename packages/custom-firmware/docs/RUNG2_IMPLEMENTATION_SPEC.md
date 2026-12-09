@@ -1507,3 +1507,39 @@ host skips. Decompiling `dmm.ko` around 0x70f4 (relative to its 0x3f0c7000 load)
 side is the display/VDF bring-up already partly mapped in `docs/RE/display/0010`. Until that is done, §7.33's
 "terminus = fidelity wall" should be read as **"render reaches the dmm/display layer; the remaining fault there is
 most likely a missing host-side display setup, not a proven emulator limit."**
+
+### 7.35 ★★★ The dmm "NULL-deref" is `osal_abort` — an INTENTIONAL abort when a dmm sync-message (type 0xe) returns failure, NOT an emulator NULL-deref. The render-layer fault is a dmm operation failing in our incomplete host bring-up (2026-12-09)
+
+Decompiling `dmm.ko` at the fault settles §7.33/§7.34 decisively. The faulting function (crash "function entry
+0x3f0c7084", which maps exactly onto `dmm.ko` with load base 0x3f0c7000 → Ghidra `.text`) is **`osal_abort`**
+(`osal_abort.clone.1`):
+```c
+void osal_abort_clone_1(void){
+  int rc = osal_valloc_msg_wait(DAT_0001013c, &msg, 4, 1);
+  if (rc == 0){
+    msg[1] = 0; *msg = 0xe;          /* build sync message, type 0xe */
+    msg[-2] = queue;
+    osal_snd_sync_msg(queue, msg);   /* send + wait for reply */
+    char reply = msg[1];             /* reply status byte */
+    if (msg) osal_free_msg(queue);
+    if (reply == '\0') { uRam00000000 = 0; }   /* reply==FAIL → write to address 0 = DELIBERATE ABORT */
+  }
+}
+```
+`uRam00000000 = 0` is a write to address **0x0** — i.e. the exception's `address: 00000000` is not a stray NULL
+pointer, it is dmm's **assertion/abort path firing on purpose**: it sent a sync message (type 0xe) to its queue,
+the reply status byte came back `0` (failure), so `osal_abort` crashes the module by writing to NULL.
+
+**So the render-layer fault is downstream of a FAILED dmm operation, not an unemulatable driver.** This confirms
+§7.34 and rules out "emulator graphics-fidelity wall": `dmm.ko` runs fine (it even has a working sync-message +
+abort path); what fails is the **type-0xe dmm transaction**, which in our host returns failure because the host's
+bring-up has not set up whatever that transaction needs (a client/context/config `dmm` expects before it will
+answer 0xe with success). Under stock im.elf the same transaction succeeds (stock is stable), so the gap is a
+**missing host-side dmm/display setup** — squarely in emulator scope.
+
+**Next (in scope):** identify the type-0xe dmm transaction and its precondition. Decompile the `dmm.ko` handler
+for message type 0xe (what state it checks before replying success) and the dmm config-load path
+(`dmm_module_LoadConfigBuf`/`GetConfigData` are right next to the abort in `.text`), and compare against what
+stock's boot feeds dmm (the `DmmConfig.bin`/`dmm` insmod arg + the grm/DDS display-buffer registration). The host
+likely needs the dmm config buffer or a display/VDF client registered before `Application_System_Init` drives the
+first render. Evidence: `dmm.ko` decompile of `osal_abort.clone.1` (.text+0x84) + the §7.33 exception dump.
