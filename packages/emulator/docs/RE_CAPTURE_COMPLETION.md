@@ -416,6 +416,24 @@ lever-off capture, then backtrack from the writer to the hardware read. That, pl
 result format and a faithful-photometry value (sane `sum/count` average so live-view AE is not disturbed),
 is the dedicated-session task Gate 3 now reduces to.
 
+**Sink partly pinned by a read-log probe (2026-12-09).** Instrumented `opd_read` to log reads of the
+on-chip table region (`A5K_OPD_RDLOG`, reverted) and ran a lever-off. Findings (the 200-line cap filled in
+boot/live-view, so these are the *live* reads — a capture-gated re-run is the remaining confirm step):
+  * The firmware **does** read the on-chip region, but the result entries read **0** (e.g. `+0x13F0`,
+    `+0x1168` → 0). Live view tolerates the zero table (it runs fine), which is exactly why overwriting the
+    table with garbage **broke** live view. **So the on-chip tables are not the sink to fill.**
+  * The output descriptor at `+0x17C0..+0x17C8` reads `+0x17C0 = 0xC0100000`, **`+0x17C4 = 0x91D41D80`**
+    (a DRAM pointer), `+0x17C8 = 0x01300100`. **The real OPD/FOPD output buffer is the DRAM address held
+    in `+0x17C4` (dynamic ≈ 0x91D41D80), not the static `0x9EC00000` this section guessed, and not the
+    on-chip tables.** This also explains why the blind deposit failed twice over: it wrote `+0x17C0`'s
+    value (0xC0100000, wrong) *and* the on-chip tables (broke live view).
+  * **Capture-scoped deposit point:** the FOPD develop runs via `cxd90014_idt.c` (`idt_start`/`idt_event2`,
+    fired only when `IDT_RUN` is written with `IDT_ENABLE & 3` — i.e. a develop, never live view which
+    writes RUN with enable 0). Depositing the per-zone grid into the `+0x17C4` DRAM buffer at `idt_event2`
+    would be capture-only and leave live-view AE untouched. Remaining: confirm the capture-time read comes
+    from that buffer (capture-gated read-log), reverse the per-zone result **format** written there, and
+    a faithful `sum/count`.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
