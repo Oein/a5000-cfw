@@ -299,6 +299,42 @@ static void wb_hit(unsigned int cpu, void *udata)
     }
 }
 
+/*
+ * "waddr=ADDR:LEN" (single): register a write-memory callback on every insn and
+ * log the storing PC whenever a store's vaddr falls in [ADDR, ADDR+LEN).  Finds
+ * the producer that writes a target global (e.g. the grid source unk_43D995B4+
+ * 0x820 = 0x43D99DD4) without needing a capture trigger.  First 48 distinct
+ * (pc,vaddr) hits logged "A5KWA"; heavy (every store is checked), diagnostic only.
+ */
+static uint64_t wa_lo, wa_hi;
+static int wa_hits;
+static struct { uint64_t pc; uint64_t va; } wa_seen[64];
+static int wa_nseen;
+
+static void wa_mem_cb(unsigned int cpu, qemu_plugin_meminfo_t info,
+                      uint64_t vaddr, void *udata)
+{
+    if (vaddr < wa_lo || vaddr >= wa_hi) {
+        return;
+    }
+    uint64_t pc = (uint64_t)(uintptr_t)udata;
+    for (int i = 0; i < wa_nseen; i++) {
+        if (wa_seen[i].pc == pc && wa_seen[i].va == vaddr) {
+            return;  /* dedup: one line per (pc,vaddr) */
+        }
+    }
+    wa_hits++;
+    if (wa_nseen < 64) {
+        wa_seen[wa_nseen].pc = pc;
+        wa_seen[wa_nseen].va = vaddr;
+        wa_nseen++;
+        g_autofree char *t = g_strdup_printf(
+            "A5KWA cpu%u pc=%08" PRIx64 " store -> vaddr=%08" PRIx64 " (hit#%d)\n",
+            cpu, pc, vaddr, wa_hits);
+        qemu_plugin_outs(t);
+    }
+}
+
 static void hit(unsigned int cpu, void *udata)
 {
     if (want_libobj && (!libobj_base || vma_rescan)) {
@@ -568,6 +604,11 @@ static void tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
                     insn, wb_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
             }
         }
+        if (wa_hi) {
+            qemu_plugin_register_vcpu_mem_cb(
+                insn, wa_mem_cb, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_W,
+                (void *)(uintptr_t)va);
+        }
     }
 }
 
@@ -624,6 +665,11 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
             wblocks[nwblocks].val = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
             wblocks[nwblocks].nwords = *e == ':' ? strtol(e + 1, &e, 0) : 1;
             nwblocks++;
+        } else if (!strncmp(argv[i], "waddr=", 6)) {
+            char *e;
+            wa_lo = g_ascii_strtoull(argv[i] + 6, &e, 0);
+            uint64_t len = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 4;
+            wa_hi = wa_lo + len;
         } else if (!strncmp(argv[i], "fnwords=", 8)) {
             fnwords = atoi(argv[i] + 8);
         } else if (!strncmp(argv[i], "fnr1w=", 6)) {
