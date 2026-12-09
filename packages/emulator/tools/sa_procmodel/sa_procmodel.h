@@ -47,6 +47,16 @@ uint64_t sa_minifloat_decode(uint16_t v);
  * P[4],Q[4] per-region arrays, gain g; writes 4 signed outputs out[4]. */
 void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[4]);
 
+/* ZDL::job_YC_CalcParam detail/sharpening selector (FUN_43a67a0e, tier-B fully
+ * recovered) @docs/RE/imaging/0011 (ZDL core).  For an n-element response profile,
+ * pick the element nearest the weighted mean, then index a parameter LUT:
+ *   ref = (weight * Σprofile) >> 8     (weight = ctx[0x60]; weight==0 -> default 5)
+ *   idx = argmin_i |profile[i] - ref|  (i in 0..n-1, first index on tie)
+ *   out = lut[idx]
+ * The stock code runs this independently per profile bank.  Returns lut[idx]. */
+int32_t sa_zdl_detail_select(const int32_t *profile, int n, int32_t weight,
+                             const int32_t *lut);
+
 /* DCV::job_YC_CalcParam section-3 deconvolution blend (FUN_43827174, the
  * param_2==1 per-plane path) @docs/RE/imaging/0011 §6.2.  For Bayer plane 0..3,
  * redistribute each of four sub-regions' base-coefficient sum inversely to how far

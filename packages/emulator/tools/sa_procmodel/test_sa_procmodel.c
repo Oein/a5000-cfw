@@ -116,6 +116,19 @@ int main(void)
         CK("dcv_decon balanced", o[0] | o[3] | o[7], 0);
     }
 
+    /* 11. ZDL detail selector: ref=(weight*Sum)>>8, nearest profile elem, LUT.
+     * profile={10,20,30,40,50,60} Sum=210, lut={100..105}. */
+    {
+        int32_t prof[6] = {10,20,30,40,50,60};
+        int32_t lut[6]  = {100,101,102,103,104,105};
+        /* weight=0 -> default 5: ref=(5*210)>>8=4 -> nearest is 10(i0) -> lut[0]=100 */
+        CK("zdl w=0(def5)", sa_zdl_detail_select(prof,6,0,lut),  100);
+        /* weight=32: ref=(32*210)>>8=26 -> nearest 30(i2) -> lut[2]=102 */
+        CK("zdl w=32",      sa_zdl_detail_select(prof,6,32,lut), 102);
+        /* weight=64: ref=(64*210)>>8=52 -> nearest 50(i4) -> lut[4]=104 */
+        CK("zdl w=64",      sa_zdl_detail_select(prof,6,64,lut), 104);
+    }
+
     printf("\n%d/%d passed, %d failed\n", total - fails, total, fails);
     return fails ? 1 : 0;
 }

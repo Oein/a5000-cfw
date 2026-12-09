@@ -58,6 +58,31 @@ uint64_t sa_minifloat_decode(uint16_t v)
     return ((uint64_t)1u << e) * m;
 }
 
+int32_t sa_zdl_detail_select(const int32_t *profile, int n, int32_t weight,
+                             const int32_t *lut)
+{
+    if (n <= 0) {
+        return 0;
+    }
+    if (weight == 0) {
+        weight = 5;                         /* ctx[0x60]==0 -> default 5 */
+    }
+    int32_t sum = 0;
+    for (int i = 0; i < n; i++) {
+        sum += profile[i];
+    }
+    int32_t ref = (weight * sum) >> 8;      /* scaled mean */
+    int best = 0;
+    int32_t bestd = profile[0] - ref;
+    if (bestd < 0) bestd = -bestd;
+    for (int i = 1; i < n; i++) {           /* argmin |profile[i]-ref|, first on tie */
+        int32_t d = profile[i] - ref;
+        if (d < 0) d = -d;
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    return lut[best];
+}
+
 /* round-half-up unsigned divide of FUN_4355c3a8: num/den with +（den>>1) rounding,
  * den==0 -> 0 (the recovered null-store abort modelled as a no-deconvolution 0). */
 static int32_t dcv_rhu_div(int32_t num, int32_t den)
