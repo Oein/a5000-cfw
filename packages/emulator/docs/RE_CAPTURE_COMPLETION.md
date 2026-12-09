@@ -469,6 +469,40 @@ Ghidra decompile (base **0x43541000**, force-disassembled) **confirms the base a
     capture, to catch the last writer and backtrack to the OPD read. That is the clean next step; it is
     still dedicated-session RE, but the base question is settled and the grid source is pinned.
 
+### 0.2 BREAKTHROUGH (2026-12-09): grid injection clears Gate 3 — the full lever-off capture completes
+
+Rather than model the hardware sink, **injected the grid directly at the divide's consumer** to prove the
+mechanism and clear the gate end-to-end. Added `a5ktrace` **`wblock=PC:REG:OFF:WORDVAL:NWORDS`** (commit
+`bc420b2`): on a PC hit, write a block of words to `[REG+OFF]`. Ran lever-off with
+`wblock=0x437904F8:0:0x1EC:0x00400040:297` — i.e. at `sub_437904F8` entry (r0 = ctx) write 1188 bytes of
+`0x00400040` (every u16 = 0x40, so per-zone `count = 0x40 > 0`) into the grid at `ctx+0x1EC`, just before
+the divide reads it. It is capture-scoped (that function runs only in the develop) so live view is
+untouched. Result — the **entire lever-off capture now runs to completion for the first time**:
+
+```
+EnterCap 436f94a0 → CapExpose 43858d80 → EndRawSeq 437c3b54 → Rdraw 437d45e0 → KickFOPD 439739f0
+→ F22_440wait 4385b82a(0x440) → OPDxform 437904f8  [A5KWB injects count>0]  → ExitCap 436f94d4 (r0=1)
+→ sub-micro power off (factor 7, warm, wake 81 81 81)
+```
+
+| | baseline | grid-injected |
+|---|---|---|
+| OPDxform `437904F8` | 1 | **2** (runs, no trap) |
+| AbortNull `439B193C` (div-by-zero) | **1** | **0** |
+| ExitCap `436F94D4` | 0 | **1** |
+| lever-off power-off (factor 7) | no (stuck) | **yes** |
+| live-view AE (boot) | 553 | 529 (intact) |
+
+So **Gate 3's fix mechanism is proven**: supplying non-zero per-zone `count` clears the divide, and with it
+the whole develop pipeline + the §6 `F22_wait(0x440)` stop + the lever-off power-off all complete — exactly
+§7 tests 3 **and** 4 in one run. The permanent fix is to produce that per-zone photometry in
+`cxd90014_opd.c` faithfully (format/values from the on-chip tables; the gdb-watchpoint provenance of §0.1
+is still how to make it faithful rather than injected), but the pipeline is **no longer blocked** and the
+emulator reaches the normal end-of-capture. **NR note:** the candidate NR `CalcParam` probes (`4383A060`,
+`437BE460`) did **not** fire in this completing run, so NR is either at other addresses or on the JPEG
+(not RAW lever-off) develop branch — locating it in the now-completing pipeline is the next NR step
+(`imaging/0011`).
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
