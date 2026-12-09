@@ -380,6 +380,31 @@ are from `qemu-overlay/hw/misc/cxd90014_opd.c` / `cxd90014_idt.c`. `[?]` = not p
 | **Emulator gap** | **`cxd90014_opd.c` and `cxd90014_idt.c` raise completion IRQs but write no result data.** Their own headers: OPD = *"No data is moved (the OPD tables / results are not written)."*; IDT = *"No image data is moved (the FOPD output at bus 0x1EC00000 is not written)."* So the OPD detection block never fills the per-zone accumulators. Every zone's `count` (the divisor) stays 0 → `sum/count` → divide-by-zero. Gate 2 (the flag-22 completion waits) passes **because only the IRQ is needed there**; gate 3 needs the *data*, which no device produces. |
 | **Minimal faithful fix** | When an OPD detection pass completes (`cxd90014_opd.c` `opd_done`, i.e. `OPD_CTRL +0x0C` bit 1 0→1), the model must deposit **non-zero per-zone detection results** where the firmware reads them — at minimum per-zone `count > 0` for all 99 zones. Two candidate sinks (confirm which by the watchpoint below, then model that one): **(a)** the on-chip OPD result tables **0xF3031000..0xF30317FF** (512 words, cleared pre-pass by `436ADB7A`, "read back" today); **(b)** the DRAM FOPD/OPD output buffer at **0x9EC00000** (bus `0x1EC00000`; = `F30317C0` output address written by KickFOPD `439739F0`). A faithful `count` = the per-zone accumulation pixel count implied by the detection-window geometry the firmware programs into the OPD registers; `sum` can be `count * mid-gray` (any value keeps the pipeline numerically sane). This is a **hardware-model data-production gap, not a register-address gap.** |
 
+### 0.1 Experiment (2026-12-09): Gate 3 confirmed live; a blind deposit breaks live view
+
+Ran the lever-off capture on the current build (Sgc1/Iif model in, `A5K_LENS=ekit`, `a5000_probe.nand` +
+`sd_probe.img`), probing the develop path. **Baseline (no deposit)** — the capture now runs all the way to
+the divide and traps there, exactly as this section predicts:
+
+| probe | EnterCap | CapExpose | EndRawSeq | F22_440w | KickFOPD | Rdraw | OPDxform 437904F8 | AbortNull 439B193C | ExitCap | NR |
+|---|---|---|---|---|---|---|---|---|---|---|
+| lever-off | 1 | 1 | 1 | 1 | 1 | 1 | **1** | **1** | 0 | 0 |
+
+So post-Gate-2 the lever-off capture reaches `EnterCap → CapExpose → EndRawSeq → F22_440 → KickFOPD →
+Rdraw → sub_437904F8` and **hits the null-store abort `439B193C`** (div-by-zero, count=0); `ExitCap`/NR
+never run. **Gate 3 is the confirmed live frontier.**
+
+**A blind non-zero deposit does NOT work** (tried, reverted): an experiment that filled both candidate
+sinks (on-chip tables + DRAM `0x9EC00000`) with a tolerant pattern (every u16 = 0x40) at `opd_done`
+**stalled live view** (AE `4372A38C` 553 → 9 hits, blank screen, no oops), and scoping the deposit to
+"only when the FOPD output address `+0x17C0` is set" did **not** help — the OPD/FOPD block is **shared by
+live-view AE photometry and the capture develop**, and `+0x17C0` is set in live view too. So the deposit
+cannot be gated on device state alone. **Gate 3 needs the provenance step first** (watchpoint on the
+divide's read of `ctx+0x1EC`, back to which sink and in which exact pass the firmware fills it) and the
+real per-zone result **format**, so the model deposits the right data in the capture pass only. The
+blind-fill shortcut is ruled out. Experiment harness (inert, reverted): a `deposit-data` prop on
+`cxd90014-opd` gated by `A5K_OPD_DEPOSIT`; `packages/data/re/emu-probe/lever_dev.py`.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
