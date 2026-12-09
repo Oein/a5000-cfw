@@ -842,3 +842,35 @@ with it, engine_host issues the 9 messages at the correct point and the grm_dn_v
 
 **Net:** the message layer is done (hardcodable, verified); the live `--go` now hinges on reproducing the
 stock bring-up ORDER, which is a bounded trace/RE task — not a GLES wall and not an unknown-value hunt.
+
+### 7.17 ★ The emulator RENDERS the stock shooting UI — the grm_dn_vdf_if crash is NOT an emulator wall (2026-12-09)
+
+Decisive control experiment. Booted **full stock** (default run.sh path: stock kernel → Android init →
+im.elf → camera UI, `A5K_LENS=ekit`, fresh NAND, headless `-display none`, HMP monitor) and dumped the panel
+via QEMU `screendump`. **Result: the a5000 still-record (view/STLREC) OSD renders live on the 640×480 panel**
+— "NO CARD", "16:9 17M RAW+J", "1080", NFC, battery 98%, the SCN mode dial, the shutter-speed scale
+(1"/1/30/1/250/1/4000), the aperture scale (F1.4…22), and the bottom bar "30" F-- ±0.0 ISO AUTO". Two
+screendumps 10 s apart differ (8.4% vs 7.5% non-black) → the UI is **live/updating**, not a frozen splash.
+Evidence: `packages/data/re/engine_live/stock_ui_stlrec_osd_rendered.png` (+ .ppm).
+
+**What this proves:**
+- The emulator's VDF/panel datapath + the OSD (ch53) compositor **work** — the stock stack drives them to a
+  rendered frame headlessly. So the §7.14/§7.15 `grm_dn_vdf_if` fault is **NOT** an emulator-fidelity gap
+  ("no modelled GLES/VDF datapath"): the stock path through the exact same code renders fine.
+- The fault is therefore **purely engine_host's split-process ORDERING** (§7.16), confirming the subagent
+  verdict: engine_host brings up grm_init without the app-driven PinConnect/configure the view cascade issues
+  in stock, so the VDF port is fired unconnected. The band-aid/connect path is sound; the emulator is not the
+  blocker.
+- The panel *image area* is black only because there is NO CARD and no modelled image sensor producing a
+  YUV preview frame — the OSD overlay (the route-b target plane) is what renders, which is exactly the layer
+  the custom UI replaces. **A custom UI that draws to ch53 would be visible on this very panel.**
+- (Aside: the Sony klog ring at 0x834E0000 stops updating ~15 s into a stock boot — printk routing changes
+  once the camera app owns the console — so klog is not a progress oracle for a full stock boot; use
+  screendump / a5ktrace / the shell socket instead.)
+
+**Consequence for the plan:** the live `--go` is a software-ordering problem with a rendering target proven
+to work. Next: the a5ktrace OSAL trace of this working stock boot (grm_init vs PinConnect@0x50004 vs VDF
+config@0x59000E vs engine-start@196609 ordering) to pin the exact interleaving engine_host must reproduce,
+then issue the §7.16 message set at that point — OR drive it the stock way by making engine_host's openView
+trigger the native scenario_run case-33 cascade (populate the view registry) so the connect happens in-order
+for free.
