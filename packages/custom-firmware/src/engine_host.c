@@ -51,11 +51,13 @@
 #define LAUNCHER_Q 0x94016au
 #endif
 
-/* Our uicore engine-view registration key, for step 9 (viewManagerIf::openView). Undefined by
- * default → step 9 skips (honest) until the uicore view is registered as a non-Diadem engine
- * view (vtable+104!=0, model/STILL_REC binding; menu/0008 Stage-1). RUNG2_SPEC §3.
- *   e.g.  -DUICORE_VIEW='"@Vxxx"'  */
-/* #define UICORE_VIEW "@Vxxx" */
+/* The first view to open at step 9 (viewManagerIf::openView). Undefined by default → step 9 skips
+ * (honest). To raise live-view, open a STOCK model-owning engine view — e.g. "view/STLREC" (ViewStlrec
+ * owns model/STILL_REC → EE_START → ch51/ch53); our own UI then layers as a route-b overlay (detour
+ * vdf + input), NOT a re-implemented framework view. A custom registered view is optional (register via
+ * IdSoTable::add + open "@V4xx"). NB: openView DISCARDS its variant arg. subsystems/0009 §2/§4/§5.
+ *   e.g.  -DFIRSTVIEW_KEY='"view/STLREC"'  */
+/* #define FIRSTVIEW_KEY "view/STLREC" */
 
 /* ---- the ordered bring-up table (docs/RE/subsystems/0007 §a/§b) ---------------------- */
 
@@ -182,16 +184,18 @@ int main(int argc, char **argv) {
         osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
         if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
 
-#ifdef UICORE_VIEW
-        {   /* step 9: drive our first view (exported symbol; mangled name is mandatory) */
+#ifdef FIRSTVIEW_KEY
+        {   /* step 9: open the first view (exported symbol; mangled name is mandatory). The int
+             * variant arg is discarded by openView (subsystems/0009 §5) → pass 0. A stock model-owning
+             * engine view (e.g. "view/STLREC") raises live-view; our UI overlays route-b style. */
             typedef int (*openview_fn)(void *self, const char *name, int variant);
             openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
-            if (ov) { int rc = ov((void *)0, UICORE_VIEW, 4);   /* self unused: internal pushes to global ViewManager */
-                      fprintf(stderr, "  [step9] viewManagerIf::openView(\"%s\",4)=%d -> Event 0x11012001 -> push -> SET_A/EE_START/VDF\n", UICORE_VIEW, rc); }
+            if (ov) { int rc = ov((void *)0, FIRSTVIEW_KEY, 0);   /* self unused: internal pushes to global ViewManager */
+                      fprintf(stderr, "  [step9] viewManagerIf::openView(\"%s\")=%d -> Event 0x11012001 -> push -> (model-owning view) SET_A/EE_START/VDF\n", FIRSTVIEW_KEY, rc); }
             else fprintf(stderr, "  [step9] viewManagerIf::openView symbol unresolved\n");
         }
 #else
-        fprintf(stderr, "  [step9] SKIP first-view open: build -DUICORE_VIEW='\"<key>\"' once the uicore engine view is registered (RUNG2_SPEC §3). openView is CONFIRMED exported @libObj 0x394a1c.\n");
+        fprintf(stderr, "  [step9] SKIP first-view open: build -DFIRSTVIEW_KEY='\"view/STLREC\"' (a stock model-owning engine view) to raise live-view. openView is CONFIRMED exported @libObj 0x394a1c (subsystems/0009).\n");
 #endif
 
         fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8). stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);

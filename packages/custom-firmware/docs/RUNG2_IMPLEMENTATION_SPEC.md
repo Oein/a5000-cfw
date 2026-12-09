@@ -62,9 +62,12 @@ view/EventManager API, and (b) register our `uicore` draw/input against the acti
   hand-build `Event(0x11012001)` + `EventManager::push` @`0x704131`; or a stock-faithful
   `Application_System_Init` @`0x7029e8`. The internal builder `sub_394944` / push helper `sub_70A770`
   stay [INTERNAL] and are reached only through `openView`.
-- **Precondition**: our `uicore` view must be registered as a **non-Diadem engine view** (vtable+104≠0,
-  `model/STILL_REC` binding) before the call (`menu/0008` Stage-1). `engine_host.c` gates step 9 on
-  `-DUICORE_VIEW='"<key>"'` until that key exists.
+- **Precondition (corrected, `subsystems/0009` §2)**: what raises live-view is a **model-owning** view
+  (`View::setModelRequest(true)` + `requestModel("model/STILL_REC")`), **not** a "vtable+104≠0" flag —
+  the SET_A branch fires when the `+104` virtual returns **0** (the default). Pragmatic rung-② bring-up =
+  open a **stock** model-owning engine view (e.g. `"view/STLREC"`) for live-view + overlay our UI
+  route-b style (`subsystems/0009` §4); a custom framework view (register via `IdSoTable::add` + open
+  `"@V4xx"`) is optional. `engine_host.c` gates step 9 on a view-key macro (`FIRSTVIEW_KEY`).
 - **Engine first-view target = modelId 2 (SCALAR_CAMERA)**, not 3 (`model-registration-table`). Low-level
   bring-up (if driving the model directly instead of via `openView`): `issueEvent(modelId=2, 0xF01
   SetInitParam, SysParamList)` via exported `SystemEventIssuerCommon::issueEvent` (SysParamList overload
