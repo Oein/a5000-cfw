@@ -9,6 +9,7 @@ bring-up sequence: [`../docs/REPLACEMENT_BRINGUP_SEQUENCE.md`](../docs/REPLACEME
 |---|---|---|---|
 | `abtd2a.c` | **Phase A** (engine session / D2A) | Standalone process that triggers D2A via an Arbiter `SET_A` (`ABT_set_state`), driving the ScalarDaemon to state 5 so SDCom clients can connect. RE basis: [`docs/RE/sdcom/0007`](../../../docs/RE/sdcom/0007.%20d2a-trigger-is-the-arbiter.md) §5–§6. | ✅ **emulator-verified** (standalone SET_A accepted, rc=0) |
 | `build-abtd2a.sh` | — | Reproducible bionic build of `abtd2a` (a5k-ndk). | — |
+| `engine_host.c` | **②-host scaffold** | Reproduces im.elf's engine init order in one process (dlopen `{libOnDemandLoader,libMWF,arbiter,libObj,libScalarDaemon}` + deps, resolve/call `odl_init→MWF_Init→ABT_init→input inits→ScalarDaemon_Init`). RE basis: [`docs/RE/subsystems/0007`](../../../docs/RE/subsystems/0007.%20im-elf-launcher-and-engine-init-order.md) §b. | scaffold; **dry-run builds** (glibc). `--go` incomplete (osal sync-cb pre-step + OSAL loop not wired) |
 
 ## Build & test (emulator-first) — ✅ done 2026-12-09
 

@@ -1,0 +1,139 @@
+/*
+ * engine_host — rung-② engine-stack bring-up scaffold.
+ *
+ * Reproduces im.elf's engine init order in ONE process, so a replacement binary can
+ * host Sony's camera engine `.so` and run OUR UI instead of the stock UI.
+ *
+ * RE basis — docs/RE/subsystems/0007 "im.elf launcher + engine init order":
+ *   im.elf is a tiny table-driven launcher; the authoritative order is libIMDB's imdb_raw
+ *   table. The minimal rung-② sequence (0007 §b) is:
+ *     1. OSAL up: dlopen libosal_uipc/utm/ulogio + libbackup (RTLD_GLOBAL).
+ *     2. dlopen /usr/lib/libObj.so once (hardcoded path); MWF_Init (libMWF).
+ *     3. ABT_init (arbiter.so) — arbiter worker thread.
+ *     4. input-stack inits (bodies all in libObj): infra_input_init, indicator/tp/hotshoe/
+ *        sircs/dial, input_servant_init, uxengine/grm/gs/DDS.
+ *     5. ScalarDaemon_Init (libScalarDaemon) — registers ABT_reg_resource(0x1540432);
+ *        requires arbiter up first.
+ *     6. OSAL message-dispatch loop; then drive libObj EventManager with our UI.
+ *   Co-location is mandatory: {libObj, libMWF, arbiter, libScalarDaemon, libOnDemandLoader}
+ *   must share one address space (resource callbacks are in-process fn-ptrs from ABT_WORKER).
+ *   No argv[0] self-check exists, so a non-"im.elf" host name is fine.
+ *
+ * SAFETY (CLAUDE.md §1, brick-0):
+ *   DRY-RUN BY DEFAULT. Without --go this only dlopens the libs and RESOLVES the init
+ *   symbols, printing what it found — it calls NOTHING. That is non-destructive and is the
+ *   correct first emulator step (prove the stack loads + symbols resolve in one process).
+ *   --go actually calls the inits IN ORDER; run that ONLY in the emulator, and ONLY when
+ *   im.elf is NOT already running (two arbiters/daemons in one system = undefined). This is
+ *   a scaffold: the OSAL message loop and the UI drive (step 6) are stubs below.
+ *
+ * Build: glibc ARM (hosts the native /usr/lib engine libs), a5k-cross toolchain:
+ *   arm-linux-gnueabi-gcc -O2 -o engine_host engine_host.c -ldl
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+
+/* ---- the ordered bring-up table (docs/RE/subsystems/0007 §a/§b) ---------------------- */
+
+typedef struct { const char *path; int global; } lib_dep_t;
+
+/* step 1 + deps: loaded RTLD_GLOBAL so later libs resolve against them. */
+static const lib_dep_t kDeps[] = {
+    { "/usr/lib/libosal_uipc.so",       1 },
+    { "/usr/lib/libosal_utm.so",        1 },
+    { "/usr/lib/libosal_ulogio.so",     1 },
+    { "/usr/lib/libbackup.so",          1 },
+    { "/usr/lib/libOnDemandLoader.so",  1 },   /* odl_init (step 3 in table order) */
+    { "/usr/lib/libMWF.so",             1 },
+    { "/usr/lib/arbiter.so",            1 },
+    { "/usr/lib/libObj.so",             1 },   /* hardcoded path, im.elf.c:2957 */
+    { "/usr/lib/libScalarDaemon.so",    1 },
+    { 0, 0 }
+};
+
+/* An init step: the symbol to resolve, which handle it lives in, and the phase. */
+typedef struct { const char *sym; const char *lib; const char *note; } init_step_t;
+
+/* step order from subsystems/0007 §a (the IMDB table walk), restricted to what a
+ * UI-replacement host needs. input-stack bodies are all exported BY libObj. */
+static const init_step_t kInit[] = {
+    { "odl_init",             "/usr/lib/libOnDemandLoader.so", "on-demand loader" },
+    { "MWF_Init",             "/usr/lib/libMWF.so",            "AV object-pin framework" },
+    { "ABT_init",             "/usr/lib/arbiter.so",           "arbiter worker (must precede ScalarDaemon)" },
+    { "infra_input_init",     "/usr/lib/libObj.so",            "input core" },
+    { "infra_indctr_init",    "/usr/lib/libObj.so",            "indicator" },
+    { "infra_hotshoe_init",   "/usr/lib/libObj.so",            "hotshoe" },
+    { "infra_dial_init",      "/usr/lib/libObj.so",            "dial" },
+    { "input_servant_init",   "/usr/lib/libObj.so",            "input servant" },
+    { "uxengine_init",        "/usr/lib/libObj.so",            "ux engine" },
+    { "grm_init",             "/usr/lib/libgrm.so",            "graphics resource mgr" },
+    { "DDSUserInit",          "/usr/lib/libObj.so",            "DDS" },
+    { "udate_init",           "/usr/lib/libObj.so",            "date" },
+    { "ScalarDaemon_Init",    "/usr/lib/libScalarDaemon.so",   "SDCom daemon; ABT_reg_resource(0x1540432)" },
+    { 0, 0, 0 }
+};
+
+typedef void (*init_fn)(void);
+
+static void *open_dep(const char *path, int global) {
+    int flags = RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL);
+    void *h = dlopen(path, flags);
+    if (!h) fprintf(stderr, "  [dep] FAILED %s : %s\n", path, dlerror());
+    else    fprintf(stderr, "  [dep] ok     %s\n", path);
+    return h;
+}
+
+int main(int argc, char **argv) {
+    int go = 0, i;
+    int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0;
+
+    for (i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--go")) go = 1;
+        else { fprintf(stderr,
+            "usage: engine_host [--go]\n"
+            "  default = DRY-RUN: dlopen libs + resolve init symbols, call nothing.\n"
+            "  --go    = actually call the inits in order (EMULATOR ONLY, im.elf NOT running).\n");
+            return 2; }
+
+    fprintf(stderr, "engine_host: %s (docs/RE/subsystems/0007)\n", go ? "LIVE --go" : "DRY-RUN");
+
+    /* step 1-2: load the co-located engine stack (RTLD_GLOBAL) */
+    fprintf(stderr, "== load engine .so (co-located, RTLD_GLOBAL) ==\n");
+    for (i = 0; kDeps[i].path; i++) { n_deps++; if (open_dep(kDeps[i].path, kDeps[i].global)) ok_deps++; }
+
+    /* PRE-STEP (NOT YET WIRED): im.elf registers osal_reg_sync_msg_queue_cb (im.elf.c:1350)
+     * between phase 2 and 3 — before odl_init/MWF_Init/ABT_init. arbiter PRXY_init, libMWF and
+     * most libInfra inits depend on it. Until this scaffold wires that cb, --go is expected to
+     * fail inside the first init; that is why --go is emulator-only and incomplete. */
+    if (go) fprintf(stderr, "  [warn] osal_reg_sync_msg_queue_cb pre-registration NOT wired — --go is incomplete (0007 §b.6/§d)\n");
+
+    /* resolve (and in --go, call) the init symbols in order */
+    fprintf(stderr, "== init steps (order = IMDB table) ==\n");
+    for (i = 0; kInit[i].sym; i++) {
+        void *h, *p;
+        n_init++;
+        h = dlopen(kInit[i].lib, RTLD_NOW | RTLD_GLOBAL);   /* already loaded → just a handle */
+        p = h ? dlsym(h, kInit[i].sym) : 0;
+        if (!p) { fprintf(stderr, "  [init] MISSING %-18s (%s) — %s\n", kInit[i].sym, kInit[i].lib, kInit[i].note); continue; }
+        resolved++;
+        if (!go) { fprintf(stderr, "  [init] resolved %-16s @%p  %s\n", kInit[i].sym, p, kInit[i].note); continue; }
+        fprintf(stderr, "  [init] CALL %-18s %s\n", kInit[i].sym, kInit[i].note);
+        ((init_fn)p)();                                     /* step 3/4/5: run it */
+    }
+
+    fprintf(stderr, "== summary: deps %d/%d, init syms resolved %d/%d ==\n", ok_deps, n_deps, resolved, n_init);
+
+    if (!go) {
+        fprintf(stderr, "DRY-RUN done. Re-run with --go in the emulator (im.elf stopped) to bring the stack up.\n");
+        return (ok_deps == n_deps && resolved == n_init) ? 0 : 1;
+    }
+
+    /* step 6: OSAL message-dispatch loop + UI drive — STUB.
+     * The real host registers osal_reg_sync_msg_queue_cb (im.elf.c:1350) before the input/
+     * arbiter inits, runs osal_rcv_msg_tmo in a loop, and drives libObj EventManager::push
+     * with our UI (uicore) instead of the stock first view. Not implemented here. */
+    fprintf(stderr, "engine_host: stack up (--go). OSAL loop + UI drive = TODO (step 6).\n");
+    return 0;
+}
