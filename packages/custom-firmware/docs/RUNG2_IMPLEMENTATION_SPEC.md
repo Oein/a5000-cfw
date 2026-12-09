@@ -957,3 +957,36 @@ vm_file}` and the `file→dentry→d_name.name` chain offsets against this kerne
 `vma_link`/`show_map_vma`), then correcting scan_libs. Alternatively, trace libObj symbols via `+OFF`
 (relative to the size-detected libobj_base) and resolve libosal's base separately. Evidence:
 `packages/data/re/engine_live/get_task_mm_disasm_proof.bin`. This supersedes §7.18's mm-offset diagnosis.
+
+### 7.20 ★ TRACE WORKS → the §7.16 connect is VALIDATED as the fix; "crash site" is a normal 3408×/boot hot path (2026-12-09)
+
+Fixed the a5ktrace user-space resolution (two changes) and got a live trace of the working stock boot:
+- **Bug 1 (usage):** `find_libobj` (which sets `libobj_base`) is called only from the command-line `pc=`
+  callback `hit()`, NOT from the `fn=` callback `fn_hit()`. So the `vector_swi` bootstrap must be a
+  command-line `pc=0x4003df40`, not an `fn=` line — otherwise it never resolves anything ("loaded 1 probes"
+  forever, the §7.18 symptom). The `+OFF` / `LIB.so+OFF` probes stay in the `fn=` file.
+- **Bug 2 (code, patched + committed):** `find_libobj`'s libObj detection ANDed a `vm_pgoff`(+72)`==0` check
+  whose struct offset is wrong for this kernel; dropped it so libObj is detected by its **unique r-x size
+  0xe0e000 alone** (`tools/a5ktrace.c`, rebuilt `tools/liba5ktrace.so`). With both: `A5KB libObj base
+  0596a000`, probes load and fire. (scan_libs' name-based path is still off — not needed for `+OFF`.)
+
+**Decisive findings (probes `+556adc grm_init`, `+5d7baa vdf_crash` relative to libObj):**
+1. **`libObj+0x5D7BAA` — the §7.14/15 "crash site" — executes 3408× in a stock boot and NEVER crashes.** Its
+   `blx r3` target in stock is a **valid libObj pointer**: `r3 = 0x05f46189 / 0x05f46101 / 0x05f46151`
+   (= libObj+0x5DC189/0x5DC101/0x5DC151, VDF-receiver code), with r0=0, r1=0x80000002, r2=0x098fe940 (the
+   port ctx) steady across hits. So it is a **normal per-frame completion-callback dispatch**, not a crash.
+   In engine_host the same site `blx`'d to garbage (0x04aa2188, below libObj) because `subchannel+8` was
+   **never registered** — exactly because no PinConnect ran. **⇒ the §7.16 PinConnect/VDF-config set, which
+   registers that completion callback, is CONFIRMED to be the correct fix.**
+2. **Timing:** `grm_init` runs once at t0; the first `vdf_crash`(FIRE) is **~190 ms later**. Stock has a wide
+   window because it **defers frame production until SetEE/scn_mode** (the engine isn't firing VDF right after
+   grm_init). engine_host's gated crash happened *during* grm_init only because it had gated the engine
+   **before** `--go`, so the engine was already producing frames and FIRE'd the just-created port instantly.
+   **⇒ confirms the §7.18 recipe: keep the engine from producing frames (no SetEE) until after grm_init +
+   PinConnect; then there is a ~190 ms-class window to connect before the first FIRE.**
+
+**Net:** the core rung-② hypothesis is now trace-validated, not just inferred — the live-view datapath is
+normal in the emulator, the crash is a missing connect, and §7.16 is the fix issued in the §7.18 order.
+Trace tooling is repaired and committed, so the remaining confirmations (exact VDF payload field widths via an
+osal_snd / SendASync trace; the gating so SetEE is deferred) are now cheap. Evidence:
+`packages/data/re/engine_live/stock_trace_vdf_crash_valid_cb.txt`.

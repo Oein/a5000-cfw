@@ -189,7 +189,7 @@ static void find_libobj(unsigned int cpu)
                                                  a, e - a);
             qemu_plugin_outs(t);
         }
-        if (e - a == 0xe0e000 && rd32(v + 72) == 0) {
+        if (e - a == 0xe0e000) {   /* detect libObj by its unique r-x size alone; vm_pgoff offset is kernel-build-specific (SPEC §7.19) */
             libobj_base = a;
             if (want_libobj < 2) {
                 break;
