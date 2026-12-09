@@ -181,10 +181,22 @@ the persistence and recovery story:
 ## 5. Immediate next steps
 
 1. ✅ This document.
-2. **Resolve RE item 3.1 (the D2A trigger)** — the gating unknown for ② (in progress).
+2. ✅ **RE item 3.1 (the D2A trigger)** — resolved: D2A = Arbiter `SET_A` (`docs/RE/sdcom/0007`).
+   Emulator proved `arbiter.so`+`libScalarDaemon.so`+`libObj.so` live **inside `im.elf`** → ②
+   must re-host the engine `.so`; rung ① (client alongside `im.elf`) is validated.
 3. **Resolve RE item 3a (rendering / GPU / GRM)** — the gating unknown for a responsive
-   UI, on every rung (user-flagged, in progress).
-4. **Revive `platform/a5000` (rung ① — already exists)** and bring it up in the
+   UI, on every rung (user-flagged; `/dev/stream` fix coded, device-verify pending).
+
+### Build status (verified 2026-12-09, a5k-cross glibc ARM)
+- **rung ① `platform/a5000` → `a5kui`**: ✅ builds clean (165 KB ARM EXEC). Links
+  `libsdcom.so` + `libosal_uipc.so` (the Sony SDCom/OSAL client path) — i.e. the standalone
+  UI client is buildable as it stands; the open work is bring-up, not compilation.
+- **rung ② Phase-A `custom-firmware/src/abtd2a.c`**: ✅ builds clean (ARM EXEC). Standalone
+  D2A trigger via `ABT_set_state`. Emulator run test pending.
+- Both artifacts live under gitignored `build/` (Sony-linked, not committed).
+
+### Remaining
+4. **Revive `platform/a5000` (rung ① — already exists, now build-verified)** and bring it up in the
    emulator: our process draws over a suppressed `im.elf` and reads live camera values
    via the SDCom client path (which works whenever im.elf holds state 5). The two
    things that made inject the interim primary — (a) `connect()` returns `-5` unless
