@@ -91,9 +91,25 @@ The emulator stays the bring-up ground for `--go`; it is no longer needed to *di
 ## 5. Status of the pieces (this session)
 - `src/abtd2a.c` — Phase-A SET_A trigger. **Built (bionic) + emulator-verified** (rc=0). [EXPORT] proven.
 - `src/engine_host.c` — steps 1-9 wired. **Built (glibc).** Step 2 registers the sync-cb on `0x94016a`;
-  step 8 runs the rcv loop on `0x94016a`; step 9 calls exported `viewManagerIf::openView` (gated on
-  `-DUICORE_VIEW='"<key>"'`). All three former blockers are now baked-in constants/symbols.
+  step 8 runs the rcv loop on `0x94016a`; step 9 opens a view via exported `viewManagerIf::openView`
+  (gated on `-DFIRSTVIEW_KEY`, default a stock engine view e.g. `"view/STLREC"`).
 - `platform/a5000` `a5kui` (in custom-binary-app) — rung-① standalone UI client. **Built.** Bring-up pending.
-- Remaining to a working rung ②: register the `uicore` engine view (non-Diadem, `model/STILL_REC`) so
-  step 9 has a view key → emulator `--go` bring-up (im.elf stopped) → prove liveview → (only then, gated)
-  device. **The RE inputs are closed**; what remains is the view registration + emulator integration.
+- Remaining to a working rung ②: finish the §6 emulator `--go` bring-up (im.elf stopped) → open
+  `"view/STLREC"` for live-view → overlay our UI route-b style → (only then, gated) device. **The RE
+  inputs are closed**; what remains is emulator integration + the overlay wiring.
+
+## 6. Emulator DRY-RUN — first live validation (brick-0, observation-only)
+`engine_host` (no `--go`) run in the QEMU guest (native side, `LD_LIBRARY_PATH=/usr/lib`, background +
+log) to prove the stack *loads* in one process. **Result (first pass): deps 7/9, init syms 3/13** —
+`libosal_uipc/utm/ulogio`, `libbackup`, `libOnDemandLoader`, `libMWF`, `arbiter` loaded; `odl_init`,
+`MWF_Init`, `ABT_init` resolved. Two concrete gaps found + fixed in `kDeps`/`kInit`:
+1. `libObj.so` dlopen failed `libusb.so: undefined symbol: PTPT_fin` → libObj's NEEDed `libusb`
+   expects `PTPT_fin` as a **global** (im.elf preloads it). **Fix:** preload `libInfraPtpControl.so`
+   (defines `PTPT_fin` @0x2d9c) RTLD_GLOBAL **before** libObj.
+2. `grm_init` is in **libObj.so** (@0x556adc), not a `libgrm.so`. **Fix:** corrected the `kInit` lib path.
+   `libScalarDaemon.so`'s `ux::core::ID::ZERO` failure was a cascade from libObj not loading (libObj
+   defines it) — expected to clear once libObj loads.
+Lesson for method: run the guest binary **backgrounded with a log file** (a 15.6 MB libObj dlopen under
+TCG takes minutes and wedges a foreground serial shell); push with small chunks (`--chunk 512`); the
+serial getty is fragile (leftover `stty raw`) — reboot between attempts. Validating the 9/9 load after
+the two fixes is the immediate next emulator step.

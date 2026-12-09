@@ -72,6 +72,10 @@ static const lib_dep_t kDeps[] = {
     { "/usr/lib/libOnDemandLoader.so",  1 },   /* odl_init (step 3 in table order) */
     { "/usr/lib/libMWF.so",             1 },
     { "/usr/lib/arbiter.so",            1 },
+    /* libObj NEEDs libusb.so, which expects PTPT_fin as a GLOBAL symbol provided by the PTP
+     * control lib (im.elf preloads it RTLD_GLOBAL at boot). Must precede libObj or its dlopen
+     * fails "libusb.so: undefined symbol: PTPT_fin" (observed, emulator DRY-RUN). */
+    { "/usr/lib/libInfraPtpControl.so", 1 },   /* defines PTPT_fin @0x2d9c */
     { "/usr/lib/libObj.so",             1 },   /* hardcoded path, im.elf.c:2957 */
     { "/usr/lib/libScalarDaemon.so",    1 },
     { 0, 0 }
@@ -92,7 +96,7 @@ static const init_step_t kInit[] = {
     { "infra_dial_init",      "/usr/lib/libObj.so",            "dial" },
     { "input_servant_init",   "/usr/lib/libObj.so",            "input servant" },
     { "uxengine_init",        "/usr/lib/libObj.so",            "ux engine" },
-    { "grm_init",             "/usr/lib/libgrm.so",            "graphics resource mgr" },
+    { "grm_init",             "/usr/lib/libObj.so",            "graphics resource mgr (in libObj @0x556adc, not a libgrm.so)" },
     { "DDSUserInit",          "/usr/lib/libObj.so",            "DDS" },
     { "udate_init",           "/usr/lib/libObj.so",            "date" },
     { "ScalarDaemon_Init",    "/usr/lib/libScalarDaemon.so",   "SDCom daemon; ABT_reg_resource(0x1540432)" },
