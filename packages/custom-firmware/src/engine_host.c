@@ -27,6 +27,11 @@
  *   im.elf is NOT already running (two arbiters/daemons in one system = undefined). This is
  *   a scaffold: the OSAL message loop and the UI drive (step 6) are stubs below.
  *
+ * The full step map (which step is dlsym-able now vs needs an emulator OSAL trace vs must go
+ * through libObj's EventManager) is in docs/RUNG2_IMPLEMENTATION_SPEC.md. The one blocking input
+ * is the launcher sync-msg-queue id/buffer (im.elf.c:1350 — IDA did not recover its args), which
+ * that spec's §4 experiment captures by tracing stock im.elf startup in the emulator.
+ *
  * Build: glibc ARM (hosts the native /usr/lib engine libs), a5k-cross toolchain:
  *   arm-linux-gnueabi-gcc -O2 -o engine_host engine_host.c -ldl
  */
