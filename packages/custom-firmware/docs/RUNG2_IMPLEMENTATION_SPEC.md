@@ -2339,3 +2339,42 @@ the §7.49 strategy: **expand engine_host's IMDB pre-appFw init order** (so the 
 machine has EventIdFactory/pViewManager/ScalarAppfwIF/arbiter/ScalarDaemon up) and **post the STILL_REC root-view
 model-request event**, then observe whether `SequencePinConnect` (file+0x215948) finds its pins populated. That is a
 large, iterative, in-scope emulator build — the correct dedicated next effort. Track B remains PRIMARY.
+
+#### 7.49.2 Delta analysis of the §7.49 strategy: engine_host ALREADY runs all 5 named pre-appFw inits — so the "init list too short" gap narrows to 3 concrete candidates (broader IMDB services / drain-only OSAL loop / model-table registration) (2026-12-09)
+
+Reading engine_host.c's bring-up tables against §7.49's named prerequisites settles which part of the init order is
+actually missing. The re-host's `kInit[]` (13 steps, order = subsystems/0007 IMDB) is: `odl_init, MWF_Init, ABT_init,
+infra_input_init, infra_indctr_init, infra_hotshoe_init, infra_dial_init, input_servant_init, uxengine_init,
+grm_init, DDSUserInit, udate_init, ScalarDaemon_Init`. Against §7.49's five named prerequisites:
+- **EventIdFactory** — initialized inside `MWF_Init` (§7.49 Phase 1: `MWF::Initialize → EventIdFactory::Initialize`). ✅ present.
+- **arbiter** — `ABT_init` is step 3. ✅ present.
+- **ScalarDaemon** — `ScalarDaemon_Init` is step 13. ✅ present.
+- **ViewManager singleton (pViewManager)** — registered by `Application_System_Init`'s appFw thread; §7.45 confirmed
+  `vm_register`×1 fires. ✅ present.
+- **ScalarAppfwIF** — exercised by the Diadem gate (`IsViewModeDiadem`, §7.45) which the host reads/forces, so the
+  ScalarBase/ScalarAppfwIF object exists. ✅ (functionally present).
+
+**So the gap is NOT the five named inits — the re-host already performs them.** The "13-init list too short"
+(§7.30/§7.47) narrows to three concrete, in-scope candidates for why the appFw's ModelManager state machine does not
+drive the STILL_REC scenario to `SequencePinConnect`:
+
+1. **Broader IMDB services the 13-list deliberately trimmed.** Stock's IMDB walk runs more modules before/around
+   appFw (§7.30 candidate #1: HapiLib, Selector, InfraAvbbc, media/USB/HDMI/CEC/NFC/net/gps). The live-view model
+   graph likely needs one of these engine-side services (notably **InfraAvbbc** — the AVBBC object base the renderer
+   derives from — and **Selector/HapiLib**) that the UI-trimmed list omits. Which ones the STILL_REC scenario blocks
+   on is the open item.
+2. **The host OSAL loop drains instead of dispatching** (§7.30 candidate #2). engine_host's loop does
+   `rcv(LAUNCHER_Q); free(msg)` — it never routes messages to handlers the way im.elf's `main` does. If the appFw/
+   ModelManager bring-up posts a launcher-queue message and waits for a serviced reply, a drain-only loop stalls the
+   scenario. Making the loop dispatch (mirroring im.elf's main routing) is a bounded change but needs the routing.
+3. **Model-table registration** (§7.49.1 R1) — whether `FUN_003122a4` (the model path→id table register) actually
+   runs in the re-host is a runtime-trace item; if the `model/STILL_REC` id does not resolve, `requestModel` posts a
+   dead event. (IdGenerator is live — `idgen_get`×1609 — but the model-table specifically is unconfirmed.)
+
+**Honest status.** The remaining rung-② live-view work is a **specified but large, iterative engine_host debugging
+campaign** across these 3 candidates, each a code+build+test cycle throttled by the sole-owner boot nondeterminism
+(§7.45.1) and PREEMPT_RT console storm (§7.31). It is in-scope emulator/RE development (not a scope boundary), but it
+is a dedicated multi-cycle effort, not a bounded fix — best run with a non-serial trace channel to break the
+observation bottleneck. The 5 named prerequisites are confirmed present; the campaign's entry points are
+candidates (1) InfraAvbbc/Selector/HapiLib inits, (2) a dispatching OSAL loop, (3) a runtime trace of the
+model-table register. Track B remains PRIMARY.
