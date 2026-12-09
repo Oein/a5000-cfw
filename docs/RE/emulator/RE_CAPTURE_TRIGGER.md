@@ -357,7 +357,7 @@ projects**, each emulator-safe but none a one-liner — this is the honest shape
 | # | option | what it needs | risk/cost |
 |---|---|---|---|
 | B | **bionic injector** (new tool: `a5k-ndk` build + android ptrace `dlopen`) → inject the app/service and call `actTakePicture` / `CameraSeqUtil::sendSDComMsg(0x1008)` — the §3.7 recipe runs unchanged once in a process that has `libcameraseq` | write+debug a bionic ptrace loader (resolve the bionic linker's `dlopen`, different from glibc `__libc_dlopen_mode`) | new tool, moderate; **recipe already known** |
-| C | **im.elf self-`SDComIPC`** → `SDComIPC(listener,…)`+`connect(channel,…)`+`send(SDComMsg(0x1008))` from a glibc payload (im.elf's `libsdcom @0x08dc3000`) | decode the engine SDCom **channel id** for `connect` + a minimal listener; uncertain **second-client** semantics (engine may only honour the registered camera client) | decode + semantic risk |
+| C | **im.elf self-`SDComIPC`** → `SDComIPC(listener,…)`+`connect(channel,…)`+`send(SDComMsg(0x1008))` from a glibc payload (im.elf's `libsdcom @0x08dc3000`) | **EMPIRICALLY BLOCKED at the daemon handshake (§3.10)** — the client builds and sends the connect request fine, but `ScalarDaemon` never replies (`rc=-5` = `ETIMEDOUT`), for both connect flags; the second-client is not acknowledged | **tried & ruled out** |
 | A | **QEMU-core "call-on-hit" trampoline** → redirect PC into the capture-job creator / post the stage message in av-cam CPU context | **not doable from the TCG plugin** (verified: `a5ktrace` can `qemu_plugin_read_register` + `qemu_plugin_write_memory_vaddr`, but the plugin API offers **no register/PC write**; and a bare memory write can't wake the stage task, which blocks on an OSAL semaphore, not a polled flag) → needs a **`qemu-overlay` core modification** | high (core mod + control-flow injection) |
 | D | **QEMU input-model fix** so the GPIO shutter actually reaches the app→service→SDCom chain | deep `hw/arm/sony_a5000.c` input-path work | deep, uncertain |
 
@@ -370,6 +370,57 @@ process that maps `libcameraseq`/the camera `SDComIPC` — the only missing piec
 `connect` channel + carries second-client risk). The `cap.so`/`cap_so.c` payload (§3.8) is directly reusable
 under B. **This is a correction of the earlier draft of this section, which wrongly recommended a
 plugin-based option A before the plugin's register/PC-write limitation was verified.**
+
+### 3.10 Option C executed in-emulator → BLOCKED at the ScalarDaemon handshake (2026-12-09)
+Option C was built (`tools/cap2_so.c` → `cap2.so`) and run live, and it settles the second-client question
+empirically rather than by guess. The payload self-gates to `im.elf`, resolves `libsdcom.so`'s base from
+`/proc/self/maps`, fabricates a minimal `SDComIPCListener` (an object whose vptr points at the real
+`SDComIPCListener` vtable, `libsdcom +0x1a260 +8`), then replays the engine's own client sequence against
+`im.elf`'s `libsdcom`:
+
+```
+listener = { vptr = base + 0x1a260 + 8 }
+ipc = malloc(0x44);  SDComIPC::SDComIPC(ipc, &listener)   // +0xc6ea
+SDComIPC::connect(ipc, 0x1540432, 3)                      // +0xd03c  (camera channel)
+```
+
+Result (injected into `im.elf` pid 148 with `a5kinject 148 … c37cc`, clean `handle=… detached`):
+
+```
+cap2 up: libsdcom.so base=0x9bfd000
+connect(ch=0x1540432,3) rc=-5 ipc=0x2a9500
+```
+
+Reading `SDComIPC::connect` (`libsdcom @0xd03c`) pins exactly what `rc=-5` means, and it is **not** an early
+reject:
+* the ctor initialised the object correctly — `connect` passes its `status != -1` guard (else it would have
+  returned `-11`), so the **fabricated listener + object layout are accepted**;
+* `connect` allocates its RX msgq (`osal_dynamic_id`), starts its receive thread, builds a type-1 connect
+  message with an int param, and **`SDComIPC::send` returns 0 — the handshake is physically sent to the
+  daemon** (a send failure would log `send: ret=` and return `-1`, which did not happen);
+* it then `pthread_cond_timedwait`s `time()+5` for the daemon's reply; the wait returns **110 (`ETIMEDOUT`)**,
+  which the code maps to **`started = -5`**.
+
+So `rc=-5` = **the ScalarDaemon received a well-formed connect request from a second client on the camera
+channel `0x1540432` and did not answer within 5 s**. Re-running with connect flag `0x10` (the value
+`MemMapConfig` uses) instead of `3` gave the **same `-5`** — the flag is not the cause. **Conclusion: the
+daemon only services its single registered camera client; a second, unregistered `SDComIPC` is silently
+ignored, so option C cannot drive capture.** This confirms the §3.9 "second-client" risk was real and closes
+option C. Two facts from this run are reusable: `a5kinject <pid> cap2.so c37cc` injects `im.elf` cleanly
+(`libc_base`/`dlopen`/`handle` all resolve), and a glibc payload *can* construct and operate a real
+`SDComIPC` inside `im.elf` — the wall is purely the daemon's client admission, which lives in the (bionic)
+daemon, pointing back at **option B** (inject the already-registered client) as the only remaining SDCom route.
+
+**Working emulator launch recipe (confirmed this session).** Boot the full stack from a *single
+`run_in_background` task that also does the inject within its own lifetime* — do **not** `setsid`/`nohup`/`&`
++`disown` the QEMU out of the task (the harness tears such a detached child down; symptoms were instant task
+exit 1/144 with QEMU gone) and do **not** `exec 2>>file` inside it (redirecting the task's own stderr makes the
+harness consider the task dead). The shape that worked: `env A5K_… ./run.sh -plugin …liba5ktrace.so,fn=<probes>
+-d plugin -D <log> -monitor tcp:127.0.0.1:6700,server,nowait -display none </dev/null >qemucap.log 2>&1 &` then
+`QPID=$!` and a `sleep`-based poll loop (`sleep` **works** in a background task; it is only blocked in a
+foreground Bash call) that waits for `a5kshell … 'echo RDY'`, nudges live view via HMP `sendkey`, waits for the
+`SHD_sanity` probe, then injects — all before the task returns. Guest shell came up ~4 s, engine-live
+(SHD=20) right after.
 
 ## Appendix — key functions
 
