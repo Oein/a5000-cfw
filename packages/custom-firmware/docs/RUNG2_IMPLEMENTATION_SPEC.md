@@ -340,3 +340,30 @@ liro_resume_async. bootin.elf supplies `adr`/`fn`/`load` to load + start the "4-
 firmware starts → `engine_host --go` re-hosts the userspace stack with no im.elf present (no §7.3
 conflict). Option A is thus validated end-to-end at the kernel layer, with only the liro firmware
 handoff left to parameterize.
+
+### 7.6 liro firmware-start = a bootin runtime mechanism (the last Option-A subtask), 2026-12-09
+
+Captured from a live full stock boot (`/sys/module/liro/parameters/`):
+`adr=1129582592` = **`0x43500000`** (the engine-firmware load address; matches the av-cam/engine region,
+guest phys = host phys − 0x40000000 per [binaries/0030](<../../../docs/RE/binaries/0030. liro-itron-on-linux-engine-rtos-host.md>)),
+but **`fn=` (empty), `load=0`** — yet the firmware is running (`/proc/liro/susres` present). So in the
+stock boot the "4-MUSASHI" engine firmware is **not** loaded via liro's module params, and **no userspace
+binary writes `/proc/liro`** (grep of `/usr/bin`+`/usr/lib` = none). bootin.elf (linked against
+libosal_utm/uipc + libbackup; strings `: 2: LIRO`) starts it through a **library/OSAL runtime path**
+(load the engine blob to `0x43500000` + trigger), not a simple file/param interface. The engine firmware
+is also not a plain `/usr/*.bin` (the `/usr/.../sabin/*` blobs are SA-DSP imaging microcode, a different
+layer).
+
+**Net for Option A:** everything up to and including insmod of all engine kernel modules (incl. liro at
+`adr=0x43500000`) is reproducible in the sole-owner boot and verified (§7.5). The one remaining piece is
+reproducing **bootin's liro firmware handoff** (how it stages the engine OS blob at `0x43500000` and
+triggers the engine CPU). That is a focused RE subtask on bootin.elf + libosal, and is the clear next
+step before a live `engine_host --go`. Until it is done, a sole-owner `engine_host --go` would run its
+userspace inits against a liro with no firmware → the same ScalarDaemon/input_servant stall seen before.
+
+**Emulator operating notes (durable, this environment):** the repo default `qemu/build/` is a **macOS**
+binary — on Linux use `A5K_QEMU=<repo>/packages/emulator/qemu/build-linux/qemu-system-arm`; also set
+`A5K_FW=<repo>/packages/data/firmware` and pass `-display none`. `state/a5000.nand` was degraded this
+session (backed up to `state/a5000.nand.degraded-20261209`); **`state/a5000_clean.nand` (copied from the
+pre-damage `state/try_v.nand`) is the healthy working baseline.** On the guest, `busybox ps` is broken —
+enumerate `/proc/[0-9]*/comm`.
