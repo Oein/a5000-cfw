@@ -2130,3 +2130,47 @@ named (`ObjRenderer_Create` 0x1b4ee4, `SequencePinConnect` 0x215948, `ConnectPin
 `MWF::ObjPin::Connect`, `CreateObject`/libMWF JUMP_SLOT, EE_START msg ids 0xe2607c/0xe26770, `ModelScenarioClear-
 ToInstance` 0x5871c0) — the precise handoff for the device-scope replacement-transition effort. Track B remains the
 PRIMARY working custom-UI path. `so_boot2_pristine.nand` = the clean sole-owner NAND for any continuation.
+
+### 7.47 Factory-call shortcut RULED OUT by decompile; the crux is EE_START/scenario non-completion even with the engine LIVE; and a scope-framing correction to §7.46 (2026-12-09)
+
+Three findings that sharpen §7.46's terminus and honestly correct its framing.
+
+**(1) The "just call `ObjRenderer_Create`" shortcut is ruled out (decompile).** `ObjRenderer_Create` @file+0x1b4ee4:
+```c
+void * ObjRenderer_Create(undefined4 param_1, int *err) {
+    void *p = operator_new(0x244);
+    FUN_001c4198();          /* ctor: ObjActiveBaseAvbbc + PinMgr + Seq/ExecCmd factories */
+    *err = (ok?0:fail);
+    return p;                /* an ORPHAN object — nothing wires its pins */
+}
+```
+It has NO in-libObj caller (exported, called by im.elf/scenario). `[ObjRenderer]SequencePinConnect` (file+0x215948,
+the function that actually calls `MWF::ObjPin::Connect` via `ConnectPinWrapper::Connect` file+0x833b08) has **no
+direct callers** in libObj — it is vtable/scenario-dispatched. So manually calling the factory yields an unwired
+orphan; the pin connect only happens when the engine runs the renderer's **scenario**. The only path to the VDF
+connect is to make the engine's own `EE_START → scenario_run` complete. (Confirms §7.23/§7.24 against the tempting
+shortcut.)
+
+**(2) The crux is EE_START/scenario non-completion even with the engine LIVE — not merely "engine parked."**
+`engine_host_appfw` is built `-DLAUNCHER_Q -DSELF_GATE -DAPPFW_INIT`: the init loop + `grm_init` run with the engine
+parked, then **`SELF_GATE` RELEASES the engine** (`/proc/liro/start` + 400 ms) *before* `Application_System_Init`
+spawns the appFw thread and opens the natural first view (STILL_REC). Yet the §7.45 control on this exact binary gave
+`vm_register`×1 but **`widget_draw`×0 and an empty tiled target**. So with the engine **live** and the appFw driving
+the real first view, the engine-view's `EE_START` scenario still does not complete (no ObjRenderer render, no pin
+connect). The blocker is therefore specifically in **what makes `EE_START → scenario_run` instantiate ObjRenderer +
+run SequencePinConnect to completion**, a precondition the re-host (13 inits + `Application_System_Init`, but without
+im.elf's full `main`/IMDB bring-up) does not satisfy — not the coarse "engine isn't running" story.
+
+**(3) Scope-framing correction to §7.46 (honesty).** §7.46 called the remaining work a "scope boundary … outside the
+emulator-only autonomous scope." That over-stated it. The ObjRenderer model/scenario **re-host is EMULATOR + RE
+development work** — writing `engine_host.c` and testing in QEMU — which is squarely **in** the autonomous scope. The
+part that is device-scope and brick-gated (§1/§4) is only the *final real-device deployment* of the replacement. So
+the accurate statement is: **the remaining CFW half is a LARGE but in-scope emulator/RE effort** (reconstructing or
+driving im.elf's model/scenario/object-graph so EE_START completes), not a task blocked by scope. It is "large and
+unfinished," not "out of bounds." Track B remains the pragmatic PRIMARY path meanwhile.
+
+**Next (in scope, delegated to a focused static-RE pass):** decompile the `EE_START` command handler (xrefs to
+PTR_@file+0xe2607c), trace `→ ModelScenarioClearToInstance` (file+0x5871c0) `→ ObjRenderer_Create`/`CreateObject`
+`→ SequencePinConnect`, and name the exact precondition (a pre-existing model object, a mode/SetEE flag, a factory
+table entry, or a service) that the re-host lacks and that stock satisfies in its `main`/IMDB order. That names the
+concrete thing `engine_host` must do next. Result folds into §7.48.
