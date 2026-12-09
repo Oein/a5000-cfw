@@ -236,3 +236,21 @@ a clean NAND (restores reliable `/android` deploy → the DRY-RUN method then ca
 kill-im.elf path); or (2) a reliable host-side transfer (mtools/loop for the SD image, or adb forwarding
 into the emulator); then re-run `--go`, observe full init incl. `input_servant_init` as sole owner, then
 build `-DFIRSTVIEW_KEY='"view/STLREC"'` for the openView live-view and layer the route-b overlay.
+
+### 7.3 `--go` via kill-im.elf — tried, HANGS/CRASHES the system (2026-12-09)
+On a boot where `/android` tmpfs happened to be mounted, engine_host was pushed **intact** to
+`/android/a5k` (md5 ok — serial push to `/android` tmpfs is reliable; the earlier corruption was
+specific to `/mnt`/`/setting`). Then: `pkill -9 im.elf` → run `engine_host --go` (backgrounded to
+`/android/a5k/eh_go.log`). **Result: the guest serial went fully dead** (getty "no shell", then port
+6701 "cannot connect") and did not recover — i.e. the system **hung or crashed** (CPU fully saturated
+under TCG, or a kernel panic; `console=ttynull` so no oops is captured on the board console, and the
+log lives in tmpfs so it is unreadable without the getty). Had to `monitor quit`.
+
+**Interpretation.** This confirms the SPEC §7 risk: **killing im.elf after it has initialised the
+engine and then re-initialising from engine_host conflicts** — the inits (most likely
+`input_servant_init` / `ScalarDaemon_Init`, which register OSAL broadcast msgqs, open device nodes, and
+talk to daemon peers) run into state that im.elf's death left inconsistent, and one of them busy-waits
+or faults. **The kill-im.elf shortcut is NOT a valid `--go` bring-up.** The valid path is the **true
+sole-owner boot** (`dmode=0`, im.elf never starts) on a **clean NAND** — which this session could not
+deploy to (degraded NAND + no `data/NAND.BIN` to re-provision; §7.2). Net: `--go` needs a clean
+sole-owner environment AND a reliable deploy channel, both unavailable in this session's emulator state.
