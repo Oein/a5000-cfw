@@ -1,0 +1,120 @@
+# The capture sequencer and its trigger (av-cam, fw 1.10)
+
+Scope: **what starts a still capture** in the av-cam engine, decoded statically so the emulator can drive one
+**deterministically** instead of relying on the non-deterministic lever-off (see `imaging/0011` §6.1 and
+`RE_CAPTURE_COMPLETION` §0 for the downstream develop/OPD path this unblocks). Addresses are av-cam.bin VAs
+(load 0x43541000, Thumb); decompiled in `avcam_proj_D` (scratch `avcam_captrig.txt`, `avcam_capkick.txt`,
+`avcam_capcallers.txt`). `[?]` = not proven.
+
+---
+
+## 0. Summary
+
+| Question | Answer |
+|---|---|
+| What object drives capture | A small **section handle** `h`. `FUN_43a59c60(h) = *h` = the big av-cam context `ctx` (the one carrying `+0x1c0`/`+0x1c8`/`+0x4a00`/`+0x4964`/`+0x5341`). `*(u32*)(h+0x1c)` = **CapSeqID** (`FUN_43a6cb2c` get, `FUN_43a6cb36` set). `*(u8*)(h+0x23)` = **phase** (`FUN_43a6eafc`). |
+| How a capture advances | **Two-level state machine.** `CapSeqID` indexes the **17-entry Stage fn-ptr table `0x43ec1f68`** (`FUN_437c7038(id) = table[id]`, `id < 0x11`) → a **stage handler** (e.g. `FUN_43a8a30a`, `FUN_43a89e64`). `phase` is a `switch` **inside** that handler selecting the sub-step. Sections **self-chain**: a handler's sub-step returns the next phase and, when the handler itself changes, **sends an async message** (`FUN_437c7674 → FUN_438948b4`) to the stage task; same-handler steps commit inline (`FUN_437c74d0`, which bumps `CapSeqID` via `FUN_437c736c` and, at section **4**, finalises with `FUN_43a6cbe6`). |
+| Where EnterCap actually fires | In `FUN_43a8a30a` **phase == 0** (the `case 0: break;` falls through to the block at `0x437d0c2a..`). There: EnterCap `FUN_436f94a0()` is called **iff `FUN_436f9494() == 0`** (`0x437d0ca2 cbnz` not taken). `FUN_436f9494` returns a global flag byte `*(DAT_436f949c+6)`; EnterCap sets a companion flag `*(DAT_436f94c4+..)=1`. |
+| CORRECTION to `imaging/0011` §6.1 | The prior reading "**EnterCap fires iff `ctx+0x4a00 != 0`**" was a **misread**. `ctx+0x4a00` gates only a **spin-wait** (`if (ctx+0x4a00!=0) while (FUN_436faef4(0x1b)) sleep(100ms)`) that runs *before* EnterCap; the sibling `if (ctx+0x4a00 != 7)` later guards the post-capture RAW setup. EnterCap's own gate is **phase==0 ∧ `FUN_436f9494()==0`**. The §6.1 observation that the `0x437d0c72` block "is never reached in live view" is consistent: **the capture stage task is never dispatched with phase 0 during monitoring** — i.e. no capture job exists until a command creates one. |
+| The real trigger | **A command/message that creates the capture job and enqueues its first stage.** The engine does not poll for "should I capture"; monitoring simply runs no capture stage. Lever-off and shutter both resolve to such a command (lever-off via the AVIO/SDCom path, `imaging/0011` §6.1). Reproducing capture = **reproduce that command**, not poke `phase`/`ctx+0x4a00`. The command source (which message ID, which task) is **the next RE step** — it lives above this sequencer, in the AVIO/SDCom command layer `[?]`. |
+
+---
+
+## 1. The two-level state machine
+
+### 1.1 Handle and context
+```
+h              : section handle (the stage task's work item)
+*h             = ctx           (big av-cam context, FUN_43a59c60)
+*(u32*)(h+0x1c)= CapSeqID      (section id; get FUN_43a6cb2c, set FUN_43a6cb36)
+*(u8 *)(h+0x23)= phase         (sub-state; get FUN_43a6eafc)
+```
+`FUN_437c7038(id)` returns `table[id]` from the **17-entry table `0x43ec1f68`** (slot ptr `0x43ee1ac8`;
+entry[4] descriptor `0x43dc1630` = section 4 = **CapInit1st**). The table is read indirectly
+(`FUN_437c7038`), so the stage handlers (`FUN_43a8a30a`, `FUN_43a89e64`, …) have **no direct xref** — they are
+invoked only through it.
+
+### 1.2 Section advance (`FUN_437c7674`, `FUN_437c74d0`)
+`FUN_437c7674(h, retry)`:
+* `cur = table[CapSeqID]`; bump to next (`FUN_43a6cb30`); `nxt = table[nextSeqID]`.
+* if `cur != nxt` (the stage **handler** changes): build a message (`FUN_437c3590` + `FUN_43a6ccc2`) and
+  **`FUN_438948b4`** it to the stage task → the next stage runs asynchronously; return its result.
+* else (same handler): `FUN_437c74d0(h)` inline, return 1.
+
+`FUN_437c74d0(h)` = section-commit: `FUN_437c736c` writes the new `CapSeqID`, `FUN_43a6c240`/`FUN_43a6cb24`
+update the handle, re-reads `table[]`; if the section just committed is **`CapSeqID == 4`** it calls
+`FUN_43a6cbe6` (CapInit1st finalise) — the log-confirmed "section 4 = CapInit1st" hinge.
+
+### 1.3 Two stage handlers seen
+* **`FUN_43a8a30a`** — `switch(phase)`: `case 2` = AE/metering prep, `case 3` = AF, `case 4` = **CapInit1st**
+  (`FUN_437c7674`, returns 2/3), `case 0` = **the EnterCap block** (§2). Returns the next phase (0/1/2/3/5).
+* **`FUN_43a89e64`** — `switch(phase)`: a parallel drive sequence (`case 1`/`case 8` call the capture entry
+  `FUN_437ccfe8`; `case 4` is the per-frame capture drive writing `ctx+0x51d8/0x51e0/0x51e4`, burst counters).
+  `FUN_43a6ffd2` sets `CapSeqID = 0x10` and `ctx+0x4e5d = 1` (a terminal/abort section) `[?]`.
+
+So **CapSeqID picks the handler, phase picks the sub-step**; a capture is a walk CapSeqID 0→…→4→… with phase
+cycling inside each.
+
+---
+
+## 2. The EnterCap block (`FUN_43a8a30a`, phase 0)
+
+Reached only when the stage task runs this handle with `phase == 0`:
+```
+ctx = *h;  FUN_43a59f86(ctx, 0);  FUN_43a5ab18(stk);  FUN_43893f98(4,0,0,0);
+if (FUN_43a59f38(ctx) == 1) { ... release ctx+0x60c job ...; return 0; }   // AE-locked branch
+ctx+0x5360 = FUN_437569b8();
+if (ctx+0x4a00 != 0)                                   // *** spin-wait only ***
+    while (FUN_436faef4(0x1b)) { sleep(100ms); log; }  // wait resource 0x1B free
+iVar3 = FUN_436f95e4();  FUN_436f957c();
+if (FUN_436f9494() == 0)   FUN_436f94a0();              // *** EnterCap ***  (0x437d0ca4)
+FUN_437d4768(ctx);
+if (ctx+0x1c0 == 0 || ctx+0x1c8 == 0x17) { ... FUN_4376f770(); ... phase=1 (437d0cee) }
+else { ... phase = 0/1/2 ... }
+FUN_43a70e24(h, phase);
+if (ctx+0x4a00 != 7) {   // *** sibling guard: post-capture RAW setup ***
+    FUN_43756dec(ctx, stk); ...; FUN_43a46b4c(...); copies 5 bytes into *(local+0x23..0x27) ...
+}
+```
+* **EnterCap gate** = `phase==0` **and** `FUN_436f9494()==0`. `FUN_436f9494` returns global byte
+  `*(DAT_436f949c+6)` (a capture-ready/one-shot flag); `FUN_436f94a0` (EnterCap) sets global
+  `*(DAT_436f94c4+..)=1` and, if `*(iif+0xa7) < 0`, logs. So EnterCap is a guarded one-shot entry.
+* `ctx+0x4a00`: **not** the EnterCap gate. `!=0` → spin-wait for resource 0x1B (`FUN_436faef4(0x1b)`:
+  queries service `0xd00c` for resource `0x1b` busy). `!=7` → run the post-capture RAW/metadata setup.
+* `ctx+0x1c0` (1st/retry), `ctx+0x1c8` (shoot-mode; `0x17`, `3`, `0x1c`, `9` special-cased) steer which phase
+  is returned next — these match the gates `imaging/0011` §6.1 found on the big ctx.
+
+---
+
+## 3. What is still open (the trigger source)
+
+The sequencer above is **downstream of the decision to capture**. Nothing here polls an input; the stage task
+simply has no phase-0 capture handle to run until **something enqueues one**. The open question is therefore
+**one level up**: which command (message ID + sender task) creates the capture handle and sends the first
+stage message on a shutter press / lever-off. Candidates to chase next `[?]`:
+* the **AVIO/SDCom command dispatch** that the power-lever and shutter resolve to (`imaging/0011` §6.1: "power
+  lever OFF arrives as an AVIO/SDCom command");
+* the senders of the first `FUN_438948b4` stage message with a capture `CapSeqID` — i.e. callers above
+  `FUN_437ccfe8`/`FUN_437c77e0` that run on the shutter/lever event.
+
+Once that command is identified, the emulator can **inject it** (a5kshell/SDCom message, or an `a5ktrace`
+`wblock`/`ctxpoke` that posts the stage message) to make capture **deterministic**, which in turn lets the
+develop pipeline (and the capture-develop DCV/NR `CalcParam`, `imaging/0011` §6.1) be observed on demand
+instead of once per several runs.
+
+---
+
+## Appendix — key functions
+
+| VA | role |
+|---|---|
+| `0x43a59c60` | `*h` → big ctx |
+| `0x43a6cb2c` / `0x43a6cb36` | CapSeqID get / set (`h+0x1c`) |
+| `0x43a6eafc` | phase get (`h+0x23`) |
+| `0x437c7038` | `table[id]` from 17-entry Stage table `0x43ec1f68` |
+| `0x43a8a30a` | stage handler (phase switch; phase 0 = EnterCap block) |
+| `0x43a89e64` | stage handler (parallel drive sequence) |
+| `0x437c7674` / `0x437c74d0` | section advance (async send) / section commit |
+| `0x437ccfe8` | capture entry (`FUN_437c7674(h,0)`) |
+| `0x436f94a0` / `0x436f9494` | EnterCap / its gate flag `*(DAT_436f949c+6)` |
+| `0x436faef4` | resource-0x1B busy query (service `0xd00c`) |

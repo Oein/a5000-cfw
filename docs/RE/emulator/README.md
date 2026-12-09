@@ -45,6 +45,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_LIVEVIEW_REQUEST.md](RE_LIVEVIEW_REQUEST.md) | Why the panel YUV live view is never requested |
 | [RE_STILL_CAPTURE.md](RE_STILL_CAPTURE.md) | Still capture: RAW-buffer DMM gate and the loader boot mode |
 | [RE_CAPTURE_COMPLETION.md](RE_CAPTURE_COMPLETION.md) | Sgc1 exposure completion + Iif frame end; OPD grid, Gate 3 |
+| [RE_CAPTURE_TRIGGER.md](RE_CAPTURE_TRIGGER.md) | Capture sequencer (CapSeqID×phase two-level state machine), EnterCap gate, what must be injected to trigger capture deterministically |
 | [RE_RAW_DEVELOP.md](RE_RAW_DEVELOP.md) | RAW development passes, flag 22 bit 0x400 and the IDT engine |
 | [RE_PLAYBACK_SWITCH.md](RE_PLAYBACK_SWITCH.md) | PLAY / AUTOREPAIR after camera stop: the Sgc1 line-latch spin |
 
