@@ -412,3 +412,38 @@ CPU runs; or write `/proc/liro/start` first to boot the engine, then run engine_
 live.) The live-boot `/sys/module/liro/parameters` anomaly (`fn=`empty,`load=0`) is explained as a
 warm/re-attach insmod of a pre-resident blob (tsk_entry's header-validate + entry_main run regardless of
 load/fn); the decisive check is boot `dmesg` for `Load firmware %s to %x`.
+
+### 7.8 Option A executed LIVE — recipe correct up to liro; engine-firmware entry spins/starves the emulator (2026-12-09)
+
+Ran the full §7.7 recipe on the deterministic dmode=0 sole-owner boot (clean baseline):
+1. ✅ Sole-owner verified: `dmode=0`, 0 engine procs (no im.elf/bootin), `/usr`+`/system` mounted,
+   `/system/av-cam.bin` present (10,096,700 B), `/usr/kmod/liro.ko` present.
+2. ✅ **30 engine `/usr/kmod` modules insmod'd cleanly** (osal_utm…sprop; fail=0; modcount 35) — reproduces
+   §7.5.
+3. ❌ **`insmod liro.ko adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 delay=1` does NOT return and
+   makes the whole guest unresponsive.** The `init_module` syscall blocks (liro's `tsk_entry` kthread),
+   and — even when the insmod is **backgrounded** (`insmod … &`) on the guest — the serial shell is fully
+   starved: it cannot flush even the first `echo`, for 120 s+. Had to TaskStop the QEMU.
+
+**Interpretation (matches RE_ENGINE_OOPS + the SS-snapshot ceiling).** Once liro begins the av-cam engine
+firmware entry (`tsk_entry` → firmware read → header-validate → `entry_pre`), the **engine spins and
+saturates a vCPU under MTTCG/BQL**, starving vCPU0/the serial shell (the exact vCPU-starvation mechanism
+RE_ENGINE_OOPS documents). The engine firmware does not reach a quiescent parked state that engine_host
+could then attach to — it runs away. Root cause is the **co-dependency the stock bring-up resolves**: in
+the stock boot, im.elf's infra init establishes the userspace engine peers (OSAL msgq consumers /
+ScalarDaemon / infra servants) and a specific init↔engine-start interleaving that the av-cam firmware's
+entry expects to be answered; a bare "insmod all modules, then liro" sequence provides the kernel side
+but not that userspace/ordering context, so the engine's early init spins waiting on a peer that is not
+there (and engine_host cannot be that peer yet because liro's insmod never returns to hand control back).
+
+**What this settles for rung-②.** The kernel bring-up (§7.4–7.5) and the firmware-handoff mechanism
+(§7.7) are correct and reproducible. The **true remaining blocker is the engine-start co-dependency**:
+the order and userspace-peer context in which im.elf starts the engine. A working `engine_host --go`
+needs to interleave *its own* userspace infra (the OSAL peers) with the liro/engine start the way im.elf
+does — not start the engine first and attach after. **Next focused RE:** reverse av-cam.bin's
+`entry_pre`/`entry_main` early path to find exactly what userspace message/peer it blocks on, and im.elf's
+infra-init sequence around the `ufw_ko_insmod(liro)` call (what it registers *before* vs *after* that
+call), then restructure engine_host to provide the peer before triggering `entry_main` (use liro
+`delay=1` + `/proc/liro/start` as the gate: bring up engine_host's OSAL/ScalarDaemon side first, THEN
+write `/proc/liro/start`). This is consistent with CLAUDE.md §4 keeping the full im.elf-free replacement
+to the emulator until the engine co-dependency is fully modeled.
