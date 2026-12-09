@@ -1917,3 +1917,30 @@ So the clean isolation test must additionally **probe/log `dword_F13D84`** when 
 view/timing where the SET_A bootstrap is not pending), else a blank result is ambiguous (deferral-gate vs paint-path).
 This is why the test needs a controlled, clean-emulator run — not a probe on the degraded NAND state. Top-level MENU
 candidate = `ViewGlobalMenu` (@viewUnified2 0x1492d2; ids like `view/BASE_MENU`, menu/0005 §57).
+
+#### 7.44.2 Concrete deferral-bypass that completes the isolation-test recipe: force `dword_F13D84 = 0` (Diadem mode)
+
+Decompiling `ScalarAppfwIF::IsViewModeDiadem` @0x7098B8 confirms `IsViewModeDiadem() == (gate == 0)`, gate =
+**`dword_F13D84` = libObj + 0xF13D84** (the `.data`/`.bss` global camera/0001 named; the ScalarBase-ctor setter
+`sub_709874` @0x709874 writes it to 1). Since the SET_A deferral branch (§7.44/§7.44.1) is taken only when
+`IsViewModeDiadem()==0` (gate != 0), the engine-parked host can make a view activate **immediately** — bypassing
+the EE_START-gated deferral entirely — by forcing **`*(uint32*)(libObj_base + 0xF13D84) = 0`** right before
+`openView`. engine_host already computes `libObj_base` (it dlopens libObj); the global is not exported, so write it
+as `base + 0xF13D84` (base via `dladdr` on any resolved libObj symbol, minus that symbol's file offset).
+
+**Completed isolation-test recipe (clean-emulator, brick-0):**
+1. `engine_host` step 9: after `Application_System_Init`, do `*(uint32*)(libObj_base+0xF13D84) = 0;` then
+   `viewManagerIf::openView("view/BASE_MENU")` (ViewGlobalMenu, viewUnified2 @0x1492d2) — or another non-model-owning
+   UI view. Diadem==1 makes the activation skip SET_A and run immediately (no engine session needed).
+2. Run `--go </dev/null`; HMP-dump `gl_common` `0x8D7A0000+8MB`; check the tiled OSD target for non-zero UI geometry
+   (§7.42 method).
+3. **Non-zero ⇒ the whole paint path (widget build → WidgetSystem raster → P3D → tiled → PPF → panel) works
+   im.elf-free, isolating the remaining rung-② render gap purely to the engine live-view object-graph bring-up
+   (§7.43). Zero ⇒ the paint path also needs engine/GL-context setup; re-probe `dword_F13D84` and the widget-tree
+   build (Entry/`+232 UserEntry`) to localize further.**
+
+Caveat (honest): forcing Diadem mode is a *probe*, not a guaranteed fix — a view activated this way may still
+expect state that only a real mode transition sets; a blank result after the force is informative but not by itself
+conclusive. This is why the test needs a controlled, clean-NAND run (blocked here: `provision.sh` needs the absent
+device-private `data/NAND.BIN`; so_boot3.nand degraded over this session's many boots). **This recipe + address is
+the complete, ready handoff for the next clean-emulator session.** Track B needs none of it.
