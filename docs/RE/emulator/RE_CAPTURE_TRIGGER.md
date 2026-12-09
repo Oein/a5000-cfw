@@ -571,6 +571,36 @@ registered connection (so the daemon accepts it, unlike §3.10). Tool to build: 
 is fine — it is a standalone guest ARM executable, not injected into bionic). **That is the corrected,
 fresh-load-free execution plan.**
 
+### 3.13 Executed `camshoot` → the real wall: the Android HAL instance does not exist at idle (2026-12-09)
+`camshoot.c` (a standalone guest-ARM `ptrace` tool, built glibc `a5k-cross`) was run against `mediaserver`
+(pid 173, which maps `libcamera.so` at `0x17700000`). It attaches, reads `/proc/173/mem`, and scans the
+writable regions for the `android::CameraHardwareDiadem` vtable pointer, then `ptrace`-calls `takePicture`.
+Findings:
+* **The vtable math is confirmed.** Reading `cam+0x2a4d8` gave `94 00000000 00000000 1771c4f0…`: a 3-word
+  header then the first method pointer `0x1771c4f0` (inside libcamera's text) — so an object's vptr is
+  `cam+0x2a4d8+12 = 0x1772a4e4` (not `+8`), and the scan was widened to the vtable method window.
+* **No live instance exists.** The *only* word matching the vtable window sat at `0x1772a5e8` — **inside
+  libcamera's own `rw-p` data segment** (`0x1772a000–0x1772d000`), i.e. a construction-vtable / internal
+  self-reference, **not a heap object** (its `+12` `0x1772a770` is also in that data page, not a heap `SDComIPC`).
+  Calling `takePicture` on it `SIGILL`'d (wrong object) and produced **zero** develop-probe hits. There is **no
+  `CameraHardwareDiadem` instance on the heap at all**.
+* **Why:** the stock **Sony native UI (`im.elf`) live view does not go through the Android camera HAL**. At
+  idle, no Android app has called `Camera.open()`, so the `CameraHardwareDiadem`/`CameraService` capture client
+  is **never instantiated** — the engine runs live view autonomously (SHD fires) over a different path. This is
+  the root reason every trigger attempt has stalled: **at idle the still-capture client/pipeline is not armed**,
+  so there is no registered capture `SDComIPC` to drive and no HAL object to call.
+
+**Reframed conclusion.** Triggering the develop pass (DCV/NR/AE/WB `CalcParam`) is not a matter of finding the
+right function — the still-capture pipeline must first be **armed**, which the idle Sony-UI live view does not
+do. Two honest ways forward, both larger than a single call: (a) **drive the Sony UI's own capture sequence**
+(the `im.elf` S2 → engine path — `im.elf` is glibc, directly injectable, but §3.10 showed its *own* fresh
+`SDComIPC` is daemon-rejected, so this needs im.elf's *existing* engine channel, still to be traced to a
+callable); or (b) **open the camera through the Android `CameraService`** first (instantiating
+`CameraHardwareDiadem`, after which `camshoot`'s `takePicture` would find a real instance and fire). The
+engine-side develop machinery, and the trigger recipe for each path, are fully recovered; what is missing is
+getting the system into the *camera-open* state the formulas' live verification requires. The injection
+primitives (`a5kinject` do_dlopen for bionic, `camshoot` ptrace-call) are proven and reusable for either path.
+
 ## Appendix — key functions
 
 | VA | role |
