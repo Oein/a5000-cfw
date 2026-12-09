@@ -990,3 +990,43 @@ normal in the emulator, the crash is a missing connect, and §7.16 is the fix is
 Trace tooling is repaired and committed, so the remaining confirmations (exact VDF payload field widths via an
 osal_snd / SendASync trace; the gating so SetEE is deferred) are now cheap. Evidence:
 `packages/data/re/engine_live/stock_trace_vdf_crash_valid_cb.txt`.
+
+### 7.21 LIVE TEST of -DVDF_CONNECT: deploy clean, --go reaches grm_init→DMP_2D then faults; vdf_bringup is structurally too late (2026-12-09)
+
+Ran the full live path for the first time with the `vdf_bringup` build: set `/setting/mode/dmode=0` → booted
+**sole-owner** (im.elf absent, 70 procs) → `full_go2.py` (deploy BEFORE gate) → 35 kmods → liro
+(adr=0x83541000, parked) → gate `/proc/liro/start` → `engine_host --go`.
+
+**Results:**
+- **Deploy is CLEAN** — guest md5 == host `c6fd302f…`, size 13032 B. (full_go.py's "md5 MISMATCH" print is a
+  **parser bug**: the regex races the next command's echo in the interleaved socket stream; the actual
+  `md5sum` line matches. Not a transfer corruption.)
+- **`--go` eh.log reaches:** `[init] CALL grm_init` → `!!! GLES Vecgen disabled.` → `===== DMP_2D_Initialize
+  : 0` → **`BUG: scheduling while atomic: engine_host/289`** (the §7.13 exception-monitor-on-fault signature).
+  So grm_init runs *further than ever* (into its DMP/2D graphics init) but faults **inside grm_init**.
+- **`vdf_bringup` never ran** — it is placed *after* the whole init loop, but the fault is *during* grm_init,
+  so control never returns to issue the connect. **Confirms empirically: the after-loop placement is
+  structurally too late.** Panel screendump = 0.00% (black, no render); engine_host left spinning in-kernel
+  (PC in exception monitor), shell drowned.
+
+**What this pins down:** the VDF port is created early inside grm_init (by `vdf_if_port_init`) and the FIRE
+that needs the completion callback happens *while grm_init is still executing* (at/after DMP_2D_Initialize) —
+there is **no window after grm_init returns**. Unlike stock (§7.20, FIRE 190 ms after grm_init because frame
+production is SetEE-gated and SetEE comes later), here the engine was gated (`entry_main`) seconds *before*
+`--go`, so by grm_init time the engine is already active and the port is fired as soon as it exists.
+
+**So the connect must be injected DURING grm_init, not after.** Two routes:
+1. **Detour (route-b style):** hook `vdf_if_port_init` (libObj+0x5dc640) or the FIRE wrapper
+   `DataflowInfraPin::Send` so that immediately after the port/sub-channel is created, engine_host registers
+   the completion callback / issues PinConnect — before the first FIRE. This is the a5kinproc.so detour
+   technique applied to engine_host's own address space.
+2. **Defer engine frame production:** don't let the engine fire until after grm_init — i.e. gate `entry_main`
+   *after* engine_host's grm_init (needs engine_host to self-gate `/proc/liro/start` at the right point), or
+   confirm whether `entry_main` alone (no SetEE) actually produces frames (the §7.20 stock trace says frames
+   are SetEE-gated, so a sole-owner that never issues SetEE until after connect may avoid the early FIRE —
+   untested because our gate ran before `--go`).
+
+**Next test (cheap, decisive):** re-run with the engine **NOT** gated before `--go` (liro parked, no
+`/proc/liro/start`), and have engine_host issue the gate itself *after* grm_init+vdf_bringup — or just observe
+whether grm_init completes when the engine isn't firing. Evidence:
+`packages/data/re/engine_live/engine_host_vdfconnect_go_grm_dmp2d_fault.txt`.
