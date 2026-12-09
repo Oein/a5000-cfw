@@ -23,14 +23,25 @@ engine-session plumbing underneath it.
 
 ```
             uicore/  (canvas · gfx · screens · model)        ← unchanged across all rungs
-                              │  (platform adapter interface: display / input / camera / actions)
+                              │  platform.h interface: Input · Display · CameraControl · Storage · SysAction
       ┌───────────────────────┼────────────────────────────┐
-  platform/host         platform/a5000-inproc        platform/a5000-standalone   (NEW, rung ①)
+  platform/host         platform/a5000-inproc        platform/a5000   (ALREADY EXISTS = rung ①)
   (simulator)           (ptrace into im.elf)          (own process; im.elf hosts engine)
                                                               │
                                                       full replacement (rung ②)
                                                       (our binary IS the app; no im.elf)
 ```
+
+**Rung ① is not greenfield — `platform/a5000/` already implements it.** It is a
+self-contained process (`main.cpp` with its own entry + crash-safety signals) wiring:
+`camera_sdcom.cpp` (CameraControl as an **SDCom client**: component id 2, queue
+`0x1540432`), `display_rigel.cpp` (Rigel window server), `input_a5000.cpp` (evdev
+`/dev/input/event0`), `sys_a5000.cpp`, `keymap.cpp`. By design it is **brick-safe**:
+`camera_sdcom` connects only when the daemon is already in app mode (`connect()` → rc
+`-5` = "not app mode" otherwise) and **never sends a state-changing message** (no
+`OpenCamera 0x1000`) — it reads/sets on top of the session the stock app already holds.
+So the rung-① task is **reviving and bringing `platform/a5000` up in the emulator**,
+not writing a new adapter.
 
 ## 1. The three rungs
 
@@ -90,6 +101,30 @@ observation — no device.
 4. **App-mode entry sequence.** The ordered startup `im.elf` performs (ScalarInput /
    ScalarDaemon handshake → camera open → mode set) that our binary must replay.
 
+### 3a. Rendering / responsiveness / GPU path (cross-cutting, all rungs)
+
+Independent of the ①/② engine question, the **display adapter's throughput** is an
+open problem the inject build already hit (STATUS "Current issues"): the present path
+uses an **uncached `/dev/mem` mapping (~8 MB/s, 24–33 ms/frame)** — too slow for a
+responsive UI — and the **MENU/DISP/playback views submit the OSD through a path other
+than our VDF hook**, so our detour-swap has no effect there. This needs its own RE,
+because whichever rung we are on, our pixels reach the panel the same way.
+
+Investigate:
+- **The accelerated present path.** `GRM_bitmapWriteLockBits` (graphics-memory manager)
+  is the suspected real fix — a **cached** bitmap mapping instead of uncached
+  `/dev/mem`. Confirm what GRM is, whether writes through it are cached/DMA'd to the
+  panel, and the lock/unlock/flush contract.
+- **Whether a GPU / 2D blit engine exists on CXD90014** and is reachable from our
+  process (hardware blit/fill/compose vs. CPU memcpy). Map any 2D-accel or
+  compositor API (the Rigel window server, VDF plane composition, GXL/GRM surfaces).
+- **The real OSD submission path** for MENU/DISP/playback (why those views bypass
+  `vdf_if_port_send_update`) so our UI owns the whole screen, not just the shooting OSD.
+- **Per-row/dirty-rect present** as a CPU-side complement to reduce bytes scanned.
+
+→ feeds a new `docs/RE/display/` report. This is the item the user flagged as "Track B
+responsiveness + how GPU rendering should be done."
+
 ## 4. Brick-safety and staging (unchanged from the transition plan)
 
 This architecture plugs into `REPLACEMENT_TRANSITION_PLAN.md`, which already defines
@@ -107,8 +142,13 @@ the persistence and recovery story:
 ## 5. Immediate next steps
 
 1. ✅ This document.
-2. **Resolve RE item 3.1 (the D2A trigger)** — the gating unknown for ②.
-3. Scaffold `platform/a5000-standalone/` (rung ①) reusing `uicore` unchanged, with the
-   SDCom client read path that works context-independently.
-4. Emulator bring-up of rung ①: our process draws over a suppressed `im.elf` and reads
-   live camera values via SDCom.
+2. **Resolve RE item 3.1 (the D2A trigger)** — the gating unknown for ② (in progress).
+3. **Resolve RE item 3a (rendering / GPU / GRM)** — the gating unknown for a responsive
+   UI, on every rung (user-flagged, in progress).
+4. **Revive `platform/a5000` (rung ① — already exists)** and bring it up in the
+   emulator: our process draws over a suppressed `im.elf` and reads live camera values
+   via the SDCom client path (which works whenever im.elf holds state 5). The two
+   things that made inject the interim primary — (a) `connect()` returns `-5` unless
+   the daemon is in app mode, and (b) display/input ownership while im.elf's UI also
+   runs — are exactly what ① must settle (the former is the ②-crux D2A question seen
+   from the client side; the latter is the im.elf-UI-suppression task).
