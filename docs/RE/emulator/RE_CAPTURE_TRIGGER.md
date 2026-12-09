@@ -16,7 +16,7 @@ Scope: **what starts a still capture** in the av-cam engine, decoded statically 
 | How a capture advances | **Two-level state machine.** `CapSeqID` indexes the **17-entry Stage fn-ptr table `0x43ec1f68`** (`FUN_437c7038(id) = table[id]`, `id < 0x11`) → a **stage handler** (e.g. `FUN_43a8a30a`, `FUN_43a89e64`). `phase` is a `switch` **inside** that handler selecting the sub-step. Sections **self-chain**: a handler's sub-step returns the next phase and, when the handler itself changes, **sends an async message** (`FUN_437c7674 → FUN_438948b4`) to the stage task; same-handler steps commit inline (`FUN_437c74d0`, which bumps `CapSeqID` via `FUN_437c736c` and, at section **4**, finalises with `FUN_43a6cbe6`). |
 | Where EnterCap actually fires | In `FUN_43a8a30a` **phase == 0** (the `case 0: break;` falls through to the block at `0x437d0c2a..`). There: EnterCap `FUN_436f94a0()` is called **iff `FUN_436f9494() == 0`** (`0x437d0ca2 cbnz` not taken). `FUN_436f9494` returns a global flag byte `*(DAT_436f949c+6)`; EnterCap sets a companion flag `*(DAT_436f94c4+..)=1`. |
 | CORRECTION to `imaging/0011` §6.1 | The prior reading "**EnterCap fires iff `ctx+0x4a00 != 0`**" was a **misread**. `ctx+0x4a00` gates only a **spin-wait** (`if (ctx+0x4a00!=0) while (FUN_436faef4(0x1b)) sleep(100ms)`) that runs *before* EnterCap; the sibling `if (ctx+0x4a00 != 7)` later guards the post-capture RAW setup. EnterCap's own gate is **phase==0 ∧ `FUN_436f9494()==0`**. The §6.1 observation that the `0x437d0c72` block "is never reached in live view" is consistent: **the capture stage task is never dispatched with phase 0 during monitoring** — i.e. no capture job exists until a command creates one. |
-| The real trigger | **A command/message that creates the capture job and enqueues its first stage.** The engine does not poll for "should I capture"; monitoring simply runs no capture stage. Lever-off and shutter both resolve to such a command (lever-off via the AVIO/SDCom path, `imaging/0011` §6.1). Reproducing capture = **reproduce that command**, not poke `phase`/`ctx+0x4a00`. The command source (which message ID, which task) is **the next RE step** — it lives above this sequencer, in the AVIO/SDCom command layer `[?]`. |
+| The real trigger | **A command/message that creates the capture job and enqueues its first stage.** The engine does not poll for "should I capture"; monitoring simply runs no capture stage. Lever-off and shutter both resolve to such a command (lever-off via the AVIO/SDCom path, `imaging/0011` §6.1). Reproducing capture = **reproduce that command**, not poke `phase`/`ctx+0x4a00`. The command is identified at the SDCom layer — **`TakePicture 0x1008`** (flow `AutoFocus 0x1006 → TakePicture 0x1008 → StopTakePicture 0x1027`, `sdcom/0002`/`0003`); the emulator's deterministic trigger is to inject `0x1008` rather than rely on lever-off (§3.1). |
 
 ---
 
@@ -136,6 +136,25 @@ instead of once per several runs.
   — its non-sequencer caller is the command handler that decides to capture — and/or locate the **AVIO
   command-ID → handler table** (distinct from the 17-entry Stage table `0x43ec1f68`) that the shutter/lever
   SDCom command indexes. Injecting that command (or forcing its handler) is the deterministic trigger.
+
+### 3.1 The trigger command is known at the SDCom layer — `TakePicture 0x1008`
+
+The command that starts a still capture is already catalogued in the **SDCom** RE (`sdcom/0002` message
+catalog, `sdcom/0003` §5, observed on a real device): the app-level shooting flow is
+**`AutoFocus 0x1006` → `TakePicture 0x1008` → `StopTakePicture 0x1027`** (CameraEx group `0x100B~0x103E`),
+with the lower-level **CameraSequence** group `0x0120~0x012A` (`CamseqSetRawCapture`, `StoreImage`,
+`SetReleaseLock`, `StartPreview 0x124`, …) underneath. So the sequencer decoded above is **downstream of
+SDCom `0x1008`**: `im.elf` CommandProcessorCamera receives `0x1008`, calls the engine capture API, which
+creates the stage handle and posts its first stage message into exactly the `CapSeqID×phase` machine of §1.
+
+**Deterministic trigger for the emulator (preferred over lever-off):** inject **`TakePicture 0x1008`** over
+the SDCom control channel (the emulator's control path, CLAUDE.md §4) instead of relying on the
+non-deterministic lever-off. The prior shutter attempts (`imaging/0011` §6.1) failed on preconditions
+(`lens=ekit` absent, no SD, "Release w/o Lens" default), not on the command — so with lens + SD + release
+enabled, `0x1008` is the clean path to a repeatable capture, which unblocks observing the capture-develop
+DCV/NR `CalcParam` on demand. The only remaining static gap is the `im.elf`/engine glue from the `0x1008`
+handler to the first `FUN_438948b4` stage message (a cross-boundary step); the **command itself is
+identified**, so the sequencer side of this document is complete.
 
 ---
 
