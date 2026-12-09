@@ -546,6 +546,31 @@ installed on this machine** (only `a5k-cross` is). So the one thing now standing
 DCV/NR/AE/WB formulas and their simultaneous live verification is acquiring/building that NDK toolchain and
 compiling `cap_so.c`'s heap-scan+`takePicture` payload with it — a toolchain-setup task, no RE content left.
 
+**Resolved the toolchain + discovered a cleaner path (2026-12-09).** The `a5k-ndk` image (NDK r10e, 1.1 GB)
+was built and `cap_b.so` compiled as a proper bionic `.so` (`NEEDED libc.so`, sysv hash). It *still* returned
+`NULL` from `do_dlopen` in `mediaserver`. A controlled diagnostic then pinned the real limit of
+inject-via-`do_dlopen`:
+* `do_dlopen("/android/system/lib/libc.so")` and `…/libcutils.so` into `zygote` **return non-NULL** handles
+  (`0x3f09bfc`, `0x3f09f44`) — these are **already-loaded**, so `find_library` returns the cached `soinfo`.
+  **This definitively confirms the primitive**: the `0x3f058e4` address, the Thumb call and `a5kinject`'s
+  convention are all correct.
+* But do_dlopen of any **fresh** library — the *system* `libcamera.so` (not yet loaded in `zygote`) **and**
+  `cap_b.so` alike — returns `NULL`. So the inject context can *resolve already-loaded* libraries but **cannot
+  link a newly-loaded one** (the failure is in the linker's link/relocate stage for a fresh load, not in the
+  `.so` format or the toolchain — a valid system `.so` fails identically). `/android/system/lib` is read-only,
+  so staging the payload beside the system libs is not an option either.
+
+**Pivot (cleaner, no `.so` load):** because `libcamera.so` is *already loaded* in the camera service, the
+payload `.so` is unnecessary. The injector itself (a guest ARM process that `ptrace`s the target) can instead:
+(1) read `/proc/<cam_pid>/maps` for `libcamera`'s base and the writable/heap regions; (2) scan those via
+`/proc/<cam_pid>/mem` for the word `libcamera_base + 0x2a4d8 + 8` (the `CameraHardwareDiadem` vptr) to locate
+the live instance; (3) `ptrace`-call `takePicture` at `libcamera_base + 0x16f4c` with `r0 = instance` — exactly
+`a5kinject`'s existing attach→set-regs→CONT→catch-return scaffold, but calling `takePicture` instead of
+`dlopen` and with no library to load. This sidesteps the fresh-load link failure entirely and still reuses the
+registered connection (so the daemon accepts it, unlike §3.10). Tool to build: `camshoot.c` (glibc `a5k-cross`
+is fine — it is a standalone guest ARM executable, not injected into bionic). **That is the corrected,
+fresh-load-free execution plan.**
+
 ## Appendix — key functions
 
 | VA | role |
