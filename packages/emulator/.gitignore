@@ -26,3 +26,6 @@ __pycache__/
 # build products
 /tools/*.dylib
 /tools/*.so
+
+# memory/framebuffer dumps written to the qemu cwd (Sony firmware-derived — never public, CLAUDE.md §3)
+/*.bin
