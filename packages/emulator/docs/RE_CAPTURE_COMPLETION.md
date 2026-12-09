@@ -453,6 +453,15 @@ sink is wrong. The open pieces are the on-chip table per-zone **format/layout** 
 detection-window geometry the firmware programs. gdb watchpoint on the grid source (`unk_43D995B4+0x820`)
 during a capture remains the way to pin the exact table→grid transform.
 
+*Caveat for the static route (2026-12-09):* a force-disassemble of the producer stages in Ghidra
+(base 0x43541000) only partly took — `sub_43785F24` decompiled but its memcpy size (0xC6) does not match the
+grid's 1188, and `sub_437904F8`/`sub_43780DD8` would not force-create cleanly. This looks like the
+**address-base ambiguity** noted in this file (the capture-path addresses were read from the live dump at
+base **0x43500000**, 0x41000 below the IDA/`boot_avcam.bin.i64` base **0x43541000**). So the format reversal
+needs base reconciliation first (re-derive the producer VAs in whichever base the Ghidra image uses), then a
+clean decompile of the OPD-table→grid transform — or the gdb watchpoint above, which sidesteps the base
+question entirely. Either way it is dedicated-session RE.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
