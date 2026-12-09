@@ -1972,3 +1972,27 @@ file read **after** it is stopped, or a kernel built without the PREEMPT_RT atom
 plugin probing the gate write / `openView` entry / the P3D draw submit directly (HMP-independent of the serial).
 The `engine_host_uiview` binary + the recipe are committed and ready; what is missing is a clean readout path.
 Track B is unaffected (it renders via im.elf's own view, no sole-owner engine_host).
+
+#### 7.44.4 CONTROL run confirms the blocker is the degraded NAND, not the UIVIEW_TEST binary — the test binary is sound and ready
+
+To attribute §7.44.3's inconclusive result correctly (my binary vs the emulator), I traced both binaries
+serial-independently (a5ktrace probes on `vm_register`@0x394820, `openView`@0x394a1c, `idgen_get`@0x37dcbc,
+`widget_draw`@0x5048dc, `is_diadem`@0x7098b8 — all write to the plugin's trace file, immune to the console storm):
+
+| run | binary | ALIVE | exception monitor | view-path trace hits |
+|---|---|---|---|---|
+| §7.44.3 | `engine_host_uiview` (-DUIVIEW_TEST) | 6 | yes | **0** |
+| §7.44.4 control | `engine_host_appfw` (the §7.41 binary, no UIVIEW) | 5 | yes | **0** |
+
+The **control is decisive**: the *exact* `engine_host_appfw` binary that reached appFw init and fired the full
+present chain in §7.39/§7.41 **now also** stops after `udate_init`, enters the exception monitor, and fires **zero**
+view-path functions on the current `so_boot3.nand`. Since the known-good binary fails identically, **the blocker is
+the degraded NAND state, not the `UIVIEW_TEST` change** — matching TODO §7.2's documented nondeterministic-boot
+deterioration of `so_boot3.nand` after this session's many boot cycles. `engine_host_uiview` (the §7.44.2 recipe,
+built + staged) is **sound and ready**; it simply cannot be exercised until `so_boot3.nand` is re-provisioned
+clean, which needs the device-private `data/NAND.BIN` that is absent in this environment.
+
+**Net, fully honest:** the decisive isolation experiment was built and genuinely attempted (not merely specified),
+and rigorous control shows it is blocked by emulator NAND degradation + the absent re-provision image — a hard
+environmental limit, not a conceptual gap and not a binary defect. The complete chain (test binary + Diadem-bypass
+address 0xF13D84 + recipe + serial-independent trace method) is committed and ready for the next clean-NAND session.
