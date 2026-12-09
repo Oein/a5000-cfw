@@ -405,6 +405,17 @@ real per-zone result **format**, so the model deposits the right data in the cap
 blind-fill shortcut is ruled out. Experiment harness (inert, reverted): a `deposit-data` prop on
 `cxd90014-opd` gated by `A5K_OPD_DEPOSIT`; `packages/data/re/emu-probe/lever_dev.py`.
 
+**Static sink resolution fails — it needs a runtime watchpoint (2026-12-09).** Searched the av-cam image
+(Ghidra, base 0x43541000) for the candidate sink addresses as literals: `0xF3031000`, `0x9EC00000`,
+`0x1EC00000`, `0xF30317C0` each occur **0 times** word-aligned, and the producer stages
+(`sub_43780DD8`/`437923E8`/`43785F24`) are not auto-analysed as functions. The MMIO/DRAM bases are held in
+objects and reached base+offset (register-indirect), so neither a constant scan nor a plain decompile pins
+which sink the grid is built from. Resolving it therefore requires the **dynamic step**: a gdb hardware
+watchpoint on the grid source global (`unk_43D995B4+0x820`, the memcpy source in `sub_43785F24`) during a
+lever-off capture, then backtrack from the writer to the hardware read. That, plus the real per-zone
+result format and a faithful-photometry value (sane `sum/count` average so live-view AE is not disturbed),
+is the dedicated-session task Gate 3 now reduces to.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
