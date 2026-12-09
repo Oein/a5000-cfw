@@ -1319,3 +1319,40 @@ site (file+0x34404a), and two globals (`DAT_00efddd8/dde0`).
 singleton with a named registrar and call site. It is still not a one-line fix (the controller object must be
 created or the setup command triggered), but it is a precise, bounded RE+code target. Evidence:
 `packages/data/re/engine_live/openview_push_null_eventmgr.txt`.
+
+### 7.29 ★★★ The fix for the §7.28 NULL fault is the real appFw entry — `Application_System_Init` brings the appFw runtime up with NO fault; new blocker = `AppConfig.so` missing from our dump (2026-12-09)
+
+§7.28 pinned the fault to the unregistered viewManagerIf singleton and traced its one registrar (`FUN_003a4820`)
+to a single indirect-dispatched call site inside the **appFw startup path**. That path's real entry is
+**`Application_System_Init(const char *config)`** (libObj @file+0x7029e8, exported): it stores the config name and
+`osal_create_thread`s the **appFw thread `FUN_00712978`** (CPU-affinity 0xf), which builds the view/model graph,
+registers the ViewManager, and opens the first view. Stock im.elf calls `Application_System_Init("AppConfig.so")`
+(confirmed in `RE_USERLAND_SUBCPU.md`/`RE_UI_BRINGUP.md`); the IMDB table lists `AppConfig.so` as the appFw module
+(`libIMDB.so`). Our 13-init re-host omitted this entirely — which is exactly why the hand-rolled `openView`
+NULL-faulted (§7.28).
+
+**Live test (engine_host `-DSELF_GATE -DAPPFW_INIT`, sole-owner, liro parked then self-released):**
+`Application_System_Init("AppConfig.so")` **returns cleanly — NO NULL+0x10 fault.** The appFw thread spawns and its
+runtime initialises: the log shows **`I/stella(293): Created HeapAllocator` + `Replaced log-hook`** (stella = the
+appFw/application engine), process thread count rises to ~210, and engine_host stays `ALIVE:1` in the OSAL loop.
+So replacing the hand-rolled `openView` with the real appFw init removes the §7.28 fault and stands the appFw
+runtime up im.elf-free — a decisive step past the render wall. Evidence:
+`packages/data/re/engine_live/appfw_init_stella_up_no_fault.txt`.
+
+**New concrete blocker — `AppConfig.so` (and `viewUnified1.so`) are absent from our firmware dump.** The appFw
+thread needs the application-config module `AppConfig.so`, but it is **not** on the guest (`find /usr/lib /lib /`
+→ empty) and **not** anywhere in the extract (searched nflasha3/7/15/16 and all of `packages/data/firmware`;
+`viewUnified2..8.so` are present, but `AppConfig.so` and `viewUnified1.so` are not). In engine_host's maps,
+`AppConfig` count = 0 — the appFw runtime came up but has not (cannot) load the view-config module, so the
+view-graph build does not complete and nothing renders yet. This is a **missing-artifact** gate, distinct from the
+RE/code gates we have been clearing: the real device plainly has `AppConfig.so` (the stock camera renders), so our
+dump is incomplete for it (likely a partition/app region not captured, or a module our unpack missed).
+
+**Net / next.** The rung-② render path is now: `{13 inits} → release engine (liro) → Application_System_Init(cfg)
+→ appFw thread builds the view graph + registers ViewManager → first view renders`. Steps 1–3 are proven in the
+re-host with no fault and the appFw runtime live. The two remaining gates are concrete: **(a) source
+`AppConfig.so`/`viewUnified1.so`** (from a fuller device dump of `/usr/lib`, or confirm the exact partition — a
+real-device read, out of the emulator-only autonomous scope), and **(b)** likely make the host OSAL loop *dispatch*
+(not just drain+free) launcher-queue messages so the appFw bring-up handshake completes. Once (a) is in place this
+is directly testable in the emulator. The render wall is no longer an RE unknown — it is a known init
+(`Application_System_Init`) plus a missing module.

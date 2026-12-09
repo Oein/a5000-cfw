@@ -346,7 +346,22 @@ int main(int argc, char **argv) {
         osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
         if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
 
-#ifdef FIRSTVIEW_KEY
+#ifdef APPFW_INIT
+        {   /* step 9-appFw (SPEC §7.28/§7.29): the viewManagerIf singleton (libObj DAT_00efddd8/dde0) is
+             * registered ONLY by the appFw startup path, which stock im.elf drives via
+             * Application_System_Init("AppConfig.so") (libObj @0x7029e8). It spawns the appFw thread
+             * (FUN_00712978) that dlopens AppConfig.so, builds the view/model graph, registers the
+             * ViewManager controller (via FUN_003a4820), and opens the first view. Our 13-init list omits
+             * this, so a hand-rolled openView NULL-faults on the unregistered singleton (§7.28). Calling the
+             * real appFw init reproduces the stock bring-up im.elf-free — the decisive rung-② render test. */
+            typedef void (*appfw_init_fn)(const char *config);
+            appfw_init_fn ai = (appfw_init_fn)resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
+            if (ai) { fprintf(stderr, "  [step9-appFw] Application_System_Init(\"AppConfig.so\") -> spawns appFw thread (view/model graph + ViewManager register + first view)\n");
+                      ai("AppConfig.so");
+                      fprintf(stderr, "  [step9-appFw] returned; appFw thread running, entering OSAL loop to service it\n"); }
+            else fprintf(stderr, "  [step9-appFw] Application_System_Init symbol unresolved\n");
+        }
+#elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the
              * GLOBAL ViewManager; subsystems/0009 §1/§5). An earlier version prepended a dummy self,
