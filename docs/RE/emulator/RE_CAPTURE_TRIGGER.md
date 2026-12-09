@@ -177,6 +177,20 @@ and posts the stage message directly, as an alternative to full SDCom `0x1008` i
 "capture cannot be driven" is confirmed still-open, but narrowed to a single missing input (the trigger
 command / an equivalent state poke), with the sequencer proven intact and idle at runtime — not a model gap.**
 
+### 3.3 Static glue-hunt re-checked and bounded (2026-12-09)
+Re-tested whether the first-stage post can be reached statically on the av-cam side. It cannot, and the reason
+is now pinned: the section-chain poster `FUN_437c7674` has only two callers — a stage handler and
+**`FUN_437ccfe8`**, which is the **generic "advance to next section" tail** called by ~166 sites, essentially
+every generated stage handler (`0x43a8xxxx`). Its body is just `get-ctx → FUN_437c7674(h,0) → on-fail log
+CapSeqID`; it is not a capture entry. So the **first** stage message (idle → first capture stage) is not
+posted from within this cluster — it is posted by the **command-receive / OSAL task** when it first sets
+`CapSeqID` (`FUN_43a6cb36`) and posts, which is exactly the im.elf↔av-cam boundary a manual Thumb trace across
+OSAL queues "cannot practically reach" (`RE_CAPTURE_COMPLETION` §…). **Verdict:** more static digging on the
+av-cam side is a dead-end by construction; the practical trigger is the **runtime poke** — set `CapSeqID`
+at the live handle (`*(u32*)0x43dd3430`, §3.2) with an `a5ktrace ctxpoke`/`wblock` and let the idle sequencer
+pick up the first capture stage, or inject SDCom `0x1008` upstream. The static side of this question is now
+closed with that conclusion.
+
 ---
 
 ## Appendix — key functions
