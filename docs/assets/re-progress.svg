@@ -52,8 +52,8 @@
 <text x="912" y="429" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">60%</text>
 <text x="28" y="459" fill="#e6edf3" font-size="12.5">Imaging engine  ·  av-cam 3A / SPICA formulas</text>
 <rect x="458" y="448" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="448" width="160" height="14" rx="7" fill="#db6d28"/>
-<text x="912" y="459" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">40%</text>
+<rect x="458" y="448" width="180" height="14" rx="7" fill="#d29922"/>
+<text x="912" y="459" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">45%</text>
 <text x="28" y="506" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">EMULATOR RE  —  HARDWARE MODELS REVERSED TOWARD 1:1</text>
 <line x1="28" y1="512" x2="912" y2="512" stroke="#30363d"/>
 <text x="28" y="537" fill="#e6edf3" font-size="12.5">SoC core  ·  boot chain  ·  NAND stack  ·  sub-micro / RTC</text>
