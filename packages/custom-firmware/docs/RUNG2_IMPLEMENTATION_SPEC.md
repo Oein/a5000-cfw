@@ -1578,3 +1578,39 @@ engine's framebuffer/VDF buffer read at its device address, or real hardware. Bu
 demonstrated im.elf-free** (view libs loaded as in stock), which is the deepest the emulator can show. The serial
 getty wedges after this many heavy queries (known, `emulator-deploy-tooling`), so the per-lib names / full eh.log
 could not be captured this run; the decisive datum is the `viewUnified` count matching stock.
+
+### 7.37 ★★★ The emulator DOES render pixels (stock paints 11–12% of the panel buffer) — so render is NOT a fidelity wall; our host brings the view UP but does not PAINT (present pipeline gap, in scope) (2026-12-09)
+
+Using the known panel scanout buffers (`0x8F758000` / `0x8F7EE000`, the ch53 OSD/panel buffers — `display/0001-0005`)
+as a render oracle independent of the un-wired QEMU display (§7.32), I compared our host against stock by
+`pmemsave`-ing those buffers over the QEMU monitor:
+
+| | panel buf `0x8F758000` | panel buf `0x8F7EE000` |
+|---|---|---|
+| **stock im.elf** (stock_boot.nand) | **11% non-zero**, 70 distinct bytes | **12% non-zero**, 89 distinct bytes |
+| **our engine_host** (`--go </dev/null`, view libs loaded per §7.36) | **0% (all zero)** | **0% (all zero)** |
+
+**This is the decisive, integrity-checked result (comparing against stock, per the §7.33 lesson):**
+- **The emulator renders pixels.** Stock paints real OSD/UI content into the panel buffers under QEMU — so the
+  earlier "emulator graphics-fidelity wall" framing (§7.33) is wrong for render as a whole; `GLES`/`DMP-2D`/`dmm`
+  can produce pixels here.
+- **Our host brings the view system UP but does not PAINT.** We load the same `viewUnified` modules as stock
+  (§7.36), but nothing composited to the panel buffers (0%). So the remaining gap is the **present/paint
+  pipeline** — per `display/0002`, the OSD is `GLES2 render → eglSwap (rm type 6) → PPF to 0x8F758000/0x8F7EE000 →
+  VDF ch53 submit (vdf_if_port_send_update @0x5DC3D4)`. That pipeline runs in stock and does not in our sole-owner
+  host.
+
+**Likely cause (next RE, in scope):** the present path depends on a compositor/display component our sole-owner
+bring-up lacks — the Rigel WindowServer GL compositor (`sub_6789E8`, `display/0003`) is Android-side, and under
+dmode=0 the Android userspace is partial; and/or the VDF ch53 connection + per-frame submit (`display/0010`: engine
+start queue 196609, VDF pin-connect 0x50004, video config 0x59000E, per-frame OSD ch53 submit) is not being driven
+after the view opens. **Next:** with the view up (§7.36), trace whether `vdf_if_port_send_update` (0x5DC3D4) ever
+fires in our host (a5ktrace probe) and whether the GL/PPF compositor thread is present; compare to stock's live
+submit. The render is now a **present-pipeline bring-up** problem, demonstrably achievable on this emulator (stock
+proves it), not a fidelity wall and not real-device-only. Evidence: stock panel buffer dump
+(`packages/data/re/engine_live/stock_panel_fb_rendered.bin`, 11–12% non-zero) vs our all-zero dump.
+
+**Net state of the rung-② render arc (honest):** engine re-hosts clean (§7.26) → the view system comes up
+im.elf-free, loading the stock view modules (§7.36) → but the **present/paint pipeline that writes the panel
+buffer is not yet driven** in our host (§7.37), while stock drives it on the same emulator. The remaining work is
+bounded and in emulator scope: bring up / trigger the GLES→PPF→VDF-ch53 present path for the opened view.
