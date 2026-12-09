@@ -356,16 +356,20 @@ projects**, each emulator-safe but none a one-liner — this is the honest shape
 
 | # | option | what it needs | risk/cost |
 |---|---|---|---|
-| A | **a5ktrace "call-on-hit" trampoline** → post the capture stage message directly in av-cam (call `FUN_438948b4`/set `CapSeqID` + invoke the stage handler from the TCG plugin, which already runs in av-cam CPU context) | extend `a5ktrace.c`: on a chosen live-view probe hit, save regs, set args, redirect PC to the target, restore on return | **most self-contained** (no bionic, no im.elf); guest-crash possible = reboot, emulator-safe |
-| B | **bionic injector** (new tool: `a5k-ndk` build + android ptrace `dlopen`) → inject the app/service and call `actTakePicture` / `CameraSeqUtil::sendSDComMsg(0x1008)` | write+debug a bionic ptrace loader (bionic linker `dlopen`, different from glibc `__libc_dlopen_mode`) | new tool, moderate |
+| B | **bionic injector** (new tool: `a5k-ndk` build + android ptrace `dlopen`) → inject the app/service and call `actTakePicture` / `CameraSeqUtil::sendSDComMsg(0x1008)` — the §3.7 recipe runs unchanged once in a process that has `libcameraseq` | write+debug a bionic ptrace loader (resolve the bionic linker's `dlopen`, different from glibc `__libc_dlopen_mode`) | new tool, moderate; **recipe already known** |
 | C | **im.elf self-`SDComIPC`** → `SDComIPC(listener,…)`+`connect(channel,…)`+`send(SDComMsg(0x1008))` from a glibc payload (im.elf's `libsdcom @0x08dc3000`) | decode the engine SDCom **channel id** for `connect` + a minimal listener; uncertain **second-client** semantics (engine may only honour the registered camera client) | decode + semantic risk |
+| A | **QEMU-core "call-on-hit" trampoline** → redirect PC into the capture-job creator / post the stage message in av-cam CPU context | **not doable from the TCG plugin** (verified: `a5ktrace` can `qemu_plugin_read_register` + `qemu_plugin_write_memory_vaddr`, but the plugin API offers **no register/PC write**; and a bare memory write can't wake the stage task, which blocks on an OSAL semaphore, not a polled flag) → needs a **`qemu-overlay` core modification** | high (core mod + control-flow injection) |
 | D | **QEMU input-model fix** so the GPIO shutter actually reaches the app→service→SDCom chain | deep `hw/arm/sony_a5000.c` input-path work | deep, uncertain |
 
-**Recommendation: option A** (the `a5ktrace` call-on-hit trampoline) — it stays entirely inside the emulator/
-av-cam layer I already instrument, needs no bionic tooling, and directly drives the `CapSeqID×phase` machine
-(§1) whose every function I have mapped. It is the cleanest route to firing the develop pass once and
-live-verifying DCV+NR+AE+WB together. Options B/C/D remain as alternatives. The `cap.so`/`cap_so.c` work (§3.8)
-stays valid for option B (reused in a bionic injector) or C (swap `CameraSeqUtil` for self-`SDComIPC`).
+**Recommendation (corrected): option B** (the bionic injector). The plugin route (A) was initially assumed
+cheapest, but the TCG plugin API cannot write registers or redirect PC (only memory), so A would require a
+QEMU-core change — the opposite of cheap. B is the most tractable because the **send recipe is already fully
+known** (§3.7: `CameraSeqUtil::sendSDComMsg(0x1008)` / `SDComIPC::send`) and would run unchanged inside any
+process that maps `libcameraseq`/the camera `SDComIPC` — the only missing piece is a bionic `dlopen` loader
+(the glibc `a5kinject` doesn't work on bionic). C is a viable fallback (glibc-only, but needs the SDCom
+`connect` channel + carries second-client risk). The `cap.so`/`cap_so.c` payload (§3.8) is directly reusable
+under B. **This is a correction of the earlier draft of this section, which wrongly recommended a
+plugin-based option A before the plugin's register/PC-write limitation was verified.**
 
 ## Appendix — key functions
 
