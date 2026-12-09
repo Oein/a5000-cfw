@@ -1895,3 +1895,25 @@ probe hit the exception monitor + nondeterministic boot, consistent with the TOD
 This is the single most decisive remaining in-emulator experiment. It needs a clean NAND state first
 (`provision.sh`, which requires the device-private `data/NAND.BIN`, absent in this environment — TODO §7.2). It
 does not touch a real device (brick-0). Track B needs none of this — it renders by overlaying im.elf's own view.
+
+#### 7.44.1 Cross-confirmation (menu/0008 §21) + the Diadem-gate caveat for the isolation test
+
+`menu/0008` §21 independently corroborates §7.44 from the view-manager seam: on SET_A completion, `sub_709904`
+@0x709904 runs `GraphicsEngine::updateResource` and then **drains the deferred activation events** via
+`EventManager::push(g_pEvtMgr, event, true)` — "activation is replayed into the view/model tree **only after the
+engine session is up**." With our engine PARKED, SET_A never completes, so the drain never runs → the opened view's
+activation is never replayed → empty tiled target. Exactly §7.42/§7.43/§7.44.
+
+**Caveat that shapes the isolation test:** whether the SET_A deferral is taken at all is gated by
+`dword_F13D84` (`IsViewModeDiadem() == (dword_F13D84==0)`, set by `sub_709874` from the ScalarBase ctor; the branch
+is a **one-time** first-engine-session bootstrap, reset by `sub_709904`). So the §7.44 test's outcome depends on the
+runtime Diadem-gate state at the moment the UI view is opened:
+- If `dword_F13D84 != 0` (non-Diadem) **and** the view's `+104` returns 0, even a UI view's **first** activation is
+  deferred and (engine parked) never drains → still blank. 
+- A view in **Diadem mode** (`dword_F13D84==0`), or one overriding `+104` to return non-zero, or opened **after** the
+  one-time bootstrap gate has been cleared, activates immediately and draws.
+
+So the clean isolation test must additionally **probe/log `dword_F13D84`** when the UI view is opened (and pick a
+view/timing where the SET_A bootstrap is not pending), else a blank result is ambiguous (deferral-gate vs paint-path).
+This is why the test needs a controlled, clean-emulator run — not a probe on the degraded NAND state. Top-level MENU
+candidate = `ViewGlobalMenu` (@viewUnified2 0x1492d2; ids like `view/BASE_MENU`, menu/0005 §57).
