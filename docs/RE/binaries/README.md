@@ -10,6 +10,7 @@ and imaging reports deepen.
 1. Inventory — classify all 645 ELFs (done).
 2. API surface — demangled exports/imports for all 645 (done; `packages/data/re/api/`).
 3. Per-function behavior — decompilation, prioritized camera-first (av-cam piloted).
+4. **Verified coverage ledger (0001 §8, 2026-12-09)** — measured, re-runnable: **623/623 unique ELF (ARM/x86) across all partitions = 100% decompiled to C**; 28 `/usr` plaintext scripts/config need no RE; the **38 SA-DSP `sabin/sa_*.bin` microcode blobs are tier-D opaque** (non-ARM ISA — the gamma/demosaic/SPICA/NR pixel kernels, the irreducible frontier).
 
 | No. | Title | One-line |
 |---|---|---|
