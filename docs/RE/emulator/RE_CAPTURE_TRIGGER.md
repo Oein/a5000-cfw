@@ -524,6 +524,28 @@ will not load under the bionic linker, but a payload that imports **no** libc sy
 linker to mismatch. Either produces the injectable artifact; then the §3.12 inject+trigger+observe pass
 live-verifies DCV/NR/AE/WB.
 
+**Executed go/no-go (2026-12-09) — injection primitive PROVEN, freestanding-glibc path RULED OUT.**
+A minimal freestanding no-libc `.so` (`tools/bmark_so.c`: a `.init_array` constructor that writes a marker file
+via raw ARM syscalls, no libc imports, sysv hash, no `DT_NEEDED`) was built with `a5k-cross` and injected into
+two bionic processes via the recovered `do_dlopen`:
+* **The injection primitive works perfectly.** `a5kinject 173 bmark.so 48e4 linker` resolves
+  `libc_base=0x3f01000 dlopen=0x3f058e4` (exactly `do_dlopen`), the call returns cleanly (the designed
+  `lr=0 → SIGSEGV` after return), and the target (`mediaserver`, and separately `zygote`) stays alive. `do_dlopen`
+  **is Thumb** (verified from the linker bytes `10 b5 04 46 0c 48 …` = `push {r4,lr}` etc.), so `a5kinject`'s
+  forced-Thumb call is correct. The bionic ptrace-inject route is thus fully validated.
+* **But `do_dlopen` returns `0` (NULL) — the bionic linker refuses the glibc-toolchain `.so`.** Same NULL in
+  `mediaserver` (uid media) and in **`zygote` (root)**, with `/android/a5k` world-rx and the file world-r — so
+  it is **not** a permission problem; it is the `.so` format. Rebuilding cleaner (`-fno-*-unwind-tables`,
+  `-soname`, `-z norelro`, stripped → only `LOAD`×2 + `DYNAMIC` + `GNU_STACK`) still returned NULL. **A glibc
+  `arm-linux-gnueabi` shared object is simply not loadable by this bionic linker** (the expected
+  bionic/glibc ABI incompatibility).
+
+**Net:** option B's *injection* half is empirically complete (the `0x3f058e4` primitive is proven); its
+*payload* half **requires the bionic NDK toolchain** (`a5k-ndk`, `arm-linux-androideabi`), which is **not
+installed on this machine** (only `a5k-cross` is). So the one thing now standing between the recovered
+DCV/NR/AE/WB formulas and their simultaneous live verification is acquiring/building that NDK toolchain and
+compiling `cap_so.c`'s heap-scan+`takePicture` payload with it — a toolchain-setup task, no RE content left.
+
 ## Appendix — key functions
 
 | VA | role |
