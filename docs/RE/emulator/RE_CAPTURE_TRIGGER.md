@@ -102,6 +102,20 @@ Once that command is identified, the emulator can **inject it** (a5kshell/SDCom 
 develop pipeline (and the capture-develop DCV/NR `CalcParam`, `imaging/0011` §6.1) be observed on demand
 instead of once per several runs.
 
+**Dead ends already ruled out (2026-12-09), so the next session need not repeat them:**
+* **`FUN_437ccfe8` is not the trigger** — it has ~170 callers, the whole `0x43a86xxx–0x43a8bxxx` family of
+  tiny generated per-section handlers; it is the **common tail** ("advance to the next section") of every
+  stage, not a top-level entry. Likewise `FUN_437c77e0` (section send) and `FUN_43a89e64` (drive handler) are
+  reached only indirectly through the Stage table, so they have **no direct caller** to climb.
+* **Log-string backtrace does not reach the sequencer** — the capture sequencer logs through the PIC scheme
+  (`FUN_43894848(litpool+off, …)`, 0 materialised string xrefs), so a defined-string search for
+  `EnterCap`/`CapReq`/`CapSeq`/`Release`/`S2` returns only **media-codec RTTI strings** (`McAvcDec*`,
+  `McAvcEnc*`), never the capture path.
+* **Conclusion:** the trigger is genuinely **outside this sequencer**, in the task that receives the capture
+  **command/message** and posts the first `FUN_438948b4` stage message. Reach it from the **input side**: the
+  shutter/lever event → SDCom/AVIO command dispatch (a cross-boundary path, `im.elf`/SDCom ↔ av-cam), then the
+  av-cam command handler that creates the stage handle. That handler, not the sequencer, is the next target.
+
 ---
 
 ## Appendix — key functions
