@@ -511,7 +511,18 @@ SDComIPCListener + 8`) with its `SDComIPC*` at **`obj+12`**. So the full capture
 layout (`ipc@+12`, listener-vtable signature), injection primitive (`do_dlopen 0x3f058e4`) and the reason it
 beats §3.10 (reuses the registered connection) are all pinned. The only remaining work is **execution**: build
 the bionic payload (`a5k-ndk`: heap-scan + `takePicture` call) and run the inject+trigger+observe pass. No RE
-wall, no tooling gap, one focused NDK build.
+wall, no tooling gap in the RE sense — one focused payload build.
+
+**Execution-tooling status (2026-12-09).** The payload must load into a **bionic** process, so it needs a
+bionic build. `custom-binary-app/build.sh a5000-ndk` expects an `a5k-ndk` docker image (Android
+`arm-linux-androideabi` toolchain), which is **not currently built on this machine** (only `a5k-cross`, the
+glibc `arm-linux-gnueabi`, is present). Two ways to clear this, both pure engineering (no RE left): (a) build
+the `a5k-ndk` image and compile the payload normally; or (b) build a **freestanding, no-libc** `.so` with the
+existing `a5k-cross` gcc (`-nostdlib -ffreestanding`, `/proc/self/maps` + memory read + the one absolute
+`takePicture` call done via raw `svc` syscalls and a bare `.init_array` constructor) — a glibc-linked `.so`
+will not load under the bionic linker, but a payload that imports **no** libc symbols has nothing for the
+linker to mismatch. Either produces the injectable artifact; then the §3.12 inject+trigger+observe pass
+live-verifies DCV/NR/AE/WB.
 
 ## Appendix — key functions
 
