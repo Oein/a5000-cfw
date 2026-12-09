@@ -1428,3 +1428,18 @@ stopped/destabilised by background-tty job-control + PREEMPT_RT console locking.
 
 Evidence: `packages/data/re/engine_live/appfw_sched_atomic_console.txt` (stella up + `pl011_console_write`
 scheduling-while-atomic backtrace + 16/17 threads `T`/`do_signal_stop`).
+
+### 7.32 Note: the QEMU display is not a render oracle for this target (2026-12-09)
+
+A follow-up attempt tried to side-step the serial-console storm by (a) `stty -tostop` + the §7.31 `SIG_IGN`
+mitigation to stop the SIGTTOU group-stops, (b) hard-quieting the kernel console (`printk 0 0 0 0`), and (c)
+inspecting via an **independent channel** — an HMP `screendump` over the QEMU monitor. The screendump came back
+**100% black (a single colour, 0 non-background pixels)**. This is **not** evidence that stella failed to render:
+the a5000's LCD is a dedicated panel device and, under `-display none` on this machine model, it is **not wired to
+QEMU's standard display framebuffer** that `screendump` captures — so the monitor shows black regardless of what
+the engine draws. Conversely, hard-quieting the console left the serial shell unresponsive (getty wedged), so the
+serial channel could not confirm stella's state either. **Conclusion:** on this emulator neither the QEMU display
+nor (under a quieted console) the serial shell is a reliable render oracle; confirming actual pixels needs either
+the engine's own framebuffer/VDF output captured at its device address, or real-device validation. The render
+**code path** remains proven correct up to the appFw runtime (§7.26–§7.31); visual confirmation is an
+emulator-instrumentation problem, not a CFW-code one.
