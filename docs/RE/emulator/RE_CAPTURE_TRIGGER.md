@@ -657,3 +657,48 @@ the Sony-native `requestModelExecute("model/CAMERA", <cap-cmd>, …)` path (§3.
 number is the one remaining unknown (the `MODE` cmd `0x10`/pid `0x12A` is pinned by `grpcmd_so.c`; the capture
 cmd is not yet). `im.elf` injection of that call is already proven, so pinning the capture `cmd` (from the
 `libObj` appFw `model/CAMERA` dispatch table) is the single next step that would light up the whole chain.
+
+### 3.16 Native trigger `model/STILL_REC` 7/8 fired live — dispatches, but no develop; blocker not separable with current tooling (2026-12-09)
+Acting on the subagent finding (§agent report), the native still-capture trigger was pinned and **fired live**:
+* **`requestModelExecute("model/STILL_REC", 7, {0x265=0, 0x109=0})` = capture START** (S2 press, key-type
+  `0`=hardware button), **cmd `8` = STOP**. Static evidence is strong and triangulated: literal call site
+  `viewUnified4.so.c:69249` (`"model/STILL_REC", 7u`), the `@M00F` alias cluster `viewUnified2.so.c` (`sub_189B28`
+  cmd 7 button / `sub_189B8C` cmd 7 touch + `0x288` coord / `sub_189C5C` cmd 8), and the engine-side CapStart
+  handler `libObj.so.c sub_5A33C0` reading `0x265` ("Skip Capture Start" if invalid). `model/CAMERA` carries
+  **no** capture cmd (only config: `0x10`=mode-set, `0xf`=mode-get, etc.).
+* A `CAP [ms]` command was added to `grpcmd_so.c` (`model_cap`, reusing the proven `PLC`/`PLADD`/`IP_CTOR`/`REQ`
+  primitives) and injected into `im.elf` with `a5kinject … c37cc`. `grpcmd` came up `ready`
+  (`libObj=0x59b7000 vu=0x142ff000 guard=0x1`), and `CAP 500`/`CAP 800` returned **`start(7)=0 stop(8)=0`**.
+* `grpcmd`'s core is confirmed live: `R 20` returned a valid group value (`v=53`) via the direct object-vtable
+  path, so `ret=0` is the success convention and the worker is healthy.
+
+**Live result: no capture.** Over the whole run: `SHD_sanity` fired 20× (live-view SA is fully emulated and
+running), `GetCapSeqID` 1×, but **`EnterCap`=0, `DevDriver`=0, `DCV`=0, `NR`=0, `AE_ProgLine`=0, `WB_gain`=0**,
+and **no new JPEG** on storage. The av-cam capture entry is never reached — the develop pass does not run.
+
+**The blocker cannot be fully separated with current tooling, and three explanations remain open:**
+1. **Emulator DSP gap (leading).** Per §3.15 the develop pass is the tail of a DSP→sequencer
+   `CAMERASEQ_EVENT_RAW_CAPTURE` callback. Live-view SA (`SHD`) is emulated, but the still-capture sensor/DSP
+   completion may not be — the same **tier-D SPICA/DSP opacity** surfacing as a runtime wall. A correctly
+   started capture would then stall before `EnterCap`.
+2. **Event dropped / not routed.** `viewManagerIf::requestModelExecute` (`libObj@0x3948e0`) *posts* an async
+   event to the global `AbstractUtilityManager`; it returns `0` once posted, regardless of whether the active
+   view later handles it. In the same session `grpcmd`'s `getModelInfo` (`read_mode`, `viewManagerIf@0x3948…`)
+   returned `-1` (`modeD=-1`) — i.e. the `viewManagerIf` model-IF calls may **not route to the active view from
+   the injected worker thread's context**, which would make the `CAP` null result a `grpcmd`-context artifact,
+   not proof the capture is unemulated.
+3. **Idle view state.** The event may need the shooting view in a capturable sub-state the idle emulator view
+   is not in.
+
+**Why it can't be pinned right now:** the only in-flight instrument, the `a5ktrace` TCG plugin, **instruments
+only av-cam-range VAs** (`0x43xxxxxx`). A reboot that added two userland `libObj` CapStart probes
+(`0x5f57c80`, `0x5f5a3c0`) loaded **9 of 11** — the plugin silently rejected the userland VAs — so there is no
+way to observe whether `libObj`'s model handler processed cmd 7. Separating #1–#3 needs either a guest-side
+userland probe (a `grpcmd`-resident hook on `sub_5A0C80`/`sub_5A33C0`, reading the engine `ObjMsg 0x3100/0x750A`
+issue) or a fix to make `viewManagerIf::requestModelExecute` route from the injected context.
+
+**Honest status.** The native capture **trigger is identified** (`model/STILL_REC` 7/8) and **demonstrably
+dispatches**; what is *not* shown is that it reaches the av-cam engine in the emulator. The DCV/NR/AE/WB develop
+formulas therefore remain **statically recovered, not live-verified** — blocked most likely by the emulator's
+incomplete still-capture/DSP modeling (the tier-D wall), with a `grpcmd`-routing artifact not yet excluded.
+This is the current frontier; the trigger itself is no longer the unknown.
