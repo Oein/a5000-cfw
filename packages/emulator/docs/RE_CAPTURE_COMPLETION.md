@@ -526,6 +526,29 @@ No other PC ever writes the grid in live view. So:
   dedicated-session step for the *faithful* fix; the `wblock` injection (§0.2) already unblocks the
   pipeline end-to-end in the meantime.
 
+### 0.4 CORRECTION (2026-12-09): the "only a memset writes the grid" claim was a measurement artifact
+
+§0.3's conclusion that **only** the `memset` touches the grid source in live view was wrong — it came from a
+`waddr` whose dedup was keyed on `(pc, vaddr)` and capped at 64 entries, which the 16-PC memset filled during
+early boot, hiding every later writer. Re-ran `waddr=0x43D99DD4:0x4A4` with **per-PC dedup** (so each distinct
+writer PC is reported once, memset included). The grid source `unk_43D995B4+0x820` turns out to have **many
+producer writers in live view**, in four clusters:
+
+* **`0x4378FF..0x437911` (24 PCs), immediately around OPDxform `0x437904F8`** — the OPD per-zone photometry
+  producer. This is the write path that fills the grid.
+* **`0x437A1B58..0x437A1C5C` (17 PCs)** — a second producer stage.
+* **`0x43A5FCFC..0x43A5FDF2` (4 PCs)** — a third.
+* **`0x4394B0F0..0x4394B12C` (16 PCs)** — the per-frame `memset(0)` of §0.3 (still real, just the per-frame
+  clear before the producer refills).
+
+So the OPD→grid producer **does run in live view** and writes the grid; the Gate-3 `count = 0` is therefore
+**not** "no producer runs" but "the producer computes zero" — it reads OPD detection results that the emulator's
+`cxd90014_opd.c` does not deliver, so it writes zero `count`. **The faithful-fix target is now identified without
+needing the capture to trigger:** decompile the `0x43790xxx` cluster (the producer adjacent to OPDxform) to find
+exactly which OPD hardware result(s) it reads, then make `cxd90014_opd.c` deliver realistic values there. (A
+subagent is decompiling this cluster.) This also means the earlier "capture-scoped or DMA" guess in §0.3 is
+superseded: the producer is ordinary CPU-store code that runs every live-view frame.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`

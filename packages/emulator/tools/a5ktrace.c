@@ -351,7 +351,7 @@ static void rd_hit(unsigned int cpu, void *udata)
  */
 static uint64_t wa_lo, wa_hi;
 static int wa_hits;
-static struct { uint64_t pc; uint64_t va; } wa_seen[64];
+static struct { uint64_t pc; uint64_t va_lo, va_hi; int n; } wa_seen[192];
 static int wa_nseen;
 
 static void wa_mem_cb(unsigned int cpu, qemu_plugin_meminfo_t info,
@@ -361,18 +361,23 @@ static void wa_mem_cb(unsigned int cpu, qemu_plugin_meminfo_t info,
         return;
     }
     uint64_t pc = (uint64_t)(uintptr_t)udata;
+    wa_hits++;
     for (int i = 0; i < wa_nseen; i++) {
-        if (wa_seen[i].pc == pc && wa_seen[i].va == vaddr) {
-            return;  /* dedup: one line per (pc,vaddr) */
+        if (wa_seen[i].pc == pc) {
+            /* dedup per PC; track the vaddr span and a count, re-emit once. */
+            if (vaddr < wa_seen[i].va_lo) wa_seen[i].va_lo = vaddr;
+            if (vaddr > wa_seen[i].va_hi) wa_seen[i].va_hi = vaddr;
+            wa_seen[i].n++;
+            return;
         }
     }
-    wa_hits++;
-    if (wa_nseen < 64) {
+    if (wa_nseen < 192) {
         wa_seen[wa_nseen].pc = pc;
-        wa_seen[wa_nseen].va = vaddr;
+        wa_seen[wa_nseen].va_lo = wa_seen[wa_nseen].va_hi = vaddr;
+        wa_seen[wa_nseen].n = 1;
         wa_nseen++;
         g_autofree char *t = g_strdup_printf(
-            "A5KWA cpu%u pc=%08" PRIx64 " store -> vaddr=%08" PRIx64 " (hit#%d)\n",
+            "A5KWA cpu%u pc=%08" PRIx64 " store -> vaddr=%08" PRIx64 " (NEW pc, hit#%d)\n",
             cpu, pc, vaddr, wa_hits);
         qemu_plugin_outs(t);
     }
