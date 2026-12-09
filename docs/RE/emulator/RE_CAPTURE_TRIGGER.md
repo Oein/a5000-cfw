@@ -156,6 +156,27 @@ DCV/NR `CalcParam` on demand. The only remaining static gap is the `im.elf`/engi
 handler to the first `FUN_438948b4` stage message (a cross-boundary step); the **command itself is
 identified**, so the sequencer side of this document is complete.
 
+### 3.2 Live re-verification (emulator, 2026-12-09) — the sequencer is present and idle, waiting for the command
+`a5ktrace fn=` probes on the sequencer entry points during a full `lens=ekit` live-view boot (same working
+recipe as `imaging/0011` §3.2: `-d plugin -D`, pre-loaded probe file) measured, after the engine was
+confirmed live (the SHD sanity probe `0x4387c298` fired 5×):
+
+| probe | PC | hits in live view |
+|---|---|---|
+| `EnterCap` `FUN_436f94a0` | `0x436f94a0` | **0** |
+| stage dispatch `FUN_437c7038` | `0x437c7038` | **0** |
+| stage handler case-0 `FUN_43a8a30a` | `0x43a8a30a` | **0** |
+| `GetCapSeqID` `FUN_43a6cb2c` | `0x43a6cb2c` | 1 (init-time query) |
+
+So in live view the **capture state machine never advances** — `EnterCap`, the stage-table dispatch and the
+stage handlers are all silent; only a single init-time `GetCapSeqID`. This **runtime-confirms §0/§3**: capture
+is not spontaneous and not a HW gap — the machinery is built and parked, waiting for the external command to
+post the first stage message. It also pins a **live anchor**: `GetCapSeqID` returned handle `r0 = 0x43dd3414`
+(so `CapSeqID = *(u32*)0x43dd3430`), usable by a future `ctxpoke`/`wblock` experiment that pokes `CapSeqID`
+and posts the stage message directly, as an alternative to full SDCom `0x1008` injection. **Re-check verdict:
+"capture cannot be driven" is confirmed still-open, but narrowed to a single missing input (the trigger
+command / an equivalent state poke), with the sequencer proven intact and idle at runtime — not a model gap.**
+
 ---
 
 ## Appendix — key functions
