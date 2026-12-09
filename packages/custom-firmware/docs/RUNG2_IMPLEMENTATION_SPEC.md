@@ -1131,3 +1131,38 @@ render path — it cannot connect the pin. The next rung-② experiment, if purs
 scenario: get `openView`'s `EE_START` cascade to reach `scenario_run` and instantiate `ObjRenderer` (trace which
 object-factory/registration im.elf runs that our 13 inits omit), rather than to inject messages. Evidence:
 `packages/data/re/engine_live/libObj_vdf_connect_decomp.txt`.
+
+### 7.24 Why the rung-② render is a large subsystem, not a bounded call — the object-factory + model-scenario map (2026-12-09)
+
+Following §7.23, static RE on `libObj.so` mapped exactly what would have to stand up for `engine_host` to render,
+and it is a subsystem, not a missing call:
+
+- **`ObjRenderer_Create` (file+0x1b4ee4)** = `operator_new(0x244)` + ctor `FUN_001c4198`. It has **no caller inside
+  libObj** (only a data/reloc ref) → it is an **exported factory called from outside** (im.elf / a registration
+  table). So im.elf, not libObj's own init, drives object creation.
+- **The ObjRenderer ctor `FUN_001c4198`** constructs an **`ObjActiveBaseAvbbc`** — i.e. ObjRenderer is an *active
+  object with its own thread + OSAL queue* (`ObjActiveBaseAvbbc::ObjActiveBaseAvbbc(this, 8, name, 0x29)`), then
+  zeroes a large field block (+0x68..+0x144) and runs four sub-component ctors (`FUN_002028d0`, `FUN_001c0bac`,
+  `FUN_0020ef00`, `FUN_0020af28`) — these build the renderer's **PinMgr instance** (the `[ObjRenderer]
+  PinMgr_Instance_is_created` log; this is the owner of pin-mgr queue **0x50004** that §7.22's external PinConnect
+  could not reach) and its Seq/ExecCmd **factories** (the `m_pSeqFactory`/`m_pExecCmdFactory` logs). So the
+  pin-mgr only exists once ObjRenderer is instantiated.
+- **Object creation is a name-based factory:** `MWF::ObjIf::CreateObject(name,…)` (file+0xdc97c) tail-calls
+  `PTR_CreateObject` (file+0xe70a34), a runtime function-pointer. That pointer is **never written inside libObj**
+  (only read, at the CreateObject site) → the factory **dispatcher is registered from outside libObj** too. Five
+  in-libObj sites call CreateObject (FUN_00308728/005692ec/007643ac/00826c8c…), i.e. the model graph creates its
+  child objects by name once the dispatcher is up.
+- **The wiring is scenario-driven:** `ModelScenarioClearToInstance` (file+0x5871c0) maps a scenario to object
+  instances; EE_START is a message pair `MSGID_EE_START_CMD`/`MSGID_EE_START_EVT` (PTR_ @file+0xe2607c/0xe26770).
+  `openView → Event(0x11012001) → EE_START → scenario_run` is what instantiates the objects (via the factory) and
+  runs each object's `SequencePinConnect` (§7.23) to call `MWF::ObjPin::Connect`.
+
+**Net:** to make the `im.elf`-free host render live-view, engine_host must (1) register the object-factory
+dispatcher (`PTR_CreateObject`), (2) instantiate the model object graph — active objects each with a thread/queue,
+starting with ObjRenderer + its peers, and (3) drive the model-scenario system (EE_START) that wires and connects
+their pins. That is the **model/scenario/object-factory subsystem of im.elf** — a large, multi-component build,
+which is why no single addition to the 13-init list makes it render. **This precisely bounds the rung-② render
+work and its entry points** (ObjRenderer_Create 0x1b4ee4, CreateObject/PTR_CreateObject, ModelScenarioClearTo-
+Instance 0x5871c0, EE_START msg ids) for a future dedicated effort. It also re-confirms that the pragmatic custom
+UI is **Track B** (im.elf already runs this entire subsystem; the overlay only swaps the OSD plane). Evidence:
+`libObj_{objrenderer_factory,createobject_factory,objrenderer_ctor_scenario}.txt`.
