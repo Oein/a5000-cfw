@@ -284,6 +284,28 @@ So #5's path is now fully concrete end-to-end: **in-emulator `im.elf` → `reque
 engine capture API → stage machine**; only the capture command id (an `im.elf` decompile) and the payload build
 remain, no model/HW gap.
 
+### 3.7 The capture-trigger recipe is fully recovered — SDCom send API pinned (2026-12-09)
+The `im.elf`/library decompiles close the "last static gap" (the `0x1008`→engine glue): the capture command is
+not a literal buried in a handler — it is **sent as a runtime argument** through the generic SDCom send path.
+From `libsdcom.so` + `libcameraseq.so` (the `nflasha15/16` decompiles) the exact API is:
+* **`scalar::CameraSeqUtil::sendSDComMsg(ScalarDaemonMsg::MESSAGE_ID id, Vector<SDComMsgParam*> params, int* result, …)`**
+  — `libcameraseq.so @0xcef4` (overloads `@0xd4d0`, `@0xd6a8`); this is the clean high-level send, used e.g. as
+  `sendSDComMsg(…, 323, …)` in the lib. `id = 0x1008` = `CameraTakePicture` (`scalar/message_ids.tsv`, 4104).
+* lower level: construct **`SDComMsg(unsigned int cmd, unsigned char, unsigned int)`** and call
+  **`SDComIPC::send(SDComMsg*)`** (`libsdcom.so @0xbf5c`, plt `@0xacfc`) or **`SDComIPC::sendSync(SDComMsg*,
+  SDComMsg**, int)`** (`@0xcc64`). `SDComIPC::SDComIPC(SDComIPCListener*, uint)` / `SDComIPC::init()` build the
+  channel; `CommandProcessorCamera` owns the camera-side `SDComIPC` instance that normally carries `0x1008`.
+
+**So the full trigger recipe is known:** from a route-b `.so` in `im.elf`, locate the camera `SDComIPC`
+instance (or the `CameraSeqUtil`), build the `0x1008` message (empty/default `SDComMsgParam` vector) and call
+`sendSDComMsg(0x1008, …)` / `SDComIPC::send(SDComMsg(0x1008,…))`. That posts `TakePicture` into the engine
+exactly as the real shutter would, creating the capture job and the first stage message → the §1
+`CapSeqID×phase` machine → the §6 develop pass. **`#5`'s static side is therefore CLOSED** — the command, the
+API, the addresses and the layering are all recovered. The one remaining piece is **execution**: build the
+payload (find the live `SDComIPC` instance pointer + assemble the param vector), inject via `a5kinject`, and
+confirm with the `FUN_437be460`/`EnterCap`/DCV/NR/AE probes (§3.5 harness) — a scoped Track-B engineering task,
+no RE wall left. Once it fires, **one capture live-verifies DCV + NR + AE + WB `CalcParam` at once** (§6, §8, §9).
+
 ---
 
 ## Appendix — key functions
