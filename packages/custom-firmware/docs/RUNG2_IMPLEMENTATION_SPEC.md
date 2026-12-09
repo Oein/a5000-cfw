@@ -935,3 +935,25 @@ is gated on fixing a5ktrace's task→mm / vm_area_struct offsets for this 3.0 ke
 **Clean next-session plan:** (1) fix a5ktrace mm offset → trace the working stock boot → read the exact VDF
 payload widths + the grm_init↔PinConnect↔SetEE timing; (2) correct `vdf_bringup()` to match; (3) build
 `-DVDF_CONNECT`, deploy (deploy_eh.py), gate engine, `--go`, screendump the panel (proven to render, §7.17).
+
+### 7.19 Correction: a5ktrace's mm offset is CORRECT (0xcc); the trace gap is scan_libs' VMA file-struct offsets (2026-12-09)
+
+Disassembled the stock kernel's `get_task_mm` (kallsyms VA 0x4005d538 → phys 0x8005d538 via __pa=VA+0x40000000)
+to settle §7.18's claim. It does `ldr r4, [r5, #204]` (#0xcc) for `task->mm` after `task_lock` — so **a5ktrace's
+`mm = *(task+0xcc)` is RIGHT**, and §7.18's "mm offset mismatch" was wrong. (Also confirms the kthread flag at
+task+16 / PF_KTHREAD 0x200000, mm_users at mm+0x28, task_lock at task+0x2f0.)
+
+The real reason `LIB.so+OFF` probes never load ("loaded 1 probes") is **`scan_libs()`** — which populates the
+`libn[]/libb[]` table that `lib_base(name)` reads — never emits its "A5KB N libs scanned" line, i.e. it is not
+completing. It walks `mm->mmap` (vma->vm_next at +12, vm_start at +4) and, per VMA, reads `vm_pgoff` at +72,
+`vm_file` at +76, `file->?` at +12, `dentry->d_name.name` at +56. One or more of those `vm_area_struct` /
+`struct file` / `struct dentry` offsets is wrong for this 3.0 kernel build, so no library name is captured and
+every `LIB.so+OFF` probe is skipped. (find_libobj's size-based libObj detection — VMA whose r-x span ==
+0xe0e000 — is independent and may still set `libobj_base`, in which case **`+OFF` relative probes** for libObj
+symbols would work even while name-based ones don't; untested.)
+
+**So the a5ktrace fix is narrower than thought:** not the mm offset, but verifying `vm_area_struct.{vm_pgoff,
+vm_file}` and the `file→dentry→d_name.name` chain offsets against this kernel (one more short disasm of e.g.
+`vma_link`/`show_map_vma`), then correcting scan_libs. Alternatively, trace libObj symbols via `+OFF`
+(relative to the size-detected libobj_base) and resolve libosal's base separately. Evidence:
+`packages/data/re/engine_live/get_task_mm_disasm_proof.bin`. This supersedes §7.18's mm-offset diagnosis.
