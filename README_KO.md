@@ -10,7 +10,7 @@ Sony **α5000 (ILCE-5000)** 의 기본 카메라 UI를 더 단순한 커스텀 U
 
 ![Sony a5000 reverse-engineering coverage](docs/assets/re-progress.svg)
 
-<sub>정성적 RE 커버리지 추정치(엄밀한 지표 아님): 100% = 인터페이스/동작 역설계 + 기기/에뮬 검증 완료. **전체 수치는 펌웨어 RE와 에뮬레이터 RE를 모두 포함**합니다(하드웨어 동작을 QEMU device model로 역설계하는 것도 RE이므로 프로젝트 총합에 산입). 전달 트랙은 구현이라 맥락용으로만 표시하고 RE 평균에선 제외. 펌웨어 인터페이스는 거의 완성, 남은 긴 꼬리는 이미징 엔진의 픽셀 알고리즘(DSP 커널은 하드웨어 종속). 근거: [`docs/RE/README.md`](docs/RE/README.md), [`packages/emulator/docs/`](packages/emulator/docs/), 각 패키지 STATUS.</sub>
+<sub>정성적 RE 커버리지 추정치(엄밀한 지표 아님): 100% = **D2A-depth**(인과 사슬을 모든 IPC 양끝까지 end-to-end 추적 + 재현성 판정)로 역설계 + 기기/에뮬 검증 완료. 서브시스템별 깊이는 [depth 원장](docs/RE/subsystems/0006.%20re-depth-ledger-and-d2a-program.md)에서 관리. **전체 수치는 펌웨어 RE와 에뮬레이터 RE를 모두 포함**합니다(하드웨어 동작을 QEMU device model로 역설계하는 것도 RE이므로 프로젝트 총합에 산입). 전달 트랙은 구현이라 맥락용으로만 표시하고 RE 평균에선 제외. 펌웨어 인터페이스는 거의 완성이고 제어 평면 서브시스템(SDCom/D2A·설정·포커스·메뉴/뷰매니저)은 이제 D2A-depth 도달, 남은 긴 꼬리는 이미징 엔진의 픽셀 알고리즘(DSP 커널은 하드웨어 종속). `im.elf`-free 교체(②)의 두 핵심(Arbiter 경유 엔진세션 소유 + 라이브뷰 패널 브링업)은 정적으로 매핑 완료. 근거: [`docs/RE/README.md`](docs/RE/README.md), [`packages/emulator/docs/`](packages/emulator/docs/), 각 패키지 STATUS.</sub>
 
 ## 구조 (monorepo)
 ```

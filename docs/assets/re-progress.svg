@@ -2,12 +2,12 @@
 <rect width="940" height="926" rx="12" fill="#0d1117"/>
 <rect x="1" y="1" width="938" height="924" rx="11" fill="none" stroke="#30363d"/>
 <text x="28" y="30" fill="#e6edf3" font-size="20" font-weight="700">Sony a5000 · reverse-engineering coverage</text>
-<text x="28" y="48" fill="#8b949e" font-size="12">Qualitative estimate · 100% = interfaces/behaviour reversed + verified · firmware RE + emulator RE · 2026-12-09</text>
+<text x="28" y="48" fill="#8b949e" font-size="12">Qualitative estimate · 100% = mechanism reversed to D2A-depth + verified · depth ledger: docs/RE/subsystems/0006 · 2026-12-09</text>
 <text x="28" y="88" fill="#e6edf3" font-size="15" font-weight="700">Overall project RE</text>
 <text x="28" y="104" fill="#8b949e" font-size="11">firmware + emulator, all RE areas</text>
 <rect x="258" y="72" width="590" height="20" rx="10" fill="#21262d"/>
-<rect x="258" y="72" width="395" height="20" rx="10" fill="#56d364"/>
-<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">67%</text>
+<rect x="258" y="72" width="413" height="20" rx="10" fill="#56d364"/>
+<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">70%</text>
 <text x="28" y="128" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">FIRMWARE RE  —  BINARIES &amp; INTERFACES</text>
 <line x1="28" y1="134" x2="912" y2="134" stroke="#30363d"/>
 <text x="28" y="159" fill="#e6edf3" font-size="12.5">Interface / API surface  ·  645 ELF, 119k funcs</text>
@@ -16,32 +16,32 @@
 <text x="912" y="159" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">95%</text>
 <text x="28" y="189" fill="#e6edf3" font-size="12.5">Camera control  ·  SDCom  ·  params / modes</text>
 <rect x="458" y="178" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="178" width="340" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="189" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
+<rect x="458" y="178" width="360" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="189" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
 <text x="28" y="219" fill="#e6edf3" font-size="12.5">Menu  ·  UI framework  ·  route-b seam</text>
 <rect x="458" y="208" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="208" width="340" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="219" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
+<rect x="458" y="208" width="360" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="219" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
 <text x="28" y="249" fill="#e6edf3" font-size="12.5">Settings  ·  Backup.bin (173 propIds)</text>
 <rect x="458" y="238" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="238" width="340" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="249" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
+<rect x="458" y="238" width="360" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="249" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
 <text x="28" y="279" fill="#e6edf3" font-size="12.5">Input  ·  dial  ·  ABT keymap</text>
 <rect x="458" y="268" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="268" width="320" height="14" rx="7" fill="#3fb950"/>
 <text x="912" y="279" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">80%</text>
 <text x="28" y="309" fill="#e6edf3" font-size="12.5">Feature set  ·  shoot / focus / movie / flash / scene</text>
 <rect x="458" y="298" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="298" width="320" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="309" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">80%</text>
+<rect x="458" y="298" width="328" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="309" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">82%</text>
 <text x="28" y="339" fill="#e6edf3" font-size="12.5">Boot  ·  persistence  ·  recovery invariant</text>
 <rect x="458" y="328" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="328" width="300" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
 <text x="28" y="369" fill="#e6edf3" font-size="12.5">Display  ·  compositing (Rigel/VDF)  ·  OSD</text>
 <rect x="458" y="358" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="358" width="280" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="369" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">70%</text>
+<rect x="458" y="358" width="312" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="369" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">78%</text>
 <text x="28" y="399" fill="#e6edf3" font-size="12.5">Memory  ·  DMM allocator</text>
 <rect x="458" y="388" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="388" width="260" height="14" rx="7" fill="#56d364"/>
@@ -94,10 +94,10 @@
 <rect x="458" y="814" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="814" width="100" height="14" rx="7" fill="#db6d28"/>
 <text x="912" y="825" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">25%</text>
-<text x="28" y="855" fill="#e6edf3" font-size="12.5">CFW  —  replacement transition (future)</text>
+<text x="28" y="855" fill="#e6edf3" font-size="12.5">CFW  —  im.elf-free replacement (② both cruxes mapped)</text>
 <rect x="458" y="844" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="844" width="40" height="14" rx="7" fill="#f85149"/>
-<text x="912" y="855" fill="#f85149" font-size="12.5" font-weight="700" text-anchor="end">10%</text>
+<rect x="458" y="844" width="80" height="14" rx="7" fill="#db6d28"/>
+<text x="912" y="855" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">20%</text>
 <text x="28" y="898" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="903" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="912" fill="#8b949e" font-size="11">verified / near-complete</text>
