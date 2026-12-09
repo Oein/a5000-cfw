@@ -236,6 +236,32 @@ method dispatch to the `0x43a8xxxx` handlers, **or** a runtime `CapSeqID` sweep 
 probe armed — bounded, with crash/restart risk, emulator-safe). The `rdvaddr` tool makes the runtime close
 cheap now.
 
+### 3.5 Shutter-input path ruled out definitively (2026-12-09) — trigger is SDCom-only
+A clean boot with the **full probe set pre-loaded before boot** (so probes attach during boot translation,
+avoiding the §3.2 reload-timing caveat) settled whether the shutter GPIO can drive capture now that the prior
+precondition gaps (lens, SD) are filled. Procedure: boot `lens=ekit` + SD, confirm the engine is live
+(**`SHD CalcRateBase 0x4387c298` fired 8×** — engine streaming, probes attached), then drive the shutter via
+HMP `sendkey` with **sustained holds**: `s 1500` (S1 half), `shift-s 3000` and `s-spc 3000` (S2 full, 3 s hold
+— the "momentary tap" limitation of the 2026-12-08 attempt removed).
+
+| probe | PC | hits |
+|---|---|---|
+| `SHD CalcRateBase` (engine-live sanity) | `0x4387c298` | **8** |
+| `GetCapSeqID` | `0x43a6cb2c` | 1 (init query) |
+| dev driver `FUN_437be460` | `0x437be460` | **0** |
+| `EnterCap` `FUN_436f94a0` | `0x436f94a0` | **0** |
+| DCV `FUN_43827924` / NR `FUN_4383a060` / AE `FUN_437791f4` / stage-handler `FUN_43a8a30a` | — | **0** |
+
+**Verdict:** with the engine proven live and sustained S2 applied, the shutter input drives **nothing** in the
+capture/develop machine — `EnterCap`, the develop driver and every `CalcParam` core stay silent. This
+**definitively rules out the input/shutter path** as an emulator capture trigger: the GPIO shutter event is
+not translated into the capture command in this build (the input→SDCom→engine glue is the break, not any
+precondition fixable from the input side). Combined with §3.1/§3.2, the capture trigger is now proven to be
+**strictly the SDCom `TakePicture 0x1008` command** — reachable only by injecting that command at the
+`im.elf` CommandProcessorCamera layer (the userland side), not from av-cam or the input layer. That injection
+(and the `0x1008`→engine-capture-API glue) is the single remaining item for #5; no further input-level
+experiment is worth running.
+
 ---
 
 ## Appendix — key functions
