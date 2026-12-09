@@ -434,6 +434,25 @@ boot/live-view, so these are the *live* reads — a capture-gated re-run is the 
     from that buffer (capture-gated read-log), reverse the per-zone result **format** written there, and
     a faithful `sum/count`.
 
+**FOPD-scoped deposit tested → the grid is NOT the FOPD-develop output (2026-12-09).** Implemented the
+capture-scoped deposit exactly as reasoned: at `cxd90014_idt.c` `idt_event2` (develop completion, which
+does **not** fire in live view), read the output address from OPD `+0x17C4` and write a plausible 99-zone
+`{count=0x1000, sum=count*0x80}` grid there (`A5K_FOPD_DEPOSIT`, reverted). Result: the deposit fired
+(`FOPDDEP` ×1), **live view was untouched** (AE `4372A38C` = 560 in boot — confirming the `idt_event2`
+scope is genuinely capture-only and the earlier live-view breakage was the on-chip-table write + wrong
+`+0x17C0` offset, not scoping), **but the divide still trapped** (`OPDxform`→`AbortNull`, `ExitCap`/NR 0).
+So the grid the divide reads is **not** built from the FOPD-develop output buffer. Conclusion: the 99-zone
+grid is **OPD *detection* photometry** produced by the OPD block's own pass (`cxd90014_opd.c`, the pass
+that also runs continuously for live-view AE), **not** the FOPD/IDT develop (`cxd90014_idt.c`). That is why
+it cannot be deposited in a capture-only scope: the producing pass is shared with live view. **Gate 3 thus
+reduces to faithful OPD photometry:** `cxd90014_opd.c` must produce realistic per-zone `{count>0, sum}`
+with a sane `sum/count` average on *every* detection pass (so live-view AE stays stable *and* the capture
+divide has count>0) — the blind near-black fill failed only because its average drove AE, not because the
+sink is wrong. The open pieces are the on-chip table per-zone **format/layout** (99 zones in the 512-word
+`0xF3031000` region, confirmed read by firmware but all-zero today) and the realistic `count` from the
+detection-window geometry the firmware programs. gdb watchpoint on the grid source (`unk_43D995B4+0x820`)
+during a capture remains the way to pin the exact table→grid transform.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
