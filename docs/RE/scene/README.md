@@ -6,6 +6,7 @@ The common model = the same as [focus](../focus/README.md): **the engine (av-cam
 
 ## Documents
 - [0001. scene-auto-and-detection.md](<0001. scene-auto-and-detection.md>) — per-feature control ids + engine mechanisms + OSD/detection-event paths + route-b verdicts.
+- [0003. detection-round-trips-face-scene-preview.md](<0003. detection-round-trips-face-scene-preview.md>) — **D3.** Both-ends data plane for face (0x1E01→0x2012→cb 14), scene-recog (param 4803→0x2026→cb 2, 9 iAuto classes), preview (0x19→0x200F→cb 13). Invariant: enable bit=1<<idx, cb msgType=idx. Face record carries rect+age(baby/child/adult)+smile/eye. All engine-push, brick-0.
 - [0002. scn-avbb-mpr-framework.md](<0002. scn-avbb-mpr-framework.md>) — **scenario (SCN) framework**: the `libtestcmd_scn.so` dlopen dispatcher + common `scenario_run`/`sid` (0x10a0000) ABI. The 19 AVBB AV pipeline state machines (live view=`START_PANELEVF`=VDF→panel). The 8 MPR maintenance modules (FLASH_BACKUP_INIT·INSTALL_MAP_DEMOMOVIE=direct flash write=brick, forbidden). libInfraScalarMpr=MPR runtime. **static-confirmed** (Ghidra).
 
 ## Status Summary (per Feature)
