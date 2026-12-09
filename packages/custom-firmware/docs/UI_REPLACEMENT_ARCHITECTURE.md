@@ -103,27 +103,41 @@ observation — no device.
 
 ### 3a. Rendering / responsiveness / GPU path (cross-cutting, all rungs)
 
-Independent of the ①/② engine question, the **display adapter's throughput** is an
-open problem the inject build already hit (STATUS "Current issues"): the present path
-uses an **uncached `/dev/mem` mapping (~8 MB/s, 24–33 ms/frame)** — too slow for a
-responsive UI — and the **MENU/DISP/playback views submit the OSD through a path other
-than our VDF hook**, so our detour-swap has no effect there. This needs its own RE,
-because whichever rung we are on, our pixels reach the panel the same way.
+The user flagged "Track B responsiveness + how GPU rendering should be done." **This
+is already heavily RE'd** (`docs/RE/display/0001–0009`); the gap is **verification and
+finishing the implementation**, not fresh investigation. Current state, with pointers:
 
-Investigate:
-- **The accelerated present path.** `GRM_bitmapWriteLockBits` (graphics-memory manager)
-  is the suspected real fix — a **cached** bitmap mapping instead of uncached
-  `/dev/mem`. Confirm what GRM is, whether writes through it are cached/DMA'd to the
-  panel, and the lock/unlock/flush contract.
-- **Whether a GPU / 2D blit engine exists on CXD90014** and is reachable from our
-  process (hardware blit/fill/compose vs. CPU memcpy). Map any 2D-accel or
-  compositor API (the Rigel window server, VDF plane composition, GXL/GRM surfaces).
-- **The real OSD submission path** for MENU/DISP/playback (why those views bypass
-  `vdf_if_port_send_update`) so our UI owns the whole screen, not just the shooting OSD.
-- **Per-row/dirty-rect present** as a CPU-side complement to reduce bytes scanned.
+- **GPU compositing: investigated and ruled out.** The CXD90014 *does* have a GPU with
+  OpenGL ES (`grm_gles.ko`, `grm_ma.ko`, `WS_SubProcess.elf` = the Rigel window server).
+  The stock UX draws the OSD with **GLES2** into a tiled buffer and moves it to the
+  linear ch53 panel buffer via **PPF** (`0007`). But an in-proc GPU blit
+  (`GRM_gpermRectblit`) + our own EGL context gives **≈0 benefit** over the CPU present
+  once the mapping is fixed, so it is **not recommended** (`0001`, `0007`). A
+  separate-process Rigel client **cannot reach the panel** during live view
+  (`0004`, permanently closed).
+- **Responsiveness: the fix is known AND already coded.** The bottleneck is the
+  **strongly-ordered `/dev/mem` mapping (~8 MB/s)**. Sony is fast because it maps the
+  same SDRAM through **`/dev/stream`** (stream.ko clears `L_PTE_MT` → non-cached
+  **write-buffered**; no dcache clean, barriers only) (`0006`). This is **implemented**
+  in `platform/a5000-inproc/display_rigel.cpp` (opt-in `wantStream`, `/dev/mem`
+  fallback so a bad `/dev/stream` can never break the panel — brick-0, with the
+  write barriers at end of `present()`).
+- **What is actually missing (the "couldn't achieve responsiveness"):**
+  1. **Device verification of the `/dev/stream` speedup.** ⚠️ The emulator **cannot**
+     measure this — QEMU backs guest RAM with ordinary host memory, so the
+     strongly-ordered-vs-write-buffered throughput gap that produces the 8 MB/s floor
+     does not exist in emulation. Confirming the actual frame-time win is a
+     **[DEVICE]** measurement (emulator can only check functional correctness of the
+     path: open/map/present/barriers).
+  2. **Full-screen ownership (funcMode 23).** detour-swap is **shooting-only**; MENU/
+     DISP/playback submit via a different widget path (`FbContainer` BMP handle@+28,
+     not `SenserIf` phys@+20) so our menu is not shown in funcMode 23 (`0005`). Fix =
+     block entry to funcMode 23 + disable stock present via `mgr+100`; partially
+     implemented (DISP swallow + `funcModeTick` gate in `input_createevent.cpp`).
+  3. **Per-row/dirty-rect present** as a CPU-side complement (`0002`).
 
-→ feeds a new `docs/RE/display/` report. This is the item the user flagged as "Track B
-responsiveness + how GPU rendering should be done."
+→ Action is **enable+verify `/dev/stream` and finish the funcMode-23 path**, tracked in
+`docs/RE/display/`, not a new RE from scratch.
 
 ## 4. Brick-safety and staging (unchanged from the transition plan)
 
