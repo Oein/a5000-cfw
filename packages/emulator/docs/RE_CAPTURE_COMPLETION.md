@@ -503,6 +503,29 @@ emulator reaches the normal end-of-capture. **NR note:** the candidate NR `CalcP
 (not RAW lever-off) develop branch — locating it in the now-completing pipeline is the next NR step
 (`imaging/0011`).
 
+### 0.3 Root cause of the zero grid pinned (2026-12-09): only a per-frame `memset(0)` writes it
+
+Added `a5ktrace` **`waddr=ADDR:LEN`** (commit `cfcf48e`): a write-memory callback that logs the storing PC
+for any store landing in `[ADDR, ADDR+LEN)`. Ran a plain **boot to live view (no capture)** with
+`waddr=0x43D99DD4:0x4A4` on the grid source `unk_43D995B4+0x820`. Result: **the only writer is a
+`memset`** — `FUN_4394B0B4` (the unrolled byte-fill at `…B0F0`), called from the per-frame clear routine
+**`FUN_4377D9B4`**, which does `FUN_4394B0B4(ptr, 0, size)` on ~30 working buffers including the grid.
+No other PC ever writes the grid in live view. So:
+
+* The grid is **zeroed every frame** and then meant to be filled with per-zone photometry by the
+  **OPD-detection → grid producer** path. In the emulator that fill **never happens** (the OPD device
+  model delivers no detection results), so the grid stays all-zero → `count = 0` → the Gate-3 divide traps.
+* **Root cause is therefore not a format/layout problem** (the §0.1 reversal) but a **missing producer
+  deposit**: the firmware's OPD-result→grid write does not execute (or writes zeros) because
+  `cxd90014_opd.c` produces nothing. The permanent fix is to make the OPD model deliver detection results
+  through whatever path the firmware uses to populate the grid.
+* The waddr sweep in **live view saw no non-memset writer**, which means that path is either **capture-
+  scoped** (runs only in the develop, where OPD actually executes) or uses **DMA** (no CPU store to catch).
+  Finding it needs a waddr/gdb sweep during a run where the capture triggers (the trigger is non-
+  deterministic, §`imaging/0011` 6.1) — or modelling the OPD DMA target directly. That is the remaining
+  dedicated-session step for the *faithful* fix; the `wblock` injection (§0.2) already unblocks the
+  pipeline end-to-end in the meantime.
+
 ### 1. The divide (firmware)
 
 `sub_4355C3A8(numerator, divisor)` (Hex-Rays): `if (divisor == 0) JUMPOUT(0x439B1946);` — the `__udivsi3`/`__aeabi_uidiv`
