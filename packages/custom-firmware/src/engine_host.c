@@ -39,6 +39,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
+#include <unistd.h>
+
+/* Launcher OSAL command queue id. Captured by the RUNG2_SPEC §4 a5ktrace experiment
+ * (hook im.elf PLT osal_reg_sync_msg_queue_cb @0x8ea8 or osal_rcv_msg_tmo @0x8f80, read r0).
+ * 0 = not yet captured → steps 2/8 are skipped so --go stays honest. Override at build:
+ *   arm-linux-gnueabi-gcc -DLAUNCHER_Q=0x<id> -O2 -o engine_host engine_host.c -ldl        */
+#ifndef LAUNCHER_Q
+#define LAUNCHER_Q 0u
+#endif
 
 /* ---- the ordered bring-up table (docs/RE/subsystems/0007 §a/§b) ---------------------- */
 
@@ -81,6 +90,18 @@ static const init_step_t kInit[] = {
 };
 
 typedef void (*init_fn)(void);
+typedef int (*osal_reg_sync_fn)(unsigned q, void *buf, void *cb, void *cookie);
+typedef int (*osal_rcv_fn)(unsigned q, void *buf, int tmo);
+typedef int (*osal_free_fn)(void *msg);
+
+static void *resolve_sym(const char *lib, const char *sym) {
+    void *h = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
+    return h ? dlsym(h, sym) : 0;
+}
+
+/* Minimal sync-msg-queue callback: subsystems/0007 §b step 2 only requires that SOME cb is
+ * registered for the launcher queue before arbiter PRXY_init / libMWF / most libInfra inits. */
+static int launcher_sync_cb(int result) { (void)result; return 0; }
 
 static void *open_dep(const char *path, int global) {
     int flags = RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL);
@@ -108,11 +129,17 @@ int main(int argc, char **argv) {
     fprintf(stderr, "== load engine .so (co-located, RTLD_GLOBAL) ==\n");
     for (i = 0; kDeps[i].path; i++) { n_deps++; if (open_dep(kDeps[i].path, kDeps[i].global)) ok_deps++; }
 
-    /* PRE-STEP (NOT YET WIRED): im.elf registers osal_reg_sync_msg_queue_cb (im.elf.c:1350)
-     * between phase 2 and 3 — before odl_init/MWF_Init/ABT_init. arbiter PRXY_init, libMWF and
-     * most libInfra inits depend on it. Until this scaffold wires that cb, --go is expected to
-     * fail inside the first init; that is why --go is emulator-only and incomplete. */
-    if (go) fprintf(stderr, "  [warn] osal_reg_sync_msg_queue_cb pre-registration NOT wired — --go is incomplete (0007 §b.6/§d)\n");
+    /* STEP 2: register the launcher sync-msg-queue cb (im.elf.c:1350) — before odl/MWF/ABT.
+     * arbiter PRXY_init, libMWF and most libInfra inits depend on it. Needs LAUNCHER_Q (trace). */
+    if (go && LAUNCHER_Q) {
+        static unsigned char qbuf[512];
+        osal_reg_sync_fn reg = (osal_reg_sync_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_reg_sync_msg_queue_cb");
+        if (reg) { int rc = reg(LAUNCHER_Q, qbuf, (void *)launcher_sync_cb, (void *)(size_t)LAUNCHER_Q);
+                   fprintf(stderr, "  [step2] osal_reg_sync_msg_queue_cb(q=%#x) = %d\n", (unsigned)LAUNCHER_Q, rc); }
+        else fprintf(stderr, "  [step2] osal_reg_sync_msg_queue_cb unresolved\n");
+    } else if (go) {
+        fprintf(stderr, "  [step2] SKIP sync-cb: LAUNCHER_Q not captured — build -DLAUNCHER_Q=<id> from trace (RUNG2_SPEC §4); --go incomplete without it\n");
+    }
 
     /* resolve (and in --go, call) the init symbols in order */
     fprintf(stderr, "== init steps (order = IMDB table) ==\n");
@@ -135,10 +162,22 @@ int main(int argc, char **argv) {
         return (ok_deps == n_deps && resolved == n_init) ? 0 : 1;
     }
 
-    /* step 6: OSAL message-dispatch loop + UI drive — STUB.
-     * The real host registers osal_reg_sync_msg_queue_cb (im.elf.c:1350) before the input/
-     * arbiter inits, runs osal_rcv_msg_tmo in a loop, and drives libObj EventManager::push
-     * with our UI (uicore) instead of the stock first view. Not implemented here. */
-    fprintf(stderr, "engine_host: stack up (--go). OSAL loop + UI drive = TODO (step 6).\n");
+    /* STEP 8: OSAL message-dispatch loop (bounded; stop via /android/a5k/stop).
+     * STEP 9 (UI drive = push our first view via libObj EventManager) is still TODO — see
+     * RUNG2_SPEC §3 (the faithful path: one view-activate cascades to SET_A + EE_START + VDF). */
+    if (LAUNCHER_Q) {
+        static unsigned char mbuf[512];
+        osal_rcv_fn  rcv  = (osal_rcv_fn) resolve_sym("/usr/lib/libosal_uipc.so", "osal_rcv_msg_tmo");
+        osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
+        if (rcv) {
+            fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8); UI drive (step 9) still TODO. stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);
+            for (;;) {
+                if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
+                if (rcv(LAUNCHER_Q, mbuf, 1000) == 0 && freem) freem(mbuf);   /* 1s tmo; free handled msg */
+            }
+        } else fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n");
+    } else {
+        fprintf(stderr, "engine_host: stack up (--go). OSAL loop skipped (no LAUNCHER_Q); UI drive (step 9) = TODO.\n");
+    }
     return 0;
 }
