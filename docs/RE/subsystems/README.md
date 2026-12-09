@@ -20,10 +20,15 @@ Completed analyses (per-binary reports this map points to):
 - `osal_uipc.ko` → [sdcom/0007](../sdcom/0007.%20osal-uipc-kernel-ipc-transport.md)
 - SPICA/AVCD/sabin engine blobs → [imaging/0005](../imaging/0005.%20engine-firmware-blobs-sabin.md)
 - Video kernel modules (stream/stream2/mcmn_drv/ldec) → [imaging/0006](../imaging/0006.%20video-pipeline-kernel-modules.md)
+- Storage stack (nand/lld/dmac/devno) → [binaries/0025](<../binaries/0025. boss-storage-stack-and-consolidated-brick-surface.md>)
+- Power/off-factor (`upm.ko`) → [binaries/0029](<../binaries/0029. upm-power-management-off-factor-engine.md>)
+- Engine-RTOS host / ITRON-on-Linux (`liro.ko`) → [binaries/0030](<../binaries/0030. liro-itron-on-linux-engine-rtos-host.md>)
+- HDMI-CEC (`cec.ko`) → [binaries/0031](<../binaries/0031. cec-hdmi-cec-driver.md>)
+- HDMI kernel core (`hdmi.ko`) → [binaries/0032](<../binaries/0032. hdmi-kernel-core-driver.md>)
 
 **Inventory status**: 42 map rows have roles confirmed (✅/🔶), 6 undetermined. All a6400 channels (av-cam/libmpr/libobj/dmm-ko/vcdcodec/spica/idtdmm/uxcscn/def-output) are mapped to the a5000 (def-output = libSysDef output PINs, inferred).
 Kernel module roles: mostly confirmed from source paths (`/vobs/Etools-*_131H/`) + symbols — storage/NAND (nand/lld/ldec/dmac/mcmn_drv), power (upm/liro), IPC (osal_uipc), memory (dmm), GUI (grm_gles/grm_ma=Guiengine), I/O (hdmi/cec/sircs/indctr), logging (kikilog/osal_ulogio), sensors (compass/mag).
 
 ## Next (in progress / planned)
-- Subagents: FTL physical leaf contract (→ boot/0008, for the page-shadow guard), UI object/view framework (libObj/viewUnified2/CAMERA*/zakoMenuUtil → menu/).
-- Afterwards: CAMERA*.so engine wrapper details, idt↔dmm linkage, remaining auxiliary view .so files.
+- **§4 binary-subsystem agenda now fully resolved** (2026-12-09): every §4 priority #1–#8 + idt↔dmm + def-output(N/A) has a dedicated per-binary report or confirmed cross-ref. The last #8 kernel modules (upm/liro/cec/hdmi) got dedicated reports [binaries/0029–0032](<../binaries/>), all verified brick-neutral or low-risk (Backup-propId-only).
+- Remaining breadth (optional deepening): CAMERA*.so engine wrapper details, remaining auxiliary view .so files; continue the whole-firmware ELF sweep in [binaries/](../binaries/README.md).
