@@ -450,6 +450,11 @@ to the emulator until the engine co-dependency is fully modeled.
 
 ### 7.9 CORRECTION + deeper RE: liro adr was 0x43541000 (not 0x43500000); entry_pre/main don't wait on peers (2026-12-09)
 
+> ⚠️ **SUPERSEDED by §7.10.** The adr fix below is still not the whole story: `0x43541000` is the firmware
+> *VA*, but liro's `adr` **param** is a *physical* address (liro does `__va(adr)=adr−0x40000000`), so the
+> working param is **`0x83541000`**. With that, entry_pre/main run and return and the engine comes up live —
+> §7.8/§7.9's "shell dies" was the wrong-adr Oops, not a peer-wait. Read §7.10 for the validated recipe.
+
 **Factual correction.** §7.6–7.8 above have been corrected from `0x43500000` to **`0x43541000`**: the live
 `/sys/module/liro/parameters/adr` value `1129582592` is `0x43541000` (an earlier hex conversion here was
 wrong by 0x41000). This matters: av-cam.bin's entry vectors are **absolute VAs baked into the blob** —
@@ -502,3 +507,68 @@ And then the engine_host restructure (subagent Step B): bring up the peer layer
 and ensure the loader-handoff Backup RAM (cookie `0xAAAAAAAA`@0x82EC0000, props incl. `0x0051000F`) is
 present, THEN `insmod liro … delay=1`, THEN `echo > /proc/liro/start`. These are now well-specified but
 each is a substantial step; a live `--go` is not a single-command away.
+
+### 7.10 ★ BREAKTHROUGH — live engine bring-up WORKS; the "blocker" was a wrong adr param (2026-12-09)
+
+**The §7.8 "engine-start co-dependency / vCPU starvation" blocker does not exist.** It was entirely an
+artifact of passing liro the wrong `adr`. With the correct value the av-cam engine loads, `entry_pre` and
+`entry_main` both run and **return**, the engine starts ticking, and the serial shell stays fully
+responsive. Captured live in the sole-owner emulator (evidence: `packages/data/re/engine_live/`, gitignored).
+
+**The decisive fact: liro's `adr` param is a PHYSICAL address; liro converts it with `__va(adr) = adr −
+0x40000000`.** The RAM phys base is `0x80000000` (loader preload @0x80021000) and `PAGE_OFFSET = 0x40000000`,
+so `__va(pa) = pa − 0x40000000`. Therefore:
+- `adr=0x43500000` (§7.6–7.8, my first error) and `adr=0x43541000` (§7.9, my "correction") are **both VAs**,
+  not the param liro wants. Passing a VA makes liro compute `__va = adr − 0x40000000` = `0x03541000` /
+  `0x03500000`, which is **below phys RAM = unmapped** → the firmware "load" writes nothing (`loaded (ERR)`)
+  and liro Oopses reading the magic at `0x03541004` (`Unable to handle kernel paging request`,
+  `tsk_entry+0x150`, PC→0). That Oops — not a peer-wait spin — is what killed the shell in §7.8.
+- **Correct: `adr=0x83541000`** (the physical address). `__va(0x83541000) = 0x43541000` = the mapped kernel
+  VA, exactly where av-cam.bin expects to live (its entry vectors are absolute VAs in that window).
+
+**Live bring-up, verbatim from the capture (adr=0x83541000, delay=1):**
+```
+LIRO (liro) rev:4-MUSASHI
+Param:adrs=83541000, debug=1, delay=1
+entry point:43541000
+Load firmware /system/av-cam.bin to 43541000
+0 -> 43541000 : 0 9a103c loaded (OK)          # 0x9a103c = 10096700 B = full 10 MB av-cam.bin
+API support list / OSAL / Backup 2            # OSAL + Backup API table installed into the blob
+entry(pre) - 43541044   entry(main) - 43541058   suspend 43541068 resume 43541078 exit 43541088
+ram 43e791c0+0006190b   bss 43c27f39+001f404e  tail 43f43b00+4  limit 44136ffc+4
+start entry_pre(43541044)
+end entry_pre                                  # entry_pre RETURNS — no spin, no fault
+wait entry2(43541058)
+LIRO Waiting for writing /proc/liro/start      # delay=1 parks here; insmod returns rc=0
+--- then: echo > /proc/liro/start ---
+LIRO start
+start entry_main(43541058)
+end entry_main                                 # entry_main RETURNS (346 ctors + act_tsk(1))
+--- shell still responsive; /proc/interrupts shows the engine ticking: ---
+ 83: ...3029   98: ...3029   101/102: ...6062   133: ...218584 (GIC liro-133)
+```
+`av-cam.bin` is present in the clean NAND at `/system/av-cam.bin` (10096700 B, confirmed). The `Warning N is
+NULL!` lines (API slots 130–209) are optional OSAL/Backup entries the kernel side does not provide — benign.
+
+**Validated live engine bring-up recipe (sole-owner, zero brick risk, emulator-only):**
+1. Boot sole-owner: clean NAND (`dmode=0`), `A5K_QEMU=qemu/build-linux/qemu-system-arm`,
+   `A5K_FW=packages/data/firmware`, `A5K_SHELL=6701`, `-display none`.
+2. `insmod` the 30 `/usr/kmod` engine modules in order (osal_utm … sprop; §7.4 recipe) — the 5 storage
+   modules (devno/dmac/ldec/lld/nand) are already up from kernel-only init.
+3. `insmod /usr/kmod/liro.ko adr=0x83541000 fn=/system/av-cam.bin load=1 debug=1 delay=1` → firmware loads
+   to VA 0x43541000, `entry_pre` runs+returns, liro parks at `/proc/liro/start`, **insmod returns rc=0**.
+4. `echo > /proc/liro/start` → `entry_main` runs+returns → **engine live (liro IRQs tick), shell responsive**.
+
+**Kernel printk already reaches the shell socket.** Because `shell-socket` forces `console=ttyAM1` =
+UART2 (the same port as the getty), liro's `debug=1` printk is captured by a raw read of the shell socket —
+no separate console UART needed. The "shell died" in §7.8 was the getty being unschedulable during the
+wrong-adr Oops/CPU-pin, not a lost channel. Tooling: `packages/data/re/engine_live/liro_rawcap.py`
+(boot→30 kmods→liro) and `liro_gate.py` (fire the gate), raw-socket capture of all UART2 bytes.
+
+**What this unblocks.** The engine now comes up live under our control with the shell alive — the exact
+precondition rung-②/engine_host needed. entry_main returns and the engine idles on its registered command
+queues (per §7.9: sync-sends to absent peers return `0xfffffc04`, receives sleep — no crash). engine_host's
+remaining job is the userspace peer layer (§7.9 Step B: `0x94016A` reg-cb → MWF_Init → ABT_init →
+input/odl/grm/DDS/uxengine → ScalarDaemon_Init → InfraAvbbc_Init) so the engine processes frames and
+responds to `openView`; then `-DFIRSTVIEW_KEY='"view/STLREC"'` → live view → route-b overlay. The hard
+"does the engine even run outside im.elf?" question is now answered **yes**.
