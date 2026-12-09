@@ -344,19 +344,19 @@ handoff left to parameterize.
 ### 7.6 liro firmware-start = a bootin runtime mechanism (the last Option-A subtask), 2026-12-09
 
 Captured from a live full stock boot (`/sys/module/liro/parameters/`):
-`adr=1129582592` = **`0x43500000`** (the engine-firmware load address; matches the av-cam/engine region,
+`adr=1129582592` = **`0x43541000`** (the engine-firmware load address; matches the av-cam/engine region,
 guest phys = host phys − 0x40000000 per [binaries/0030](<../../../docs/RE/binaries/0030. liro-itron-on-linux-engine-rtos-host.md>)),
 but **`fn=` (empty), `load=0`** — yet the firmware is running (`/proc/liro/susres` present). So in the
 stock boot the "4-MUSASHI" engine firmware is **not** loaded via liro's module params, and **no userspace
 binary writes `/proc/liro`** (grep of `/usr/bin`+`/usr/lib` = none). bootin.elf (linked against
 libosal_utm/uipc + libbackup; strings `: 2: LIRO`) starts it through a **library/OSAL runtime path**
-(load the engine blob to `0x43500000` + trigger), not a simple file/param interface. The engine firmware
+(load the engine blob to `0x43541000` + trigger), not a simple file/param interface. The engine firmware
 is also not a plain `/usr/*.bin` (the `/usr/.../sabin/*` blobs are SA-DSP imaging microcode, a different
 layer).
 
 **Net for Option A:** everything up to and including insmod of all engine kernel modules (incl. liro at
-`adr=0x43500000`) is reproducible in the sole-owner boot and verified (§7.5). The one remaining piece is
-reproducing **bootin's liro firmware handoff** (how it stages the engine OS blob at `0x43500000` and
+`adr=0x43541000`) is reproducible in the sole-owner boot and verified (§7.5). The one remaining piece is
+reproducing **bootin's liro firmware handoff** (how it stages the engine OS blob at `0x43541000` and
 triggers the engine CPU). That is a focused RE subtask on bootin.elf + libosal, and is the clear next
 step before a live `engine_host --go`. Until it is done, a sole-owner `engine_host --go` would run its
 userspace inits against a liro with no firmware → the same ScalarDaemon/input_servant stall seen before.
@@ -377,7 +377,7 @@ role instances (`s g r u l i a`) — it has zero liro/firmware/mmap code (its "2
 **one separable, shell-reproducible call**:
 
 - im.elf (IMDB descriptor `.file=/usr/lib/libObj.so`) builds the liro param line
-  `%s adr=0x%x %s %s` → `adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 [delay=1]`
+  `%s adr=0x%x %s %s` → `adr=0x43541000 fn=/system/av-cam.bin load=1 debug=1 [delay=1]`
   (strings in im.elf @0x43ae/0x43d3/0x43a6).
 - libObj.so `pvt_ActionSetInitLiro`/`m_SetInitiLiro` → imported `ufw_ko_insmod`
   (libUsbControl.so @0x1af3c): `open(/usr/kmod/liro.ko)`→`mmap`→**`syscall(0x80=__NR_init_module)`**
@@ -401,7 +401,7 @@ So reproducing this gives a LIVE engine in the emulator, not a stub.
 ```
 # in a dmode=0 sole-owner boot (clean NAND), /usr + /system mounted:
 insmod the 33 /usr/kmod engine modules in the §7.4 order        # validated §7.5 (36 load, no wedge)
-insmod /usr/kmod/liro.ko adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 delay=1
+insmod /usr/kmod/liro.ko adr=0x43541000 fn=/system/av-cam.bin load=1 debug=1 delay=1
 # dmesg should show: Param:adrs=43500000… ; Load firmware /system/av-cam.bin to 43500000 ; … loaded
 echo 1 > /proc/liro/start          # fires entry_main → engine CPU boots → /proc/liro/susres appears
 # then (no im.elf present → no §7.3 conflict):
@@ -420,7 +420,7 @@ Ran the full §7.7 recipe on the deterministic dmode=0 sole-owner boot (clean ba
    `/system/av-cam.bin` present (10,096,700 B), `/usr/kmod/liro.ko` present.
 2. ✅ **30 engine `/usr/kmod` modules insmod'd cleanly** (osal_utm…sprop; fail=0; modcount 35) — reproduces
    §7.5.
-3. ❌ **`insmod liro.ko adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 delay=1` does NOT return and
+3. ❌ **`insmod liro.ko adr=0x43541000 fn=/system/av-cam.bin load=1 debug=1 delay=1` does NOT return and
    makes the whole guest unresponsive.** The `init_module` syscall blocks (liro's `tsk_entry` kthread),
    and — even when the insmod is **backgrounded** (`insmod … &`) on the guest — the serial shell is fully
    starved: it cannot flush even the first `echo`, for 120 s+. Had to TaskStop the QEMU.
@@ -447,3 +447,58 @@ call), then restructure engine_host to provide the peer before triggering `entry
 `delay=1` + `/proc/liro/start` as the gate: bring up engine_host's OSAL/ScalarDaemon side first, THEN
 write `/proc/liro/start`). This is consistent with CLAUDE.md §4 keeping the full im.elf-free replacement
 to the emulator until the engine co-dependency is fully modeled.
+
+### 7.9 CORRECTION + deeper RE: liro adr was 0x43541000 (not 0x43500000); entry_pre/main don't wait on peers (2026-12-09)
+
+**Factual correction.** §7.6–7.8 above have been corrected from `0x43500000` to **`0x43541000`**: the live
+`/sys/module/liro/parameters/adr` value `1129582592` is `0x43541000` (an earlier hex conversion here was
+wrong by 0x41000). This matters: av-cam.bin's entry vectors are **absolute VAs baked into the blob** —
+header `+0xC`=`0x43541044` (entry_pre), `+0x10`=`0x43541058` (entry_main) — and liro calls them directly.
+Loading at `adr=0x43500000` makes liro call `0x43541044` = wrong_base+0x41044 = garbage → fault →
+`complete()` never runs → insmod never returns. So **the §7.8 hang was (at least in part) this wrong
+address.** liro validates magic `*(adr+4)=="ORIL"` and `*(adr+8)==4` *relative to adr* (pass at any adr),
+so a wrong adr is not rejected — it faults later in entry_pre.
+
+**Deeper RE (opus subagent, av-cam.boot.c Hex-Rays + itron_cfg/itron_calls + liro.ko.c).** The earlier
+"spins waiting on a userspace peer" hypothesis is **wrong**: av-cam `entry_pre` (`sub_4355CE18`) and
+`entry_main` (`sub_4355CFFC`) both **run to completion and return** — entry_pre is MMIO + ITRON-object
+creation (creates 113 tasks/35 sems/… but activates none) with only *while-busy* HW polls on the fill
+engine `0xF30A1284` (bit31) and DMA `0xF010201C` (bit6); entry_main runs 346 ctors then `act_tsk(1)` and
+returns. No OSAL primitive spins (`snd_sync` to an unregistered queue returns `0xfffffc04`; rcv/pool
+*sleep*). **The vCPU saturation is the av-cam engine running normally** (liro-hosted µITRON tasks +
+`sta_cyc(1)` frame cyclic + hwtimer on QEMU_CLOCK_VIRTUAL) on an RT kthread bound to CPU0–2 — the exact
+"CPU never idle" mechanism of RE_ENGINE_OOPS §3.3 — which starves the sole-owner serial shell under TCG.
+
+**im.elf infra-init order (Q1).** BEFORE the liro insmod: `osal_reg_sync_msg_queue_cb(0x94016A)` (launcher
+queue), then stage-u `.so`: libosal×3, libbackup, `odl_init`, KikiLog, libSysDef, **`MWF_Init`**,
+**`ABT_init`** (arbiter worker on `0x1490211`), `infra_input_init`, libJiritsu. ★ **then
+`init_module(liro, adr=0x43541000 …)`** → entry_pre+entry_main. AFTER: UPM handshake
+(`osal_reg_sync_msg_queue_cb(0x920169)` + `snd_sync 0x920114`), then stage-i: CoreSync, `grm_init`, gs,
+`DDSUserInit`, `uxengine_init`, Indctr/Tp/Hotshoe/Sircs/InfraDial/Lanc, **`input_servant_init`**,
+**`ScalarDaemon_Init`** (arbiter resource `0x1540432`), HapiLib, Selector, **`InfraAvbbc_Init`** (the
+`0x61003c` AVBBC peer the engine sync-sends to), media/mpr/USB/HDMI/CEC/NFC/net; stage-a
+`Application_System_Init`. So the engine's command-queue peers (ScalarDaemon/InfraAvbbc/servants) come up
+*after* the engine — the engine is designed to start and then idle on its registered queues
+(`0x740017`, `0x7302F0`, `0x2804c0`, …) until the drivers attach.
+
+**Corrected-adr live retest (2026-12-09).** Re-ran the sole-owner bring-up with the **correct**
+`adr=0x43541000 … delay=1`: the shell still dies on the liro insmod. With `delay=1` entry_main is gated,
+so this points at **entry_pre's HW busy-poll** (fill/DMA MMIO reporting busy=1 in the bare bring-up
+context, because the pre-liro engine-HW init that the stock boot performs did not run) and/or the RT
+kthread pegging a vCPU under TCG/BQL. The serial shell dies, which blocks the in-guest runtime trace.
+
+**Remaining work (precise).** Two concrete, separable items:
+1. **Engine-HW bring-up context** — determine what sets the fill (`0xF30A12xx`) / DMA (`0xF01020xx`)
+   engine into a non-busy state before entry_pre in the stock boot (an MMIO init or an engine command in
+   an earlier phase), and reproduce it before the liro insmod; the subagent's decisive runtime check is
+   `tools/a5ktrace` on the `kliro_*` threads right after `/proc/liro/start` to catch the first blocking
+   `osal_rcv_msg_tmo(-1)` / the first `snd_sync`→`0xfffffc04` (names the first missing peer:
+   `0x924127` UPM or `0x61003c` AVBBC) — but this needs the shell to survive, i.e. item 2 first.
+2. **TCG vCPU/BQL starvation** — run engine_host/the control shell off CPU0–2 (CPU3/Android core) or
+   give QEMU ≥4 vCPUs with host headroom so a live engine does not starve the shell (RE_ENGINE_OOPS §5
+   CPU-barrier fix is the principled version).
+And then the engine_host restructure (subagent Step B): bring up the peer layer
+(`0x94016A` reg-cb → MWF_Init → ABT_init → input/odl/grm/DDS/uxengine → ScalarDaemon_Init → InfraAvbbc_Init)
+and ensure the loader-handoff Backup RAM (cookie `0xAAAAAAAA`@0x82EC0000, props incl. `0x0051000F`) is
+present, THEN `insmod liro … delay=1`, THEN `echo > /proc/liro/start`. These are now well-specified but
+each is a substantial step; a live `--go` is not a single-command away.
