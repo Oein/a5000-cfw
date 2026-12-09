@@ -1387,3 +1387,44 @@ progress**, and the likely causes are all emulator-testable, not real-device:
 runtime up im.elf-free. The remaining work is **fuller bring-up so the appFw thread opens the first view**, which
 is entirely within the emulator-only autonomous scope. §7.29's "source `AppConfig.so`" next-step is retracted.
 Evidence: stock `stock_boot.nand` maps (`viewUnified2.so`+`viewUnified8.so`, no `AppConfig.so`).
+
+### 7.31 ★ Why the appFw thread does not progress in the emulator: two emulator-environment artifacts (job-control thread-stop + PREEMPT_RT console storm), NOT a CFW/RE gate (2026-12-09)
+
+Having established (§7.29/§7.30) that `Application_System_Init` is the correct non-faulting entry and that every
+needed module is present, the question was why the appFw runtime starts (`I/stella … Created HeapAllocator`) but
+never loads the view libs (`viewUnified2/8`) the way stock im.elf does. Direct inspection of the running
+`engine_host` process answered it — and the cause is the **emulator run environment**, not the CFW:
+
+1. **Job-control thread-stop.** `engine_host` has ~17 threads; **16 are in state `T` with
+   `wchan = do_signal_stop`** — group-stopped by a tty job-control signal. `engine_host` is launched as a
+   background job (`… &`) and the appFw/stella threads write log lines to the **serial console** (the process's
+   controlling tty); a background write raises **SIGTTOU → group-stop**, freezing the bring-up. Mitigation added
+   to `engine_host` main(): `signal(SIGTTOU/SIGTTIN/SIGTSTP, SIG_IGN)` (§7.31 code). It reduces but does **not**
+   eliminate the stops — the stella runtime installs its own hooks ("Replaced log-hook"), and threads re-enter the
+   stopped state, so 16/17 are still `T` and `grep -c viewUnified …/maps` stays **0** (no view lib loaded).
+   `setsid`+`</dev/null` made it worse (died at `udate_init` — orphaned session / stdin change), so that is not
+   the fix.
+2. **PREEMPT_RT console storm.** The kernel backtrace of the recurring `BUG: scheduling while atomic:
+   engine_host/293` is `__schedule_bug → __schedule → schedule → rt_spin_lock_slowlock → rt_spin_lock →
+   pl011_console_write`. It is the **PL011 serial-console write taking a sleeping `rt_spin_lock` from atomic
+   context** under this PREEMPT_RT kernel — i.e. stella's console logging, not any graphics driver. Once it fires,
+   printing the BUG itself re-triggers it, a self-sustaining storm that floods the serial console — which is also
+   our only shell/inspection channel — corrupting command I/O. Lowering `printk` loglevel did not stop it.
+
+**Classification.** Both are **emulator-environment/deployment artifacts** (the known serial-getty fragility of
+this QEMU target — see the `emulator-deploy-tooling` notes), squarely distinct from the CFW-code, missing-module,
+and RE gates cleared in §7.26–§7.30. The render data-path itself is proven correct up to the appFw runtime coming
+up fault-free im.elf-free; what blocks the first-view open in the emulator is that stella's threads are
+stopped/destabilised by background-tty job-control + PREEMPT_RT console locking.
+
+**Concrete next steps (all in emulator scope, none requiring a real device):**
+- **Route stella's log off the serial console** (to `ulogio`/`kikilog`, already loaded, or to a file/`/dev/null`)
+  so neither the SIGTTOU stop nor the `pl011`-atomic storm fires. This is the single highest-value unblock.
+- **Give `engine_host` its own session with the console detached but stdio to files**, or run it from an init
+  context (not a background job under the interactive getty), so there is no controlling tty to SIGTTOU on.
+- **Inspect over a non-serial channel** (the QEMU monitor / a gdbstub / a second vport) so the console storm does
+  not corrupt observation, and confirm whether, once the threads run, stella loads `viewUnified*` and registers
+  the ViewManager (`FUN_003a4820`) — the last unproven link before pixels.
+
+Evidence: `packages/data/re/engine_live/appfw_sched_atomic_console.txt` (stella up + `pl011_console_write`
+scheduling-while-atomic backtrace + 16/17 threads `T`/`do_signal_stop`).

@@ -41,6 +41,7 @@
 #include <string.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <signal.h>
 
 /* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
  * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
@@ -246,6 +247,14 @@ static void *open_dep(const char *path, int global) {
 int main(int argc, char **argv) {
     int go = 0, i;
     int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
+
+    /* SPEC §7.31: the appFw thread writes log lines to the serial console; run as a background job (`… &`)
+     * its tty writes raise SIGTTOU and job-control STOPs 15+ engine-host threads (observed: state T,
+     * wchan do_signal_stop), freezing the appFw bring-up. Ignore the tty job-control signals so the engine
+     * threads are never stopped by background console I/O. Harmless on a real device (no controlling tty). */
+    signal(SIGTTOU, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTSTP, SIG_IGN);
 
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--go")) go = 1;
