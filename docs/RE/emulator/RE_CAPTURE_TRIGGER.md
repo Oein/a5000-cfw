@@ -422,6 +422,35 @@ foreground Bash call) that waits for `a5kshell … 'echo RDY'`, nudges live view
 `SHD_sanity` probe, then injects — all before the task returns. Guest shell came up ~4 s, engine-live
 (SHD=20) right after.
 
+### 3.11 Option B mechanism, fully mapped (2026-12-09)
+With C closed, B (inject the already-registered **bionic** camera client and call `CameraSeqUtil::
+sendSDComMsg(0x1008)` / the stub-free `cap_so.c` design) is the remaining SDCom route. Its pieces are now
+pinned, and `a5kinject`'s ptrace core (attach → hijack a thread → call a 2-arg function `(r0=path,r1=flags)` →
+catch the return) is **reusable** — only the target function address and the payload ABI change:
+* **This is a hybrid glibc/bionic system.** `im.elf` is glibc (`libc-2.11`, `__libc_dlopen_mode @c37cc`, which
+  is what `a5kinject … c37cc` uses); the camera services (`scalaralauncher` 469, `mediaserver` 173,
+  `HeapWorker` 485, `system_server` 418) are **bionic** (`/android/system/lib/libc.so` at `0x22e00000`,
+  `libdl.so` at `0x23000000`).
+* **Bionic `libdl.so::dlopen` is a `return 0;` placeholder** (`+0x1a0c`) — bionic wires the real implementation
+  (`do_dlopen` in `/android/system/bin/linker`) into the GOT at load time. So a bionic injection must call the
+  **linker's `do_dlopen`**, not the libdl stub. The `linker` binary is **stripped** (only the `dlopen` rodata
+  string is named), so its `do_dlopen` offset has to be recovered by analysis (xref the `"dlopen"` string, or
+  follow the GOT slot bionic patches into `libdl.so`).
+* **Caller-soinfo caveat.** Bionic `do_dlopen` reads the return address to find the calling `soinfo` (for
+  relative/name resolution); an injected call's return address is our scratch stub, not a mapped `soinfo`.
+  Using an **absolute** payload path (as `cap2.so` already does, `/android/a5k/…`) is expected to sidestep
+  this, since absolute paths don't need caller-relative resolution — but this is the one point that must be
+  verified at run time.
+* **Payload must be bionic-built** (`build.sh a5000-ndk` / `a5k-ndk` docker), not the glibc `a5k-cross` used
+  for `cap2.so`, because it loads into a bionic process and links bionic `libc`. The logic is `cap_so.c`'s
+  original `CameraSeqUtil::getInstance()` + `sendSDComMsg(0x1008)` — correct for a process that *does* map
+  `libcameraseq`.
+
+So option B = {recover linker `do_dlopen` offset from the stripped linker} + {bionic payload from `cap_so.c`} +
+{`a5kinject <camera-service-pid> payload.so <linker_do_dlopen_off> linker`, absolute path} + {verify the
+caller-soinfo path at run time}. No new injector tool is needed; the open work is the stripped-linker analysis
+and the NDK payload build, with one runtime caveat to confirm.
+
 ## Appendix — key functions
 
 | VA | role |
