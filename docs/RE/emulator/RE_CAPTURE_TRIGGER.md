@@ -203,6 +203,18 @@ construction. The concrete runtime recipe: boot → read `0x43ec1f68[0..0x10]` a
 word → find the id whose handler is `FUN_43a8a30a` (EnterCap) → `ctxpoke` `CapSeqID (*(u32*)0x43dd3430)` to
 that id (or the id that precedes it so the pump advances into it) and watch the §3.2 probes fire.
 
+**Correction / refinement:** the `.bss` conclusion above was too strong. The table slots `0x43ec1f68[id]`
+*are* statically populated with descriptor pointers (id 1–3 → `0x43dc4b88`, id 4 → `0x43dc1630`,
+id 0xa → `0x43dc1bdc`, id 0x10 → `0x43dc1600`, …); only the descriptor *bodies* are `.bss`. The descriptor
+initialiser is **`FUN_437c78d4`** (static ROM code, found by write-xref to the slots): it walks all ~17
+descriptors and binds each with the **same two common setup routines** `FUN_437c71b8(desc, a, b)` +
+`FUN_439399d4(desc, u4, u3)` (where `a`,`b` come from `FUN_43a6cce6`/`FUN_43a6cd32`, set once) — i.e. it does
+**not** store a per-id handler literal. So the per-stage handler (e.g. `FUN_43a8a30a` EnterCap) is reached
+through the **descriptor + phase state machine**, not a flat `id → handler` slot. Net: the `id → EnterCap`
+mapping is recoverable, but needs either (i) decoding the descriptor state machine (`FUN_437c71b8`/
+`FUN_439399d4` + the phase switch) one more layer, or (ii) a quick **runtime** read of the live descriptors +
+a `CapSeqID` sweep. Both are bounded; neither is a wall. This is the precise open edge of the trigger work.
+
 ---
 
 ## Appendix — key functions
