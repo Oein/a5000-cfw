@@ -172,10 +172,18 @@ Open risks to watch at `--go` (all observation-only, brick-0):
   drivers are up.
 
 ### 7.1 `--go` attempt results (2026-12-09, emulator, brick-0)
-- ✅ **Sole-owner boot VALIDATED.** With `/setting/mode/dmode` = `0` planted and a cold reboot, init
-  does *not* launch im.elf/bootin (`IMELF=0` by scanning `/proc/*/cmdline`, on two fresh boots); kernel +
-  drivers + Android userspace are up (`NPROC≈70`). So engine_host `--go` can be the sole engine owner —
-  the rung-② scenario — without fighting im.elf. `dmode`+a5k dir removed afterwards → stock boot restored.
+- 🟡 **Sole-owner boot — OBSERVED but INCONSISTENT (not yet reliably validated).** With
+  `/setting/mode/dmode` = `0` planted and a cold reboot, on **two** fresh boots init did **not** launch
+  im.elf (`IMELF=0` by scanning `/proc/*/cmdline`; kernel + drivers + Android userspace up, `NPROC≈70`) —
+  the sole-owner / rung-② scenario. But on **two later** boots with the same `dmode=0` present, im.elf
+  **was** running (`IMELF=1`). So `dmode=0 → no im.elf` is **not deterministic in these runs** and an
+  earlier "VALIDATED" claim was premature. Unexplained; candidates to rule out: (a) a HOT/warm-resume
+  path (warm-resume=on is default) where init does not re-run and the pre-dmode state resumes — the
+  `monitor quit`+relaunch cycles must be confirmed to be true cold boots; (b) `dmode` is consumed only
+  on a specific boot branch; (c) a respawn/other launcher starts im.elf after init. **Must pin this
+  deterministically before relying on dmode=0 for `--go`.** `dmode`+a5k dir removed afterwards → stock
+  boot restored. (Note: when im.elf *is* running it pins the TCG CPU and the serial getty slows/wedges,
+  which is likely why the dmode=0 deploy pushes below timed out.)
 - ⚠️ **Deploy surface under dmode=0 differs.** `/android` tmpfs is **not mounted** (the Android app /
   Sony UI mounts it; dmode=0 skips that), so the route-b `/android/a5k` staging dir does not exist.
   Writable spaces are `/tmp` (nflasha10), `/setting` (nflasha2), `/log` (nflasha11) — all **sync vfat**
