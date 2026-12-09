@@ -615,3 +615,22 @@ primitives (`a5kinject` do_dlopen for bionic, `camshoot` ptrace-call) are proven
 | `0x437ccfe8` | capture entry (`FUN_437c7674(h,0)`) |
 | `0x436f94a0` / `0x436f9494` | EnterCap / its gate flag `*(DAT_436f949c+6)` |
 | `0x436faef4` | resource-0x1B busy query (service `0xd00c`) |
+
+### 3.14 No Android camera stack — it is all Sony-native "stella"; CameraHardwareDiadem is unused here (2026-12-09)
+Probing the Android side to try option (b) (open the camera via `CameraService` so the HAL instantiates)
+settled the architecture: `service list`, `pm list packages` and `ls /system/bin` all return **nothing**
+camera-related. There is **no standard Android camera app, no `CameraService`, no `am`/`pm`/`service` path** on
+this device. The camera UI is entirely **Sony-native "stella"** (the `UX_WINDOW_SYSTEM` / UIPC `MsgQue`
+framework inside `im.elf`, pid ~147, a 640×480 window server).
+
+This corrects the target of §3.12–§3.13: `android::CameraHardwareDiadem` (in `libcamera.so`) is the
+**Android-API HAL**, which **this device's native flow never uses** — which is exactly why no instance is ever
+created (§3.13) and why `takePicture` has nothing to act on. It was a fully-analysed but **unused** path.
+
+**So the capture trigger is a Sony-native-UI action**: `stella`/`im.elf`'s S2 (full-press) handler drives the
+still capture through `im.elf` → engine, over `requestModelExecute`/appFw or a UIPC `MsgQue` — **not** SDCom
+from a fresh client (daemon-rejected, §3.10) and **not** the Android HAL. `im.elf` is glibc and directly
+injectable (`a5kinject … c37cc`), so the remaining, well-scoped RE thread is to trace `stella`'s S2→capture
+sequence to a callable entry point inside `im.elf`/`libObj` and invoke it (the `requestModelExecute("model/
+CAMERA", …)` mechanism of `grpcmd_so.c`, §3.6, is the leading candidate). The engine-side develop machinery
+(DCV/NR/AE/WB) and all injection primitives are proven; the open item is this one native-path trace.
