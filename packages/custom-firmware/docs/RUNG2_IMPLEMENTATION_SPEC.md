@@ -1649,3 +1649,44 @@ remaining rung-② gap is the **present driver**: nothing issues the GLES swap c
 (§7.38). Track B achieves render today because im.elf supplies that swap; rung-② needs it reproduced. The render
 goal is therefore **achieved on the primary track and bounded-but-incomplete on the im.elf-free track**, with the
 missing piece precisely located at the GLES-swap→present-walk driver.
+
+### 7.39 ★★★ CORRECTION to §7.38 + gap moved downstream: the present chain (GLES swap → present walk → vdf_send_update) DOES fire in our host; the remaining gap is the VDF-worker→HW step — the ch53 panel scanout register is never programmed (2026-12-09)
+
+Tracing the present chain (all five functions confirmed as libObj: `gles_swap` 0x644c80, `musashi_post` 0x5342b4,
+`present_walk` 0x5ddeea, `vdf_send` 0x5dc3d4, `rigel_comp` 0x6789e8) in our `--go </dev/null` host (view up, §7.36)
+gives a result that **corrects §7.38**:
+
+| probe | fired in our host |
+|---|---|
+| `gles_swap` (DMP-EGL swap commit, 0x644c80) | **3×** |
+| `musashi_post` (Porting_Musashi update-frame, 0x5342b4) | **19×** |
+| `present_walk` (0x5ddeea) | **3×** |
+| `vdf_send` (vdf_send_update, 0x5dc3d4) | **3×** |
+| `rigel_comp` (Rigel WindowServer, 0x6789e8) | 0 (expected — Android plane, not ch53) |
+
+**So §7.38 was wrong: the GLES swap commit IS issued and the whole present chain runs in our im.elf-free host,
+submitting to ch53 three times at startup.** (Another premature conclusion corrected, like §7.30/§7.33/§7.34.)
+
+**But the panel still does not light, and the gap is now pinned downstream at the HW register.** Reading the VPH
+AIF ch53 scanout register (PA `0xF3441320`, `display/0003`/`0009`):
+- **Stock** (stock_boot.nand): `0xF3441320 = 0x8f7ee000` (panel buffer phys), `+0x04 = 0x500` (pitch = 640×2),
+  `+0x0c = 0x1df` (height−1 = 479). **The register is real and backed in this emulator, and stock programs it.**
+- **Our host**: the entire `0xF3441320` region reads **0** — the ch53 panel channel is never programmed, even
+  though `vdf_send_update` fired 3×.
+
+`vdf_send_update` only *posts a type-5 record to the VDF worker* (osal queue `0x7FFFBB`, `display/0005`); the
+**VDF worker thread** is what programs `0xF3441320`. So the remaining rung-② render gap is precisely the
+**VDF-worker → ch53-register step**: our host runs the present chain and posts the records, but the panel channel
+never gets the buffer phys. The cause is not yet determined (do NOT over-conclude): candidates are (a) the VDF
+worker thread for the panel port isn't running / its queue 0x7FFFBB isn't serviced in our host, (b) the panel VDF
+output pin isn't connected (the engine-internal connect, §7.26, may bring up the view port but not the panel
+scanout), or (c) the record's phys is conveyed in a form the worker can't resolve (path A `+0x20` vs path B `+0x28`,
+`display/0005`). 
+
+**Next (in scope, precise):** trace the VDF worker (queue 0x7FFFBB) and the ch53-programming function (the type-5
+handler that writes `0xF3441320`) in our host — does the worker run, does it receive the 3 records, where does it
+stop before the register write — and compare to stock. Also read the record our `vdf_send` submitted (r0 at the
+probe = `0x05398a8c`, `+0x20` = phys) to see what buffer our engine painted. The render chain now runs end-to-end
+in software; only the final HW scanout programming is missing. Evidence:
+`packages/data/re/engine_live/present_chain_fires_host.txt` (3× vdf_send) + stock ch53 register
+`0xF3441320=0x8f7ee000` vs our all-zero.
