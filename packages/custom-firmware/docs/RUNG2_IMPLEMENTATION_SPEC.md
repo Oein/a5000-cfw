@@ -2039,3 +2039,36 @@ single im.elf-free `engine_host`. This is the first time rung-② has put UI pix
 im.elf-free, in the emulator, control-confirmed. The last piece for *live-view* views is the known engine
 object-graph bring-up. `so_boot2.nand` preserved as `so_boot2_pristine.nand` (a working clean sole-owner NAND).
 Still brick-0, emulator-only.
+
+#### 7.45.1 §7.45 REPRODUCED (render is robust) + the render/display split: ch53 scanout is NOT programmed → DISPLAY still needs the engine VDF panel connection
+
+A second good-boot run reproduced §7.45 exactly (same `so_boot2_pristine` content, `uiview_probes`,
+`engine_host_uiview`): `vm_register`×1, `openView`×1, `idgen_get`×1609, `is_diadem`×151, **`widget_draw`×25**,
+`gl_common` painted (39025/524288 sampled), panel buffer `0x8F700000+1MB` painted (43008/65536). **So the
+im.elf-free UI render of §7.45 is reproducible, not a one-off.**
+
+Two refinements:
+- **The boot nondeterminism was partly probe-induced.** Runs that instrumented the present-pipeline functions
+  (`scan_probes`: vdf_send/present_walk/gles_swap) hit the exception monitor; runs with `uiview_probes`
+  (vm_register/openView/idgen/widget_draw/is_diadem) boot clean and reproduce the render. Instrumenting the hot
+  present path during boot perturbs TCG timing enough to crash the sole-owner boot. Use `uiview_probes` (or no
+  present-path probes) for reliable sole-owner runs on `so_boot2_pristine`.
+- **ch53 scanout register (`0xF3441320`) is 0 even in the good, rendered runs.** So the UI view RENDERS to the
+  panel buffer (widget raster → PPF, proven) but does NOT program the ch53 scanout register — the painted buffer
+  would not actually display on the panel. This is the **render vs display split**:
+  - **RENDER** (widget build → WidgetSystem raster → P3D → tiled target → PPF → panel buffer): **works im.elf-free**
+    (reproduced).
+  - **DISPLAY** (program ch53 `+0x20` with the buffer phys so VPH scans it out): **not done** by the standalone UI
+    view in the engine-parked host. Per `display/0005`, the stock menu's OSD reaches ch53 through the
+    FbContainer→VDF submit, and per `display/0003`+§7.26 the VDF panel output is connected by the engine-internal
+    `MWF::ObjPin::Connect`. With the engine PARKED, that panel VDF connection is never established, so nothing
+    programs ch53 — the same `vdf_if_port_send_update`→VDF-worker→ch53 gap as §7.39, and the same engine-internal
+    VDF-connect dependency as the memory thesis.
+
+**Net, fully honest:** rung-② renders a UI view's pixels into the panel buffer im.elf-free (robust, control-confirmed
+§7.45, reproduced §7.45.1). To make those pixels actually scan out — and to render engine/live-view views at all —
+the one remaining dependency is the **engine's VDF panel connection / object-graph bring-up** (`MWF::ObjPin::Connect`
++ EE_START, §7.26/§7.43). So both remaining rung-② render pieces (UI-view display scanout AND live-view views)
+converge on the single known hard problem. Track B sidesteps it by letting im.elf establish the VDF panel
+connection + program ch53, then detouring the buffer phys. `so_boot2_pristine.nand` = the working clean sole-owner
+NAND for all of this.
