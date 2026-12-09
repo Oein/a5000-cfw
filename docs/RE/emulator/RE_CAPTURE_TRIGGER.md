@@ -476,6 +476,43 @@ is therefore: pin which scalar process owns the connected channel-`0x1540432` `S
 instance (a `libscalar*` global/singleton, or a heap scan for the `SDComIPC` layout), then build the bionic
 payload around it and inject via the `0x3f058e4` `do_dlopen`.
 
+### 3.12 Option B — capture trigger analytically SOLVED (owner + one-call trigger found, 2026-12-09)
+Tracing the `0x1540432` users settles it. That channel is the **general ScalarDaemon command channel** (shared
+by `libcamera`, `libscalar_indicator`, `libscalar_sysstatus`, `libscalar_caution`, `libscalar_displaymanager`,
+`libscalar_settings`, `libScalarDaemon`, …), which is exactly why the daemon demultiplexes by **registered
+client identity** and ignored `cap2.so`'s unregistered second client (§3.10). The camera capture command is
+owned by **`libcamera.so`, class `android::CameraHardwareDiadem`** (the camera HAL — it also exports
+`HAL_openCameraHardware`/`HAL_getNumberOfCameras`), and the trigger is a **single method**:
+
+```
+android::CameraHardwareDiadem::takePicture()          // libcamera.so +0x16f4c
+  -> CameraHardwareDiadem::SDComMsg_Basic(this, 0x1008, 0)
+       ipc = *(SDComIPC**)(this + 12)                 // the ALREADY-CONNECTED camera ipc
+       createNewTransactionId(ipc); msg = createNewMessage(0x1540432, 5, tid)
+       setMessageId(msg, 0x1008); SDComIPC::sendSync(ipc, msg, &reply, 0)
+```
+
+This is the *same* sequence `cap2.so` replayed (§3.10) — the only difference is it uses the HAL's own connected
+`ipc`, so the daemon accepts it. `CameraHardwareDiadem` is a `SDComIPCListener` (`*(obj+4) = &vtable
+SDComIPCListener + 8`) with its `SDComIPC*` at **`obj+12`**. So the full capture live-trigger reduces to:
+
+1. **Inject** the camera-service process (the one mapping `libcamera.so`; the Android CameraService, i.e.
+   `mediaserver` 173, which maps `libsdcom` and the camera HAL) via the recovered bionic `do_dlopen`
+   (`0x3f058e4`, `(name,flags)`, no caller check — §3.11) with a **bionic-built** payload.
+2. **Locate the `CameraHardwareDiadem` instance** in that process. It is created by
+   `HAL_openCameraHardware`/`createInstance` and held by the CameraService (no global singleton in the HAL), so
+   the payload **heap-scans for its signature**: an object whose `+4` equals `&SDComIPCListener_vtable+8` and
+   whose `+12` is a pointer into the (connected) `SDComIPC` heap — unambiguous.
+3. **Call** `takePicture()` (`libcamera_base + 0x16f4c`, Thumb) on that instance — one call — while the av-cam
+   develop probes (`FUN_437be460`/`EnterCap`/`DCV`/`NR`/`AE`/`WB`) are armed, which then live-verifies all four
+   recovered `CalcParam` formulas at once.
+
+**Status: the capture trigger is analytically complete** — owner, exact entry (`libcamera +0x16f4c`), object
+layout (`ipc@+12`, listener-vtable signature), injection primitive (`do_dlopen 0x3f058e4`) and the reason it
+beats §3.10 (reuses the registered connection) are all pinned. The only remaining work is **execution**: build
+the bionic payload (`a5k-ndk`: heap-scan + `takePicture` call) and run the inject+trigger+observe pass. No RE
+wall, no tooling gap, one focused NDK build.
+
 ## Appendix — key functions
 
 | VA | role |
