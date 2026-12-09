@@ -30,7 +30,7 @@
  * Signature is taken from sdcom/0007 §5 (INFERRED from the decompile — confirm against the
  * real libarbiter_proxy.so prototype before trusting on a device):
  *   int ABT_set_state(int cmd, int cat, const char *func, const char *param,
- *                     const char *env, const void *blob /*40B*/, int tag);
+ *                     const char *env, const void *blob40, int tag);
  *
  * Build: packages/custom-binary-app/build.sh toolchain (docker a5k-cross, glibc ARM).
  *   arm-...-gcc -O2 -o abtd2a abtd2a.c -ldl
@@ -65,7 +65,8 @@ static const char *kCandidates[] = {
 };
 
 static abt_set_state_fn resolve(void **hout) {
-    for (int i = 0; kCandidates[i]; i++) {
+    int i;
+    for (i = 0; kCandidates[i]; i++) {
         void *h = dlopen(kCandidates[i], RTLD_NOW | RTLD_GLOBAL);
         if (!h) continue;
         abt_set_state_fn f = (abt_set_state_fn)dlsym(h, "ABT_set_state");
@@ -85,7 +86,10 @@ static int emit(abt_set_state_fn f, int cmd, int cat) {
 
 int main(int argc, char **argv) {
     int cmd = ABT_SET_A, cat = 2, do_boot = 0;
-    for (int i = 1; i < argc; i++) {
+    void *h = 0;
+    abt_set_state_fn f;
+    int rc, i;
+    for (i = 1; i < argc; i++) {
         if      (!strcmp(argv[i], "--boot"))  do_boot = 1;      /* send BOOT_CMP(6) first (cold arbiter) */
         else if (!strcmp(argv[i], "--cmd") && i + 1 < argc) cmd = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cat") && i + 1 < argc) cat = atoi(argv[++i]);
@@ -97,12 +101,11 @@ int main(int argc, char **argv) {
             return 2; }
     }
 
-    void *h = 0;
-    abt_set_state_fn f = resolve(&h);
+    f = resolve(&h);
     if (!f) { fprintf(stderr, "abtd2a: ABT_set_state not found (is libarbiter_proxy.so present?)\n"); return 1; }
 
     if (do_boot) emit(f, ABT_BOOT_CMP, cat);   /* move arbiter state 1 -> 2 + flush deferred queue */
-    int rc = emit(f, cmd, cat);                /* SET_A -> state 2->4 -> onD2ARequested -> state 5 */
+    rc = emit(f, cmd, cat);                    /* SET_A -> state 2->4 -> onD2ARequested -> state 5 */
 
     fprintf(stderr, "abtd2a: done. Verify the ScalarDaemon reached state 5 (a client connect\n"
                     "        to 0x1540432 now returns 0), with im.elf NOT emitting SET_A.\n");
