@@ -2457,3 +2457,26 @@ engine-session bring-up at the heart of the §7.23/§7.48 object-graph problem, 
 to "the one event that advances 6 already-realized models to object-creation." A runtime trace of the EE_START
 reply path on the released engine (non-serial channel, to dodge §7.31) or issuing `SetEE` after the view opens are
 the concrete next experiments. Track B sidesteps this (im.elf posts the event); brick-0, emulator-only.
+
+#### 7.49.5 Diadem-force does NOT advance the engine-view object-create — so the §7.49.4 gate is the engine's EE_START-completion event, not the SET_A view-mode deferral (decisive negative, 2026-12-09)
+
+Tested the §7.49.4 hypothesis that the obj-create stall is the SET_A view-mode deferral: `engine_host_stlrecd`
+(`-DSTLREC_TEST="view/STLREC" -DSTLREC_DIADEM`) forces the Diadem gate `dword_F13D84=0` to SKIP the SET_A deferral
+before opening the model-owning engine view. Result on a clean EXC=0 boot: **identical to §7.49.3/4** — `openView`=0,
+`realize_dispatch`×6, but `objmgr_tick`×0, `objrenderer_create`×0, `seqpinconnect`×0, ch53=0.
+
+**So forcing Diadem (skipping the SET_A view-mode deferral) does NOT advance object-creation.** The hypothesis is
+refuted: the gate that keeps `FUN_003325dc` (and thus the obj-mgr tick → `CreateObject` → ObjRenderer →
+SequencePinConnect) from firing is **not** the view-mode/Diadem deferral — it is the **engine's actual
+EE_START-completion event**. The Diadem gate controls UI-view activation (it is why §7.45's BASE_MENU drew), but the
+engine-view's object-graph realization waits specifically on the released av-cam subcpu engine processing EE_START
+and posting its completion — which a view-mode flag cannot substitute for.
+
+**Refined terminus.** The rung-② live-view blocker is confirmed to be the **engine-session EE_START completion**: the
+6 realized models wait for the engine to signal EE_START done (posting the event that invokes `FUN_003325dc`), and
+the released engine does not post it. This is the §7.23/§7.48 engine-session/object-graph dependency, now isolated
+to a single signal and shown to be independent of the view-mode deferral. The concrete next experiments are
+engine-side: (a) issue `SetEE`/`scn_mode` after the view opens (does the engine then complete EE_START?), (b) a
+runtime trace of the EE_START command/reply on the released av-cam subcpu engine (needs a non-serial channel, §7.31)
+— both target whether/why the released engine never completes EE_START. Code committed: `engine_host.c`
+`STLREC_DIADEM` option. brick-0, emulator-only.

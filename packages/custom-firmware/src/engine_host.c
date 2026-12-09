@@ -406,6 +406,16 @@ int main(int argc, char **argv) {
             if (ov) {
                 const char *vn = STLREC_TEST;   /* e.g. "view/STLREC" (ViewStlrec owns model/STILL_REC) */
                 sleep(3);  /* let the appFw settle its boot view + the engine tasks come up */
+#ifdef STLREC_DIADEM
+                {   /* §7.49.5 test: the §7.49.4 stall is the SET_A deferral — the engine-view activation is
+                     * STASHED pending EE_START, so FUN_003325dc (obj-create driver) is never invoked. Force
+                     * Diadem (dword_F13D84=0) to SKIP the SET_A deferral so the activation runs IMMEDIATELY,
+                     * testing whether object-create + SequencePinConnect then run without waiting on EE_START. */
+                    void *aisym2 = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
+                    if (aisym2) { volatile unsigned int *g = (volatile unsigned int *)((uintptr_t)aisym2 - 0x7029e8 + 0xF13D84);
+                                  fprintf(stderr, "  [stlrec] force Diadem gate@%p was=%u -> 0 (skip SET_A deferral)\n", (void*)g, *g); *g = 0; }
+                }
+#endif
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
