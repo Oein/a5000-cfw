@@ -36,14 +36,14 @@ From the decompile corpus (callers in `arbiter.so.c`, `accel.ko.c`, `im.elf.c`):
 | # | step | class | note |
 |---|---|---|---|
 | 1 | dlopen osal_uipc/utm/ulogio + backup (RTLD_GLOBAL) | [EXPORT] | done in `engine_host.c` |
-| 2 | **register the launcher sync-msg-queue cb** (`osal_reg_sync_msg_queue_cb`) | **[TRACE]** | im.elf.c:1350 — IDA did **not** recover its args/queue-id (import stub). Need the queue id + buffer the stock launcher uses. **← the one blocking unknown.** |
+| 2 | **register the launcher sync-msg-queue cb** (`osal_reg_sync_msg_queue_cb`) | **[EXPORT]** | queue id = **`0x94016a`** (CONFIRMED). IDA stripped the import-stub args, but disasm of im.elf `main` recovered it: `ldr r0,[0x9dd0]=0x0094016a` before `blx 0x8ea8`; same id cached in `dword_15410`. Secondary sub-mode queue `0x920169`. **No longer a blocker** (subsystems/0008). |
 | 3 | dlopen libOnDemandLoader → `odl_init` | [EXPORT] | |
 | 4 | dlopen libMWF → `MWF_Init` | [EXPORT] | |
 | 5 | dlopen arbiter.so → `ABT_init` | [EXPORT] | starts ABT_WORKER (prio 329, queue 0x1490211) |
 | 6 | dlopen libObj → `infra_input_init`, indicator/tp/hotshoe/dial, `input_servant_init`, uxengine/grm/DDS/udate | [EXPORT] | bodies all in libObj; ScalarBase ctor registers `s_postEventFunc` here |
 | 7 | dlopen libScalarDaemon → `ScalarDaemon_Init` | [EXPORT] | `ABT_reg_resource(0x1540432)`; requires ABT up (step 5) |
-| 8 | OSAL message-dispatch loop (`osal_rcv_msg_tmo(launcher_q, &buf, -1)` + handler) | [EXPORT]+[TRACE] | loop is writable now; the queue id is the step-2 [TRACE] value |
-| 9 | open our first view (replaces stock top view) | [INTERNAL] | see §3 |
+| 8 | OSAL message-dispatch loop (`osal_rcv_msg_tmo(0x94016a, &buf, tmo)` + handler) | [EXPORT] | wired in `engine_host.c`; the rcv r0 is `dword_15410`=`0x94016a` (im.elf:0x9eaa) |
+| 9 | open our first view (replaces stock top view) | [EXPORT] | **one** exported `viewManagerIf::openView` call — see §3 |
 
 ## 3. UI drive — the view, not the "3 primitives"
 `menu/0008` gives a bypass triplet (SET_A · `IssueCommandAsync(ObjCamera,0x3100/0x7500)` EE_START ·
@@ -54,20 +54,43 @@ stack; `sub_70BF90` then fires SET_A and, after the `dword_F13D84` gate, replays
 ObjStillRec's own init issues EE_START and the VDF pin graph comes up — the entire `menu/0008`
 cascade runs inside libObj. Our job is only: (a) construct+push that one activation event via libObj's
 view/EventManager API, and (b) register our `uicore` draw/input against the active view.
-- **[TRACE] / [INTERNAL]**: the exact exported entry to push a view-activate (if any) vs. whether we
-  must call an exported `viewManagerIf::openView`. `openView` @0x394a1c is a named method — confirm
-  it is exported (dlsym) or reached via an exported façade; if exported, step 9 = one `openView` call.
+- **RESOLVED (CONFIRMED, subsystems/0008)**: `viewManagerIf::openView(self, const char *name, int variant)`
+  = `_ZN13viewManagerIf8openViewEPKci` @libObj.so `0x394a1c` **is exported** (dlsym-able). It builds
+  `Event(globalEventId=0x11012001, cat=4)` + param#6 = `IdGenerator::Get(name)` + param#0x1A = name, then
+  `EventManager::push(ViewManager singleton, ev, true)` → `sub_70BF90` → the whole cascade above. **So
+  step 9 = one exported call: `openView(0, "<our view key>", 4)`.** Equivalent exported alternatives:
+  hand-build `Event(0x11012001)` + `EventManager::push` @`0x704131`; or a stock-faithful
+  `Application_System_Init` @`0x7029e8`. The internal builder `sub_394944` / push helper `sub_70A770`
+  stay [INTERNAL] and are reached only through `openView`.
+- **Precondition**: our `uicore` view must be registered as a **non-Diadem engine view** (vtable+104≠0,
+  `model/STILL_REC` binding) before the call (`menu/0008` Stage-1). `engine_host.c` gates step 9 on
+  `-DUICORE_VIEW='"<key>"'` until that key exists.
+- **Engine first-view target = modelId 2 (SCALAR_CAMERA)**, not 3 (`model-registration-table`). Low-level
+  bring-up (if driving the model directly instead of via `openView`): `issueEvent(modelId=2, 0xF01
+  SetInitParam, SysParamList)` via exported `SystemEventIssuerCommon::issueEvent` (SysParamList overload
+  @`0xE0C2C`), then modelId 3 for still. Dispatch = `SystemModelGroup::getSystemModel(modelId)` @`0xE3B1C`.
+  **Do not** re-register `s_postEventFunc` (= `sub_38D14C`, installed by the ScalarBase ctor at step 6).
 
-## 4. The one experiment that unblocks the code — emulator OSAL trace
-Steps 2/8 (and confirming step 9's entry) need the stock launcher's real OSAL setup, which the
-decompile does not recover. **Experiment (emulator, brick-0):** boot stock firmware and trace
-`im.elf`'s startup OSAL calls (a5ktrace / the emulator's OSAL message log) to capture: the
-launcher sync-msg-queue id + buffer, the init message order, and the first `openView`/view-activate
-call. Then steps 2/8/9 become [EXPORT]. This is the next concrete action; it is observation-only.
+## 4. Blockers resolved — all recovered statically (no runtime trace needed)
+The queue id, the first-view open entry, and the model target were all expected to need an emulator
+OSAL trace. In the event they were recovered **statically** (Ghidra/objdump disasm + dynsym), so
+steps 2/8/9 are now [EXPORT]:
+- **launcher queue id `0x94016a`** — im.elf `main` disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both the
+  `osal_reg_sync_msg_queue_cb` (`blx 0x8ea8` @0x9ba2) and — via the global `dword_15410` (set by
+  `sub_A570`, read by `sub_A580`) — the `osal_rcv_msg_tmo` (`blx 0x8f80` @0x9eaa) call sites; reg and
+  rcv provably share the id (independently CONFIRMED by a second disassembler).
+- **first-view entry** — exported `viewManagerIf::openView` @`0x394a1c` (§3).
+- **first-view model** — modelId 2 (SCALAR_CAMERA); dispatch `SystemModelGroup::getSystemModel`
+  @`0xE3B1C`; `s_postEventFunc` = `sub_38D14C`.
+Recovered + adversarially verified by a 3-dimension recover→verify workflow (`docs/RE/subsystems/0008`).
+The emulator stays the bring-up ground for `--go`; it is no longer needed to *discover* these values.
 
 ## 5. Status of the pieces (this session)
 - `src/abtd2a.c` — Phase-A SET_A trigger. **Built (bionic) + emulator-verified** (rc=0). [EXPORT] proven.
-- `src/engine_host.c` — steps 1,3-7 dry-run scaffold. **Built (glibc).** Steps 2/8/9 pending the §4 trace.
+- `src/engine_host.c` — steps 1-9 wired. **Built (glibc).** Step 2 registers the sync-cb on `0x94016a`;
+  step 8 runs the rcv loop on `0x94016a`; step 9 calls exported `viewManagerIf::openView` (gated on
+  `-DUICORE_VIEW='"<key>"'`). All three former blockers are now baked-in constants/symbols.
 - `platform/a5000` `a5kui` (in custom-binary-app) — rung-① standalone UI client. **Built.** Bring-up pending.
-- Remaining to a working rung ②: the §4 trace → wire steps 2/8/9 → emulator `--go` bring-up with
-  `uicore` as the first view → (only then, gated) device.
+- Remaining to a working rung ②: register the `uicore` engine view (non-Diadem, `model/STILL_REC`) so
+  step 9 has a view key → emulator `--go` bring-up (im.elf stopped) → prove liveview → (only then, gated)
+  device. **The RE inputs are closed**; what remains is the view registration + emulator integration.

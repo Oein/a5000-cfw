@@ -24,8 +24,9 @@
  *   symbols, printing what it found — it calls NOTHING. That is non-destructive and is the
  *   correct first emulator step (prove the stack loads + symbols resolve in one process).
  *   --go actually calls the inits IN ORDER; run that ONLY in the emulator, and ONLY when
- *   im.elf is NOT already running (two arbiters/daemons in one system = undefined). This is
- *   a scaffold: the OSAL message loop and the UI drive (step 6) are stubs below.
+ *   im.elf is NOT already running (two arbiters/daemons in one system = undefined). The OSAL
+ *   message loop (step 8, queue 0x94016a) and the first-view open (step 9, exported
+ *   viewManagerIf::openView) are wired below; both inputs are CONFIRMED (docs/RE/subsystems/0008).
  *
  * The full step map (which step is dlsym-able now vs needs an emulator OSAL trace vs must go
  * through libObj's EventManager) is in docs/RUNG2_IMPLEMENTATION_SPEC.md. The one blocking input
@@ -41,13 +42,20 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
-/* Launcher OSAL command queue id. Captured by the RUNG2_SPEC §4 a5ktrace experiment
- * (hook im.elf PLT osal_reg_sync_msg_queue_cb @0x8ea8 or osal_rcv_msg_tmo @0x8f80, read r0).
- * 0 = not yet captured → steps 2/8 are skipped so --go stays honest. Override at build:
- *   arm-linux-gnueabi-gcc -DLAUNCHER_Q=0x<id> -O2 -o engine_host engine_host.c -ldl        */
+/* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
+ * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
+ * (blx 0x8ea8 @0x9ba2) and — via the global dword_15410 — osal_rcv_msg_tmo (blx 0x8f80 @0x9eaa);
+ * reg and rcv provably share the id. Secondary sub-mode queue = 0x920169 (not used here).
+ * See docs/RE/subsystems/0008 + RUNG2_IMPLEMENTATION_SPEC.md §4. Override: -DLAUNCHER_Q=0x<id>. */
 #ifndef LAUNCHER_Q
-#define LAUNCHER_Q 0u
+#define LAUNCHER_Q 0x94016au
 #endif
+
+/* Our uicore engine-view registration key, for step 9 (viewManagerIf::openView). Undefined by
+ * default → step 9 skips (honest) until the uicore view is registered as a non-Diadem engine
+ * view (vtable+104!=0, model/STILL_REC binding; menu/0008 Stage-1). RUNG2_SPEC §3.
+ *   e.g.  -DUICORE_VIEW='"@Vxxx"'  */
+/* #define UICORE_VIEW "@Vxxx" */
 
 /* ---- the ordered bring-up table (docs/RE/subsystems/0007 §a/§b) ---------------------- */
 
@@ -163,21 +171,36 @@ int main(int argc, char **argv) {
     }
 
     /* STEP 8: OSAL message-dispatch loop (bounded; stop via /android/a5k/stop).
-     * STEP 9 (UI drive = push our first view via libObj EventManager) is still TODO — see
-     * RUNG2_SPEC §3 (the faithful path: one view-activate cascades to SET_A + EE_START + VDF). */
+     * STEP 9: open our first view — ONE exported viewManagerIf::openView call (CONFIRMED). It builds
+     * Event(globalEventId=0x11012001, cat=4) + param#6=IdGenerator::Get(name) + param#0x1A=name, then
+     * EventManager::push → sub_70BF90 → SET_A + EE_START + VDF liveview (the whole menu/0008 cascade,
+     * inside libObj). First-view engine target = modelId 2 (SCALAR_CAMERA). s_postEventFunc (sub_38D14C)
+     * is already installed by the ScalarBase ctor at step 6 — do NOT re-register it. (subsystems/0008) */
     if (LAUNCHER_Q) {
         static unsigned char mbuf[512];
         osal_rcv_fn  rcv  = (osal_rcv_fn) resolve_sym("/usr/lib/libosal_uipc.so", "osal_rcv_msg_tmo");
         osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
-        if (rcv) {
-            fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8); UI drive (step 9) still TODO. stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);
-            for (;;) {
-                if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
-                if (rcv(LAUNCHER_Q, mbuf, 1000) == 0 && freem) freem(mbuf);   /* 1s tmo; free handled msg */
-            }
-        } else fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n");
+        if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
+
+#ifdef UICORE_VIEW
+        {   /* step 9: drive our first view (exported symbol; mangled name is mandatory) */
+            typedef int (*openview_fn)(void *self, const char *name, int variant);
+            openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
+            if (ov) { int rc = ov((void *)0, UICORE_VIEW, 4);   /* self unused: internal pushes to global ViewManager */
+                      fprintf(stderr, "  [step9] viewManagerIf::openView(\"%s\",4)=%d -> Event 0x11012001 -> push -> SET_A/EE_START/VDF\n", UICORE_VIEW, rc); }
+            else fprintf(stderr, "  [step9] viewManagerIf::openView symbol unresolved\n");
+        }
+#else
+        fprintf(stderr, "  [step9] SKIP first-view open: build -DUICORE_VIEW='\"<key>\"' once the uicore engine view is registered (RUNG2_SPEC §3). openView is CONFIRMED exported @libObj 0x394a1c.\n");
+#endif
+
+        fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8). stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);
+        for (;;) {
+            if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
+            if (rcv(LAUNCHER_Q, mbuf, 1000) == 0 && freem) freem(mbuf);   /* 1s tmo; free handled msg */
+        }
     } else {
-        fprintf(stderr, "engine_host: stack up (--go). OSAL loop skipped (no LAUNCHER_Q); UI drive (step 9) = TODO.\n");
+        fprintf(stderr, "engine_host: stack up (--go). OSAL loop skipped (LAUNCHER_Q=0); set -DLAUNCHER_Q=0x94016a.\n");
     }
     return 0;
 }
