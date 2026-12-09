@@ -2312,3 +2312,30 @@ squarely **in-scope emulator/RE development**. Track B stays PRIMARY (im.elf alr
   vtable fields partially typed).
 - **R3:** the exact initial-event id/sequence that opens the STILL_REC root view (a runtime OSAL/event trace on the
   appFw thread pins it; matches display/0010 §4 "runtime-only").
+
+#### 7.49.1 R1 resolved as far as static RE allows: the model-DB register is NOT a dlopen ctor and has zero static refs (runtime-trace item); the ViewManager register IS the §7.28 dispatch-region call and DID fire in §7.45; static RE is now exhausted — the remaining questions are runtime + the engine_host init-order build (2026-12-09)
+
+Direct Ghidra check of §7.49's pivotal R1 (does libObj's `dlopen` auto-register the model/scenario DB?):
+- libObj has **263 `.init_array` ctors** (at Ghidra 0xe26000). A depth-10 reverse call-graph from `FUN_003122a4`
+  (the putative model-DB register / `IdGenerator::SetTable` site, file+0x3022a4) reaches **none** of them —
+  `FUN_003122a4` has **zero references of any kind** in libObj (no call, no data/vtable pointer). `FUN_00317478`
+  (IdTable builder, file+0x307478) has exactly one caller: `FUN_003122a4`. **So the model-DB registration is NOT in
+  the dlopen ctor chain**, and its trigger is not statically resolvable (externally called, or reached via a
+  runtime-computed address) — it is a **runtime-trace item**, matching the subagent's R1 caveat.
+- For contrast, the ViewManager register `FUN_003a4820` (§7.28) has exactly **one caller — an
+  `UNCONDITIONAL_CALL` from Ghidra 0x35404a (= file+0x34404a), inside the un-functioned/indirect-dispatched startup
+  region §7.28 named** — and §7.45 confirmed this path FIRES (`vm_register`×1) under `Application_System_Init`. So
+  the appFw startup dispatch demonstrably runs that region.
+- Practically, the IdGenerator machinery is **live in the re-host**: §7.27/§7.45 show `idgen_get` firing 1609× and
+  view names resolving (BASE_MENU rendered). Whether the **model** table entries (`model/STILL_REC`) specifically
+  are registered in the re-host is the residual runtime question (R1), not answerable by static xref.
+
+**Status of the investigation.** Static RE of the rung-② live-view path is now **exhausted** — the mechanism is fully
+mapped (§7.45–§7.49) and the two remaining unknowns (R1: is the model table registered in the re-host; R3: the exact
+initial STILL_REC model-request event id) are **runtime-trace** items. In this emulator, runtime tracing of the
+appFw/engine path is throttled by the sole-owner boot nondeterminism + PREEMPT_RT console storm (§7.31/§7.45.1), so
+these are best pursued with a non-serial trace channel or on real hardware. The actionable next engineering step is
+the §7.49 strategy: **expand engine_host's IMDB pre-appFw init order** (so the appFw thread's ModelManager state
+machine has EventIdFactory/pViewManager/ScalarAppfwIF/arbiter/ScalarDaemon up) and **post the STILL_REC root-view
+model-request event**, then observe whether `SequencePinConnect` (file+0x215948) finds its pins populated. That is a
+large, iterative, in-scope emulator build — the correct dedicated next effort. Track B remains PRIMARY.
