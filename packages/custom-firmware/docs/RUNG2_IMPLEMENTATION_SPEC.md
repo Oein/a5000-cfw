@@ -177,11 +177,16 @@ Open risks to watch at `--go` (all observation-only, brick-0):
   im.elf (`IMELF=0` by scanning `/proc/*/cmdline`; kernel + drivers + Android userspace up, `NPROC≈70`) —
   the sole-owner / rung-② scenario. But on **two later** boots with the same `dmode=0` present, im.elf
   **was** running (`IMELF=1`). So `dmode=0 → no im.elf` is **not deterministic in these runs** and an
-  earlier "VALIDATED" claim was premature. Unexplained; candidates to rule out: (a) a HOT/warm-resume
-  path (warm-resume=on is default) where init does not re-run and the pre-dmode state resumes — the
-  `monitor quit`+relaunch cycles must be confirmed to be true cold boots; (b) `dmode` is consumed only
-  on a specific boot branch; (c) a respawn/other launcher starts im.elf after init. **Must pin this
-  deterministically before relying on dmode=0 for `--go`.** `dmode`+a5k dir removed afterwards → stock
+  earlier "VALIDATED" claim was premature. **warm-resume/HOT ruled out**: all four QEMU launches logged
+  `stage 1 (loader)` (cold boots; init ran each time), so it is not a resume-skips-init effect. The
+  `IMELF=1` boots were all **after** interrupted/corrupting `/setting` FAT writes, which points to the
+  leading candidate: a **race between the `/setting` (nflasha2) mount and init's `check_mode_file()`**
+  — if init reads `/setting/mode/dmode` before the FAT is mounted (TCG timing skew, perhaps worse once
+  the FAT needs recovery after a torn write), it sees no dmode and takes the stock (im.elf) branch.
+  Secondary candidates: dmode consumed only on a specific boot branch; a respawn/other launcher. **Must
+  pin this deterministically before relying on dmode=0 for `--go`** (check init's dmode-read vs the
+  `/setting` mount in the kernel/init log; a clean NAND re-provision may also be needed after the torn
+  FAT writes). `dmode`+a5k dir removed afterwards → stock
   boot restored. (Note: when im.elf *is* running it pins the TCG CPU and the serial getty slows/wedges,
   which is likely why the dmode=0 deploy pushes below timed out.)
 - ⚠️ **Deploy surface under dmode=0 differs.** `/android` tmpfs is **not mounted** (the Android app /
