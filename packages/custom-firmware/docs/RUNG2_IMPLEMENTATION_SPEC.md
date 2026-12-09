@@ -874,3 +874,50 @@ config@0x59000E vs engine-start@196609 ordering) to pin the exact interleaving e
 then issue the §7.16 message set at that point — OR drive it the stock way by making engine_host's openView
 trigger the native scenario_run case-33 cascade (populate the view registry) so the connect happens in-order
 for free.
+
+### 7.18 OSAL-trace attempt → ordering RESOLVED from static+render evidence; the engine_host recipe fix (2026-12-09)
+
+Ran the a5ktrace QEMU TCG plugin against the working stock boot to time the VDF bring-up. Two tooling facts
+emerged, then the ordering question was answered without needing the full runtime capture.
+
+**Tooling findings (recorded so the next attempt is cheap):**
+- **ASLR is ON for user libraries.** libObj's r-x base moved between identical boots (0x05a2d000 → 0x05a0a000;
+  libosal_uipc 0x0409e000 → 0x040c2000). Absolute `pc=` probes computed from one boot's `/proc/<pid>/maps`
+  miss on the next. Runtime `LIB.so+OFF` resolution is mandatory. (The main executable `/usr/bin/im.elf` is
+  non-PIE at a fixed 0x8000–0xd000; the kernel is fixed — `vector_swi`@0x4003df40, `__switch_to`@0x4003de28,
+  `schedule`@0x402881f4 from /proc/kallsyms.)
+- **a5ktrace's user-space base resolver is mismatched to this kernel build.** `find_libobj` resolves the
+  task **comm** correctly (task+0x1e8 → confirmed "Appframework" on 58k+ hits via a re-armed `vector_swi`
+  bootstrap) but never resolves libObj's base: its `mm = *(task+0xcc)` + VMA-walk (vm_start+4 / vm_end+8 /
+  next+12 / file_off+72, match size 0xe0e000) does not find the mapping → `LIB.so+OFF` probes stay unloaded
+  ("loaded 1 probes"). So user-space symbol tracing needs the plugin's task→mm / vm_area_struct offsets fixed
+  for this 3.0 kernel (a separate, bounded tooling task). comm-gated kernel-address tracing already works.
+
+**Ordering RESOLVED (static scenario + the §7.17 render), which is what the blocker needed:**
+The authoritative stock order is the decompiled `scenario_run` case 33 (§7.16): **PinConnect → SetPathVDF →
+SetEEPanelOutOn → Mute → Brightness → Color → SetStillAspect → SetEE → scn_mode.** The engine shooting-start
+(`SetEE`/`scn_mode` = the command that makes the engine PRODUCE preview frames) is **LAST**, *after* the
+PinConnect that connects the VDF port's downstream. So in stock the port is connected **before** anything
+fires it, and §7.17 proves this exact order renders in the emulator. In the a5000's single-process im.elf
+this is automatic because the view cascade (openView → scenario) runs it in sequence.
+
+**Why engine_host crashed, and the fix (recipe):** our `--go` ran the engine *gate* (`echo >/proc/liro/start`
+= av-cam `entry_main`) **before** engine_host's inits, so the engine was already active when `grm_init`
+created the VDF port, and a frame/FIRE hit the port with no downstream connected → crash. The parked variant
+removed the engine entirely → inits that need the engine objects NULL-faulted. The correct split-process
+recipe mirrors stock's sequence:
+1. Gate `entry_main` so the engine **objects** exist (inits need them) — but do **not** issue `SetEE`/
+   `scn_mode`, so the engine is not yet commanded to produce preview frames.
+2. Run engine_host inits through `grm_init` (creates the VDF port; nothing fires it yet).
+3. Issue the §7.16 **PinConnect + VDF configure** set (connect/configure the port).
+4. **Only now** issue `SetEE` + `scn_mode` → the engine starts producing frames → they flow into the
+   already-connected port. No unconnected FIRE, no crash.
+The residual runtime unknown is narrow: whether liro's `entry_main` by itself (step 1, pre-`SetEE`) emits any
+VDF frame. If it does, step 1 must defer more of the engine until after step 3; the stock decompile says
+frame production is `SetEE`-gated, so the recipe above is the expected-correct one to implement and test next.
+
+**Status:** the "ordering entanglement" (§7.16) is resolved into a concrete, implementable recipe. Remaining
+for a live-rendering `--go`: implement steps 1–4 in engine_host.c (the §7.16 message set via `DataflowInfraMsg`
++ raw `osal_*`, with `SetEE`/`scn_mode` deferred to last) and validate on the emulator whose panel is now
+proven to render (§7.17). Evidence: `packages/data/re/engine_live/` (vdf_probes3.txt, swi-appfram sample,
+stock_ui_stlrec_osd_rendered.png).
