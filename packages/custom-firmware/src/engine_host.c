@@ -67,7 +67,13 @@ typedef struct { const char *path; int global; } lib_dep_t;
 static const lib_dep_t kDeps[] = {
     { "/usr/lib/libosal_uipc.so",       1 },
     { "/usr/lib/libosal_utm.so",        1 },
-    { "/usr/lib/libosal_ulogio.so",     1 },
+    /* libosal_ulogio.so DELIBERATELY NOT loaded (SPEC §7.11): its ctor starts the ULOGIOD_MAIN
+     * telnet-log daemon, which in the bare sole-owner context makes osal_ulogio.ko flood
+     * "BUG: scheduling while atomic: ULOGIOD_MAIN" and degrade the guest into the exception monitor.
+     * A symbol cross-check (nm -D) confirms NONE of the libs we load (libosal_uipc/utm, libbackup,
+     * libOnDemandLoader, libMWF, arbiter, libObj, libScalarDaemon) reference any symbol ulogio
+     * exports — it was only here as part of the stock OSAL preload set. The engine itself logs via
+     * the osal_ulogio.ko KERNEL side (insmod ulogio_initfile=), which is independent of this daemon. */
     { "/usr/lib/libbackup.so",          1 },
     { "/usr/lib/libOnDemandLoader.so",  1 },   /* odl_init (step 3 in table order) */
     { "/usr/lib/libMWF.so",             1 },

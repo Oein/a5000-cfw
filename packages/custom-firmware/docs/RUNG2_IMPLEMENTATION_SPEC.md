@@ -613,3 +613,43 @@ already half-suppresses it); (3) RE why `osal_ulogio.ko`'s daemon path sleeps in
 im.elf (likely a missing init that im.elf does before the daemon starts). Once ulogiod is quiet, `--go`
 should proceed through the 12 inits to `openView("view/STLREC")`. Everything up to this point — live engine,
 deploy, dep/init graph — is validated and reproducible; this is the remaining userspace-side defect.
+
+### 7.12 ulogiod resolved; engine_host --go reaches 11/12 inits live; frontier = sleep-in-atomic (2026-12-09)
+
+**ulogiod blocker (§7.11) RESOLVED.** A symbol cross-check (`nm -D`) proved **no** lib engine_host loads
+references any symbol `libosal_ulogio.so` exports — it was in `kDeps` only as part of the stock OSAL
+preload set. Removed it (engine_host.c kDeps, with a comment); ULOGIOD_MAIN no longer spawns and its
+`scheduling while atomic` flood is gone. The engine's own logging is the `osal_ulogio.ko` KERNEL side
+(insmod `ulogio_initfile=`), independent of the userspace daemon.
+
+**engine_host `--go` now runs the real inits live and reaches 11 of 12.** With the correct engine
+(§7.10) and the ulogio-free build (12450 B, deployed md5-verified via the §7.11 hex channel), `--go`
+executed `LIVE --go` and called, in order: `odl_init → MWF_Init → ABT_init → infra_input_init →
+infra_indctr_init → infra_hotshoe_init → infra_dial_init → input_servant_init → uxengine_init → grm_init
+→ DDSUserInit → udate_init` — i.e. through the 11th init; it stopped around `udate_init`/before the 12th
+(`ScalarDaemon_Init`). libMWF and libScalarDaemon were mapped (dlopen succeeded). Evidence:
+`packages/data/re/engine_live/engine_host_go_11of12_inits_atomic.txt`.
+
+**New frontier (NOT ulogio-specific): `BUG: scheduling while atomic: engine_host/<pid>` + a fault.** During
+the inits the kernel floods `scheduling while atomic: engine_host/288/0x00000002..3` (preempt_count 2–3 =
+a kernel module slept while holding preempt-disable/a spinlock), and engine_host takes a fault
+(`address: 0403eb6c, trap_no: 0x0e` = data/prefetch abort in a loaded-lib region), after which the guest
+degrades into the exception monitor. This is the **same `scheduling while atomic` class** as the ulogiod
+case but now from engine_host's own calls — so it is a general property of this userspace process driving
+the `osal_*`/`grm`/engine kernel modules in the bare sole-owner **preempt-RT** kernel (`3.0.27_nl-rt106`),
+not a daemon-specific bug. Under im.elf the same module paths are quiet, so the difference is calling
+context (thread scheduling class / an init im.elf runs first / preempt accounting under TCG).
+
+**Where this leaves live `--go` (precise).** Rung-② went this session from "engine won't run outside im.elf
+/ environmental dead-end" to **engine live + engine_host running through 11/12 real inits**, blocked just
+before `ScalarDaemon_Init`/`openView` on a kernel-RT sleep-in-atomic. The remaining RE, in order:
+1. **Pin the first atomic violation**: which init call (grm_init? DDSUserInit? udate_init?) enters which
+   `osal_*`/driver `.ko` path that sleeps with preempt_count>0 — capture the backtrace of the *first*
+   `scheduling while atomic` (raise `printk`, or trap it) to name the module+function.
+2. **Decide the fix class**: (a) if it is an emulator preempt-RT accounting artifact (TCG + CONFIG_PREEMPT_RT
+   on QEMU), a targeted emulator/kernel-param workaround; (b) if a real missing-context issue, run the init
+   im.elf does first / set engine_host's threads to the scheduling class the modules expect; (c) if one
+   init's path is genuinely incompatible outside im.elf, provide the minimal servant im.elf would.
+3. Decode the `0x0403eb6c` fault (map it to the lib + offset once the module is known).
+Everything up to the atomic violation — live engine, deploy, 9/9 deps, 11/12 inits — is validated and
+reproducible from `packages/data/re/engine_live/` (full_go.py does boot→kmods→liro→gate→deploy→--go).
