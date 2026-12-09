@@ -789,3 +789,56 @@ ulogio-free (§7.12) → openView ABI fixed (§7.13/§7.14) → userspace stack 
 blocked only at the VDF pin-connect, now scoped as a tractable OSAL-message phase with one runtime pin-ID
 unknown. The structural question "can the engine + userspace stack run outside im.elf?" is answered **yes**;
 what remains for a *rendered* live view is the display/0010 §4 connect/configure/submit implementation.
+
+### 7.16 VDF-connect fully specified (hardcodable, symbols verified) + the real remaining blocker: init↔engine↔VDF ordering (2026-12-09)
+
+An opus subagent spec'd the exact message bytes from the IDA corpus (`CAMERA_SCN_EE_START_STOP.so.c`
+`scenario_run` case 33, `dataflowInfraFramework.so.c`, `libObj.so.c` ObjRenderer/ObjMixer). **Verdict: the
+whole live-view bring-up set — including the pin-connect — is hardcodable NOW; no runtime trace is needed
+for any field.** The display/0010 §4 "dynamic pin-ID" unknown is resolved **STATIC**: pin descriptors are
+4 dwords `{pathId, direction, subIndex, ownerQueue}` matched against statically-registered pin properties
+(`DataflowInfraPin::CheckConnectParam`), written as literals by `PinConnect`.
+
+**Symbols verified present (`nm -D` on the real libs; all re-exported/imported):** `osal_dynamic_id`,
+`osal_valloc_msg_wait`, `osal_set_msg_src`, `osal_snd_msg`, `osal_rcv_msg_tmo`, `osal_free_msg`
+(libosal_uipc), and the dataflow C++ API `_ZN16DataflowInfraMsgC1Ev`, `…14SetDataflowMsgEPvt`,
+`…10SetReplyIdEj`, `…8SetSrcIdEj`, `_ZN19DataflowInfraSender9SendASyncEjP16DataflowInfraMsg`,
+`_ZN21DataflowInfraReceiver12ReceiveASyncEjP16DataflowInfraMsgm` (dataflowInfraFramework, pulled in by
+libObj). **Do not hand-roll the 20-byte dataflow header** (`MakeDataflowHeader`: reply-id@+0, signature
+`0xA09C73E0`@+4, counters@+10/+12/+16) — use `DataflowInfraMsg`+`SetDataflowMsg`.
+
+**The 9-message sequence (scenario_run case 33 order), byte-exact:**
+1. **PinConnect** → q`0x50004`, 0x28 bytes: `{msgId=0x1000@0, ver=1@2, size=0x28@4, class=2@6, SRC
+   {0,2,0,0x50004}@8, DST {0,1,0,0x59000E}@0x18}`; SendASync + ReceiveASync; reply msgId 0x8001 on own id.
+2. **SetPathVDF** → q`0x59000E`: hdr `{0x2001,0x400,0x80,1}` + payload `01 01 04 00 00`; reply 0x1400.
+3. **SetEEPanelOutOn** → hdr `{0x2001,0x100,0x80,1}` + `[panel=1][evf=0] 00 00`; reply 0x1100.
+4. **SetPanelMuteOff** → `{0x2001,0x301,0x80,1}` + `01 00 00 00 00 00 7F C8 C8 …`; reply 0x1301.
+5. **SetPanelBrightness** → `{0x2001,0x102,0x80,1}` + `01 0A 00 00`; reply 0x1102.
+6. **SetPanelColor** → `{0x2001,0x104,0x80,1}` + `01 07 00 00`; SendASync, **no reply**.
+7. **SetStillAspect(2)** → raw q`196609`, len 11: `byte[0]=5,[2]=0x36,[3]=0x40,[9]=2`.
+8. **SetEE(0x3003)** → raw q`196609`, len 20: `byte[0]=0, word[1]=0x3003`; wait ack `byte[0]==1 && word[2]==0x3003`.
+9. **scn_mode** → raw q`196609`, len 10: `byte[0]=5,[2]=0x1D,[3]=0x40,[9]=0`.
+At init: `osal_dynamic_id(42,220,&myId)` for engine_host's own osal id (reply/src id everywhere).
+(Optional 10: ObjRenderer YUV In/Out `{0,0,640,480}` to 0x59000E if cropped; + per-frame OSD ch53 submit
+via `vdf_if_port_send_update`@libObj 0x5dc3d4 = the route-b overlay point.)
+
+**THE REAL REMAINING BLOCKER — not the messages, but the ORDERING (newly found, 2026-12-09).** Two live
+experiments bracket it:
+- **Engine GATED (running) before `--go`** (§7.14): the `grm_dn_vdf_if` thread faults *during grm_init* —
+  the running engine FIREs the VDF port the instant grm_init creates it, before any connect.
+- **Engine PARKED (not gated) during `--go`** (this run, `engine_host_go_nogate_main_null10.txt`): the MAIN
+  thread faults instead — NULL+0x10 deref (pc 0x04c01776, base NULL field +0x10) in an init that *needs the
+  live engine*.
+So the inits require the **running** engine, but the running engine fires the VDF port **before** the
+connect can run, and the port doesn't exist until grm_init creates it — a genuine interleaving knot. The
+9-message set above is necessary but not sufficient alone; it must be issued at the right point relative to
+grm_init and engine-start. **Next task (the one real runtime item left):** RE/trace the stock
+init↔engine-start↔VDF-connect interleaving — specifically (a) does stock register the VDF *downstream* pin
+(so grm_init's fire finds it connected) during an Obj-framework init that runs *before* grm_init, and (b)
+does stock defer the engine's preview-frame production until after `SetEE`/`scn_mode` (steps 7–9), i.e. the
+engine being "live" (entry_main) does not itself fire VDF — only the EE command does. An OSAL trace of a
+stock im.elf boot on queues 0x59000E/0x50004/196609 across shooting-mode entry gives the exact ordering;
+with it, engine_host issues the 9 messages at the correct point and the grm_dn_vdf_if fault is designed out.
+
+**Net:** the message layer is done (hardcodable, verified); the live `--go` now hinges on reproducing the
+stock bring-up ORDER, which is a bounded trace/RE task — not a GLES wall and not an unknown-value hunt.
