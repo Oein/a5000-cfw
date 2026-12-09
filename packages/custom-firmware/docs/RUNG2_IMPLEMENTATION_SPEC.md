@@ -367,3 +367,48 @@ binary — on Linux use `A5K_QEMU=<repo>/packages/emulator/qemu/build-linux/qemu
 session (backed up to `state/a5000.nand.degraded-20261209`); **`state/a5000_clean.nand` (copied from the
 pre-damage `state/try_v.nand`) is the healthy working baseline.** On the guest, `busybox ps` is broken —
 enumerate `/proc/[0-9]*/comm`.
+
+### 7.7 liro firmware handoff RESOLVED (static RE, 2026-12-09) — and it is a single reproducible call
+
+Resolved by Ghidra RE (opus subagent) of im.elf + libObj + libUsbControl + liro.ko. **Key correction:
+bootin does NOT bring up liro.** bootin.elf (main FUN_00009c64) only `system()`-launches the `im.elf`
+role instances (`s g r u l i a`) — it has zero liro/firmware/mmap code (its "2: LIRO" string is just
+`dmode=` help text). The liro + engine-firmware bring-up is done **inside im.elf's infra init**, and it is
+**one separable, shell-reproducible call**:
+
+- im.elf (IMDB descriptor `.file=/usr/lib/libObj.so`) builds the liro param line
+  `%s adr=0x%x %s %s` → `adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 [delay=1]`
+  (strings in im.elf @0x43ae/0x43d3/0x43a6).
+- libObj.so `pvt_ActionSetInitLiro`/`m_SetInitiLiro` → imported `ufw_ko_insmod`
+  (libUsbControl.so @0x1af3c): `open(/usr/kmod/liro.ko)`→`mmap`→**`syscall(0x80=__NR_init_module)`**
+  (raw in-process `init_module`, not /sbin/insmod, not /dev/mem).
+- **liro.ko does the rest in kernel** (purely from its module params): `liro_init`@0x18790 (prints
+  `Param:adrs=%08x, debug=%d, delay=%d`; if `adr!=0` maps the region via `os_init_mapping`@0x18cf8 and
+  spawns `tsk_entry`@0x188ec). `tsk_entry`: if `load!=0 && fn[0]` → `filp_open(fn)`+loop
+  `vfs_read(…,0x1000,…)` into the region (`Load firmware %s to %x`); then **unconditionally** validates
+  the image header (word@+8==4, the "4-MUSASHI") + memcpy 0x344-byte vector page + calls
+  `entry_pre (*(base+0xc))(0)`; then `tsk_entry_2nd`@0x10da4: `complete()`; **if `delay!=0`** create
+  `/proc/liro/start` (handler `proc_delay_write`@0x10cd8) and **block until it is written**; finally call
+  `entry_main (*(base+0x10))(0)` = the engine-CPU boot. So **`/proc/liro/start` is the optional START
+  gate, not a load path**; loading is pure module-param-driven.
+
+**Emulator fidelity (independently confirmed):** the `sony-a5000` machine (`sony_a5000.c` §"load firmware
+images") loads **only** kernel+initrd; it does NOT preload av-cam.bin → liro.ko genuinely reads
+`/system/av-cam.bin` (nflasha3), and the engine RTOS actually executes (RE_USERLAND_SUBCPU / RE_ENGINE_TICK).
+So reproducing this gives a LIVE engine in the emulator, not a stub.
+
+**→ Option A sole-owner recipe (no im.elf), now complete:**
+```
+# in a dmode=0 sole-owner boot (clean NAND), /usr + /system mounted:
+insmod the 33 /usr/kmod engine modules in the §7.4 order        # validated §7.5 (36 load, no wedge)
+insmod /usr/kmod/liro.ko adr=0x43500000 fn=/system/av-cam.bin load=1 debug=1 delay=1
+# dmesg should show: Param:adrs=43500000… ; Load firmware /system/av-cam.bin to 43500000 ; … loaded
+echo 1 > /proc/liro/start          # fires entry_main → engine CPU boots → /proc/liro/susres appears
+# then (no im.elf present → no §7.3 conflict):
+mount -t tmpfs tmpfs /mnt/a5k ; push engine_host ; LD_LIBRARY_PATH=/usr/lib ./engine_host --go
+```
+(`delay=1` parks liro after load+header-validate+entry_pre so engine_host can attach before the engine
+CPU runs; or write `/proc/liro/start` first to boot the engine, then run engine_host — to be determined
+live.) The live-boot `/sys/module/liro/parameters` anomaly (`fn=`empty,`load=0`) is explained as a
+warm/re-attach insmod of a pre-resident blob (tsk_entry's header-validate + entry_main run regardless of
+load/fn); the decisive check is boot `dmesg` for `Load firmware %s to %x`.
