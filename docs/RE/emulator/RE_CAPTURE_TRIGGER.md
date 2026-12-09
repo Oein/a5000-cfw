@@ -215,6 +215,27 @@ mapping is recoverable, but needs either (i) decoding the descriptor state machi
 `FUN_439399d4` + the phase switch) one more layer, or (ii) a quick **runtime** read of the live descriptors +
 a `CapSeqID` sweep. Both are bounded; neither is a wall. This is the precise open edge of the trigger work.
 
+### 3.4 Live descriptor/dispatch structure mapped (2026-12-09) — deeper than a flat table
+Pursued the runtime route with a new `a5ktrace` option **`rdvaddr=ADDR:LEN`** (dump a fixed VA on each fn-probe
+hit, read in the executing-CPU context so av-cam VAs translate; `tools/a5ktrace.c`). Probing the live SHD
+function and dumping the descriptor region `0x43dc4af8` showed the dispatch is a **layered C++ state machine**,
+not a flat `id → handler`:
+* Each stage **descriptor** is a uniform 0x30-byte C++-style object: `+0 = shared vtable 0x43e8c068`,
+  self-referential queue links at `+4/+0x14` (prev/next), aux pointers `0x43dc1720` and `0x43dc1c0c`, a
+  trailing `1`. The whole `0x43dc4xxx` group is **identical** — the descriptors carry no per-stage handler in
+  their body.
+* The shared **vtable `0x43e8c068`** (static `.rodata`) is a grouped method table — blocks of
+  `{fn, fn, 0, sub-table 0x43ec74xx}`, with `0x439398d5` as the default/no-op method, and members in the
+  `0x437c…/0x43a6c…/0x43a71…/0x437d…/0x437e…` sequencer-helper families. The generated stage handlers
+  (`0x43a8xxxx`, incl. EnterCap `0x43a8a30a`) are **not** direct entries here — they are reached through one
+  more indirection (the `0x43ec74xx` sub-tables / the phase switch inside a dispatched method).
+So the chain is `CapSeqID → descriptor → vtable 0x43e8c068 → method group → (sub-table/phase) → stage handler`.
+**Status:** architecture + live structure mapped and a reusable read tool built, but the exact `id → EnterCap`
+value is a deeper multi-layer decode than one pass; the two closes remain (decode the `0x43e8c068`/`0x43ec74xx`
+method dispatch to the `0x43a8xxxx` handlers, **or** a runtime `CapSeqID` sweep 1..0x10 with the §3.2 EnterCap
+probe armed — bounded, with crash/restart risk, emulator-safe). The `rdvaddr` tool makes the runtime close
+cheap now.
+
 ---
 
 ## Appendix — key functions

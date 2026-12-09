@@ -67,6 +67,8 @@ static int fnr1s;             /* "fnr1s=1": print the string at r1 */
 static int fnr1w;             /* "fnr1w=N": print N words at r1 */
 static int fnr2w;             /* "fnr2w=N": print N words at r2 */
 static bool tstamp;           /* "ts=1": host wall clock (us) on hit lines */
+static uint64_t rdv_addr;     /* "rdvaddr=ADDR:LEN": on each fn hit, dump LEN bytes at fixed VA ADDR */
+static int rdv_len;           /* (read in the executing-CPU context, so av-cam VAs translate) */
 
 /* "" or "<host us> " after the A5KT / A5KF tag */
 static char *ts_str(void)
@@ -524,6 +526,12 @@ static void fn_hit(unsigned int cpu, void *udata)
         rdstr(rd_reg(cpu, 1), t, sizeof(t));
         g_string_append_printf(g, " s1=\"%s\"", t);
     }
+    if (rdv_addr) {
+        g_string_append_printf(g, " rdv@%08" PRIx64 "=", rdv_addr);
+        for (int k = 0; k < MIN(rdv_len / 4, 64); k++) {
+            g_string_append_printf(g, "%08x ", rd32((uint32_t)rdv_addr + 4 * k));
+        }
+    }
     g_string_append_c(g, '\n');
     qemu_plugin_outs(g->str);
     g_string_free(g, TRUE);
@@ -738,6 +746,10 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
             fnr1w = atoi(argv[i] + 6);
         } else if (!strncmp(argv[i], "fnr2w=", 6)) {
             fnr2w = atoi(argv[i] + 6);
+        } else if (!strncmp(argv[i], "rdvaddr=", 8)) {
+            char *e;
+            rdv_addr = g_ascii_strtoull(argv[i] + 8, &e, 0);
+            rdv_len = *e == ':' ? strtol(e + 1, NULL, 0) : 4;
         } else if (!strncmp(argv[i], "ts=", 3)) {
             tstamp = atoi(argv[i] + 3) != 0;
         } else if (!strncmp(argv[i], "fnr1s=", 6)) {
