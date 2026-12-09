@@ -72,12 +72,16 @@ static const lib_dep_t kDeps[] = {
     { "/usr/lib/libOnDemandLoader.so",  1 },   /* odl_init (step 3 in table order) */
     { "/usr/lib/libMWF.so",             1 },
     { "/usr/lib/arbiter.so",            1 },
-    /* libObj NEEDs libusb.so, which expects PTPT_fin as a GLOBAL symbol provided by the PTP
-     * control lib (im.elf preloads it RTLD_GLOBAL at boot). Must precede libObj or its dlopen
-     * fails "libusb.so: undefined symbol: PTPT_fin" (observed, emulator DRY-RUN). */
-    { "/usr/lib/libInfraPtpControl.so", 1 },   /* defines PTPT_fin @0x2d9c */
+    /* libObj NEEDs libusb.so, which references PTPT_fin (defined in libInfraPtpControl.so @0x2d9c,
+     * preloaded RTLD_GLOBAL by im.elf at boot). Under RTLD_NOW that reference made libObj's dlopen
+     * fail "undefined symbol: PTPT_fin" (first DRY-RUN); under RTLD_LAZY (below) it is a deferred PLT
+     * reloc, so libObj loads without it and PTPT_fin binds only if a USB/PTP path is actually called.
+     * libInfraPtpControl is NOT preloaded: it cannot load standalone (it itself needs
+     * DataflowInfraReceiver::~DataflowInfraReceiver from a deeper PTP chain). If --go aborts on
+     * PTPT_fin, preload that full PTP chain then. */
     { "/usr/lib/libObj.so",             1 },   /* hardcoded path, im.elf.c:2957 */
     { "/usr/lib/libScalarDaemon.so",    1 },
+    { "/usr/lib/libInputServant.so",    1 },   /* input_servant_init @0x2a7c; needs libObj syms, load after */
     { 0, 0 }
 };
 
@@ -85,7 +89,8 @@ static const lib_dep_t kDeps[] = {
 typedef struct { const char *sym; const char *lib; const char *note; } init_step_t;
 
 /* step order from subsystems/0007 §a (the IMDB table walk), restricted to what a
- * UI-replacement host needs. input-stack bodies are all exported BY libObj. */
+ * UI-replacement host needs. input-stack bodies are exported by libObj, except
+ * input_servant_init, which lives in libInputServant.so (@0x2a7c). */
 static const init_step_t kInit[] = {
     { "odl_init",             "/usr/lib/libOnDemandLoader.so", "on-demand loader" },
     { "MWF_Init",             "/usr/lib/libMWF.so",            "AV object-pin framework" },
@@ -94,7 +99,7 @@ static const init_step_t kInit[] = {
     { "infra_indctr_init",    "/usr/lib/libObj.so",            "indicator" },
     { "infra_hotshoe_init",   "/usr/lib/libObj.so",            "hotshoe" },
     { "infra_dial_init",      "/usr/lib/libObj.so",            "dial" },
-    { "input_servant_init",   "/usr/lib/libObj.so",            "input servant" },
+    { "input_servant_init",   "/usr/lib/libInputServant.so",   "input servant" },
     { "uxengine_init",        "/usr/lib/libObj.so",            "ux engine" },
     { "grm_init",             "/usr/lib/libObj.so",            "graphics resource mgr (in libObj @0x556adc, not a libgrm.so)" },
     { "DDSUserInit",          "/usr/lib/libObj.so",            "DDS" },
@@ -109,7 +114,7 @@ typedef int (*osal_rcv_fn)(unsigned q, void *buf, int tmo);
 typedef int (*osal_free_fn)(void *msg);
 
 static void *resolve_sym(const char *lib, const char *sym) {
-    void *h = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
+    void *h = dlopen(lib, RTLD_LAZY | RTLD_GLOBAL);
     return h ? dlsym(h, sym) : 0;
 }
 
@@ -118,7 +123,11 @@ static void *resolve_sym(const char *lib, const char *sym) {
 static int launcher_sync_cb(int result) { (void)result; return 0; }
 
 static void *open_dep(const char *path, int global) {
-    int flags = RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL);
+    /* RTLD_LAZY, not RTLD_NOW: im.elf loads the engine libs with lazy function binding. Eager
+     * (RTLD_NOW) relocation of the 15.6 MB libObj resolves millions of symbols up front, which under
+     * QEMU TCG saturates the CPU for minutes and starves the serial shell. Data relocs still resolve
+     * at load, so the PTPT_fin / ux::core::ID::ZERO globals must still be satisfied (deps order). */
+    int flags = RTLD_LAZY | (global ? RTLD_GLOBAL : RTLD_LOCAL);
     void *h = dlopen(path, flags);
     if (!h) fprintf(stderr, "  [dep] FAILED %s : %s\n", path, dlerror());
     else    fprintf(stderr, "  [dep] ok     %s\n", path);
@@ -160,7 +169,7 @@ int main(int argc, char **argv) {
     for (i = 0; kInit[i].sym; i++) {
         void *h, *p;
         n_init++;
-        h = dlopen(kInit[i].lib, RTLD_NOW | RTLD_GLOBAL);   /* already loaded → just a handle */
+        h = dlopen(kInit[i].lib, RTLD_LAZY | RTLD_GLOBAL);  /* already loaded → just a handle */
         p = h ? dlsym(h, kInit[i].sym) : 0;
         if (!p) { fprintf(stderr, "  [init] MISSING %-18s (%s) — %s\n", kInit[i].sym, kInit[i].lib, kInit[i].note); continue; }
         resolved++;
