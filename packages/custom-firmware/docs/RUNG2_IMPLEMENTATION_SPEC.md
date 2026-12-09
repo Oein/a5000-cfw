@@ -653,3 +653,38 @@ before `ScalarDaemon_Init`/`openView` on a kernel-RT sleep-in-atomic. The remain
 3. Decode the `0x0403eb6c` fault (map it to the lib + offset once the module is known).
 Everything up to the atomic violation — live engine, deploy, 9/9 deps, 11/12 inits — is validated and
 reproducible from `packages/data/re/engine_live/` (full_go.py does boot→kmods→liro→gate→deploy→--go).
+
+### 7.13 The real --go blocker pinpointed: NULL deref in libObj.so+0x37DCC4 (2026-12-09)
+
+A clean passive capture of the kernel printk (loglevel 9, no interleaving shell traffic) showed the
+`scheduling while atomic` is a **red herring** — a secondary artifact, not the fault. Its full backtrace:
+```
+BUG: scheduling while atomic: engine_host/442/0x00000002
+  __schedule_bug ← __schedule ← schedule ← synchronize_irq ← disable_irq
+  ← ambauart_console_read ← console_getc ← console_read ← em_exception_monitor ← do_coredump
+  ← get_signal_to_deliver ← do_signal ← do_notify_resume
+```
+i.e. engine_host took a **signal/fault → `do_coredump` → Sony's `em_exception_monitor`**, and the exception
+monitor's own `console_read` calls `disable_irq→synchronize_irq→schedule` from the atomic coredump path —
+that is what trips the BUG. The primary event is the **fault**, not the atomic violation.
+
+**The fault (register dump):** `program: /setting/engine_host (pid 442, cpu:3)`, `pc=0x04831cc4`,
+`lr=0x048489a9`, `r0=0x00000000 r1=0x00008e30 r2=0 r3=0x000064e0`, `address=0x00000000 trap_no=0x0e
+error_code=0x17` = a **NULL-pointer data abort**. From the process memory map `libObj.so` is at
+`0x044b4000–0x052c2000`, so:
+- **fault = libObj.so + 0x37DCC4** (pc), caller **libObj.so + 0x3949A9** (lr). Both inside libObj.
+- r1=0x8e30 and r3=0x64e0 look like struct-member offsets → the crash is `base->field` with `base==NULL`.
+
+So `engine_host --go` dies inside a **libObj init function** dereferencing a NULL global/singleton that a
+normal im.elf boot would have populated — the "missing context" failure, now localized to one instruction.
+The last inits logged before the fault were `grm_init`/`DDSUserInit`/`udate_init` (all libObj exports), so
+the faulting function is one of those or a callee. Evidence:
+`packages/data/re/engine_live/engine_host_go_fault_libObj_0x37dcc4.txt`.
+
+**Reframed status.** The `--go` path is NOT blocked by a kernel-RT/preempt problem (that was the exception
+monitor reacting to the crash) and NOT by the engine (live, §7.10). It is blocked by **one NULL deref in a
+libObj init** — a precise, ordinary RE target: find the function at libObj+0x37DCC4, the NULL pointer it
+reads, and which earlier step (an init engine_host skips, or an im.elf-only setup) assigns it. An opus
+subagent is REing libObj.so+0x37DCC4 for exactly this (function id, the NULL global, its initializer, and
+the minimal fix for engine_host). Once engine_host provides that one missing init/context, `--go` should
+continue to `ScalarDaemon_Init` and `openView("view/STLREC")`.
