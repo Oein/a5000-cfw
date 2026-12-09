@@ -207,3 +207,32 @@ Open risks to watch at `--go` (all observation-only, brick-0):
   emulator, or harden a5kshell's chunked transfer + raise its md5-verify timeout. Once the binary lands
   intact under dmode=0, re-run `--go` (observe full init incl. `input_servant_init` as sole owner, then
   build `-DFIRSTVIEW_KEY='"view/STLREC"'` for the openView live-view).
+
+### 7.2 Root cause of the deploy wall + why it stopped (2026-12-09)
+The real reason `--go` could not be landed is now pinned, and it is **environmental, not a CFW defect**:
+- **The emulator NAND state degraded over this session.** After the DRY-RUN (healthy NAND, `/android`
+  tmpfs mounted, serial pushes to `/android/a5k` succeeded repeatedly, md5 ok), the many abrupt
+  `monitor quit`+relaunch cycles and torn `/setting` FAT writes (sync-vfat, interrupted mid-write) left
+  `state/a5000.nand` in a nondeterministic boot state: on later boots the **`/android` tmpfs is not
+  mounted at all** (`/android` is then just a dir on the **read-only** rootfs — `mkdir /android/a5k`
+  → `Read-only file system`), and `dmode=0`'s im.elf suppression is likewise inconsistent. This explains
+  every late failure: the proven DRY-RUN deploy (serial push to `/android` tmpfs) breaks because the
+  tmpfs is gone, and the fallbacks (`/tmp`,`/setting`,`/mnt`) are sync-FAT (slow, a5kshell-guarded) or
+  self-mounted and hit transfer corruption + getty wedging.
+- **Clean reset is `provision.sh`** (reprogram `state/a5000.nand` from firmware + the camera dump). But
+  it requires the **device-private `data/NAND.BIN`**, which is **absent in this environment**, so
+  re-provisioning could not be run here.
+- **Remaining self-contained unblock (not attempted — risk/again-getty):** inject engine_host into the
+  **SD image offline on the host** (`state/sd.img`, MBR + one FAT32 at offset 512). Loopback mount and
+  `mtools` are unavailable here and package install is denied, so this needs either a hand-written
+  FAT32 writer (≈120 lines; risks corrupting sd.img) or host tooling (`mtools`/`guestfish`/loop). Even
+  then the guest SD mount may be nondeterministic on the degraded NAND, and the getty is still needed
+  for the single `--go` launch + log read.
+
+**Conclusion / where it stands.** The rung-② *load* is validated (§6). `--go` *execution* (OSAL loop +
+`openView` live-view) is **blocked by the emulator's degraded NAND boot state + serial-getty tooling**,
+not by anything in engine_host. **Prioritized continuation:** (1) obtain `data/NAND.BIN` and re-provision
+a clean NAND (restores reliable `/android` deploy → the DRY-RUN method then carries `--go` via the
+kill-im.elf path); or (2) a reliable host-side transfer (mtools/loop for the SD image, or adb forwarding
+into the emulator); then re-run `--go`, observe full init incl. `input_servant_init` as sole owner, then
+build `-DFIRSTVIEW_KEY='"view/STLREC"'` for the openView live-view and layer the route-b overlay.
