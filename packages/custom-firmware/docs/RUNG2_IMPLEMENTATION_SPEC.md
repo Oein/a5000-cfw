@@ -1543,3 +1543,38 @@ for message type 0xe (what state it checks before replying success) and the dmm 
 stock's boot feeds dmm (the `DmmConfig.bin`/`dmm` insmod arg + the grm/DDS display-buffer registration). The host
 likely needs the dmm config buffer or a display/VDF client registered before `Application_System_Init` drives the
 first render. Evidence: `dmm.ko` decompile of `osal_abort.clone.1` (.text+0x84) + the §7.33 exception dump.
+
+### 7.36 ★★★ BREAKTHROUGH + correction of §7.33: with stdin off the tty the appFw view system COMES UP im.elf-free — engine_host loads the `viewUnified` libs exactly like stock; §7.33's dmm crash was engine_host being ABSENT (busybox has no `setsid`), not reaching render (2026-12-09)
+
+Two findings, one correcting §7.33 and one a real advance.
+
+**Correction of §7.33.** This guest's busybox has **no `setsid` applet** (`setsid: applet not found`). So the
+§7.33 launch `busybox setsid engine_host --go …` **failed — engine_host never ran detached.** With engine_host
+absent, nothing played the role of the engine/dmm peer, so `dmm.ko`'s `udm_dmm` worker issued its type-0xe sync
+transaction, got no servicing peer, and `osal_abort`ed (the NULL write). **So §7.33's "stella reached REAL render
+→ dmm fidelity wall" was wrong: the dmm abort came from engine_host being absent, not from render.** (Confirmed by
+contrast: the §7.30 first-appfw run, where engine_host *did* run, never hit the dmm abort.) §7.34/§7.35 had
+already moved off "fidelity wall"; this pins the real trigger.
+
+**Breakthrough.** Launching engine_host **without setsid but with stdin redirected off the tty** —
+`engine_host --go </dev/null >/setting/eh.log 2>&1 &` — removes the SIGTTIN group-stop (the §7.31 thread-freeze
+was the inherited controlling-tty **stdin**, not output), and engine_host actually runs. Result, on a sole-owner
+boot with the engine released (liro) and `Application_System_Init` driving the appFw:
+- **`grep -c viewUnified /proc/<engine_host>/maps` = 5 — the same count as stock im.elf** (which maps
+  `viewUnified2`+`viewUnified8`, ~5 segments). i.e. **stella opened the first view and the `IdSoTable` resolver
+  `dlopen`ed the view-module libraries, exactly as stock does.**
+- **No dmm `osal_abort`/exception** (engine_host is present as the peer), guest stable, engine_host thread count
+  up to 24 (stella's full thread set spawned).
+
+**So the rung-② appFw view system comes up im.elf-free**: `{13 inits} → release engine (liro) →
+Application_System_Init → appFw thread opens the first view → the `viewUnified` view modules load, matching
+stock`. The whole §7.31 "appFw thread frozen" blocker was just the inherited-tty **stdin** → `</dev/null` fixes it
+(no `setsid` needed, which this busybox lacks anyway). The standard engine_host launch recipe is therefore
+`engine_host --go </dev/null >log 2>&1 &`.
+
+**What is still not confirmed:** pixel output. Per §7.32 the a5000 LCD is not wired to QEMU's display, so a
+`screendump` cannot show the rendered view even though the view system is up; confirming actual pixels needs the
+engine's framebuffer/VDF buffer read at its device address, or real hardware. But the **view bring-up itself is now
+demonstrated im.elf-free** (view libs loaded as in stock), which is the deepest the emulator can show. The serial
+getty wedges after this many heavy queries (known, `emulator-deploy-tooling`), so the per-lib names / full eh.log
+could not be captured this run; the decisive datum is the `viewUnified` count matching stock.
