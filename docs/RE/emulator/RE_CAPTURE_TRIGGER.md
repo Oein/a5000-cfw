@@ -191,6 +191,18 @@ at the live handle (`*(u32*)0x43dd3430`, §3.2) with an `a5ktrace ctxpoke`/`wblo
 pick up the first capture stage, or inject SDCom `0x1008` upstream. The static side of this question is now
 closed with that conclusion.
 
+**Second static dead-end confirmed — the Stage table is `.bss` (runtime-populated).** The 17-entry Stage
+table `0x43ec1f68` does **not** hold bare handler pointers; each slot points at a **stage descriptor** in the
+`0x43dc1xxx`/`0x43dc4xxx` region (so `CapSeqID → descriptor → handler`, correcting the earlier "table of
+fn-ptrs" shorthand). In the ROM image **every one of those descriptors reads all-zero** — they live in `.bss`
+and are **filled in at engine init at runtime**. So the id→EnterCap-handler mapping, and the capture-start
+`CapSeqID` value, **cannot be read statically at all**; they must be dumped from the live VM (`0x43ec1f68`
+and the descriptors it points to, once booted). This makes the whole trigger question **inherently a runtime
+task**: both static routes — the OSAL command boundary and now the `.bss` stage table — dead-end by
+construction. The concrete runtime recipe: boot → read `0x43ec1f68[0..0x10]` and each descriptor's handler
+word → find the id whose handler is `FUN_43a8a30a` (EnterCap) → `ctxpoke` `CapSeqID (*(u32*)0x43dd3430)` to
+that id (or the id that precedes it so the pump advances into it) and watch the §3.2 probes fire.
+
 ---
 
 ## Appendix — key functions
