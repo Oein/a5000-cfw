@@ -91,18 +91,28 @@ observation — no device.
    `ABT_set_state(SET_A)` → `osal_snd_msg(queue 21562385)`) → arbiter → the daemon's
    `ArbiterObserver::updateCallback` (registered as arbiter resource `0x1540432`,
    `UCmd==2`) → `onD2ARequested` → state 5. `ABT_set_state` is **exported** by
-   `libarbiter_proxy.so` and the receiver does **no sender authentication**, so a
-   replacement binary can in principle emit SET_A itself. The remaining sub-question is
-   the **arbiter state machine** (which states accept a crafted SET_A; the cold-start
-   handshake order; the exact `ABT_set_state_0` @`b74` packet layout) — follow-up RE in
-   progress (0007 §5), and **directly testable in the emulator** (ABT `osal_snd_msg` can
-   be issued from a guest tool). This makes rung ② look genuinely viable.
+   `libarbiter_proxy.so` and the receiver does **no sender authentication**. ✅ **Standalone
+   feasibility now RESOLVED at the static level (0007 §5):** the arbiter state machine,
+   the no-identity-check dispatch, the ScalarView gate's irrelevance, and the exact 436-byte
+   `ABT_set_state_0` packet are all pinned; a replacement drives D2A with **1–3
+   `osal_snd_msg` to queue 21562385** (BOOT_CMP if cold → optional APP_INFO → SET_A). **One
+   gate remains, and it is emulator-testable (0007 §6):** which process hosts the arbiter
+   worker — it must survive `im.elf`'s death (almost certainly a separate long-lived
+   process, but unproven from the corpus). Settled by finding the owner of OSAL queue
+   21562385 in QEMU. **Rung ② is therefore statically viable, pending that one experiment.**
 2. **SDCom session ownership / app-slot occupancy.** `sdcom/0001 §6 #1`: does the
    engine still drive D2A when a non-Android, non-`im.elf` process occupies the app
    slot? What registration makes a client the *owner* (not just a reader)?
-3. **Liveview dataflow setup.** How `im.elf` wires the engine's liveview output to the
-   display plane (the CameraSequenceDiadem preview events 299/300, `docs/RE/camera`,
-   and the VDF plane our adapter already drives).
+3. **Liveview dataflow setup.** ✅ **LOCATED — see `docs/RE/display/0010`.** Panel
+   live-view is **app-driven, not DSP-autonomous**: `im.elf`/libObj issues an OSAL/VDF
+   message set a replacement must reproduce — engine start (queue `196609`: SetEE eid
+   `0x3003` / aspect / scn_mode event `0x1D`), VDF pin-graph connect (`_MSG_PIN_REQUEST_CONNECT`
+   → pin-mgr `0x50004`, node `0x59000E`), VDF video-plane config (SetPath 0x400 /
+   panel-out-on 0x100 / YUV layout 640×480 → `0x59000E`), and per-frame OSD ch53 submit via
+   `vdf_if_port_send_update` (`sub_5dc3d4`). Note this corrects an earlier conflation: the
+   `CameraSequenceDiadem` preview 299/300 path is the **Android/SDCom HAL** world, *not* the
+   native display path. Remaining: exact pin-ID namespace + live ordering (runtime/emulator
+   OSAL trace on queues `0x59000E`/`0x50004`/`196609`).
 4. **App-mode entry sequence.** The ordered startup `im.elf` performs (ScalarInput /
    ScalarDaemon handshake → camera open → mode set) that our binary must replay.
 
