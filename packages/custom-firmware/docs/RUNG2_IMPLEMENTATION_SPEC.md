@@ -2174,3 +2174,74 @@ PTR_@file+0xe2607c), trace `→ ModelScenarioClearToInstance` (file+0x5871c0) `�
 `→ SequencePinConnect`, and name the exact precondition (a pre-existing model object, a mode/SetEE flag, a factory
 table entry, or a service) that the re-host lacks and that stock satisfies in its `main`/IMDB order. That names the
 concrete thing `engine_host` must do next. Result folds into §7.48.
+
+### 7.48 ★★★ DECISIVE: the EE_START/scenario orchestrator is EXTERNAL (libMWF/libBizFw/libmprctrl/libmpr) + im.elf's IMDB main — NOT libObj; the exact failure site is SequencePinConnect's NULL pin-member guard. rung-② live-view = re-hosting im.elf's model/scenario bring-up (large, in-scope, no bounded entry). (static RE, 2026-12-09)
+
+A focused static-RE pass (local Ghidra, libObj.so, delegated to an opus subagent; findings integrated here per the
+repo's "turn subagent RE into a report" rule) settles the §7.47 question definitively.
+
+**Finding — libObj holds only leaves + realize-callbacks; the orchestrator is external.** libObj provides (i) the
+leaf object implementations (`ObjRenderer`/`ObjCamera`/`ObjStillRecorder`…), each *internally self-building*, and
+(ii) small per-model realize callbacks (`Model…ToInstance`). The thing that **mounts the model/scenario tree,
+registers each model-class→factory and each AVBBC object's Sequence/ExecCmd/AddPin factory, and RUNS the scenario
+that instantiates + pin-wires the graph lives entirely in the external NEEDED libraries** and is kicked by
+**im.elf's own main / IMDB (model-DB) bring-up**, which the re-host omits. `Application_System_Init` + `openView`
+stand up the ViewManager/appFw and *post* EE_START, but nothing is mounted/registered to service it.
+
+**Decisive evidence:**
+- **Every** named factory has **zero references anywhere in libObj** (not a call, not a pointer-table entry — all
+  initialized memory scanned for LE pointers): `ObjRenderer_Create` (file+0x1b4ee4), `ModelScenarioClearToInstance`
+  (file+0x5871c0), `ModelStillRecToInstance` (file+0x5acbdc), `ObjCamera_Create` (file+0x8bd524),
+  `ObjStillRecorder_Create` (file+0x825d18), `SequencePinConnect` (file+0x215948). They are pure **exported dynsym
+  API** (GLOBAL/Thumb) invoked by other modules via dynamic linking.
+- The orchestration symbols are all **UND imports** (→ libMWF/libBizFw/libBizFw2/libmprctrl/libmpr):
+  `MWF::ObjIf::CreateObject` (factory dispatcher), `testcmd_run_scenario` (scenario runner),
+  `SequenceManager::RegistExecCmdFactory`, `SequenceBase::RegistExecCmdFactory`,
+  `AbstractSequenceFactory::CreateSequence`, `AbstractSequenceFactoryAddPin::CreatePinSequenceParam`,
+  `SequenceBase_Fsm::GetExecCmdFactory`, and the Mpr model DB `MprCtrl::GetModelName/Version`, `MprIf::Unmount`.
+- The only referrer of the EE_START PTRs (file+0xe2607c/0xe26770) is `FUN_0085e26c` (file+0x84e26c), a **msgid→debug
+  string lookup**, not a dispatcher. **There is no EE_START command handler inside libObj.**
+
+**The exact failure site — `SequencePinConnect` (FUN_00225948, file+0x215948) NULL-guard:**
+```c
+piVar6 = *(renderer+0x14);                 // destination / ObjDisplay pin provider
+if (piVar6 == 0) { BizPrintf(...); return 1; }           // file+0x21596a
+src = *(renderer+0x8);                      // source YcIn pin
+if (src==0 || param_2==0 || <pinReady>==0){ BizPrintf(...); return 1; }  // file+0x2159da
+... infraGetPin / DataflowInfraCh / ObjMsg(0x2001,0x1000) pin params 0x1000-4,0x1329-c / MWF::ObjPin::Connect
+```
+`renderer+0x8`/`+0x14`/`param_2` are populated by **earlier scenario steps** (the renderer's
+`m_pSeqCtrlPinOpen`/`ConnectInput`/`PinDelivery`, strings file+0xab5cee/0xab5d3b/0xab5d68). In the re-host no
+scenario ran, so they are NULL → the guard fires, returns 1, the VDF panel pin is never connected, widget_draw=0.
+**This is exactly the §7.45/§7.47 observed symptom, now pinned to one branch.** (The in-libObj node-realize driver
+`FUN_00308728` @file+0x2f8728 — guard `node+0x18==0 && node+0x1c!=0 && node+0x20!=0` then `CreateObject(classTable
+[node+0x10])` — is itself only ticked by the obj-mgr `FUN_003099b0`, i.e. still scenario/message-driven, never from
+openView.) The `ObjRenderer` ctor chain (`FUN_001c4198`→`FUN_001c28a0`) registers its own
+`m_pSeqFactory`/`m_pExecCmdFactory` — confirming a manual `ObjRenderer_Create` yields a fully-formed but **unwired**
+orphan (§7.47 shortcut reconfirmed from the opposite side).
+
+**What rung-② live-view actually requires (large, in-scope, no bounded entry).** engine_host must reconstruct
+im.elf's IMDB main bring-up, in order:
+1. **Mount the model/scenario DB** into the Mpr framework (libmprctrl/libmpr) — so `CreateObject("…STILL_REC/
+   Renderer…")` resolves to a registered factory.
+2. **Register the per-model realize factories** (`Model…ToInstance`) and **each AVBBC object's Sequence/ExecCmd/
+   AddPin factories** via the external `SequenceManager::RegistExecCmdFactory`/`AbstractSequenceFactory`.
+3. **Run the STILL_REC live-view scenario** via the external SequenceManager / `testcmd_run_scenario`, which creates
+   ObjCamera→…→ObjRenderer→ObjDisplay and executes the PinOpen/ConnectInput/PinDelivery steps that populate the
+   renderer's pin members **before** SequencePinConnect runs.
+
+Components to host: **libMWF** (`ObjIf`+`SequenceManager`+`EventIdFactory`), **libBizFw/libBizFw2**
+(`AbstractSequenceFactory`/`IExecCmdFactory`/AddPin), **libmprctrl+libmpr** (`Mpr` model DB mount + config), driven
+in im.elf's IMDB order. The re-host already dlopens libMWF (§7.25); what is missing is this **bring-up SEQUENCE**,
+which is essentially **im.elf's `main` itself**. There is **no single call / flag** that substitutes.
+
+**Honest terminus of the whole render arc.** rung-② has achieved **UI/menu-layer render im.elf-free** (§7.45,
+control-confirmed+reproduced). Full **live-view render** is now characterized to the branch instruction: it needs
+im.elf's model/scenario/IMDB bring-up re-hosted across libMWF/libBizFw/libmprctrl/libmpr. That is a **large but
+in-scope** emulator/RE effort (writing engine_host to be im.elf's main) — not a bounded fix and not out of scope;
+its precise next RE step is to recover im.elf's IMDB bring-up call order (mount→register→run). Track B stays PRIMARY
+because im.elf already performs this entire bring-up, so the overlay never has to. Entry points for the effort:
+mount via `MprIf`/`MprCtrl` (libmprctrl); factory register via `SequenceManager::RegistExecCmdFactory` (libMWF/
+BizFw); scenario run via `testcmd_run_scenario`; the realize callbacks `ModelScenarioClearToInstance` (0x5871c0) /
+`ModelStillRecToInstance` (0x5acbdc); the leaf factories `ObjCamera_Create` (0x8bd524) / `ObjStillRecorder_Create`
+(0x825d18) / `ObjRenderer_Create` (0x1b4ee4); the connect site `SequencePinConnect` (0x215948).
