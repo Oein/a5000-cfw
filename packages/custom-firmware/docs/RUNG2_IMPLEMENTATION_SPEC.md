@@ -1764,3 +1764,42 @@ im.elf-free render now runs its entire software chain end-to-end and the only mi
 buffer as the GL/EGL render target — a precise, in-scope target, not a GPU wall. (Track B renders today because
 im.elf performs exactly this panel-buffer/native-window bring-up.) Evidence: stock `0x8F758000`=12% /
 `0x8F7EE000`=11% (614400 B each) + ch53=`0x8f758000` vs our all-zero, with the full EGL/PPF chain firing in both.
+
+### 7.42 ★★★ DECISIVE root: the present/PPF pipeline fires but moves EMPTY frames — the opened view draws NO geometry into the GLES tiled target. The render gap is now traced to its origin: view paint (2026-12-09)
+
+§7.41 located the gap at the native-window/panel-buffer binding, but that was downstream of the true root. The
+allocation model (RE_DISPLAY_GPU §3, RE_GPU_P3D_CMD §6): the engine's OSD is **GLES2 → tiled render target
+`0x8D7B0500` (in the grm_ma `gl_common` heap `0x8D7A0000`, 8 MiB) → PPF → linear panel buffers
+`0x8F758000`/`0x8F7EE000` → ch53**. Stock issues 775+ P3D draws that paint the UI into the tiled target, then PPF
+flips it to the panel. So the real question is whether our host's GLES draws populate the **tiled** target.
+
+Direct HMP dump of the `gl_common` heap `0x8D7A0000+8MB` (independent of the flaky serial shell — which here was
+again drowned by the §7.31 PREEMPT_RT `scheduling while atomic: engine_host/293` console storm; note busybox has no
+`devmem`, so guest-side reads are out):
+
+| | our im.elf-free host | stock |
+|---|---|---|
+| `gl_common` heap sampled non-zero | **20 / 131072** (just the mspace header @0x8d7a0000) | **1061 / 131072** |
+| tiled OSD target `0x8D7B0500` | **0%** | dense: `0x8d7c8000`=34%, `0x8d7d0000`, `0x8d7c0000`, … (UI geometry) |
+
+**So our host's GLES draws produce NOTHING** — the tiled OSD target is empty. `egl_swap_backend`(0x5ebfa0)/PPF fire
+(§7.41, 3×) but move an empty buffer; `present_walk`/`vdf_send` post empty frames; the panel stays zero. **The
+render gap is NOT the present pipeline (which runs end-to-end) and NOT the panel-buffer binding per se — it is
+UPSTREAM, at the view's paint: the appFw opens the first view (§7.36, viewUnified loaded) but the view issues no
+P3D draw geometry into the tiled buffer.** Stock's identical view fills `0x8d7c8000`+ to 34%.
+
+**Refines §7.41** (honestly, as §7.30/§7.33/§7.38/§7.39 before it): §7.41's "bind a real panel buffer" was premature —
+the panel/PPF side fires; what is missing is the content to present. The render arc is now traced from the panel
+register all the way back to its origin:
+`view opens (✓) → view PAINT produces draw geometry (✗ — empty tiled target) → GLES raster → PPF (✓, empty) →
+present/vdf_send (✓, empty) → ch53 (0)`.
+
+**Frontier (precise, in emulator scope):** why does the opened view emit no P3D draws? Candidates (NOT concluded):
+the view's **model/content is unpopulated** (the view shell opens but its data model / widget tree isn't bound, so
+there is nothing to paint), or the **paint/invalidate trigger** (the first-frame draw request) never reaches the
+view in our host, or the GLES draw submission is failing silently. Next: trace the view paint path — the P3D
+draw-list submit (`dmp_smaph_job` / the UpdateManager draw enqueue) and the view's render pass — in our host vs
+stock, to see whether the view is asked to paint and whether it has content. This is the real remaining rung-②
+render work, one layer above the (working) present pipeline. **Track B renders today because im.elf drives a view
+that has content and is told to paint.** Evidence: stock `gl_common` 1061/131072 with dense UI geometry
+(`0x8d7c8000`=34%) vs our 20/131072 (header only), tiled target `0x8D7B0500` 0% in our host.
