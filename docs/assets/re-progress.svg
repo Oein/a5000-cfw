@@ -6,8 +6,8 @@
 <text x="28" y="88" fill="#e6edf3" font-size="15" font-weight="700">Overall project RE</text>
 <text x="28" y="104" fill="#8b949e" font-size="11">firmware + emulator, all RE areas</text>
 <rect x="258" y="72" width="590" height="20" rx="10" fill="#21262d"/>
-<rect x="258" y="72" width="425" height="20" rx="10" fill="#56d364"/>
-<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">72%</text>
+<rect x="258" y="72" width="437" height="20" rx="10" fill="#56d364"/>
+<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">74%</text>
 <text x="28" y="128" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">FIRMWARE RE  —  BINARIES &amp; INTERFACES</text>
 <line x1="28" y1="134" x2="912" y2="134" stroke="#30363d"/>
 <text x="28" y="159" fill="#e6edf3" font-size="12.5">Interface / API surface  ·  645 ELF, 119k funcs</text>
@@ -20,8 +20,8 @@
 <text x="912" y="189" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">92%</text>
 <text x="28" y="219" fill="#e6edf3" font-size="12.5">Menu  ·  UI framework  ·  route-b seam</text>
 <rect x="458" y="208" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="208" width="360" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="219" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
+<rect x="458" y="208" width="368" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="219" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">92%</text>
 <text x="28" y="249" fill="#e6edf3" font-size="12.5">Settings  ·  Backup.bin (173 propIds)</text>
 <rect x="458" y="238" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="238" width="360" height="14" rx="7" fill="#3fb950"/>
@@ -48,8 +48,8 @@
 <text x="912" y="399" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">65%</text>
 <text x="28" y="429" fill="#e6edf3" font-size="12.5">Connectivity  ·  network  ·  Wi-Fi</text>
 <rect x="458" y="418" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="418" width="240" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="429" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">60%</text>
+<rect x="458" y="418" width="340" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="429" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
 <text x="28" y="459" fill="#e6edf3" font-size="12.5">Imaging engine  ·  av-cam 3A / SPICA formulas</text>
 <rect x="458" y="448" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="448" width="180" height="14" rx="7" fill="#d29922"/>
