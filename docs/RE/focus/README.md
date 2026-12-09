@@ -6,6 +6,7 @@ Premise: live view/exposure/capture in general are in [sdcom](../sdcom/README.md
 
 ## Documents
 - [0001. focus-system.md](0001.%20focus-system.md) — Complete map of the focus system (per-feature control ids + engine mechanism + OSD path + route-b verdict).
+- [0002. af-data-plane-result-round-trip.md](<0002. af-data-plane-result-round-trip.md>) — **D3.** The AF **data plane**: S1/0x1006→`SystemEventIssuerCamera`→CDAF→engine 0x1301/0x2001→`CameraEventFocusDoneEventCb`→SDCom **0x200E**→`handleFocusDoneEvent`→dataCallback(11); box rects via **0x202E**/sync **0x1029**. Resolves 0001 §4's round trip statically; **corrects the sdcom/0004 dispatch table** (0x200E=FocusDone, 0x200D=Start, 0x2002=STD, 0x202E=AreaInfo). The focus box may be app-rendered (PAS_FocusWindow in viewUnified2).
 
 ## Status Summary (per feature)
 

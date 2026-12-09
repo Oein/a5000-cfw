@@ -8,6 +8,7 @@
 | 0004 | [Menu Item Implementation Path Map](0004.%20menu-item-implementation-map.md) | Track A status + native-only classification |
 | 0005 | [UI Object/View Framework](0005.%20ui-object-view-framework.md) | static RE (Ghidra). libObj=`ux::` toolkit + `ViewBase`/viewManagerIf, viewUnified2=UI core (top-level MENU=`ViewGlobalMenu`@0x1492d2), CAMERA_SCN=engine (not UI), zakoMenuUtil=menu builder. seam=route-b (entry blocking + overlay) verified |
 | 0006 | [viewUnified2–8 family map](0006.%20viewunified-family-map.md) | The stock UI body is split across 7 shared libraries by feature domain: 2=root/rec/global-menu, 3=playback zoom/clip, 4=focus/Fn/shooting-settings, 5=playback view-mode/edit, 6=USB/version/waterproof, 7=WB/image-size/flash params, 8=setup tree/LCD/lens-comp/DB-repair. Defines what route-b suppresses per domain (100% coverage audit) |
+| 0007 | [view-manager shooting-mode dispatch seam](<0007. view-manager-shooting-mode-dispatch-seam.md>) | **D3.** The seam that fires shooting bring-up = `viewManagerIf::openView` @0x394a1c → `Event(0x11012001)` → VMNG core (`sub_70C6B8`→`sub_70BF90`/`sub_70B338`) which fires `ABT_set_state` SET_A (`sub_7098E0`, engine/D2A) + activates the view → Obj* live-view. Shooting view = **`view/STLREC`** (ScalarView = Android-app container, not shooting). Seam bound to stock view graph → rung② re-emits its 2 downstream primitives (SET_A + Obj*) directly |
 
 ## Open Items
 - The actual ABT_set_state argument sequence on entering tab 4 (on-device observation)
