@@ -735,3 +735,57 @@ it (decode `0x04aa2188`/the `grm_dn_vdf_if` entry + the slot it reads), plus the
 = -1024` to fix the launcher-queue registration. This is a new, graphics-centric work phase; the "can the
 engine + userspace stack even run outside im.elf" question — the thing that blocked rung-② all along — is
 answered **yes**, through 10 inits.
+
+### 7.15 The grm_dn_vdf_if crash is a MISSING VDF PIN-CONNECT, not GLES — final blocker scoped (2026-12-09)
+
+An opus subagent RE'd the §7.14 `grm_dn_vdf_if` crash in libObj.so (Ghidra, image base 0x10000 → offsets
+== runtime libObj offset). **Decisive verdict: the crash is message/registration-class and DETOURABLE — it
+does NOT need GLES or the HW datapath.**
+
+**Mechanism (exact).** The crash site is the cold tail of the VDF-port dispatcher `FUN_005e3dec`
+(off 0x5d3dec), at **libObj+0x5D7BAA**: `ldr r3,[r4,#8]; cbz r3,+; blx r3` — it calls a per-channel
+**completion callback** stored at `port_ctx.subchannel[k] + 0x8` (k ∈ {+8,+0x44,+0x80,+0xc4}). The
+dispatcher is a register/fire state machine on the message-type byte: types 2/4/6/8 = REGISTER (store
+`msg.payload[+4]` → subchannel+8); types 1/3/5/7 = FIRE (run the channel; on the *error* leg — taken when
+`DataflowInfraPin::Send` `FUN_005e80ec` finds **no connected downstream pin** — call subchannel+8). In our
+bare bring-up a FIRE arrived with the downstream pin unconnected AND no callback registered, so the slot
+held uninitialized junk (nonzero → `cbz` didn't skip) → `blx` to garbage (`pc=0x04aa2188`, below libObj) →
+instruction-fetch abort. The crashing thread `grm_dn_vdf_if` (created by `vdf_if_port_init` off 0x5dc640,
+entry `FUN_005ec0c8` off 0x5dc0c8) is a pure `DataflowInfraReceiver::ReceiveASync` OSAL pump — **no GLES,
+no MMIO**. `grm_init`'s `!!! GLES Vecgen disabled.` is printed elsewhere in grm_init's body and is
+unrelated to this thread.
+
+**So the blocker is: the VDF port was brought up but never CONNECTED/CONFIGURED** — exactly the app-driven
+message set `docs/RE/display/0010` §4 says a replacement MUST issue. engine_host reaches grm_init but never
+sends them, so the receiver thread faults during bring-up. **This is good news: not a GLES/emulator-fidelity
+wall, but a tractable OSAL-message job**, and it is the same set needed to actually get live-view onto the
+panel.
+
+**Fix path (next phase), from display/0010 §4 (OBSERVED message set):**
+1. **Engine shooting-sequence start** — OSAL to queue `0x30001`(196609): `SetEE`(eid 0x3003), still aspect,
+   `scn_mode` (event 0x1D).
+2. **Connect the VDF pin graph** — `_MSG_PIN_REQUEST_CONNECT` (size 0x28) to pin-mgr `0x50004`, referencing
+   VDF node `0x59000E`, reply msgId 0x8001.
+3. **Configure the VDF video plane** — to `0x59000E`, VDF ABI header `{catId=0x2001, msgId, size 0x80/0xB4,
+   ver=1}` + payload, wait reply `msgId|0x1000`: SetPath (0x400, payload {1,1,4,0,0}), panel/EVF-out-on
+   (0x100), YUV In/Out layout+area 640×480, panel mute-off (0x301)/brightness (0x102)/color (0x104).
+4. **OSD ch53 surface** — allocate a linear RGBA4444 double-buffer, render, submit per frame via
+   `vdf_if_port_send_update` (libObj off 0x5dc3d4) → OSDPin → `0x59000E` (the one continuous/per-frame
+   piece; a CPU-filled buffer is the minimal form — stock GLES producer not required). **This is where the
+   route-b overlay plugs in.**
+
+**The one runtime unknown (display/0010 §4 "precise negatives):** the exact numeric src/dst **pin-ID
+sub-indices** inside `_MSG_PIN_REQUEST_CONNECT` (the 0x50004/0x59000E namespace) are not in the current
+decompiles — they live in `dataflowInfraFramework.so` `DataflowInfraPin::RequestConnect` @0x7afc, or come
+from an OSAL trace of queues 0x59000E/0x50004/196609 during a stock shooting-mode entry. Resolving those is
+the first task of the VDF-connect phase.
+
+**Quick unblock alt (if only getting past grm_init to see the rest of the bring-up matters):** register a
+`void`-ABI no-op stub into the port sub-channel+8 via a type-2/4/6/8 message to the grm_dn_vdf_if port, or
+null-guard libObj+0x5D7BAA — keeps the thread alive but renders nothing. Lower value than doing (1)–(3).
+
+**Rung-② status after this session:** engine live outside im.elf (§7.10) → md5-verified deploy (§7.11) →
+ulogio-free (§7.12) → openView ABI fixed (§7.13/§7.14) → userspace stack re-hosts through 10/12 inits,
+blocked only at the VDF pin-connect, now scoped as a tractable OSAL-message phase with one runtime pin-ID
+unknown. The structural question "can the engine + userspace stack run outside im.elf?" is answered **yes**;
+what remains for a *rendered* live view is the display/0010 §4 connect/configure/submit implementation.
