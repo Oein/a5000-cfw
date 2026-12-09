@@ -702,3 +702,15 @@ dispatches**; what is *not* shown is that it reaches the av-cam engine in the em
 formulas therefore remain **statically recovered, not live-verified** — blocked most likely by the emulator's
 incomplete still-capture/DSP modeling (the tier-D wall), with a `grpcmd`-routing artifact not yet excluded.
 This is the current frontier; the trigger itself is no longer the unknown.
+
+**Corroboration for the DSP-gap explanation (#1).** A follow-up run screendumped the idle live-view twice, 14 s
+apart, via HMP `screendump`: the two 640×480 frames were **byte-for-byte identical** (diff 0 of 921,615). The
+emulator renders a **frozen / synthetic live-view frame** — the live-view SA (`SHD`) code executes, but it is
+not fed a changing sensor image. If even live-view is a static synthetic frame, the still-capture path (sensor
+raw-capture → DSP develop → `EnterCap`/DCV/NR) is almost certainly **not modeled** either, which is exactly why
+a correctly-dispatched `model/STILL_REC` 7 produces no develop. This strengthens #1 (emulator still-capture/DSP
+not modeled) as the leading cause. Note the routing check (#2b) itself was left *unconfirmed* here: the attempt
+to re-verify `MODE` via screendump was defeated by `a5kshell` serial-console flakiness (`a5kinject` push did not
+finish; the shell stopped answering on port 6701), not by a negative result — so #2b is neither confirmed nor
+excluded. The pixel-static live-view is the strongest single piece of evidence gathered, and it points to the
+tier-D DSP wall rather than a trigger error.
