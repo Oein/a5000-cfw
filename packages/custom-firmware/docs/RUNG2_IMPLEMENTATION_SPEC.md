@@ -311,3 +311,32 @@ engine stack that engine_host re-hosts.
 The engine_host DRY-RUN (§6) already proved the userspace re-host loads cleanly (deps 9/9, init 12/12 +
 1 deferred). The remaining `--go` work is now a **well-specified kernel bring-up**, no longer an
 environmental dead end.
+
+### 7.5 Option A VALIDATED to the engine-kernel layer — 36 modules load cleanly in sole-owner (2026-12-09)
+
+On the deterministic dmode=0 sole-owner boot (clean baseline, §7.4), `/usr` is already mounted and
+`/usr/kmod` holds the 52 engine modules. Manually insmod-ing the init `ko_insmod` list **in order**
+brought the **entire engine kernel stack up under QEMU TCG with no wedge** — the key unknown (would the
+Sony engine `.ko` load-time inits block under TCG without full hardware?) is answered **no** for the
+engine core:
+
+- **Loaded OK (36 modules total incl. the 5 storage):** osal_utm, osal_uipc, utimer, backup,
+  osal_ulogio, input, udate, indctr, i2c, sircs, stream, stream2, usb_portMonitor, usbg_sen, usb_extcmd,
+  kikilog, **dmm** (engine buffer manager), upm, nfc, **grm_ma + grm_gles** (GUI engine), **hdmi**, cec,
+  accel, mag, compass, mcmn_drv, ms_drv, mmc_drv, sprop, **liro** (engine RTOS host).
+- **Failed (non-engine peripherals, "unknown symbol", rc=2):** sata_drv, msen_drv, usbg_adb — storage /
+  mass-storage-sensor / USB-gadget-adb, not on the engine path and not present/complete in the emulator.
+  They do not block the engine bring-up.
+- Config args as init uses them: `osal_ulogio ulogio_initfile=/setting/ulogio.bin`,
+  `dmm DmmConfig=/setting/DmmConfig.bin`.
+
+**Last remaining unknown = liro's firmware-start params.** `liro.ko` loads but leaves `/proc/liro` empty
+(no `start` entry) because it was insmod'd with no params; its own log says
+**"Address not set, firmware will no be loaded!"**. Params (modinfo): `adr:uint` (firmware load
+address), `fn:string` (firmware blob path), `load:int`, plus delay/debug/alba/resume_cpu/
+liro_resume_async. bootin.elf supplies `adr`/`fn`/`load` to load + start the "4-MUSASHI" engine firmware
+(→ creates `/proc/liro/start`). Capturing the exact values from a full stock boot
+(`/sys/module/liro/parameters/{adr,fn,load}`) closes the recipe; then: insmod liro with those params →
+firmware starts → `engine_host --go` re-hosts the userspace stack with no im.elf present (no §7.3
+conflict). Option A is thus validated end-to-end at the kernel layer, with only the liro firmware
+handoff left to parameterize.
