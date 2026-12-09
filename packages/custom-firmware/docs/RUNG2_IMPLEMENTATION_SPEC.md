@@ -1030,3 +1030,51 @@ production is SetEE-gated and SetEE comes later), here the engine was gated (`en
 `/proc/liro/start`), and have engine_host issue the gate itself *after* grm_init+vdf_bringup — or just observe
 whether grm_init completes when the engine isn't firing. Evidence:
 `packages/data/re/engine_live/engine_host_vdfconnect_go_grm_dmp2d_fault.txt`.
+
+### 7.22 ★ Parked-then-gate recipe WORKS structurally; vdf_bringup completes; remaining blocker = the VDF connect is not actually established (band-aid PinConnect ≠ stock's in-cascade connect) (2026-12-09)
+
+Three live sole-owner runs (dmode=0, im.elf absent, 70 procs) drove the bring-up much further than §7.21:
+
+**1. Engine PARKED → every init completes.** With liro loaded but *not* gated (`full_go2_nogate.py`),
+`--go` runs **deps 8/8, inits 13/13** including `grm_init` (→ `GLES Vecgen disabled` → `DMP_2D_Initialize
+: 0` → `DDSUserInit` → `udate_init` → `ScalarDaemon_Init`) with **no fault**. This nails §7.21: grm_init
+only faults when the engine is gated *before* `--go` and fires the VDF port *during* grm_init. Park the
+engine and grm_init is clean. (Evidence: `engine_host_parked_allinits_vdf_reached.txt`.)
+
+**2. `vdf_bringup` runs to completion** once the reply wait is finite (§7.21 fix: `VDF_REPLY_TMO=1000`,
+was `0xFFFFFFFF` = infinite hang). Log: `osal_dynamic_id -> myid=0xdc60ad` → symbols resolved (no "abort")
+→ PinConnect sent → `ReceiveASync rc=-31` (pin-mgr **did not ack** — finite, no hang) → **5× `SendASync
+dest=0x59000e size=128 rc=0`** (all VDF-config sends to 0x59000E succeed) → `connect/configure set issued`.
+**⇒ The hand-rolled DataflowInfraMsg/Sender/Receiver C++ construction and member-call ABI are NOT fatally
+wrong** — SendASync returns 0 and the object layout survives. (Evidence:
+`engine_host_vdf_bringup_complete.txt`.)
+
+**3. Self-gate + openView run** (new `-DSELF_GATE`: after vdf_bringup, engine_host itself does
+`fopen("/proc/liro/start","w"); fputs("go")` to release `entry_main`, then `usleep(400 ms)` before step 9).
+Log confirms `[gate] wrote 'go' to /proc/liro/start` → step 9 `openView` executes. (Evidence:
+`engine_host_selfgate_openview_fault.txt`.)
+
+**BUT: still `BUG: scheduling while atomic: engine_host/289` and panel 0.00 % (black 640×480).** The fault
+recurs after openView. Root cause is now precise: **the VDF port is never actually connected.** The
+PinConnect to pin-mgr 0x50004 gets `rc=-31` (timeout, no ack) — nothing services queue 0x50004 to process
+the connect, so when the released engine FIREs the port, it still hits the §7.15 unconnected-callback crash.
+
+**Architectural conclusion — the band-aid is misaligned.** In stock, the VDF path is connected *internally
+by `openView`'s SET_A/EE_START cascade* (the engine connects its own pins as part of bringing up live-view),
+**not** by an external PinConnect message an outside process injects. Our hand-rolled PinConnect tries to
+shortcut what the engine does itself, and fails because the pin-mgr peer isn't there to honor it. The reason
+our own `openView` cascade doesn't complete the connect is most likely a **missing engine component/thread**
+in the re-host (our 13-init list brings up enough for grm_init but not the full pin-mgr/VDF-owner that
+stock's im.elf starts).
+
+**Next step (a focused RE trace, not another binary tweak):** a5ktrace stock's `openView` →
+`Event(0x11012001)` → EE_START path and capture the **exact in-libObj call that connects the VDF pin**
+(expected: a `DataflowInfraPin::Connect`/`PinConnect` issued *by the engine itself*, and the thread/queue
+that owns pin-mgr 0x50004). Then either (a) extend engine_host's init list so that owner thread is running
+before the gate, or (b) call that exact internal connect entry directly. The band-aid `vdf_bringup` stays
+behind `-DVDF_CONNECT` as a validated harness (it proves the Dataflow ABI + message format work), but the
+real fix is to make the engine's own cascade complete.
+
+**What is now empirically locked:** parked-inits-clean, vdf_bringup-completes, self-gate-works,
+openView-runs. The single remaining gap is the port connect — localized to the pin-mgr-ownership / cascade
+completeness, with a concrete trace plan to close it.

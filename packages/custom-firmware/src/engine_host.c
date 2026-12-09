@@ -175,13 +175,24 @@ static int vdf_resolve(void) {
            df_msg_reply && df_msg_src && df_snd_async && df_rcv_async;
 }
 
+/* §7.21: a missing PinConnect ack must NOT hang bring-up. The pin-mgr may not reply in the
+ * re-host, and the connect registers on the async SEND regardless — so the reply wait is finite
+ * (1 s) and purely diagnostic. Both rc values are logged to locate any ABI/queue fault. */
+#ifndef VDF_REPLY_TMO
+#define VDF_REPLY_TMO 1000ul
+#endif
 static void vdf_send(unsigned myid, unsigned dest, void *buf, unsigned short size, int want_reply) {
     df_msg_ctor(g_msg);
     df_msg_set(g_msg, buf, size);
     df_msg_reply(g_msg, myid);
     df_msg_src(g_msg, myid);
-    df_snd_async(g_sender, dest, g_msg);
-    if (want_reply) { df_msg_ctor(g_rmsg); df_rcv_async(g_recv, myid, g_rmsg, 0xFFFFFFFFul); }
+    int sr = df_snd_async(g_sender, dest, g_msg);
+    fprintf(stderr, "  [vdf]   SendASync dest=%#x size=%u rc=%d\n", dest, size, sr);
+    if (want_reply) {
+        df_msg_ctor(g_rmsg);
+        int rr = df_rcv_async(g_recv, myid, g_rmsg, VDF_REPLY_TMO);
+        fprintf(stderr, "  [vdf]   ReceiveASync rc=%d (tmo=%lu)\n", rr, (unsigned long)VDF_REPLY_TMO);
+    }
 }
 
 static void vdf_bringup(void) {
@@ -293,6 +304,21 @@ int main(int argc, char **argv) {
      * gated engine fires a frame into it (the §7.15 unconnected-FIRE crash). openView (step 9) then
      * runs its SET_A/EE_START cascade with the port already connected. UNVALIDATED — see vdf_bringup. */
     if (go) { fprintf(stderr, "== step10: VDF connect/configure (-DVDF_CONNECT) ==\n"); vdf_bringup(); }
+#endif
+
+#ifdef SELF_GATE
+    /* §7.21 route-2: the engine is still PARKED (liro gated OFF at launch), so the inits + vdf_bringup
+     * ran and CONNECTED the VDF port with no engine thread firing into it. NOW release entry_main: the
+     * engine's tasks start AFTER the port is connected, so the first FIRE finds a valid completion
+     * callback instead of the §7.15 unconnected-FIRE crash. openView (step 9) then drives the view on the
+     * now-live engine. Requires launching with liro PARKED (no external `echo go > /proc/liro/start`). */
+    if (go) {
+        fprintf(stderr, "== self-gate: release engine (entry_main) via /proc/liro/start ==\n");
+        FILE *gf = fopen("/proc/liro/start", "w");
+        if (gf) { fputs("go\n", gf); fclose(gf); fprintf(stderr, "  [gate] wrote 'go' to /proc/liro/start\n"); }
+        else     fprintf(stderr, "  [gate] fopen /proc/liro/start failed (liro not loaded?)\n");
+        usleep(400 * 1000);  /* let entry_main spawn the engine tasks before openView */
+    }
 #endif
 
     if (!go) {
