@@ -27,14 +27,33 @@
  * replacement must itself host arbiter.so + libScalarDaemon.so first (see the init-order
  * RE); this tool is the trigger primitive, not the whole ② host.
  *
- * Signature is taken from sdcom/0007 §5 (INFERRED from the decompile — confirm against the
- * real libarbiter_proxy.so prototype before trusting on a device):
+ * Signature is taken from sdcom/0007 §5 (INFERRED from the decompile):
  *   int ABT_set_state(int cmd, int cat, const char *func, const char *param,
  *                     const char *env, const void *blob40, int tag);
  *
- * Build: packages/custom-binary-app/build.sh toolchain (docker a5k-cross, glibc ARM).
- *   arm-...-gcc -O2 -o abtd2a abtd2a.c -ldl
- * Deploy to RAM tmpfs /android/a5k/ and run under the guest root shell.
+ * ⭐ Emulator-verified (2026-12-09): a STANDALONE process emits SET_A with rc=0.
+ *   `ABT_set_state from libarbiter_proxy.so` / `ABT_set_state(cmd=6)=0` / `(cmd=2)=0`.
+ *   This empirically confirms sdcom/0007's "no sender authentication" — the arbiter
+ *   accepts SET_A from a process that is not im.elf/ScalarView.
+ *
+ * ⭐ ABT_set_state is a BIONIC/Android-side export (/android/system/lib/libarbiter_proxy.so),
+ *   NOT a glibc-native one: /usr/lib/arbiter.so does NOT export it. So this tool must be
+ *   built as an ANDROID (NDK/bionic) binary — a glibc build cannot dlopen the bionic proxy.
+ *   This matches how Android system_server drives the arbiter. (For a glibc-native trigger
+ *   one would instead post the raw 436-byte OSAL message to queue 0x1490211 directly.)
+ *
+ * Build (bionic, a5k-ndk docker, NDK r10e): the Android linker on this platform is at
+ *   /android/system/bin/linker (the native /system is the firmware partition, not Android):
+ *     NDK=/opt/android-ndk-r10e; PLAT=$NDK/platforms/android-9/arch-arm
+ *     DEV=packages/custom-binary-app/sysroot-android/lib
+ *     arm-linux-androideabi-gcc -march=armv7-a -mthumb -mfpu=vfpv3-d16 -mfloat-abi=softfp -O2 \
+ *       --sysroot=$PLAT -DANDROID -nostdlib \
+ *       -Wl,--dynamic-linker=/android/system/bin/linker -Wl,-z,nocopyreloc \
+ *       -L$DEV -Wl,-rpath-link,$DEV $PLAT/usr/lib/crtbegin_dynamic.o \
+ *       -o abtd2a abtd2a.c -ldl -lc $(arm-linux-androideabi-gcc -print-libgcc-file-name) \
+ *       $PLAT/usr/lib/crtend_android.o
+ * Deploy to RAM tmpfs /android/a5k/ and run:
+ *     LD_LIBRARY_PATH=/android/system/lib ./abtd2a --boot
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,14 +72,14 @@ typedef int (*abt_set_state_fn)(int cmd, int cat, const char *func,
                                 const char *param, const char *env,
                                 const void *blob, int tag);
 
-/* libarbiter_proxy.so exports ABT_set_state; try the known locations. arbiter.so (the
- * worker, inside im.elf) may also export it. */
+/* ABT_set_state is exported by the BIONIC libarbiter_proxy.so (verified path first).
+ * The glibc-native /usr/lib/arbiter.so does NOT export it — kept only as a last resort
+ * in case a future build links it statically. */
 static const char *kCandidates[] = {
-    "libarbiter_proxy.so",
-    "/android/system/lib/libarbiter_proxy.so",
-    "/usr/lib/libarbiter_proxy.so",
-    "/usr/lib/arbiter.so",
-    "arbiter.so",
+    "/android/system/lib/libarbiter_proxy.so",   /* emulator-verified export */
+    "libarbiter_proxy.so",                        /* via LD_LIBRARY_PATH */
+    "/system/lib/libarbiter_proxy.so",            /* alt Android mount */
+    "/usr/lib/arbiter.so",                        /* native worker (no export; fallback) */
     0
 };
 

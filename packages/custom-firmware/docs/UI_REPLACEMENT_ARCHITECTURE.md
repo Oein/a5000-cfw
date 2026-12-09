@@ -191,8 +191,11 @@ the persistence and recovery story:
 - **rung ① `platform/a5000` → `a5kui`**: ✅ builds clean (165 KB ARM EXEC). Links
   `libsdcom.so` + `libosal_uipc.so` (the Sony SDCom/OSAL client path) — i.e. the standalone
   UI client is buildable as it stands; the open work is bring-up, not compilation.
-- **rung ② Phase-A `custom-firmware/src/abtd2a.c`**: ✅ builds clean (ARM EXEC). Standalone
-  D2A trigger via `ABT_set_state`. Emulator run test pending.
+- **rung ② Phase-A `custom-firmware/src/abtd2a.c`**: ✅ **emulator-verified**. A standalone
+  (bionic) process emits `SET_A` and the arbiter accepts it (rc=0), confirming "no sender
+  authentication". Key find: `ABT_set_state` is a **bionic-side** export (libarbiter_proxy.so),
+  so the trigger lives on the Android client path (as `system_server` does). See
+  `docs/RE/sdcom/0007 §7` and `src/README.md`.
 - Both artifacts live under gitignored `build/` (Sony-linked, not committed).
 
 ### Remaining

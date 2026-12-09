@@ -20,3 +20,4 @@
 packages/data/*
 !packages/data/README.md
 !packages/data/.gitignore
+packages/custom-firmware/src/build/

@@ -7,16 +7,28 @@ bring-up sequence: [`../docs/REPLACEMENT_BRINGUP_SEQUENCE.md`](../docs/REPLACEME
 
 | File | Bring-up phase | What it does | Status |
 |---|---|---|---|
-| `abtd2a.c` | **Phase A** (engine session / D2A) | Standalone process that triggers D2A via an Arbiter `SET_A` (`ABT_set_state`), driving the ScalarDaemon to state 5 so SDCom clients can connect. RE basis: [`docs/RE/sdcom/0007`](../../../docs/RE/sdcom/0007.%20d2a-trigger-is-the-arbiter.md) §5–§6. | written; needs emulator test |
+| `abtd2a.c` | **Phase A** (engine session / D2A) | Standalone process that triggers D2A via an Arbiter `SET_A` (`ABT_set_state`), driving the ScalarDaemon to state 5 so SDCom clients can connect. RE basis: [`docs/RE/sdcom/0007`](../../../docs/RE/sdcom/0007.%20d2a-trigger-is-the-arbiter.md) §5–§6. | ✅ **emulator-verified** (standalone SET_A accepted, rc=0) |
+| `build-abtd2a.sh` | — | Reproducible bionic build of `abtd2a` (a5k-ndk). | — |
 
-## Build & test (emulator-first)
-- Toolchain: the `custom-binary-app` glibc ARM cross (docker `a5k-cross`):
-  `arm-…-gcc -O2 -o abtd2a abtd2a.c -ldl`.
-- Deploy to RAM tmpfs `/android/a5k/` (adb staging → telnet/`a5kshell push`) and run under the
-  guest root shell in QEMU.
-- **Phase-A test (sdcom/0007 §6 experiment #3):** run `abtd2a --boot` and confirm the
-  ScalarDaemon reaches state 5 (a client connect to queue `0x1540432` returns 0), with
-  `im.elf` *not* emitting SET_A. This proves the cross-process D2A trigger.
+## Build & test (emulator-first) — ✅ done 2026-12-09
+
+**Key finding:** `ABT_set_state` is exported **only by the bionic `/android/system/lib/libarbiter_proxy.so`** — the glibc-native `/usr/lib/arbiter.so` does **not** export it. So `abtd2a` must be an **Android (NDK/bionic) binary**, not glibc; this matches how Android `system_server` drives the arbiter. (A glibc-native trigger would instead post the raw 436-byte OSAL message to queue `0x1490211`.)
+
+- **Build:** `./build-abtd2a.sh` (docker `a5k-ndk`, NDK r10e). Interp = `/android/system/bin/linker`
+  (the native `/system` is the firmware partition, not Android). Output `build/abtd2a` (gitignored).
+- **Deploy + run:** `a5kshell push build/abtd2a` → `/android/a5k/abtd2a`; then
+  `LD_LIBRARY_PATH=/android/system/lib /android/a5k/abtd2a --boot`.
+- **Result (QEMU, Android app up):**
+  ```
+  abtd2a: ABT_set_state from libarbiter_proxy.so
+  abtd2a: ABT_set_state(cmd=6 cat=2) = 0      # BOOT_CMP
+  abtd2a: ABT_set_state(cmd=2 cat=2) = 0      # SET_A
+  ```
+  → A standalone, non-`im.elf` process **does** emit `SET_A` and the arbiter accepts it (rc=0),
+  **empirically confirming sdcom/0007's "no sender authentication".**
+- **Residual (one follow-up):** in this boot the Android app had already driven the daemon to
+  state 5, so a *clean* "SET_A caused the transition" isolation needs a pre-app-mode boot or a
+  daemon-state probe (arbiter `dword_BAF0` / an SDCom connect returning 0 where it had returned −5).
 
 ## Scope note (sdcom/0007 §6, emulator-proven)
 `arbiter.so` + `libScalarDaemon.so` are hosted **inside `im.elf`**. So:
