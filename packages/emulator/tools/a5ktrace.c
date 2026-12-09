@@ -306,7 +306,8 @@ static void wb_hit(unsigned int cpu, void *udata)
  * 0x437D0C72) across live view.  First 64 hits logged "A5KRD"; then quiet.
  */
 #define MAXRD 8
-static struct { uint64_t pc; int reg; uint32_t off; int nb; int hits; } rdlogs[MAXRD];
+static struct { uint64_t pc; int reg; uint32_t off; int nb; int hits; int logged;
+                uint64_t last; int have_last; } rdlogs[MAXRD];
 static int nrdlogs;
 
 static void rd_hit(unsigned int cpu, void *udata)
@@ -317,9 +318,6 @@ static void rd_hit(unsigned int cpu, void *udata)
         return;
     }
     rdlogs[i].hits++;
-    if (rdlogs[i].hits > 64) {
-        return;
-    }
     GByteArray *b = g_byte_array_new();
     bool ok = qemu_plugin_read_memory_vaddr(base + rdlogs[i].off, b, rdlogs[i].nb);
     uint64_t v = 0;
@@ -329,9 +327,17 @@ static void rd_hit(unsigned int cpu, void *udata)
         }
     }
     g_byte_array_free(b, TRUE);
+    /* change-only: log the first two hits and every value transition, capped. */
+    int changed = (!rdlogs[i].have_last || v != rdlogs[i].last);
+    rdlogs[i].last = v;
+    rdlogs[i].have_last = 1;
+    if (!changed || rdlogs[i].logged > 128) {
+        return;
+    }
+    rdlogs[i].logged++;
     g_autofree char *t = g_strdup_printf(
-        "A5KRD cpu%u pc=%08" PRIx64 " [r%d=%08x +%x] = %0*" PRIx64 " %s hit=%d\n",
-        cpu, rdlogs[i].pc, rdlogs[i].reg, base, rdlogs[i].off,
+        "A5KRD cpu%u pc=%08" PRIx64 " [r%d +%x] = %0*" PRIx64 " %s hit=%d\n",
+        cpu, rdlogs[i].pc, rdlogs[i].reg, rdlogs[i].off,
         rdlogs[i].nb * 2, v, ok ? "ok" : "FAIL", rdlogs[i].hits);
     qemu_plugin_outs(t);
 }
