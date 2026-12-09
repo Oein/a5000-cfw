@@ -9,6 +9,7 @@ Status: static analysis confirmed (cross-checked against the local Hex-Rays cach
 |---|---|---|
 | [0001](0001.%20movie-record.md) | Movie recording pipeline | start/stop state machine, container/codec (AVCHD/MP4, H.264 profile, fps/bitrate), engine encoder (InfMovieEncoder) + SA DSP + mux/write, audio (mic/level/wind noise) |
 | [0002](0002.%20steadyshot-and-zoom.md) | SteadyShot & Zoom | still (lens OSS) vs movie (OSS + electronic) SteadyShot, optical/ClearImage (super-resolution)/digital zoom, magnification stepping, zoom live view plane |
+| [0003](<0003. record-dataflow-and-playback-paths.md>) | **D3** Record dataflow + playback paths | SDCom→processor→`SystemEventIssuerMovie::issueEvent(cat 22)`→`s_postEventFunc`→`ModelMovieRec`; hook registrant = ScalarView ctor (libObj:719249); 0x3002 gated on 0x3000 preconditions; two playback paths (view/MprIf vs SDCom still-only); **movie playback has zero SDCom surface** |
 
 ## One-Line Conclusions (per-feature control id + mechanism + route-b)
 | Feature | control | Engine mechanism | route-b |

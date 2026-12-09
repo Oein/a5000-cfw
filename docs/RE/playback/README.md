@@ -6,6 +6,7 @@ Reverse engineering of the stock handling paths for playback (movie playback) an
 |---|---|---|
 | 0001 | [video-playback](<0001. video-playback.md>) | Movie playback pipeline: container (AVCHD/MP4) → InfraMovieDecoder → SA ZIMA (AVC) → VDF YUV pin → VPH ch51, audio SA codecs, transport/control panel, route-b integration model |
 | 0002 | [raw-gallery-thumbnail](<0002. raw-gallery-thumbnail.md>) | Gallery data model (MprIf/ObjMedia/AV index DB), funcMode-21 views (ViewIndexPb/ViewSinglePb), RAW thumbnail/preview = embedded ScreenNail (not a re-develop), InfraCacheMgr thumbnail cache, route-b integration model |
+| — | [movie/0003 §2](../movie/<0003. record-dataflow-and-playback-paths.md>) | **D3** two-path split: Path A on-camera gallery = `ObjPlayerMprAcsr::PlayMovie/PlayStillSingle`→libmpr/AviMMgr→ch51 (intra-im.elf, no SDCom); Path B = SDCom Player factory `Decode/Display/Record/DetectFace` (still-only, category 5). **Movie playback: zero SDCom surface** (precise negative) |
 
 ## Key conclusions (summary)
 - **The playback video plane = VPH ch51 (panel YUV)** — the same plane as live view. Our OSD (ch53 panel OSD) stays separate as-is → the same structure as the route-b shooting passthrough allows an overlay on playback too.
