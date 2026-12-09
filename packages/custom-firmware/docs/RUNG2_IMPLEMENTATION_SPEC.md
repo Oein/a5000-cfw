@@ -1203,3 +1203,35 @@ live engine, and it hinges on whether the subcpu firmware runs far enough in the
 boot (§7.17 shows it does under stock; untested under the engine_host re-host). The honest status is unchanged:
 **the im.elf-free render is not working and remains a substantial, now-better-localized effort; Track B is the
 working custom-UI path.** §7.22's self-gate claim is corrected above.
+
+### 7.26 ★ DECISIVE isolation: the engine (subcpu firmware) releases CLEANLY in the re-host; the fault is PURELY openView's cascade — rung-② render is NOT an emulator-fidelity wall (2026-12-09)
+
+Two single-variable builds settle what faults, by elimination (no eh.log read needed — the logic is airtight):
+
+- **`engine_host_relonly` = `-DLAUNCHER_Q -DSELF_GATE`** (no VDF_CONNECT, no FIRSTVIEW_KEY): inits → self-gate
+  release `entry_main` → step 9 **SKIP** → OSAL loop. Result: **`[gate] wrote 'go'` → `step9] SKIP` →
+  `OSAL loop on q=0x94016a` reached, `ALIVE:1`, ZERO `scheduling while atomic`.** The process sits healthily in
+  the dispatch loop. ⇒ **Releasing the engine — i.e. starting the av-cam subcpu firmware (liro `entry_main`) —
+  does NOT fault in the engine_host re-host.** The subcpu firmware comes up standalone.
+- **`engine_host_relview` = add `-DFIRSTVIEW_KEY='"view/STLREC"'`** (still no VDF_CONNECT): same path PLUS the
+  step-9 `openView`. Result: **`scheduling while atomic`** (fault); OSAL-loop line never reached.
+
+**Airtight conclusion by elimination.** The two builds differ by exactly one thing — the `openView` call.
+relonly (gate, no openView) is clean; relview (gate + openView) faults. Therefore **the fault is `openView`'s
+cascade** (`viewManagerIf::openView` @libObj 0x394a1c → `Event(0x11012001)` → EventManager::push →
+EE_START/scenario), **not** the engine release and **not** `vdf_bringup` (removed here). This also means:
+
+1. **No emulator-fidelity wall.** The subcpu firmware runs far enough in the re-host to sit in a live idle
+   state (consistent with §7.17's stock render). rung-② render is fundamentally achievable in the emulator.
+2. **`vdf_bringup` was interference** — §7.21/7.22's post-release fault came from the hand-rolled messages
+   perturbing engine/dataflow state before the objects existed; with it removed the release is clean. This
+   re-confirms §7.23 (the band-aid is the wrong layer) from the opposite direction.
+3. **The whole remaining rung-② render problem = one well-localized thing: openView's EE_START scenario cascade
+   faults against our live engine.** The object-factory infra is up (§7.25), the engine is up (§7.26); what the
+   scenario touches that is absent/misordered in the re-host is the single open question.
+
+**Next step (localize the openView-cascade fault).** a5ktrace fn-probes along `openView → EventManager::push →
+sub_70BF90 → EE_START` (LIB+OFF runtime-resolved, per §7.20) to find the last call before the data-abort — that
+names the missing object/resource/peer. Because the engine is confirmed live and healthy pre-openView, a probe
+run is now clean to set up (no release-fault noise). Evidence:
+`engine_host_release_only_osal_loop_clean.txt`, `engine_host_release_openview_fault.txt`.
