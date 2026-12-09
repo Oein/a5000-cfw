@@ -462,6 +462,20 @@ the payload likely must reuse that process's existing connected `SDComIPC` rathe
 also neatly avoids the §3.10 second-client rejection); and (2) build + inject the bionic payload and fire
 `0x1008`. That is the concrete, de-risked plan for the capture live-trigger.
 
+**Reconnaissance (2026-12-09): `libcameraseq` is loaded by no process at idle.** A full-process maps scan
+(VM up, engine live) shows **`libcameraseq` mapped nowhere**, and `libsdcom` mapped by `im.elf` (146, glibc),
+`zygote` (172), `mediaserver` (173), `system_server` (421), `scalaralauncher` (473), `arasoftkeyboard` (480)
+and `avindex.process` (489). The `libscalar*` family (42 objects) is mapped by the scalar-stack processes
+(`zygote`/`system_server`/`scalaralauncher`/`avindex`), not by `im.elf` or `mediaserver`. **So the camera
+`TakePicture` client does not use `CameraSeqUtil`/`libcameraseq` at all — it drives `SDComIPC` (from `libsdcom`,
+likely wrapped by a `libscalar*` object) directly, inside one of those bionic scalar processes.** This refines
+option B's payload: it must **locate and reuse that process's already-connected camera `SDComIPC`** (status
+connected, channel `0x1540432`) and call `SDComIPC::send`/`sendSync` on it — not instantiate `CameraSeqUtil`.
+Reusing the live connection is also what dodges the §3.10 second-client rejection. The remaining empirical work
+is therefore: pin which scalar process owns the connected channel-`0x1540432` `SDComIPC` and how to reach that
+instance (a `libscalar*` global/singleton, or a heap scan for the `SDComIPC` layout), then build the bionic
+payload around it and inject via the `0x3f058e4` `do_dlopen`.
+
 ## Appendix — key functions
 
 | VA | role |
