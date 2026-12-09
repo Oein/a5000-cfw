@@ -572,3 +572,44 @@ remaining job is the userspace peer layer (§7.9 Step B: `0x94016A` reg-cb → M
 input/odl/grm/DDS/uxengine → ScalarDaemon_Init → InfraAvbbc_Init) so the engine processes frames and
 responds to `openView`; then `-DFIRSTVIEW_KEY='"view/STLREC"'` → live view → route-b overlay. The hard
 "does the engine even run outside im.elf?" question is now answered **yes**.
+
+### 7.11 engine_host runs live on the engine; binary-deploy channel solved; new blocker = ulogiod (2026-12-09)
+
+Building on §7.10 (live engine), engine_host was built with the real defines
+(`-DLAUNCHER_Q=0x94016A -DFIRSTVIEW_KEY='"view/STLREC"'`, a5k-cross arm-linux-gnueabi-gcc-4.6, glibc
+dynamic, 12450 B) and run **live on the sole-owner guest with the engine up**.
+
+**Binary-deploy channel SOLVED (was the §7.1/§7.2 wall).** The guest busybox has no base64/printf/dd/od/tr,
+and `/` is read-only, but `/setting` is writable vfat and the ash builtin **`echo -ne '\xNN'`** works. A
+chunked append (`echo -ne '<224 hex bytes>' >> /setting/engine_host`, one chunk per shell line to stay
+under the tty canonical 4 KiB limit, ack per chunk) landed the 12450-byte binary in 56 chunks / 3 s with
+**guest md5 == host md5** (`9db70800…`). Tooling: `packages/data/re/engine_live/deploy_eh.py`. glibc 2.11.2
+loader (`/lib/ld-linux.so.3`) and the Sony libs (`/usr/lib/libObj.so` 15 MB, libMWF, arbiter,
+libScalarDaemon, libosal_*) are all present in sole-owner, so the glibc binary runs and dlopens them.
+
+**engine_host DRY-RUN live = clean dependency graph.** Against the real libs with the engine live:
+`deps 9/9` dlopen OK (libosal_uipc/utm/ulogio, libbackup, libOnDemandLoader, libMWF, arbiter, libObj,
+libScalarDaemon), `init syms 12/12` resolved (odl_init, MWF_Init, ABT_init, infra_input/indctr/hotshoe/
+dial_init, uxengine_init, grm_init @libObj+0x556adc, DDSUserInit, udate_init, ScalarDaemon_Init), 1 deferred
+(input_servant_init). The whole §7.9 Step-B peer graph is confirmed resolvable against the actual binaries.
+
+**NEW blocker (specific, characterized): ulogiod `scheduling while atomic`.** Merely dlopen'ing
+`libosal_ulogio.so` (RTLD_GLOBAL → its ctor starts the `ULOGIOD_MAIN` telnet-log daemon thread; prints
+`[ulogio] socket ignore because telnet flag is down`) makes the `osal_ulogio.ko` kernel side flood
+`BUG: scheduling while atomic: ULOGIOD_MAIN/317/0x00000002` (a preempt-RT sleep-in-atomic violation), and
+on process exit glibc aborts with `free(): invalid pointer` inside `ulogio_telnetd_mainloop`. Under `--go`
+the flood accumulates for ~2 min and the guest degrades into the exception monitor. Evidence:
+`packages/data/re/engine_live/engine_host_dryrun_live.txt`, `engine_host_go_ulogiod_bug.txt`. This is NOT
+an engine fault (the engine itself ran clean in §7.10) and NOT a peer-wait — it is the userspace ulogio
+daemon being incompatible with the bare sole-owner kernel context (im.elf's full environment evidently
+keeps ulogiod happy; ours does not).
+
+**Next (precise, now the single live-`--go` blocker):** stop ulogiod from running under engine_host —
+options in order of preference: (1) do **not** load `libosal_ulogio` at all and check whether libObj/MWF/
+ABT actually need its symbols at the paths engine_host exercises (if they only need a few log stubs,
+provide weak no-op stubs in engine_host); (2) find the ulogio off switch (a module param on
+`osal_ulogio.ko`, or an env/flag that keeps `ulogiod_main` from spawning — the `telnet flag is down` path
+already half-suppresses it); (3) RE why `osal_ulogio.ko`'s daemon path sleeps in atomic here vs under
+im.elf (likely a missing init that im.elf does before the daemon starts). Once ulogiod is quiet, `--go`
+should proceed through the 12 inits to `openView("view/STLREC")`. Everything up to this point — live engine,
+deploy, dep/init graph — is validated and reproducible; this is the remaining userspace-side defect.
