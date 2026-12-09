@@ -634,3 +634,26 @@ injectable (`a5kinject … c37cc`), so the remaining, well-scoped RE thread is t
 sequence to a callable entry point inside `im.elf`/`libObj` and invoke it (the `requestModelExecute("model/
 CAMERA", …)` mechanism of `grpcmd_so.c`, §3.6, is the leading candidate). The engine-side develop machinery
 (DCV/NR/AE/WB) and all injection primitives are proven; the open item is this one native-path trace.
+
+### 3.15 Engine-side capture pipeline mapped — the develop pass is a DSP→sequencer callback, started upstream (2026-12-09)
+Tracing `libcameraseq.so` (`scalar::CameraSequenceDiadem`, the capture **sequencer**; `GetCapSeqID` lives here)
+settled how the develop pass is actually reached:
+* `CameraSequenceDiadem::onEventReceived @0x9014` dispatches only **299** (`handlePreviewSANotifyEvent`) and
+  **300** (`handlePreviewErrorEvent`) — both **preview** events. So the raw-capture develop is **not** reachable
+  by sending the sequencer an external SDCom message.
+* `CameraSequenceDiadem::delegateEvent @0x716c` logs `"CAMERASEQ_EVENT_RAW_CAPTURE received.(ticket=0x%x)"`:
+  it wraps the captured-frame ticket in a `DeviceMemoryDiadem(ticket,3)` and fans it out to the registered
+  listener `*(this+12)` via `vtable+12` — i.e. this is the **DSP→sequencer callback** fired *after* the DSP has
+  captured a raw frame. `handleRawCaptureEvent @0x6694` is the corresponding internal step. Neither is an entry
+  point; both are driven by the DSP notifying completion.
+* The sequencer talks **down** to the DSP/av-cam via `scalar::CameraSeqUtil::sendSDComMsg(ch, msgid, …)` with
+  msgids **290** (`storeImage`), **295** (getPreviewSequenceFrames), **296/297/298** (preview seq control).
+
+**So the capture chain is:** upstream *capture-start* → sequencer issues the raw-capture command to the DSP →
+DSP captures → DSP fires `CAMERASEQ_EVENT_RAW_CAPTURE` back → `delegateEvent`/`handleRawCaptureEvent` → the
+listener **develops** the frame (DCV/NR/AE/WB `CalcParam` in av-cam). The develop pass cannot be poked directly;
+it only runs as the tail of a real capture that something *started*. That "something" is the upstream trigger —
+the Sony-native `requestModelExecute("model/CAMERA", <cap-cmd>, …)` path (§3.14), whose exact capture command
+number is the one remaining unknown (the `MODE` cmd `0x10`/pid `0x12A` is pinned by `grpcmd_so.c`; the capture
+cmd is not yet). `im.elf` injection of that call is already proven, so pinning the capture `cmd` (from the
+`libObj` appFw `model/CAMERA` dispatch table) is the single next step that would light up the whole chain.
