@@ -139,3 +139,34 @@ Push with `--chunk 512`; the serial getty is fragile (leftover `stty raw`, or a 
 process) — do a single fresh-boot push + background-run + one `cat <abs log path>`, and reboot between
 attempts. Next emulator step: `--go` bring-up (im.elf stopped, `input_servant_init` loaded) →
 `openView("view/STLREC")` live-view → route-b overlay.
+
+## 7. `--go` bring-up plan — engine_host as the sole engine owner (brick-0, emulator)
+The DRY-RUN (§6) proves the stack *loads*. `--go` must *run* it: register the launcher sync-cb on
+queue `0x94016a`, run the OSAL dispatch loop, and `openView("view/STLREC")` for live-view. The design
+question was **how engine_host replaces im.elf as the engine owner** without the two fighting over the
+same drivers/queues. Answer (from `docs/RE/boot/0003`): **boot with `/setting/mode/dmode` = `0`** —
+init's `check_mode_file()` then does "kernel only" (drivers insmod'd, **bootin/im.elf NOT launched, no
+Sony UI**). So engine_host `--go` is the *sole* engine owner, which is exactly the rung-② replacement
+scenario. `/setting` is rw FAT, NAND-backup-able, reboot-recoverable → **brick-0** (CLAUDE.md §1).
+
+Procedure (emulator):
+1. Plant `/setting/mode/dmode` = `0` (one byte). Reboot. Kernel + drivers come up; **no im.elf**. The
+   serial getty should be *more* stable (im.elf not burning CPU).
+2. Push engine_host; run `engine_host --go` **backgrounded to a log file** (§6 method). It will:
+   odl/MWF/ABT/infra inits → **load libInputServant + `input_servant_init`** (the DRY-RUN-deferred step;
+   first real test of whether its OSAL-msgq/device-open init completes when engine_host — not im.elf —
+   is the owner) → uxengine/grm/DDS/udate → `ScalarDaemon_Init` → register sync-cb on `0x94016a` →
+   OSAL rcv loop → `openView("view/STLREC")`.
+3. Verify via HMP `screendump`: the live-view (ViewStlrec, model/STILL_REC) should render. Then layer
+   the route-b overlay (detour `vdf_if_port_send_update` + `InputService::createEvent`/InfraDial).
+
+Open risks to watch at `--go` (all observation-only, brick-0):
+- **libInputServant** may still block if its init waits on more than the inits provide (e.g. a running
+  event-dispatch peer). If so, pin what `input_servant_init`/its ctor waits on (OSAL queue id / device
+  node) and provide it, or stage it after the OSAL loop is live.
+- **PTPT_fin**: if a USB/PTP path is hit at run time (lazy bind), preload the full `libInfraPtpControl`
+  chain (incl. the `DataflowInfraReceiver` provider). Not expected on the liveview path.
+- **sync-cb queue**: `0x94016a` is the launcher queue; with no im.elf, engine_host owns it outright.
+- If `dmode=0` also skips a driver insmod that the engine needs (display/VDF), fall back to killing
+  im.elf after a normal boot instead — but `dmode=0` is "bootin not run **after** driver insmod", so
+  drivers are up.
