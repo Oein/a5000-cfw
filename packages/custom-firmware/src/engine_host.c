@@ -299,6 +299,14 @@ int main(int argc, char **argv) {
     fprintf(stderr, "== summary: deps %d/%d, init syms resolved %d/%d (%d deferred to --go) ==\n",
             ok_deps, n_deps, resolved, n_init, deferred);
 
+    /* Trace aid (SPEC §7.27): with EH_TRACE_DELAY_MS set, pause here — after all dlopen+inits, before the
+     * self-gate/openView cascade — so a5ktrace's ~500 ms fn= reload instruments the cascade's one-shot blocks
+     * BEFORE their first (only) execution. No effect unless the env var is present; harmless in production. */
+    { const char *d = getenv("EH_TRACE_DELAY_MS");
+      if (d) { unsigned ms = (unsigned)strtoul(d, 0, 10);
+               fprintf(stderr, "== trace delay %u ms (EH_TRACE_DELAY_MS) ==\n", ms);
+               usleep((useconds_t)ms * 1000u); } }
+
 #ifdef VDF_CONNECT
     /* step 10 (SPEC §7.18 recipe): connect/configure the VDF port right after grm_init, BEFORE the
      * gated engine fires a frame into it (the §7.15 unconnected-FIRE crash). openView (step 9) then

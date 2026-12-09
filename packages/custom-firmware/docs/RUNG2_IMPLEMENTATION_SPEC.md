@@ -1272,3 +1272,50 @@ inits/openView, so the ~500 ms fn= reload instruments the cascade blocks before 
 exact fault instruction and the missing object. **Net: the rung-② render blocker is now localized to the
 EventManager::push dispatch finding no live first-view model object — consistent with "the model graph is not
 instantiated" (§7.24), and the concrete next probe/target is named.** Evidence: `openview_cascade_trace.txt`.
+
+### 7.28 ★★★ ROOT CAUSE of the rung-② non-render, pinned to one NULL global: the ViewManager singleton is never registered (2026-12-09)
+
+With the reliable retrace (EH_TRACE_DELAY_MS gates a pause after dlopen so the fn= probes instrument the one-shot
+cascade before it runs), the fault is pinned exactly:
+
+**The trace (`openview_push_null_eventmgr.txt`):** `ov_worker` → **`push_770` fires with `r0=0`** →
+`postEvent`/`cascade_bf90` never run. `FUN_0071a770` (file+0x70a770) is a one-line thunk:
+```c
+void FUN_0071a770(int param_1, Event *ev) { EventManager::push(*(EventManager**)(param_1 + 0x10), ev, true); }
+```
+`param_1 = r0 = 0`, so it dereferences `*(0 + 0x10)` → **NULL+0x10 abort** — the exact "NULL+0x10" signature of
+the §7.16 parked-openView crash. `param_1` came from `ov_worker`'s `**(iVar3 + DAT_003a4a18)` = the global
+**`DAT_00efddd8`** (and its sibling `DAT_00efdde0`), the **viewManagerIf singleton**. It is **NULL** in the
+re-host.
+
+**Why it is NULL — the singleton's registrar never runs.** `DAT_00efddd8`/`DAT_00efdde0` are written in exactly
+one place: `FUN_003a4820` (file+0x394820), a small setter —
+```c
+FUN_003a4820(ctrl) { *g_viewmgr_a = ctrl; *g_viewmgr_b = *(ctrl+0xc); *g_viewmgr_c = <vtbl#0x38 of *(ctrl+0x10)>; }
+```
+— and `FUN_003a4820` is called from exactly one site, **file+0x34404a**, inside an **undefined/indirect-dispatched
+code region** (Ghidra leaves file+0x343ff1..0x344080 unfunctioned; it is reached only through a vtable/command
+pointer, i.e. the engine's command/scenario dispatch at startup — not a leaf init). The readers of the singleton
+are all the viewManagerIf entry points: `getModelInfo`, `requestModelExecute`, `getCurrentFuncEventMode`, and
+`ov_worker` itself. So **im.elf's startup command/scenario dispatch registers the ViewManager controller; our
+13-init re-host never triggers that dispatch, so the singleton stays NULL and the first `openView` NULL-faults.**
+
+**This unifies §7.16/§7.23/§7.24/§7.26 at the code level:** engine (subcpu fw) comes up fine (§7.26), the object
+factory + 263 ctors are up (§7.25), but the **ViewManager controller object is created and registered by
+indirect-dispatched startup code, not by any callable init symbol** — the same "model/scenario graph is built by
+im.elf, not by a short init list" conclusion (§7.24), now localized to one registrar (`FUN_003a4820`), one call
+site (file+0x34404a), and two globals (`DAT_00efddd8/dde0`).
+
+**Two concrete fix paths (both now precisely targeted):**
+1. **Register directly:** have engine_host create the ViewManager controller object and call `FUN_003a4820(ctrl)`
+   (libObj_base+0x394820) before `openView`. Needs the controller's class/ctor (the object at `*(ctx+0x10)` in
+   the 0x344020 code) — the next RE step (identify the ctrl ctor at the undefined region's producer).
+2. **Trigger the dispatch:** find what command/scenario id invokes the 0x344020 region in stock (the vtable/
+   command owner) and post it from engine_host before openView, so the engine registers the ViewManager itself.
+   This is the "drive the engine's own scenario" path (§7.25), now with a specific target (the ViewManager-setup
+   command).
+
+**Status:** the rung-② non-render is no longer a mystery or a vague "large subsystem" — it is one unregistered
+singleton with a named registrar and call site. It is still not a one-line fix (the controller object must be
+created or the setup command triggered), but it is a precise, bounded RE+code target. Evidence:
+`packages/data/re/engine_live/openview_push_null_eventmgr.txt`.
