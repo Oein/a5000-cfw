@@ -55,6 +55,18 @@ update the handle, re-reads `table[]`; if the section just committed is **`CapSe
 So **CapSeqID picks the handler, phase picks the sub-step**; a capture is a walk CapSeqID 0→…→4→… with phase
 cycling inside each.
 
+### 1.4 Handle/record creation (mid-pipeline, not the trigger)
+* **`FUN_437e36fc(parent_h, rec)`** = handle **clone**: allocates a new handle (`FUN_43a72bb0`) and copies the
+  parent handle's fields `+0x04..+0x3c` (including CapSeqID `+0x1c`→`[7]`, phase `+0x23`, `+0x20`→`[8]`); on
+  failure logs "…" and `FUN_43893f98(3,0,2,0xb4)`. Used to spawn per-frame child captures (burst).
+* **`FUN_438513ec`** (a section handler) spawns a **record child** with **CapSeqID = 9**: `ctx =
+  FUN_43a59c60(h)`, `FUN_43a59f86(ctx,0x122)`, `rec = FUN_437597e8(stk, ctx)` (per-shot record allocator —
+  this `rec` is the `0x9caafe00` object of §1's oops), sets `rec+0x624 = 1`, `rec+0x4a27 = 1`, then
+  `child = FUN_437e36fc(h, rec)`, `FUN_43a6cb36(child, 9)`, `FUN_437c7754(child, 1)`. So **CapSeqID 9 = the
+  record/develop section** (parallel to `FUN_43a89e64` case 2, which also sets CapSeqID 9).
+* These are **downstream of the trigger** — they run once a capture job already exists. The record allocator
+  `FUN_437597e8` and its callers are the bridge toward the command; see §3.
+
 ---
 
 ## 2. The EnterCap block (`FUN_43a8a30a`, phase 0)
@@ -120,6 +132,10 @@ instead of once per several runs.
   **command/message** and posts the first `FUN_438948b4` stage message. Reach it from the **input side**: the
   shutter/lever event → SDCom/AVIO command dispatch (a cross-boundary path, `im.elf`/SDCom ↔ av-cam), then the
   av-cam command handler that creates the stage handle. That handler, not the sequencer, is the next target.
+* **Precise next anchor:** climb from **`FUN_437597e8`** (the per-shot record allocator, `rec = 0x9caafe00`)
+  — its non-sequencer caller is the command handler that decides to capture — and/or locate the **AVIO
+  command-ID → handler table** (distinct from the 17-entry Stage table `0x43ec1f68`) that the shutter/lever
+  SDCom command indexes. Injecting that command (or forcing its handler) is the deterministic trigger.
 
 ---
 
