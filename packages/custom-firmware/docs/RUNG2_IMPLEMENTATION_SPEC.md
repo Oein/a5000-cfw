@@ -170,3 +170,27 @@ Open risks to watch at `--go` (all observation-only, brick-0):
 - If `dmode=0` also skips a driver insmod that the engine needs (display/VDF), fall back to killing
   im.elf after a normal boot instead — but `dmode=0` is "bootin not run **after** driver insmod", so
   drivers are up.
+
+### 7.1 `--go` attempt results (2026-12-09, emulator, brick-0)
+- ✅ **Sole-owner boot VALIDATED.** With `/setting/mode/dmode` = `0` planted and a cold reboot, init
+  does *not* launch im.elf/bootin (`IMELF=0` by scanning `/proc/*/cmdline`, on two fresh boots); kernel +
+  drivers + Android userspace are up (`NPROC≈70`). So engine_host `--go` can be the sole engine owner —
+  the rung-② scenario — without fighting im.elf. `dmode`+a5k dir removed afterwards → stock boot restored.
+- ⚠️ **Deploy surface under dmode=0 differs.** `/android` tmpfs is **not mounted** (the Android app /
+  Sony UI mounts it; dmode=0 skips that), so the route-b `/android/a5k` staging dir does not exist.
+  Writable spaces are `/tmp` (nflasha10), `/setting` (nflasha2), `/log` (nflasha11) — all **sync vfat**
+  NAND partitions (exec bit preserved via `posix_attr`); a self-mounted `tmpfs` (`mount -t tmpfs tmpfs
+  /mnt`) gives fast RAM scratch. **The rung-② deploy home should be `/setting`** (persistent, brick-safe,
+  where the route-b `.so` already lives — boot/0003), not `/android`. engine_host's hardcoded stop path
+  `/android/a5k/stop` must move to the chosen dir (follow-up).
+- ❌ **Blocker (tooling, not conceptual): serial-transfer corruption.** a5kshell `push` over the serial
+  getty corrupts/truncates the 12 KB engine_host under QEMU TCG — observed an md5 mismatch to `/mnt`
+  (tmpfs) and a `/setting` copy truncated to **5598 / 12446 B**. Compounded by sync-FAT write slowness
+  (push's 60 s md5-verify times out on `/setting`/`/tmp`) and getty wedging after 1–2 heavy ops, `--go`
+  **deploy could not be landed reliably** this session. The DRY-RUN (§6) succeeded only because its
+  binary was staged to `/android` tmpfs under the *normal* boot before switching to dmode=0.
+  **Next tooling step (prereq for `--go`):** a reliable transfer channel — inject engine_host into the
+  NAND FAT image **offline on the host** (bypass the serial path entirely), or forward adb into the
+  emulator, or harden a5kshell's chunked transfer + raise its md5-verify timeout. Once the binary lands
+  intact under dmode=0, re-run `--go` (observe full init incl. `input_servant_init` as sole owner, then
+  build `-DFIRSTVIEW_KEY='"view/STLREC"'` for the openView live-view).
