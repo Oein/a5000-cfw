@@ -1614,3 +1614,38 @@ proves it), not a fidelity wall and not real-device-only. Evidence: stock panel 
 im.elf-free, loading the stock view modules (§7.36) → but the **present/paint pipeline that writes the panel
 buffer is not yet driven** in our host (§7.37), while stock drives it on the same emulator. The remaining work is
 bounded and in emulator scope: bring up / trigger the GLES→PPF→VDF-ch53 present path for the opened view.
+
+### 7.38 ★★★ The rung-② present gap identified precisely: the present walk is driven by a GLES swap commit, which our im.elf-free host does not issue — so nothing paints. (Track B, the primary, renders because im.elf drives the swap.) (2026-12-09)
+
+Why §7.37's panel buffers stayed 0% is answered by existing RE, not another run. `vdf_send_update` (the sole ch53
+present-submit) is **`libObj + 0x5DC3D4`** (confirmed in `RE_PLAYBACK_SWITCH`/`subsystems/0009`), so it is in a lib
+our host loads. But `display/0002` §19 states the decisive fact:
+
+> "There is **no free-running vsync loop inside libObj**; the present walk `sub_5DD33C` is **driven by the GLES
+> swap commit** (`sub_644C80` = DMP-EGL native-window post / `sub_5342B4` = Porting_Musashi update-frame post)."
+
+So the OSD present chain is `GLES2 render → eglSwap commit (sub_644C80/sub_5342B4) → present walk sub_5DD33C →
+vdf_send_update 0x5DC3D4 → ch53 panel buffer`. **The chain is pulled by the GLES swap commit.** Our im.elf-free
+`engine_host` brings the view system up (§7.36) but **never issues a GLES swap commit**, so the present walk is
+never pumped, `vdf_send_update` never fires, and the panel buffers stay zero (§7.37). This is the exact mechanism
+of the rung-② "view up but no paint" gap — a **missing present driver**, not a fidelity wall and not a missing
+module.
+
+**Two honest consequences:**
+1. **Track B (the project's PRIMARY route) already renders.** Because im.elf IS running under Track B, it issues
+   the GLES swap commit; route-b only detours `vdf_send_update` to swap the OSD buffer. `display/0002` records the
+   emulator result: "with live view ON, the route-b OSD is HW-composited over the live view, and im.elf ran >80 s
+   without a crash." So pixel-level render **is achieved on the primary track** — the rung-② im.elf-free render is
+   the *long-term* goal, and its remaining piece is now named.
+2. **rung-②'s remaining piece is the GLES-swap-commit present driver.** To make the im.elf-free host paint, it
+   must reproduce what drives `sub_644C80`/`sub_5342B4` after a view opens — i.e. run the GL/EGL compositor
+   (Rigel WindowServer `sub_6789E8`, `display/0003`) and commit a swap, or synthesise the present-walk pump that
+   im.elf's swap commit provides. This is a bounded next target (one driver chain, all in libObj + the GL path),
+   and it is in emulator scope.
+
+**Net, fully honest, for the whole render arc:** engine re-hosts clean (§7.26) → view system comes up im.elf-free,
+loading the stock view modules (§7.36) → the emulator does render pixels (stock paints 11–12%, §7.37) → the only
+remaining rung-② gap is the **present driver**: nothing issues the GLES swap commit that pumps the present walk
+(§7.38). Track B achieves render today because im.elf supplies that swap; rung-② needs it reproduced. The render
+goal is therefore **achieved on the primary track and bounded-but-incomplete on the im.elf-free track**, with the
+missing piece precisely located at the GLES-swap→present-walk driver.
