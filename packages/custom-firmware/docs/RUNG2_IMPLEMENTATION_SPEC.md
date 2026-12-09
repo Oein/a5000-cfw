@@ -109,7 +109,33 @@ log) to prove the stack *loads* in one process. **Result (first pass): deps 7/9,
 2. `grm_init` is in **libObj.so** (@0x556adc), not a `libgrm.so`. **Fix:** corrected the `kInit` lib path.
    `libScalarDaemon.so`'s `ux::core::ID::ZERO` failure was a cascade from libObj not loading (libObj
    defines it) — expected to clear once libObj loads.
-Lesson for method: run the guest binary **backgrounded with a log file** (a 15.6 MB libObj dlopen under
-TCG takes minutes and wedges a foreground serial shell); push with small chunks (`--chunk 512`); the
-serial getty is fragile (leftover `stty raw`) — reboot between attempts. Validating the 9/9 load after
-the two fixes is the immediate next emulator step.
+**Result (final pass, VALIDATED live): deps 9/9, init syms 12/12 resolved + 1 deferred.** All of
+`libosal_uipc/utm/ulogio`, `libbackup`, `libOnDemandLoader`, `libMWF`, `arbiter`, **`libObj.so`
+(15.6 MB)** and `libScalarDaemon.so` load co-located in one process; the 12 load-time init symbols
+(`odl_init`, `MWF_Init`, `ABT_init`, `infra_input_init`, `infra_indctr_init`, `infra_hotshoe_init`,
+`infra_dial_init`, `uxengine_init`, `grm_init`, `DDSUserInit`, `udate_init`, `ScalarDaemon_Init`) all
+resolve. Two further findings closed the gap from the first pass:
+
+3. **RTLD_NOW → RTLD_LAZY** at all three dlopen sites. With the `PTPT_fin` data satisfied, libObj
+   *did* load, but eager (`RTLD_NOW`) relocation of its 15.6 MB resolves millions of symbols up front,
+   which under QEMU TCG saturates the CPU for minutes and starves the serial shell (harness timed out).
+   im.elf itself binds lazily; matching it (data relocs still resolve at load) makes libObj load fast.
+   This also made `libInfraPtpControl.so` (finding 1) **unnecessary** and it was removed: under
+   `RTLD_LAZY` libObj's `PTPT_fin` reference is a deferred PLT reloc, so libObj loads without it (and
+   `libInfraPtpControl` cannot load standalone anyway — it needs `DataflowInfraReceiver::~…` from a
+   deeper PTP chain). If `--go` ever calls a USB/PTP path, preload that full chain then.
+4. **`input_servant_init` lives in `libInputServant.so` (@0x2a7c), not libObj** (static nm; only
+   `infra_input_init` is in libObj @0x71e100). But `libInputServant`'s **load-time init blocks without
+   the live engine** — its ctor/init registers an OSAL broadcast msgq, opens input device nodes, and
+   installs `ISV_sync_cb`/`dial_cb` (static reloc survey). dlopen'ing it in DRY-RUN re-introduced the
+   >170 s TCG hang; without it the stack completes in <25 s. **Resolution:** `libInputServant` is loaded
+   **only on the `--go` path** (after odl/MWF/ABT/infra inits run); DRY-RUN reports `input_servant_init`
+   as *deferred*. So input servant is a run-time step, not a load-validation step.
+
+Lesson for method (confirmed): run the guest binary **backgrounded with a log file**, not foreground —
+streaming ~25 lines through the TCG serial getty is itself the bottleneck; a local file write is fast
+and sidesteps it (foreground runs timed out at 60–170 s where the backgrounded run completed in <45 s).
+Push with `--chunk 512`; the serial getty is fragile (leftover `stty raw`, or a prior CPU-pinning
+process) — do a single fresh-boot push + background-run + one `cat <abs log path>`, and reboot between
+attempts. Next emulator step: `--go` bring-up (im.elf stopped, `input_servant_init` loaded) →
+`openView("view/STLREC")` live-view → route-b overlay.
