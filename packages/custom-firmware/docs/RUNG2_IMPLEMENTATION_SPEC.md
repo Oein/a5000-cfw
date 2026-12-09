@@ -2378,3 +2378,47 @@ is a dedicated multi-cycle effort, not a bounded fix — best run with a non-ser
 observation bottleneck. The 5 named prerequisites are confirmed present; the campaign's entry points are
 candidates (1) InfraAvbbc/Selector/HapiLib inits, (2) a dispatching OSAL loop, (3) a runtime trace of the
 model-table register. Track B remains PRIMARY.
+
+### 7.49.3 ★★★ ADVANCE (live runtime, control-boot): explicitly opening the model-owning view "view/STLREC" (now that ViewManager + model-table are both registered) DRIVES the engine scenario — requestModel→ModelManager(21×)→realize_dispatch(6 models) — resolving the §7.26 fault; the stall MOVED to the model-realize→object-create transition (Obj*_Create never fires, so SequencePinConnect not reached). (2026-12-09)
+
+Acting on the §7.49.2 candidates with live a5ktrace on the clean `so_boot2_pristine` (uiview-style probes that boot
+reliably; retried across the sole-owner boot nondeterminism until EXC=0), the rung-② live-view blocker is advanced
+several decisive steps — this is engine_host *code* progress, not just RE.
+
+**New engine_host build `engine_host_stlrec`** (`-DLAUNCHER_Q=0x94016A -DSELF_GATE -DAPPFW_INIT
+-DSTLREC_TEST='"view/STLREC"'`): after `Application_System_Init` (which registers the ViewManager AND runs the
+model-table register `FUN_003122a4`), it **explicitly `openView("view/STLREC")`** — the model-owning shooting view
+(ViewStlrec owns `model/STILL_REC`) — on the live (self-gated) engine, WITHOUT forcing Diadem (so the model-request
+path runs). This differs from §7.26's faulting `-DFIRSTVIEW_KEY` attempt precisely in that the ViewManager singleton
+is now registered (§7.28/§7.45), so the open no longer NULL-faults.
+
+**Trace milestones, by elimination across multiple clean boots:**
+1. Natural appFw boot view (engine_host_appfw, no explicit open): `appfw_pump`×1, `vm_register`×1, but
+   `vb_requestmodel`×0, `modelmgr`×0, `realize_dispatch`×0 — **the appFw's natural first/boot view (ROOT/
+   SNAP_SHOT_BOOT, viewUnified8) owns no model, so nothing requests one.** (This is why §7.45's natural flow never
+   rendered a live view — not a failure, just the wrong view.)
+2. R1 settled: `modeldb_register` (`FUN_003122a4`) **DOES fire** in the re-host — the model path→id table IS
+   registered (so `model/STILL_REC` resolves). §7.49.1's R1 concern is answered NEGATIVE.
+3. **With explicit `openView("view/STLREC")` (rc=0): `vb_requestmodel`×1, `modelmgr`×21, `realize_dispatch`×6.**
+   The model-owning view requests its model, the ModelManager state machine runs 21 transitions, and the realize
+   dispatcher fires 6× — **the engine scenario is now RUNNING im.elf-free, and the §7.26 openView fault is gone.**
+4. **But `objcamera_create`×0, `objstillrec_create`×0, `objrenderer_create`×0, `seqpinconnect`×0, ch53 still 0.**
+   `realize_dispatch` calls the `Model…ToInstance` realize callbacks (6 models realized), but the engine **objects**
+   (created via `CreateObject`→`dlsym(name+"_Create")` deeper in the scenario) are **never created**, so
+   `SequencePinConnect` is never reached.
+
+**Precise new stall location.** The blocker moved from "scenario never starts" to "**6 models realize but no engine
+objects are created**" — i.e. the model-realize→object-create transition. Per §7.48/§7.49, object creation is the
+node-realize driver `FUN_00308728` (file+0x2f8728), ticked by the obj-mgr `FUN_003099b0`, whose guard requires
+`node+0x1c != 0` (**EventSender set**) and `node+0x20 != 0` (model/param set) before it calls `CreateObject`. The
+EventSender/activation is set by the view's **EE_START/activation**, which is the known deferred-activation step
+(the engine-view activation is deferred pending the engine session; summary / §7.44.2). So the live-view blocker is
+now localized to: **the realized models' object-create node-realize is not firing because the EE_START/activation
+that sets its EventSender has not completed** — a much deeper advance than §7.45's "scenario never starts," with the
+scenario demonstrably running and 6 models realized im.elf-free.
+
+Code committed: `engine_host.c` gains a `STLREC_TEST` block (parallel to `UIVIEW_TEST`) that opens a model-owning
+engine view by name after appFw init, without the Diadem force. Next: trace the obj-mgr tick `FUN_003099b0` /
+EE_START completion to see why the realized models' EventSender/activation does not advance to `CreateObject`
+(candidate: the engine session's EE_START reply, or a per-model service the activation waits on). Still brick-0,
+emulator-only, on `so_boot2_pristine`.

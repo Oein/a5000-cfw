@@ -393,6 +393,25 @@ int main(int argc, char **argv) {
             } else fprintf(stderr, "  [uiview] symbols unresolved (ai=%p ov=%p)\n", aisym, (void*)ov);
         }
 #endif
+#ifdef STLREC_TEST
+        {   /* SPEC §7.49.3: trace showed the appFw opens its natural BOOT/ROOT view (no model), so
+             * ViewBase::requestModel never fires and the engine scenario never runs — even though the
+             * ViewManager AND the model path->id table are both registered (modeldb_register fires).
+             * Hypothesis: now that both are up (unlike §7.26, which faulted on the NULL ViewManager),
+             * EXPLICITLY opening the model-owning shooting view drives requestModel("model/STILL_REC")
+             * -> ModelManager -> realize dispatch -> ObjRenderer -> SequencePinConnect on the LIVE engine.
+             * Do NOT force Diadem here (that would skip the very model-request path we want to run). */
+            typedef int (*openview_fn)(const char *name, int variant);
+            openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
+            if (ov) {
+                const char *vn = STLREC_TEST;   /* e.g. "view/STLREC" (ViewStlrec owns model/STILL_REC) */
+                sleep(3);  /* let the appFw settle its boot view + the engine tasks come up */
+                int rc = ov(vn, 0);
+                fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
+                sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
+            } else fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
+        }
+#endif
 #elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the
