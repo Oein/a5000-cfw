@@ -2422,3 +2422,38 @@ engine view by name after appFw init, without the Diadem force. Next: trace the 
 EE_START completion to see why the realized models' EventSender/activation does not advance to `CreateObject`
 (candidate: the engine session's EE_START reply, or a per-model service the activation waits on). Still brick-0,
 emulator-only, on `so_boot2_pristine`.
+
+#### 7.49.4 Stall localized to one event: 6 models realize + populate the pending-object list, but the indirectly-dispatched handler FUN_003325dc that drives object-creation (obj-mgr tick → CreateObject) is never invoked — the activation/EE_START-completion event is not posted in the re-host (2026-12-09)
+
+Continuing the §7.49.3 trace (all on clean `so_boot2_pristine`, EXC=0 boots):
+- Probing the object-manager path: `realize_dispatch`×6 but **`objmgr_tick` (FUN_003099b0) ×0 and `node_realize`
+  (FUN_00308728) ×0**. So the 6 `Model…ToInstance` realizes run, but the obj-mgr tick that turns realized models
+  into created objects never fires.
+- Static RE of the trigger chain (no boot cost): `FUN_00308728` (node-realize → `CreateObject`) is called only by
+  **`FUN_003099b0`** (obj-mgr tick); `FUN_003099b0` is called only by **`FUN_003325dc`** (@file+0x3225dc).
+  `FUN_003325dc` decompiles to a **state/event handler**: in its `param_3==0` branch it walks a pending-object list
+  at `*list+0x6c` (`for i<FUN_00307f54(...): FUN_003099b0(list[i])`) — i.e. it ticks the obj-mgr over each pending
+  (realized-but-not-created) object. Its reverse call-graph terminates at an **un-functioned/indirect-dispatched
+  region (~0x33278c)** — the same vtable/event-dispatch pattern as the §7.28 ViewManager registrar.
+- So `FUN_003325dc` is **invoked indirectly by an event**, and the obj-mgr object-creation only runs when that event
+  fires with `param_3==0`. In the re-host that **event is never posted**, so the pending-object list (populated by
+  the 6 realizes) is never processed → no `CreateObject` → no ObjRenderer → no `SequencePinConnect` → ch53=0.
+
+**The whole live-view chain, now traced end-to-end im.elf-free:**
+```
+openView("view/STLREC")=0  →  ViewBase::requestModel ×1  →  ModelManager ×21  →  realize_dispatch ×6 (6 models
+realized, pending-object list filled)  →  ✗ [FUN_003325dc activation/EE_START-completion event NOT posted]
+→  obj-mgr tick ×0  →  node-realize ×0  →  Obj*_Create ×0  →  SequencePinConnect ×0  →  ch53=0
+```
+
+**What this means.** The rung-② live-view blocker is now a **single missing event** — the activation / EE_START-
+completion notification that drives `FUN_003325dc` to process the realized models into created objects. This is the
+engine-session dependency: the realized models wait for the engine (released av-cam subcpu fw) to signal EE_START
+completion, which posts the event that runs object-creation. Everything up to that point now works im.elf-free
+(view opens, model requested, ModelManager runs, 6 models realize). The open question (the precise next step) is
+**why the released engine's EE_START does not post the activation event** — whether it needs `SetEE`/`scn_mode`
+issued, a per-model engine-session handshake, or a service the re-host has not wired — which is exactly the
+engine-session bring-up at the heart of the §7.23/§7.48 object-graph problem, now narrowed from "a large subsystem"
+to "the one event that advances 6 already-realized models to object-creation." A runtime trace of the EE_START
+reply path on the released engine (non-serial channel, to dodge §7.31) or issuing `SetEE` after the view opens are
+the concrete next experiments. Track B sidesteps this (im.elf posts the event); brick-0, emulator-only.
