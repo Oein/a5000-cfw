@@ -81,7 +81,12 @@ static const lib_dep_t kDeps[] = {
      * PTPT_fin, preload that full PTP chain then. */
     { "/usr/lib/libObj.so",             1 },   /* hardcoded path, im.elf.c:2957 */
     { "/usr/lib/libScalarDaemon.so",    1 },
-    { "/usr/lib/libInputServant.so",    1 },   /* input_servant_init @0x2a7c; needs libObj syms, load after */
+    /* libInputServant.so (input_servant_init @0x2a7c) is NOT preloaded: its load-time init registers
+     * an OSAL broadcast msgq, opens input device nodes, and installs ISV_sync_cb/dial_cb (static
+     * reloc survey: osal_set_msgq_broadcast, open, dial_cb, ISV_sync_cb). Without the live engine
+     * that path spins/blocks and hangs the host under QEMU TCG (observed: the stack loads in <25 s
+     * without it, then hangs >170 s once it is dlopen'd). So it is loaded only on the --go path,
+     * in the kInit loop, after odl/MWF/ABT/infra inits have run. */
     { 0, 0 }
 };
 
@@ -136,7 +141,7 @@ static void *open_dep(const char *path, int global) {
 
 int main(int argc, char **argv) {
     int go = 0, i;
-    int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0;
+    int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
 
     for (i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--go")) go = 1;
@@ -168,6 +173,15 @@ int main(int argc, char **argv) {
     fprintf(stderr, "== init steps (order = IMDB table) ==\n");
     for (i = 0; kInit[i].sym; i++) {
         void *h, *p;
+        /* libInputServant's load-time init needs the live engine (see kDeps note): dlopen it only
+         * under --go, after the inits above have run; in DRY-RUN just record it as deferred. */
+        int go_only = (strcmp(kInit[i].lib, "/usr/lib/libInputServant.so") == 0);
+        if (go_only && !go) {
+            fprintf(stderr, "  [init] deferred %-16s (%s) — %s; dlopen'd only at --go\n",
+                    kInit[i].sym, kInit[i].lib, kInit[i].note);
+            deferred++;
+            continue;
+        }
         n_init++;
         h = dlopen(kInit[i].lib, RTLD_LAZY | RTLD_GLOBAL);  /* already loaded → just a handle */
         p = h ? dlsym(h, kInit[i].sym) : 0;
@@ -178,7 +192,8 @@ int main(int argc, char **argv) {
         ((init_fn)p)();                                     /* step 3/4/5: run it */
     }
 
-    fprintf(stderr, "== summary: deps %d/%d, init syms resolved %d/%d ==\n", ok_deps, n_deps, resolved, n_init);
+    fprintf(stderr, "== summary: deps %d/%d, init syms resolved %d/%d (%d deferred to --go) ==\n",
+            ok_deps, n_deps, resolved, n_init, deferred);
 
     if (!go) {
         fprintf(stderr, "DRY-RUN done. Re-run with --go in the emulator (im.elf stopped) to bring the stack up.\n");
