@@ -166,7 +166,7 @@ short-key-press artefact; this document).
 * Wait ≥ 20 s after a key before the `screendump`.
 
 ### 5.3 Keep the hand-off as it is (candidate A)
-No change to `data/handoff_80021000.bin` (+0xE8 = 1). Document in `docs/HARDWARE.md` / `BOOT.md` the hand-off word
+No change to `data/handoff_80021000.bin` (+0xE8 = 1). Document in `HARDWARE.md` / `BOOT.md` the hand-off word
 **+0xE8 = `wbi_memclr`** ("1 = kernel clears the `wbimem` regions above 0x80028000 at boot"; value S from the
 snapshot; meaning per kernel code; cold-boot value H).
 

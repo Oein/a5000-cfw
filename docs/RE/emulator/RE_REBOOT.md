@@ -5,8 +5,8 @@ SWITCH_MODE, and why the emulator never resets; (2) why an HMP `system_reset` fr
 kernel panic; (3) what a real reboot or power cycle does, and what the board must rebuild on a reset. The output is a
 spec for the board code (`hw/arm/sony_a5000.c` and friends). No emulator code was changed for this document.
 
-Related: `docs/BOOT.md`, `docs/RE_UPDATER_BOOT.md`, `docs/RE_USB_HOST_PATH.md` (open question 6),
-`docs/RE_SUBMICRO_LINK.md`, `docs/RE_INPUT_I2C_POWER.md` §11 (upm.ko), `docs/HARDWARE.md`.
+Related: `../../../packages/emulator/docs/BOOT.md`, `RE_UPDATER_BOOT.md`, `RE_USB_HOST_PATH.md` (open question 6),
+`RE_SUBMICRO_LINK.md`, `RE_INPUT_I2C_POWER.md` §11 (upm.ko), `HARDWARE.md`.
 `[?]` = not proven.
 
 Evidence:

@@ -1,7 +1,7 @@
 /*
  * a5000 board NFC "One-touch" chip: a Sony FeliCa Plug class NFC Dynamic
  * Tag (NFC Forum Type 3) [? part number not in the firmware].  Not an MMIO
- * device; spec and evidence in docs/RE_NFC.md.
+ * device; spec and evidence in docs/RE/emulator/RE_NFC.md.
  *
  * Connections (Backup subsystem 0xF9 board config, nfc.ko):
  *   SIO channel 2 (0xF2405400, GIC 203)  3-wire half-duplex host link,

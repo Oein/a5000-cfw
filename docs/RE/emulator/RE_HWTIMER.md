@@ -5,9 +5,9 @@ Scope: why the kernel prints `hwtimer_on: counter(N) has caught up expire(M)!` a
 emulated counter is already past the compare point at the instant the timer is armed; and whether this is a fidelity
 bug in `hw/timer/cxd4115_timer.c` or an unavoidable emulation artefact. **RE only; no emulator code was changed.**
 
-Related: `docs/RE_UART_RESUME.md` (these warnings feed the UART2 resume deadlock; §6 open question 1 handed this
-topic off), `docs/RE_ENGINE_TICK.md` §8 (hwtimer0..3 = ch5..8, the free-run fix), `docs/RE_ENGINE_OOPS.md`
-(QEMU_CLOCK_VIRTUAL = host time without icount; vCPU starvation under host load), `docs/HARDWARE.md` (timer block
+Related: `RE_UART_RESUME.md` (these warnings feed the UART2 resume deadlock; §6 open question 1 handed this
+topic off), `RE_ENGINE_TICK.md` §8 (hwtimer0..3 = ch5..8, the free-run fix), `RE_ENGINE_OOPS.md`
+(QEMU_CLOCK_VIRTUAL = host time without icount; vCPU starvation under host load), `HARDWARE.md` (timer block
 0xF2403000, ch n at +0x100·n, IRQ 153+n). `[?]` = not proven.
 
 Evidence:
@@ -40,7 +40,7 @@ Evidence:
 | Why is the emulated counter already past expiry? | The timers are per-CPU **clock + compare** channels (ch5..8, CTRL 0x1132 → 1 MHz, 1 tick = 1 µs). The caller (`hwtimer_mod_timer` / `hwtimer_intr`) reads the counter, derives `expire`, clamps it to **no nearer than COUNT + 10 ticks** (10 µs of head-room), then inserts into a per-CPU sorted list under a spinlock and only then calls `hwtimer_on`. The emulated counter is driven by `QEMU_CLOCK_VIRTUAL`, which in **non-icount TCG tracks host wall-clock time while the guest executes**. The real time that elapses across the read → list-insert → arm → verify window (guest instructions + 3–4 BQL-serialised MMIO accesses, plus any host descheduling of the vCPU thread) regularly exceeds the firmware's 10 µs margin, so by the verify read the counter has "caught up". |
 | Is the register model wrong? | **No.** The CXD4115 semantics in `cxd4115_timer.c` (load/compare at +0x8, live free-running COUNT at +0xC, prescaler from CTRL[1:0], free-run bit5, reload bit8, IRQ-enable bit1) are faithful. The counter is monotonic and correctly rated; the warning is the firmware's own race self-check firing on emulation jitter, not on a wrong value. |
 | Model bug or emulation artefact? | **Emulation artefact.** The 10 µs critical section is sub-µs on real silicon, so the real camera never trips the check. In QEMU the section spans real host time (or, under icount, a whole round-robin quantum spent spinning on the per-CPU hwtimer spinlock held by another vCPU). Both are TCG/host-scheduling effects, not a property of the modelled registers. |
-| Does a `cxd4115_timer.c` fix apply? | **No model fix is warranted** (details and the reasoning against each candidate in §5). The warnings are benign to the guest (the firmware's `+10` retry always succeeds) and are only a problem downstream, through the UART2 printk-under-lock deadlock, which `docs/RE_UART_RESUME.md` already fixes at the console token (`loglevel=4`). §6 lists the acceptance tests any future mitigation must pass. |
+| Does a `cxd4115_timer.c` fix apply? | **No model fix is warranted** (details and the reasoning against each candidate in §5). The warnings are benign to the guest (the firmware's `+10` retry always succeeds) and are only a problem downstream, through the UART2 printk-under-lock deadlock, which `RE_UART_RESUME.md` already fixes at the console token (`loglevel=4`). §6 lists the acceptance tests any future mitigation must pass. |
 | Load-driven? | **Yes.** Warning count rises with anything that inserts host time into the read→arm window: host load, and TCG-plugin instrumentation (665 warns with 4 probes vs 99 with none at comparable load). icount decouples from host load but does not remove the warnings (round-robin quantum + guest spinlock). |
 
 ---------------------------------------------------------------------------------------------------------------------
@@ -100,11 +100,11 @@ This is the correct hardware behaviour: a free-running counter advancing at `cha
   - 3–4 MMIO accesses (read clock, write CMP, write CTRL, read COUNT), each a `prepare_mmio_access` BQL round trip
     (`system/physmem.c`), which can block while the main loop or another vCPU holds the BQL;
   - any point at which the host scheduler deschedules this vCPU thread (each MTTCG vCPU is a host thread — see
-    `docs/RE_ENGINE_OOPS.md`). Under the shared-host load here (12 agents, load 16–52) that is routinely tens of µs,
+    `RE_ENGINE_OOPS.md`). Under the shared-host load here (12 agents, load 16–52) that is routinely tens of µs,
     occasionally tens of ms (r1 overshoot max 75 726 ticks ≈ 76 ms — a long deschedule).
   The firmware's 10 µs head-room assumes silicon-speed execution; the emulated window exceeds it whenever the host is
   busy, so the counter "catches up" and the warning fires. This is the same host-time-leakage that
-  `docs/RE_ENGINE_OOPS.md` identifies for the engine stale-kick window.
+  `RE_ENGINE_OOPS.md` identifies for the engine stale-kick window.
 
 * **With icount (`shift=auto`, r4).** `QEMU_CLOCK_VIRTUAL` now advances with guest instructions, independent of host
   load — yet 90 warnings still appear, with overshoots up to 1808 ticks. Cause: icount forces **single-threaded
@@ -122,7 +122,7 @@ The register model is faithful on every value the firmware reads here:
 * COUNT (+0xC) is monotonic, free-running, and rated at 1 MHz for CTRL 0x1132 (verified: ch5..8 counts advance
   linearly and the inter-channel skew is zero at idle, growing only with host load).
 * CMP/CTRL/free-run/reload/IRQ semantics match `hwtimer_on`'s and `hwtimer_intr`'s access patterns (already V in
-  `docs/HARDWARE.md`; the free-run bit5 fix in `docs/RE_ENGINE_TICK.md` §8 made the per-CPU clock keep counting
+  `HARDWARE.md`; the free-run bit5 fix in `RE_ENGINE_TICK.md` §8 made the per-CPU clock keep counting
   through a match, which is the behaviour `hwtimer_on` relies on).
 
 The warning is the firmware defending against a real-hardware race (an expiry programmed into the past). On silicon
@@ -139,7 +139,7 @@ Real-camera logs confirm the real device does not trip it: `re/real_kernel_log.t
 The firmware's `+10` retry always succeeds (the loop terminates as soon as the freshly-read COUNT + 10 is ahead of
 itself), so the timer is still armed and still fires; no deadline is lost on this path. The only harm is downstream:
 the hard-IRQ-context variant in `hwtimer_intr` queues a printable `<4>` message under PREEMPT_RT, which the UART2
-console path later flushes under the port lock and deadlocks — **already fixed** in `docs/RE_UART_RESUME.md` by adding
+console path later flushes under the port lock and deadlocks — **already fixed** in `RE_UART_RESUME.md` by adding
 `loglevel=4` to the debug console token so the `<4>` lines are filtered before the port write. The stock cmdline
 (`console=ttynull`) never prints them at all.
 
@@ -162,7 +162,7 @@ which is a **machine/accelerator-level** concern, not a device register concern:
 * `-icount shift=auto` reduces the rate and makes it host-load-independent but does not eliminate it (§2, r4) and
   slows the whole machine (single-thread round-robin); it is a debugging aid, not a default.
 * The real fix for the only observed harm (the UART deadlock) is the console `loglevel=4` token already in
-  `docs/RE_UART_RESUME.md`.
+  `RE_UART_RESUME.md`.
 
 **Recommendation:** leave `cxd4115_timer.c` unchanged; treat the warnings as a known cosmetic TCG-timing artefact,
 documented here and silenced on the debug console by the existing loglevel fix. Promote `[?]` on the real-camera rate
@@ -177,8 +177,8 @@ A mitigation is only acceptable if **all** hold (binary = camera boot, pristine 
 2. **Timers still correct — boot.** Time from power-on to the shooting screen (grid + `SCN` + `NO CARD`, as in r2b's
    screendump) is unchanged within the 2 s polling resolution versus the stock build.
 3. **Timers still correct — power save.** Idle power-save suspends the VM ~5 min after the last key (sub-micro off,
-   factor 8, `docs/RE_REBOOT.md`), and `sendkey o` (power lever) resumes to the shooting screen.
-4. **Timers still correct — HOT resume.** After an APO + lever HOT resume (DDR kept, `docs/RE_UART_RESUME.md` §4), the
+   factor 8, `RE_REBOOT.md`), and `sendkey o` (power lever) resumes to the shooting screen.
+4. **Timers still correct — HOT resume.** After an APO + lever HOT resume (DDR kept, `RE_UART_RESUME.md` §4), the
    guest shell answers `cat /proc/uptime` and a 256 KiB `a5kshell.py push`/`pull` round-trips with matching md5
    (clock/scheduling intact).
 5. **Clocksource intact.** `sched_clock` / `cxd4115_read_cycles` read the same channels (+0xC); kernel uptime

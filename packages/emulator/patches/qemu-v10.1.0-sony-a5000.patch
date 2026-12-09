@@ -886,7 +886,7 @@ index f7d6d8ce..e878498b 100644
 +         * does this from its prefetch: the CXD90014 kernel's resume path
 +         * (cxd90014_cpu_resume -> resume_turn_on_mmu, PA 0x80052480) runs
 +         * "mcr SCTLR; nop; mov pc, r1" from an XN identity section with no
-+         * ISB (sony-a5000 docs/RE_WARM_RESUME.md section 3.3).  Same idea
++         * ISB (sony-a5000 docs/RE/emulator/RE_WARM_RESUME.md section 3.3).  Same idea
 +         * as the XScale ARM_CP_SUPPRESS_TB_END case in helper.c, but only
 +         * for this transition; every other SCTLR write ends the TB.
 +         */

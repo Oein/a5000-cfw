@@ -17,7 +17,7 @@
  *        set one fixed-size property in the RAM copy of Backup.bin that
  *        -backup placed at the PA in the file's header word 0 (file default
  *        /mnt/setting/Backup.bin) and recompute the header checksum
- *        (docs/RE_STILL_CAPTURE.md section 6)
+ *        (docs/RE/emulator/RE_STILL_CAPTURE.md section 6)
  *   a5kcopy -loadtable <root> [Backup.bin]
  *        bootloader load table (Backup prop 0xFA0080 in that RAM copy):
  *        copy its \sabin\ rows from <root> to their PAs (see loadtable())
@@ -181,7 +181,7 @@ static void mumin_handoff(ul dev_va)
 }
 
 /*
- * Backup.bin RAM image (docs/RE_STILL_CAPTURE.md 6.2, layout as parsed by
+ * Backup.bin RAM image (docs/RE/emulator/RE_STILL_CAPTURE.md 6.2, layout as parsed by
  * PMCA BackupFile):
  *   +0x0C "BKn\0" (n = 4: 6-byte property entries {u16 attr, u32 ptr};
  *         n = 2: 5-byte entries {u8 attr, u32 ptr})
@@ -290,7 +290,7 @@ static void bkset(ul id, const char *val, const char *file)
 }
 
 /*
- * Bootloader load table, Backup prop 0x00FA0080 (docs/RE_RAW_DEVELOP.md
+ * Bootloader load table, Backup prop 0x00FA0080 (docs/RE/emulator/RE_RAW_DEVELOP.md
  * 3.2).  Oversize property (size code 0xFF): u16 length at the data offset,
  * then the data (in the unit's file 0x2400 bytes, and data offset + 2 +
  * length is exactly the next property's offset).  The data is an array of
@@ -309,7 +309,7 @@ static void bkset(ul id, const char *val, const char *file)
  * descriptor, kemco by the board).  [? meaning of type and flags]
  * The copied windows are recorded at PA 0x80027040 {"A5KM", n, {start,
  * end} x n} for the board, which then keeps the wbimem regions they hit
- * and presents hand-off wbi_memclr = 0 (docs/RE_COLD_BOOT_MODE.md 5.4).
+ * and presents hand-off wbi_memclr = 0 (docs/RE/emulator/RE_COLD_BOOT_MODE.md 5.4).
  */
 #define LT_ROW 0x90
 #define LT_MAX 8

@@ -829,7 +829,7 @@ not on the lens bytes. Order of work to actually show an F in QEMU:
 cap-table[64]" **high** (pattern-equals-offset). Semantics of that capability word (aperture vs focal)
 **low/`[?]`**. "a lens-model-only change cannot show F today" **high**.
 
-> **Correction (2026-11-16, `docs/RE_LIVEVIEW.md`):** finding #2 above ("that [AE] pipeline does not run")
+> **Correction (2026-11-16, `RE_LIVEVIEW.md`):** finding #2 above ("that [AE] pipeline does not run")
 > and the "Consequence / revised plan" are based on the then-current, now-stale claim "live view stops before
 > YC state 2". On the current emulator HEAD (commit `9d0cad7`, SYSV master V clock) **YC state 2 is reached
 > and the AE float path runs** (`437737D4` ~3/s, `4372A38C` 128–180 hits, VPH ch51 programmed), measured with

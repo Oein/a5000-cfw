@@ -4,8 +4,8 @@ Scope: why CPU0 deadlocks in the Sony PL011 driver after an idle power save + le
 console is on UART2 (`console=ttyAM1 amba2.console=1`, `shell-socket=`), whether QEMU's PL011 model is at fault, whether
 the board should reset UART2 on a HOT power-on, and a spec for the code agent. RE only; no emulator code was changed.
 
-Related: `docs/RE_WARM_RESUME.md` §7 (the issue as first seen), `docs/RE_GUEST_SHELL.md` (UART ownership, ttyAM1),
-`docs/HARDWARE.md` (UART0/1/2 at 0xF2000000/1000/2000, IRQ 150-152). `[?]` = not proven.
+Related: `RE_WARM_RESUME.md` §7 (the issue as first seen), `RE_GUEST_SHELL.md` (UART ownership, ttyAM1),
+`HARDWARE.md` (UART0/1/2 at 0xF2000000/1000/2000, IRQ 150-152). `[?]` = not proven.
 
 Evidence:
 * Static: `re/vmlinux.elf` (objdump): the Sony PL011 driver (`pl011_*` at 0x401B2C54..0x401B3EC8), printk
@@ -177,12 +177,12 @@ Goal: the debug shell survives the APO + lever HOT resume. Firmware, `pl011.c` a
    PL011 interrupt thread printks `amba2:%d:TXRIS` under the port lock (`pl011_int+0x94`) at the first TX interrupt
    after every port start (cold boot ~0.9 s, every HOT resume); if printable messages are queued from atomic context
    at that moment (the emulator's `hwtimer_on ... caught up` warnings, level 4), the console write in the same thread
-   re-takes the lock → `BUG` → CPU0 dead (docs/RE_UART_RESUME.md). `loglevel=4` keeps levels 0-3 (errors, BUG,
+   re-takes the lock → `BUG` → CPU0 dead (RE_UART_RESUME.md). `loglevel=4` keeps levels 0-3 (errors, BUG,
    panic) on the console. The kernel parses `loglevel=` (early_param at `0x403341BC`); stock userland does not change
    `/proc/sys/kernel/printk` (r1: `7 4 1 7` at 72 s).
 2. Leave `ttyAM0` and `ttynull` as they are (ttynull = byte-identical stock cmdline).
-3. Docs: one line in `docs/RE_GUEST_SHELL.md` §6 (console token now carries `loglevel=4`, why, and that `busybox dmesg
-   -n 7` restores full kernel output on the shell at the user's own risk); `docs/RE_WARM_RESUME.md` §7 known issue
+3. Docs: one line in `RE_GUEST_SHELL.md` §6 (console token now carries `loglevel=4`, why, and that `busybox dmesg
+   -n 7` restores full kernel output on the shell at the user's own risk); `RE_WARM_RESUME.md` §7 known issue
    → points here.
 
 Residual risk (documented, not fixable without changing the firmware): a level 0-3 message queued from atomic

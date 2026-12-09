@@ -3,8 +3,8 @@
 Scope: everything the unmodified firmware 1.10 kernel driver `f_usb20hdc_udc` (built into vmlinux), its DMA path
 (`f_usb20hdc_set_dma_controller` etc., programming the HDMAC directly) and the `fusb_otg` glue expect from the hardware,
 written so a code agent can build `cxd90014-usbd` + `cxd90014-hdmac` and connect a virtual host (USB/IP or usbredir).
-This document extends `docs/RE_USB.md` (read it first: software stack, connection sequence, userland blocker) and
-`docs/RE_STORAGE_USB.md` §6. Facts already proven there are referenced, not repeated.
+This document extends `RE_USB.md` (read it first: software stack, connection sequence, userland blocker) and
+`RE_STORAGE_USB.md` §6. Facts already proven there are referenced, not repeated.
 
 Evidence:
 * Hex-Rays of the whole driver (`emulator/re/ida_stor/stor_vmlinux_usb.c`, local only) post-processed with a script that
@@ -537,7 +537,7 @@ Per function:
 Model: `hw/usb/cxd90014_usbhdc.c` (QEMU type `cxd90014-usbhdc`), one device with three MMIO regions: hdc 0xF0210000
 (0x20000, GIC 227), HDMAC 0xF0204000 (0x1000, GIC 228/229 wired but never raised) and the OTG glue 0xF2920000 (0x1000,
 +0x10 VBUS/ID, GIC 232/233). It replaces the `otg` and `usb-hdc` register files of `sony_a5000.c`. The A5KU server of
-`docs/RE_USB_HOST_PATH.md` §5 lives in the same file. Trace events: `cxd_usbhdc_*`.
+`RE_USB_HOST_PATH.md` §5 lives in the same file. Trace events: `cxd_usbhdc_*`.
 
 | Spec item | Status | Notes |
 |---|---|---|

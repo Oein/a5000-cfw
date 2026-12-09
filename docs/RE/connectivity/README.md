@@ -16,9 +16,9 @@
 - **USB MTP vs PC Remote** = the same F_USB20HDC gadget, only the PID differs (MTP 0x047D family / PC-Remote 0x0641). Mode selection = `view/USBAUTO|USBMASSSTORAGE|USBMTP|USBREMOTEPC`. The controller is in `emulator/docs/RE_USB*`.
 
 ## Prior/adjacent documents (do not duplicate)
-- `packages/emulator/docs/RE_WIFI.md` — AR6003 stack, wpa_supplicant, CT services, emulator model spec.
-- `packages/emulator/docs/RE_NFC.md` — full NFC chip/driver/NDEF/handover coverage.
-- `packages/emulator/docs/RE_USB.md` · `RE_USB_DEVICE_CONTROLLER.md` · `RE_STORAGE_USB.md` · `RE_USB_APP_INSTALL.md` — USB gadget/controller/app install.
+- `../emulator/RE_WIFI.md` — AR6003 stack, wpa_supplicant, CT services, emulator model spec.
+- `../emulator/RE_NFC.md` — full NFC chip/driver/NDEF/handover coverage.
+- `../emulator/RE_USB.md` · `RE_USB_DEVICE_CONTROLLER.md` · `RE_STORAGE_USB.md` · `RE_USB_APP_INSTALL.md` — USB gadget/controller/app install.
 - `docs/RE/network/0001` — Wi-Fi drop during AF (scheduling starvation). **This category does not cover it again.**
 - `docs/RE/menu/0003` — app launching (ABT world switch), action items, wireless menu triggers.
 - `packages/android-app/docs/NATIVE_PORT_PLAN.md §5` — our own Wi-Fi design (W1~W6).

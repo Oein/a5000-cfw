@@ -2,8 +2,8 @@
 
 Scope: does the real-camera deployment path for code (Sony-PMCA-RE `install -f <app.apk>`, the way an
 OpenMemories-style APK is put on a camera) work end to end in the emulator, and if not, where does it break.
-Prerequisites: `docs/RE_USB_HOST_PATH.md` (A5KU cable, `socket` backend, device discovery §3), and
-`docs/RE_USB_DEVICE_CONTROLLER.md` §9 (controller model).
+Prerequisites: `RE_USB_HOST_PATH.md` (A5KU cable, `socket` backend, device discovery §3), and
+`RE_USB_DEVICE_CONTROLLER.md` §9 (controller model).
 
 Result in one line: **it works end to end with no model changes.** The camera switches to the app-install gadget,
 tunnels TLS to PMCA's local market server over USB, downloads the SPK, decrypts and installs the APK, the app shows up
@@ -130,11 +130,11 @@ Internal error: Oops: 17 [#1] PREEMPT SMP
 PC is at 0x4394aa4c   LR is at 0x437dee4d   Process liro-kliro_113
 Entering exception monitor.
 ```
-This is the same signature as the task-113 NULL `memcpy` source (`[obj+0xC38]`) in `docs/RE_GUEST_SHELL.md` §2 (seen
+This is the same signature as the task-113 NULL `memcpy` source (`[obj+0xC38]`) in `RE_GUEST_SHELL.md` §2 (seen
 there with the UART0 console conflict). The HMP screen stays at the last frame and the guest shell disappears.
 r5 repeated the same sequence (install → playback → half press, kept running past 400 s) and r4 did PLAY → half
 press without a cable: **no oops in either**. So it is intermittent, not caused by the install path, and most likely
-the av-cam engine stability family (`docs/RE_ENGINE_STABILITY.md`) [?]. It belongs to an engine-stability RE task,
+the av-cam engine stability family (`RE_ENGINE_STABILITY.md`) [?]. It belongs to an engine-stability RE task,
 not to the USB model.
 
 Also noted: when the camera turns itself off by the idle power save, a key press restarts it; sending keys long after
@@ -146,7 +146,7 @@ QEMU log appears in every boot and is not related.)
 Nothing is missing in the hardware model for this path. No code change is required. Optional items, each small:
 
 1. **Regression test (recommended).** Add the acceptance test below to the USB test notes (README USB section and
-   `docs/RE_USB_HOST_PATH.md` §9 table: new row "`install -f <apk>` → works").
+   `RE_USB_HOST_PATH.md` §9 table: new row "`install -f <apk>` → works").
 2. **README / RE_USB_HOST_PATH status.** RE_USB_HOST_PATH §3.3 still says `install` "belongs in a later milestone"
    and lists the RTC/HTTPS concern as open; both are now answered (works, no date problem). Update the text.
 3. **No new machine option is needed.** In particular do not add a battery or date override for this path.

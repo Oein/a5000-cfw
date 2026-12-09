@@ -4,7 +4,7 @@ Scope: what the Sony bootloader does differently when the updater flag is set, h
 reproduces it, and how far the unmodified updater core of firmware 1.10 runs. Everything was read from the emulated
 NAND (made from the 1.10 image) and checked by booting it. Claims that are not proven are marked **[?]**.
 
-Related: `docs/BOOT.md` (normal two-stage boot), `docs/NAND_PROTOCOL.md`, parent `NOTES.md` §9.
+Related: `../../../packages/emulator/docs/BOOT.md` (normal two-stage boot), `NAND_PROTOCOL.md`, parent `NOTES.md` §9.
 
 ---------------------------------------------------------------------------------------------------------------------
 

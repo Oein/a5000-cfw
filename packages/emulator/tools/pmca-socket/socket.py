@@ -2,7 +2,7 @@
 
 Backend for Sony-PMCA-RE, file pmca/usb/driver/generic/socket.py, selected
 with `pmca-console.py <command> -d socket`.  The emulator's USB device model
-(cxd90014-usbhdc) is the server; see docs/RE_USB_HOST_PATH.md section 5 of
+(cxd90014-usbhdc) is the server; see docs/RE/emulator/RE_USB_HOST_PATH.md section 5 of
 the a5000 emulator for the protocol.  Connecting plugs the virtual cable,
 closing the connection (process exit) pulls it.
 

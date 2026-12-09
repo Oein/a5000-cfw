@@ -15,7 +15,7 @@
 #                            shell-socket=; only the console= token of the
 #                            stock cmdline changes, the UI still runs).
 #                            Use tools/a5kshell.py --port <port>.
-#                            docs/RE_GUEST_SHELL.md
+#                            ../../docs/RE/emulator/RE_GUEST_SHELL.md
 #      A5K_DEBUG_CONSOLE=1   same console (ttyAM1, UART2) on this terminal
 #                            (stdio) instead of a socket
 #      A5K_DEBUG_CONSOLE=ttyAM0  old UART0 console (console=ttyAM0): early-boot
@@ -32,7 +32,7 @@
 #                            snapshot (dir with ram.bin + map.tsv, device-
 #                            private) into DDR on a cold power-on and resume
 #                            it (~1 s) like the real camera, instead of a full
-#                            cold boot. docs/RE_WARM_RESUME.md
+#                            cold boot. ../../docs/RE/emulator/RE_WARM_RESUME.md
 #      A5K_SS_LOWMEM=<file>  override for the SS NAND/MUMIN hand-off at
 #                            0x80000000 (default: <A5K_WBI_SNAPSHOT>/nand_lowmem
 #                            .bin, captured once from a cold boot with

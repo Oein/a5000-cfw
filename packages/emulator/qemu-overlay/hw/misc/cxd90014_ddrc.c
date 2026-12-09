@@ -3,7 +3,7 @@
  *
  * Only the part that the kernel's IRAM sleep code needs is modelled
  * (vmlinux 0x4037BFA0..0x4037C174, copied to IRAM 0xC0020000 by the sleep
- * entry 0x4037BEA0; literal 0xF0104000 at 0x4037C160; docs/RE_REBOOT.md
+ * entry 0x4037BEA0; literal 0xF0104000 at 0x4037C160; docs/RE/emulator/RE_REBOOT.md
  * sections 1.4 and 4.3).  Register names are guesses [?]:
  *
  *   +0x78 (RW)  bits[31:24] = requested low-power state; the IRAM code

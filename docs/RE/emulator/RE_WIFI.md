@@ -5,8 +5,8 @@ userspace, power/pin sequence, SDIO enumeration, BMI firmware download, HTC/WMI 
 when Wi-Fi is switched on, and a spec for a model that lets the **unmodified** firmware run station mode and AP
 (smartphone / Wi-Fi Direct GO) mode with the host as the network. RE only; no emulator code was changed.
 
-Related: `docs/RE_STORAGE_USB.md` §3 (F_SDH30 = SDHCI v3, register usage), §4 (first look at mmcioWrapper),
-`docs/HARDWARE.md` (mmc rows), `docs/RE_GUEST_SHELL.md` (shell used for the dynamic run).
+Related: `RE_STORAGE_USB.md` §3 (F_SDH30 = SDHCI v3, register usage), §4 (first look at mmcioWrapper),
+`HARDWARE.md` (mmc rows), `RE_GUEST_SHELL.md` (shell used for the dynamic run).
 `[?]` = not proven. "upstream" = mainline Linux `drivers/net/wireless/ath/ath6kl` of the same era, used only as a
 naming aid; every protocol fact used by the spec was checked against the stock driver decompile unless marked `[?]`.
 
@@ -55,7 +55,7 @@ Evidence:
   `sub_17814` (sdio config) treats `device & 0xFF00 >= 0x300` as "write CCCR 0xF0 = 0x01" (4-bit async IRQ mode).
 
 ### 1.2 Bus and interrupt
-* mmc1 = F_SDH30 #1, 0xF0301000, GIC 221 (`docs/RE_STORAGE_USB.md` §0/§3). `mmcioWrapper init_module @ 0x4d8` reads
+* mmc1 = F_SDH30 #1, 0xF0301000, GIC 221 (`RE_STORAGE_USB.md` §0/§3). `mmcioWrapper init_module @ 0x4d8` reads
   Backup **0x013E000C** (1 byte); `& 0xF` = channel (0/1/2 = mmc0/1/2, ≥3 rejected). Real camera value 0x01 →
   mmc1. `libWlanResource SetWifiCh/SetWifiType` split the same byte: low nibble = channel 1, high nibble = type 0
   (0x30 would be the external "Wi-Fi accessory" path).
@@ -82,7 +82,7 @@ Kernel `/dev/gpio` ioctl `0xC0104702` (`gpio_ioctl @ 0x40190858`, nr 2 = set mod
 | `& 0x1C == 16` | output low: +0x28, +0x48 clear (latch), +0x04 set |
 
 So 17 = GPIO output low, 9 = GPIO output high, 5 = GPIO input, 6 = peripheral + input, 10 = peripheral + output high.
-(`docs/HARDWARE.md` lists +0x30 as "mode/pull"; this is the evidence that bit = 1 means GPIO.)
+(`HARDWARE.md` lists +0x30 as "mode/pull"; this is the evidence that bit = 1 means GPIO.)
 
 Power mode = Backup `0x00A50002` (1 byte, real camera **5**) → `initializePort_Stamina` / `setPortToStartWlan_Stamina`
 (libWlanResource @ 0x3728 / 0x5a24). Port/bit pairs are read with `Backup_read_4Byte` (real values in brackets):
@@ -461,7 +461,7 @@ Each with a pristine NAND clone, UART2 shell, `-d unimp,guest_errors` clean for 
   `ath6kl_hif_intr_bh_handler` decompiles when implementing.
 
 ## 10. NFC notes (handed over)
-NFC is owned by `docs/RE_NFC.md`. Only incidental observations: `nfc.ko` is loaded by `/sbin/init` at boot (unlike
+NFC is owned by `RE_NFC.md`. Only incidental observations: `nfc.ko` is loaded by `/sbin/init` at boot (unlike
 Wi-Fi), the running system has threads `nfc_rsrc_event_` and IRQ threads `irq/125-nfc_rsr`, `irq/129-nfc_rsr` (GPIO pin
 interrupts, p0.4 / p0.8 by the gpiopin_to_irq mapping), the real-camera log has `UDIF: suspend skipped: nfc_rsrc`, and
 the Wireless menu's "One-touch (NFC)" item is selectable in the emulator. Not investigated further.

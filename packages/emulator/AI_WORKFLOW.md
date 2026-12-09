@@ -9,11 +9,11 @@ This document holds the **consistency rules** for work in this repository. Read 
 2. **The firmware is never modified.** Do not patch or swap the kernel, modules, `/usr` or Android binaries. The hardware model is always what gets adjusted.
 3. **Model the hardware the way the firmware expects it.** Derive register meanings from firmware code (the driver's access patterns). Do not fill gaps with guesses taken from generic boards (e.g. do not reuse a6400 addresses as-is).
 4. **The board stands in for the bootloader / boot ROM** (stubs in `hw/arm/sony_a5000.c`). Reproduce only the state the real bootloader leaves behind (cmdline `kemco` block, GIC pre-configuration, NAND dev-info, ...), with the evidence in a comment.
-5. **HLE is the last resort.** Use it only for components whose original code is unavailable (e.g. the ARM7 NAND firmware), and reproduce the protocol the firmware sees at that boundary **byte for byte**. Every HLE gets its reason and boundary documented in `docs/`.
+5. **HLE is the last resort.** Use it only for components whose original code is unavailable (e.g. the ARM7 NAND firmware), and reproduce the protocol the firmware sees at that boundary **byte for byte**. Every HLE gets its reason and boundary documented in `../../docs/RE/emulator/`.
 6. **Default = stock behaviour.** Debug conveniences (e.g. `debug-console=on`, `provision=`) are machine options only; with them off the machine must behave like the real camera.
 
 ## 2. Provenance of values
-Every hardware constant (address, IRQ, reset value, bit meaning) records its source. Status tags in `docs/HARDWARE.md`:
+Every hardware constant (address, IRQ, reset value, bit meaning) records its source. Status tags in `../../docs/RE/emulator/HARDWARE.md`:
 
 | Tag | Meaning |
 |---|---|
@@ -63,13 +63,13 @@ Every hardware constant (address, IRQ, reset value, bit meaning) records its sou
 2. Read the responsible firmware code (`objdump`, capstone, IDA). Decompile complex functions with IDA Pro + Hex-Rays (local setup: `LOCAL_DEV_GUIDE.md` in the parent project; decompiler output is never committed).
 3. Find the real value (snapshot → `tools/wbi.py`).
 4. Fix the model → build → confirm the **unmodified firmware** gets past the same point.
-5. Update `docs/HARDWARE.md` (values, status) and the status in `README.md` (English) and `README_KO.md` (Korean) → commit.
+5. Update `../../docs/RE/emulator/HARDWARE.md` (values, status) and the status in `README.md` (English) and `README_KO.md` (Korean) → commit.
 
 ### 5.1 Agents
 - **Parallel agents are allowed** for independent tasks. Each agent gets its own scratch directory, its own port range and (code agents) its own `qemu` git worktree; two running agents never edit the same file. The main worker integrates, verifies and commits each result as it arrives.
-- **One role per agent.** An RE agent only reverse-engineers and writes the spec doc (no code). A code agent only implements from an existing spec (in its own `qemu` git worktree), with no open-ended RE. Never add unrelated tasks to a running agent. Per topic: RE agent → `docs/RE_<topic>.md` → code agent.
+- **One role per agent.** An RE agent only reverse-engineers and writes the spec doc (no code). A code agent only implements from an existing spec (in its own `qemu` git worktree), with no open-ended RE. Never add unrelated tasks to a running agent. Per topic: RE agent → `../../docs/RE/emulator/RE_<topic>.md` → code agent.
 - Give each agent the target files, addresses, established facts and output location; the main worker integrates, verifies and commits.
-- Results go to `docs/<topic>.md`; unconfirmed claims are marked `[?]`.
+- Results go to `../../docs/RE/emulator/RE_<topic>.md`; unconfirmed claims are marked `[?]`.
 
 ## 6. Safety and hygiene
 - Emulator work **never writes anything to a real camera.** If real-camera access seems necessary, ask the owner first (in principle unnecessary: the goal is to run without the camera).
@@ -82,8 +82,8 @@ Every hardware constant (address, IRQ, reset value, bit meaning) records its sou
 | Document | When to update |
 |---|---|
 | `README.md` + `README_KO.md` | On a milestone or a blocker change: update "Status" / "현재 상태" in both (`README.md` = English, the default) |
-| `docs/HARDWARE.md` | Every time an address, IRQ, reset value or bit meaning is added or confirmed (V/S/H tags) |
-| `docs/NAND_PROTOCOL.md` and other per-block docs | Complex protocols (HLE targets) get their own document |
+| `../../docs/RE/emulator/HARDWARE.md` | Every time an address, IRQ, reset value or bit meaning is added or confirmed (V/S/H tags) |
+| `../../docs/RE/emulator/NAND_PROTOCOL.md` and other per-block docs | Complex protocols (HLE targets) get their own document |
 | `data/README.md` | When an input file or the way to produce it changes |
 | `AI_WORKFLOW.md` | When a rule is added or changed |
 

@@ -132,7 +132,7 @@ static void chan_tick(void *opaque)
              * A one-shot match ends the run and clears START: av-cam's
              * timer setup (439193f4 / 4391944e) refuses a channel whose
              * START reads 1 (-3 "busy") and nothing in its ISR clears it
-             * (docs/RE_LENS_EMOUNT.md §9.1: lens handshake ch10, imager
+             * (docs/RE/emulator/RE_LENS_EMOUNT.md §9.1: lens handshake ch10, imager
              * power wait ch11).
              */
             c->running = false;

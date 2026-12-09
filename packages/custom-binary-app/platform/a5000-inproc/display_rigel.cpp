@@ -23,7 +23,7 @@
 //
 //  * The server composites via GLES, NOT GRM_bitmapCreateComposite: the window
 //    upload path sub_6789E8 does ws_hal_lock -> glTexImage2D(...) -> GL compose
-//    (confirms docs/RE_UI_BRINGUP.md; corrects windowclient.md claim #2).
+//    (confirms docs/RE/emulator/RE_UI_BRINGUP.md; corrects windowclient.md claim #2).
 //
 //  * BLOCKER [confirmed]: libObj's compiled WindowClient CANNOT create a
 //    server-registered overlay window with caller-supplied buffers.

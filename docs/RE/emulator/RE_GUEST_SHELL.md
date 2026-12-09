@@ -5,8 +5,8 @@ move **in and out** (e.g. a native ARM binary dropped into a tmpfs and run next 
 existing `debug-console=on` (UART0) blacks out the UI and ignores input, and it gives a spec for a code agent. No
 emulator code was changed for this document.
 
-Related: `docs/BOOT.md`, `docs/RE_UPDATER_BOOT.md` §5 (updater console), `docs/RE_USERLAND_SUBCPU.md` §1.1 (init),
-`docs/RE_AVCAM_IRQ_BOOT.md` §5.3 (UART owners), `docs/HARDWARE.md` (UART rows). `[?]` = not proven.
+Related: `../../../packages/emulator/docs/BOOT.md`, `RE_UPDATER_BOOT.md` §5 (updater console), `RE_USERLAND_SUBCPU.md` §1.1 (init),
+`RE_AVCAM_IRQ_BOOT.md` §5.3 (UART owners), `HARDWARE.md` (UART rows). `[?]` = not proven.
 
 Evidence:
 * Static: `/sbin/init` of the stage-2 initrd (not stripped, has symbols; objdump), the rootfs `nflasha7` (`debugfs`),

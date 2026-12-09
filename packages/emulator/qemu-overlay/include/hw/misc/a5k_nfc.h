@@ -1,4 +1,4 @@
-/* a5000 board NFC dynamic tag (FeliCa Plug class) on SIO2 (docs/RE_NFC.md) */
+/* a5000 board NFC dynamic tag (FeliCa Plug class) on SIO2 (docs/RE/emulator/RE_NFC.md) */
 #ifndef HW_MISC_A5K_NFC_H
 #define HW_MISC_A5K_NFC_H
 

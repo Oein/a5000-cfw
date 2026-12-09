@@ -3,8 +3,8 @@
  * device controller, its HDMAC and the SoC VBUS/ID glue, plus the "A5KU"
  * virtual cable (USB over a TCP chardev).
  *
- * Spec: docs/RE_USB_DEVICE_CONTROLLER.md (registers, events, DMA) and
- * docs/RE_USB_HOST_PATH.md section 5 (A5KU protocol).  Everything here is
+ * Spec: docs/RE/emulator/RE_USB_DEVICE_CONTROLLER.md (registers, events, DMA) and
+ * docs/RE/emulator/RE_USB_HOST_PATH.md section 5 (A5KU protocol).  Everything here is
  * S/H (static analysis of the firmware 1.10 kernel driver f_usb20hdc_udc and
  * fusb_otg); section numbers below refer to RE_USB_DEVICE_CONTROLLER.md
  * unless "HP" (host path) is given.

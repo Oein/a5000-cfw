@@ -3,7 +3,7 @@
  *
  * Reason for HLE: no lens firmware is available.  The boundary is the
  * mount: the handshake GPIOs and the UART1 byte stream (750 kbaud) that
- * av-cam moves with the 0xF0102000 memory DMA (docs/RE_LENS_EMOUNT.md
+ * av-cam moves with the 0xF0102000 memory DMA (docs/RE/emulator/RE_LENS_EMOUNT.md
  * sections 2.4, 9.2-9.7).  No MMIO of its own.
  *
  * Lines (wired by hw/arm/sony_a5000.c):
@@ -418,7 +418,7 @@ static const Property lens_props[] = {
      * current behaviour).  Declared as the stable knob for a future
      * live-view integration; NOT emitted on the wire yet, see the
      * "Aperture not yet reported" note in the file header and
-     * docs/RE_LENS_EMOUNT.md section 11.7.  Setting them today has no
+     * docs/RE/emulator/RE_LENS_EMOUNT.md section 11.7.  Setting them today has no
      * effect because av-cam never polls the virtual lens for the live
      * aperture in the emulator (no live-view VD; measured 2026-11-16).
      */

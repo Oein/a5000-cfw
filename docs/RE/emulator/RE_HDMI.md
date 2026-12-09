@@ -277,7 +277,7 @@ already supports write-to-clear bits, so the board change is one line:
 ```c
 /* CEC 0xF3C10000: +0x180 = interrupt status, write-1-to-clear (cec.ko
  * cells recv_clear / post_request write 1 / 0xE; chk_rx_ready reads bit0).
- * docs/RE_HDMI.md §1.6 */
+ * RE_HDMI.md §1.6 */
 a5k_regfile_ex("cec", 0xF3C10000, 0x1000, NULL, "0x180=0xf", -500);
 ```
 Expected result [? not run, since the frozen binary cannot be changed]:

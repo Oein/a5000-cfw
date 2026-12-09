@@ -6,7 +6,7 @@ what the emulator does today, and a spec for a model plus a host-side "tap". RE 
 Evidence base: `nfc.ko` (Hex-Rays output in `re/ida/kmod_i2cgrp/nfc.c` + objdump of the module), `libInfraNfc.so`
 (Hex-Rays output in `re/ida/ui/ui_libInfraNfc.so.c` + Thumb objdump), `libObj.so` (`ObjHandover`, `M_Handover`),
 `libIMDB` module table, kernel `gpiopin_to_irq`, Backup props decoded from the owner's `Backup.bin`
-(`re/backup/whitelist/backup_props_all.tsv`), av-cam SIO driver notes (`docs/RE_AVCAM_IRQ_BOOT.md` §4), and emulator
+(`re/backup/whitelist/backup_props_all.tsv`), av-cam SIO driver notes (`RE_AVCAM_IRQ_BOOT.md` §4), and emulator
 runs (section 3). Function addresses: `nfc.ko` = section offsets (.text at 0), `libInfraNfc.so` = file VAs.
 `[?]` = not proven. Wi-Fi credentials found in the owner's Backup are **not** reproduced here (only their location).
 
@@ -288,7 +288,7 @@ Optional HMP/QOM convenience: `qom-set /machine nfc-tap 1`. Trace events: `a5k_n
    on; no reply/handover when InfraNfc is off (driver stopped → no IRQs enabled).
 
 ### 4.6 Dependencies and open points
-* Wi-Fi Direct start after handover depends on the Wi-Fi model (`docs/RE_WIFI.md`).
+* Wi-Fi Direct start after handover depends on the Wi-Fi model (`RE_WIFI.md`).
 * View-side dispatch of 0x3A4D2001 and which One-touch app runs (`OneTouchNFC` setting) [?].
 * Chip identity/part number, set-parameter field meanings, exact FeliCa framing the chip adds, IRQ/RFDET electrical
   polarity of IRQ [?], delay units of 0x910041 [?], GIC trigger type of 125/129 [H].

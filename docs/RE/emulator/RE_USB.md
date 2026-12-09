@@ -1,7 +1,7 @@
 # USB (device side): controller, connection sequence, emulator behaviour and modelling plan
 
 Scope: the a5000 multi/micro-USB port as a **USB device**: mass storage, MTP/PTP, PC remote, the updater link,
-and VBUS/charger detection. This document extends `docs/RE_STORAGE_USB.md` §6 and does not repeat it.
+and VBUS/charger detection. This document extends `RE_STORAGE_USB.md` §6 and does not repeat it.
 Firmware 1.10, unmodified.
 
 Evidence comes from five sources:

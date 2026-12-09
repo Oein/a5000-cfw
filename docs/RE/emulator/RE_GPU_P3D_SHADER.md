@@ -3,7 +3,7 @@
 Target: the programmable shader of the a5000 GPU (DMP SMAPH-S30, driver name SUGILITE). Implementation is
 `qemu/hw/display/dmp_shader.c`, interface `qemu/include/hw/display/dmp_shader.h`,
 host test `tools/test_dmp_shader.c`. For the command list format and P3D registers in general, see
-`docs/RE_GPU_P3D_CMD.md`.
+`RE_GPU_P3D_CMD.md`.
 
 Notation: **[V]** = ran a real firmware program through the interpreter and confirmed the result matches what the GLSL source means.
 **[S]** = confirmed from driver code (static analysis). **[?]** = hypothesis (stated with its evidence).

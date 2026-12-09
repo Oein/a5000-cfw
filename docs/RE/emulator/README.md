@@ -1,0 +1,89 @@
+# RE — emulator (hardware models reversed toward 1:1)
+
+Reverse engineering that backs the QEMU `sony-a5000` machine: the register-level
+behaviour of the CXD90014 SoC blocks, the av-cam (LIRO) engine and sub-micro link,
+the boot/resume paths, and the storage / USB / network front ends. Reproducing a
+hardware block's programming model in a device model *is* RE, so these reports are
+part of the project-wide RE total (see root `README.md` → RE progress).
+
+> **Filename convention.** These reports keep their original `RE_<TOPIC>.md` names
+> (not the `NNNN. <name>.md` form used by the other categories). They predate the
+> `docs/RE/` restructure and carry ~200 cross-references from emulator source
+> comments and sibling reports; renaming them would break those links for no gain.
+> `HARDWARE.md` and `NAND_PROTOCOL.md` are hardware/provenance references in the
+> same set. The emulator's build/run guides (`BOOT.md`, `BUILD_LINUX.md`) and
+> runtime data stay in `packages/emulator/docs/` — they are operation, not RE.
+
+## Boot, resume and recovery
+| Report | One-line status |
+|---|---|
+| [RE_COLD_BOOT_MODE.md](RE_COLD_BOOT_MODE.md) | Cold boot (Backup 0x51000F=1): MENU, SA boot unit, `wbi_memclr` hand-off word |
+| [RE_WARM_RESUME.md](RE_WARM_RESUME.md) | Warm power-off/-on: suspend-to-RAM resume vs WBI snapshot boot |
+| [RE_REBOOT.md](RE_REBOOT.md) | Reboot paths: USB SWITCH_MODE restart and warm reset after stage 2 |
+| [RE_UPDATER_BOOT.md](RE_UPDATER_BOOT.md) | Updater boot (nflasha1 "updater core") in the emulator |
+| [RE_AUTOSTART_ENV.md](RE_AUTOSTART_ENV.md) | Clean-boot LD_PRELOAD autostart (`env.txt` / `dmode`) |
+| [RE_UART_RESUME.md](RE_UART_RESUME.md) | UART2 debug console after HOT resume: the `amba2:1:TXRIS` deadlock |
+
+## av-cam engine, sub-micro and interrupts
+| Report | One-line status |
+|---|---|
+| [RE_AVCAM_IRQ_BOOT.md](RE_AVCAM_IRQ_BOOT.md) | av-cam interrupts, early task graph, sub-micro link (static) |
+| [RE_USERLAND_SUBCPU.md](RE_USERLAND_SUBCPU.md) | Cold-boot userland, av-cam (LIRO) and the "sub-CPU" side |
+| [RE_SUBMICRO_LINK.md](RE_SUBMICRO_LINK.md) | av-cam ⇄ sub-micro link — transport layer |
+| [RE_ENGINE_TICK.md](RE_ENGINE_TICK.md) | Engine frame tick → sub-micro → UI startup |
+| [RE_ENGINE_OOPS.md](RE_ENGINE_OOPS.md) | av-cam task-113 NULL `memcpy` oops |
+| [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
+| [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP cores: manager protocol, completion path, "null SA" model |
+
+## Sensor, live view, capture and playback
+| Report | One-line status |
+|---|---|
+| [RE_SENSOR_ISP.md](RE_SENSOR_ISP.md) | Image sensor → capture front end → ISP → live view |
+| [RE_LIVEVIEW.md](RE_LIVEVIEW.md) | Live-view / AE pipeline status and the live F-number gap |
+| [RE_LIVEVIEW_IMAGE.md](RE_LIVEVIEW_IMAGE.md) | Live-view image content: ch51 pixel format, resize writer, injection |
+| [RE_LIVEVIEW_PIPELINE.md](RE_LIVEVIEW_PIPELINE.md) | Why YC output 0 never reaches state 2 (EE/Image pipeline, SYSV V) |
+| [RE_LIVEVIEW_REQUEST.md](RE_LIVEVIEW_REQUEST.md) | Why the panel YUV live view is never requested |
+| [RE_STILL_CAPTURE.md](RE_STILL_CAPTURE.md) | Still capture: RAW-buffer DMM gate and the loader boot mode |
+| [RE_CAPTURE_COMPLETION.md](RE_CAPTURE_COMPLETION.md) | Sgc1 exposure completion + Iif frame end; OPD grid, Gate 3 |
+| [RE_RAW_DEVELOP.md](RE_RAW_DEVELOP.md) | RAW development passes, flag 22 bit 0x400 and the IDT engine |
+| [RE_PLAYBACK_SWITCH.md](RE_PLAYBACK_SWITCH.md) | PLAY / AUTOREPAIR after camera stop: the Sgc1 line-latch spin |
+
+## Display, GPU and OSD
+| Report | One-line status |
+|---|---|
+| [RE_DISPLAY_GPU.md](RE_DISPLAY_GPU.md) | Graphics & display output (GPU / MA allocator / scan-out / HDMI / CEC) |
+| [RE_DISPLAY_SCANOUT.md](RE_DISPLAY_SCANOUT.md) | Display scan-out (VPH, AIF DMA, vsync IRQs, Rigel → VDF) |
+| [RE_GPU_P3D_CMD.md](RE_GPU_P3D_CMD.md) | DMP SMAPH-S30 P3D command lists and fixed-function registers |
+| [RE_GPU_P3D_SHADER.md](RE_GPU_P3D_SHADER.md) | DMP SMAPH-S30 shader unit (ISA, register files, upload) |
+| [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output) |
+| [RE_UI_BRINGUP.md](RE_UI_BRINGUP.md) | What gates the first OSD frame: im.elf "a" → Rigel/EGL → VDF |
+
+## Input, dial, clock, lens and audio
+| Report | One-line status |
+|---|---|
+| [RE_INPUT_I2C_POWER.md](RE_INPUT_I2C_POWER.md) | Input / indicator / IR / I2C / sensors / NFC / RTC / power / backup modules |
+| [RE_MODE_DIAL.md](RE_MODE_DIAL.md) | Shooting-mode "dial" and changing the mode in the emulator |
+| [RE_WHEEL_ZOOM_DATE.md](RE_WHEEL_ZOOM_DATE.md) | Control-wheel rotation, zoom T/W mapping, blank Date/Time row |
+| [RE_RTC.md](RE_RTC.md) | Real-time clock (RTC) |
+| [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
+| [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication |
+| [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep: static + dynamic RE |
+| [RE_NFC.md](RE_NFC.md) | NFC ("One-touch"): chip, firmware path, emulator model spec |
+
+## Storage, USB, network and guest access
+| Report | One-line status |
+|---|---|
+| [RE_STORAGE_USB.md](RE_STORAGE_USB.md) | Removable storage (SD / MS / SDIO Wi-Fi) and USB: static RE |
+| [RE_SD_MEDIA_SERVICE.md](RE_SD_MEDIA_SERVICE.md) | SD card: blank AUTOREPAIR screen and the Format hang |
+| [RE_USB.md](RE_USB.md) | USB device side: controller, connection sequence, modelling plan |
+| [RE_USB_DEVICE_CONTROLLER.md](RE_USB_DEVICE_CONTROLLER.md) | F_USB20HDC, HDMAC and VBUS glue: register-level device-mode spec |
+| [RE_USB_HOST_PATH.md](RE_USB_HOST_PATH.md) | USB host path: userland, Sony-PMCA-RE tools, TCP cable for macOS |
+| [RE_USB_APP_INSTALL.md](RE_USB_APP_INSTALL.md) | USB app install (`pmca-console install -f <apk>`) over the virtual cable |
+| [RE_WIFI.md](RE_WIFI.md) | Wi-Fi (Atheros AR6003 on SDIO): RE and emulation spec |
+| [RE_GUEST_SHELL.md](RE_GUEST_SHELL.md) | Guest root shell and file transfer while the stock UI runs |
+
+## Hardware / provenance references
+| Report | One-line status |
+|---|---|
+| [HARDWARE.md](HARDWARE.md) | `sony-a5000` machine — hardware model & provenance |
+| [NAND_PROTOCOL.md](NAND_PROTOCOL.md) | lld.ko ↔ ARM7 NAND sub-CPU / NAND controller protocol |

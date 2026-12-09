@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""a5kshell.py - host side of the guest root shell (docs/RE_GUEST_SHELL.md).
+"""a5kshell.py - host side of the guest root shell (docs/RE/emulator/RE_GUEST_SHELL.md).
 
 The emulator is started with the stock init shell on UART2 (ttyAM1), served
 as a TCP socket:
@@ -104,7 +104,7 @@ class Session:
             if p in buf:
                 raise RebootError("guest rebooted / powered off (saw %r); "
                                   "the shell session and /android are gone "
-                                  "(idle power save? docs/RE_GUEST_SHELL.md "
+                                  "(idle power save? docs/RE/emulator/RE_GUEST_SHELL.md "
                                   "section 9)" % p.decode())
 
     def cmd(self, command, timeout=15.0):
@@ -342,7 +342,7 @@ def do_interactive(sess):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Guest root shell / file transfer over the a5000 "
-                    "emulator's UART2 socket (docs/RE_GUEST_SHELL.md)")
+                    "emulator's UART2 socket (docs/RE/emulator/RE_GUEST_SHELL.md)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int,
                     default=int(os.environ.get("A5K_SHELL", "0") or 0),

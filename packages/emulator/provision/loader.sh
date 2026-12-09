@@ -5,7 +5,7 @@
 #     re-registers it), 128 KiB
 #   - /setting/Backup.bin  -> the PA in its header (0x82EC0000), then the
 #     loader-owned boot mode 0x51000F = 1 (COLD) in that RAM copy
-#   - boot-mode decision (docs/RE_UPDATER_BOOT.md): if /setting/updater/mode
+#   - boot-mode decision (docs/RE/emulator/RE_UPDATER_BOOT.md): if /setting/updater/mode
 #     exists, boot the updater core from nflasha1 (/boot/vmlinux.bin +
 #     /boot/initrd.img at the addresses in /boot/loadaddr.txt); otherwise
 #   - /system/av-cam.bin   -> PA 0x83541000 (liro.ko adr=)
@@ -35,11 +35,11 @@ a5kcopy -backup /mnt/setting/Backup.bin || fail backup
 # upm k_upm_setup_boot_factor maps it to g_bf+8 = 1, so av-cam's SA manager
 # takes its cold branch (43AC9084) and frees boot unit 0x0400 (Backup
 # 0x93000A); with HOT it never does and RAW unit 0x173762 cannot be placed
-# (docs/RE_STILL_CAPTURE.md 6, docs/RE_COLD_BOOT_MODE.md).
+# (docs/RE/emulator/RE_STILL_CAPTURE.md 6, docs/RE/emulator/RE_COLD_BOOT_MODE.md).
 # hypothesis: the Sony bootloader writes this on its cold path (no code).
-# A HOT resume bypasses this loader and keeps 2 (docs/RE_WARM_RESUME.md).
+# A HOT resume bypasses this loader and keeps 2 (docs/RE/emulator/RE_WARM_RESUME.md).
 a5kcopy -bkset 0x0051000f 01 || fail "boot mode"
-# Optional boot shoot-mode (docs/RE_MODE_DIAL.md): when the board is started
+# Optional boot shoot-mode (docs/RE/emulator/RE_MODE_DIAL.md): when the board is started
 # with -M sony-a5000,shoot-mode=p|a|s|m|scn it appends a5kmodeset=<EE><DD> to
 # the cmdline (EE = exposure-mode enum -> Backup 0x1070009, DD = mode-dial
 # position -> Backup 0x10708BF).  The a5000 has no mode-dial hardware; the
@@ -75,13 +75,13 @@ if [ -f /mnt/setting/updater/mode ]; then
 else
     mount -t vfat -o ro /dev/dnflasha3 /mnt/system || fail "system mount"
     a5kcopy -f2p /mnt/system/av-cam.bin 0x83541000 || fail av-cam
-    # bootloader load table, Backup prop 0xFA0080 (docs/RE_RAW_DEVELOP.md
+    # bootloader load table, Backup prop 0xFA0080 (docs/RE/emulator/RE_RAW_DEVELOP.md
     # 3.2): its \sabin\ rows, i.e. idt_cam.bin -> 0x83501000 (IDT init
     # 4397BB1C/4397BAF8 checks u16 0x3D there, prop 0xFA0074) and
     # sa_dfdet.bin -> 0x9EC00000 (SA boot unit 0x0400, Backup 0x93000A).
     # The windows are passed to the board, which keeps the wbimem regions
     # they hit and presents hand-off wbi_memclr = 0 for stage 2
-    # (docs/RE_COLD_BOOT_MODE.md 5.4; hypothesis: the real cold-boot value).
+    # (docs/RE/emulator/RE_COLD_BOOT_MODE.md 5.4; hypothesis: the real cold-boot value).
     a5kcopy -loadtable /mnt/system || fail "load table"
     a5kcopy -stage2 /mnt/system/vmlinux.bin /mnt/system/initrd.img || fail stage2
 fi

@@ -5,8 +5,8 @@ power lever (factor 7), and how the next power-on gets the system back. Ends in 
 (`hw/arm/sony_a5000.c`, standing in for the Sony bootloader) and acceptance tests. RE only; no emulator code was
 changed for this document.
 
-Related: `docs/RE_REBOOT.md` (§1.4 IRAM code, §4.1 reset kinds, section B off kinds), `docs/RE_UPDATER_BOOT.md`,
-`docs/HARDWARE.md` (boot contract), `docs/RE_RTC.md` (hand-off +0xE4). `[?]` = not proven.
+Related: `RE_REBOOT.md` (§1.4 IRAM code, §4.1 reset kinds, section B off kinds), `RE_UPDATER_BOOT.md`,
+`HARDWARE.md` (boot contract), `RE_RTC.md` (hand-off +0xE4). `[?]` = not proven.
 
 Evidence:
 * Static: `re/vmlinux.elf` (objdump; IDA 9.4 + Hex-Rays on windev, private copy of the kernel IDB under

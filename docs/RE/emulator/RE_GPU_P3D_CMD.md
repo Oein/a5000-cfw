@@ -1,8 +1,8 @@
 # RE: DMP SMAPH-S30 P3D command lists and fixed-function registers
 
 Evidence document for the P3D engine in `hw/display/dmp_smaph.c` (command list interpretation + software rasterizer).
-The shader ISA is covered separately in `docs/RE_GPU_P3D_SHADER.md` (interpreter `hw/display/dmp_shader.c`).
-For overall GPU structure, PSC/PPF and the IRQ contract, see `docs/RE_DISPLAY_GPU.md` §2.
+The shader ISA is covered separately in `RE_GPU_P3D_SHADER.md` (interpreter `hw/display/dmp_shader.c`).
+For overall GPU structure, PSC/PPF and the IRQ contract, see `RE_DISPLAY_GPU.md` §2.
 
 Sources:
 - The GLES2 driver is statically linked into `libObj.so`. Hex-Rays output is `re/ida/libObj.so.c`.

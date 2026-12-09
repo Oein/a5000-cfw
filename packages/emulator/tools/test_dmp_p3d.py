@@ -6,7 +6,7 @@ into RAM, kicks them through the GPU registers (+0x1804 / +0x1800) and
 reads the colour / depth buffers back.  Covers the fixed-function parts the
 stock UI lists do not exercise yet: depth and stencil test, points and
 lines, mip levels / LOD bias / linear mip filter, border wrap.  Register
-meanings: docs/RE_GPU_P3D_CMD.md.  No firmware data is used except the
+meanings: docs/RE/emulator/RE_GPU_P3D_CMD.md.  No firmware data is used except the
 NAND image run.sh needs to build the machine.
 
 usage: python3 -I emulator/tools/test_dmp_p3d.py <qemu-system-arm> <nand>

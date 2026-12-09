@@ -1,7 +1,7 @@
 # pmca-socket: Sony-PMCA-RE backend for the emulator's USB cable
 
 `socket.py` is a USB backend for [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) that talks the "A5KU" protocol
-(`docs/RE_USB_HOST_PATH.md` §5) to the emulator's USB device model. Pure Python, no driver, no root, works on macOS.
+(`docs/RE/emulator/RE_USB_HOST_PATH.md` §5) to the emulator's USB device model. Pure Python, no driver, no root, works on macOS.
 
 Apply to a Sony-PMCA-RE checkout (tested on `a82f5ba`):
 ```sh

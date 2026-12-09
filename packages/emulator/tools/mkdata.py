@@ -11,7 +11,7 @@ updater as partition nflasha5.  This script decompresses it with fwtool.py
   data/submicro_frames.bin             sub-micro RX frames, PA 0x8334417C, with
                                        the power-off flag (frame 2 byte 33 bit 6)
                                        cleared and the frame CRC recomputed
-                                       (docs/RE_SUBMICRO_LINK.md section 4)
+                                       (docs/RE/emulator/RE_SUBMICRO_LINK.md section 4)
 
 usage: mkdata.py --fwtool <fwtool.py checkout> [--nflasha5 <path>] [--out data]
 """

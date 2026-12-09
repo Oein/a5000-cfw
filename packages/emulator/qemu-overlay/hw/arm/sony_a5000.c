@@ -67,8 +67,8 @@
 #define A5K_STUB_ADDR       0x80025000ULL
 #define A5K_STUB_ENTRY      22  /* word: ldr pc literal (kernel entry) */
 #define A5K_STUB_TABLE      23  /* word: ITARGETSR table */
-#define A5K_HANDOFF_RTC_LOST 0x800210E4ULL  /* docs/RE_RTC.md section 2 */
-/* hand-off page (wbimem=0x1000@0x80021000), docs/RE_WARM_RESUME.md 1.2 */
+#define A5K_HANDOFF_RTC_LOST 0x800210E4ULL  /* docs/RE/emulator/RE_RTC.md section 2 */
+/* hand-off page (wbimem=0x1000@0x80021000), docs/RE/emulator/RE_WARM_RESUME.md 1.2 */
 #define A5K_HANDOFF_PAGE    0x80021000ULL
 #define A5K_HANDOFF_SIZE    0x1000
 #define A5K_HANDOFF_RESUME  0x80021054ULL   /* pm.resume= (resume vector) */
@@ -144,19 +144,19 @@ struct A5KMachineState {
     DeviceState *adc[2];
     DeviceState *jog;               /* control-wheel counter */
     char *submicro_file;
-    /* sub-micro RTC (docs/RE_RTC.md section 7) */
+    /* sub-micro RTC (docs/RE/emulator/RE_RTC.md section 7) */
     time_t rtc_offset;              /* seconds added to qemu_get_timedate */
     uint8_t rtc_set[6];             /* last applied TX clock write */
     bool rtc_set_valid;
     int rtc_ack;                    /* replies that still echo rtc_set */
     bool rtc_lost;
     bool wifi_off;                  /* wifi=off: mmc1 bus left empty */
-    /* E-mount lens (docs/RE_LENS_EMOUNT.md section 5) */
+    /* E-mount lens (docs/RE/emulator/RE_LENS_EMOUNT.md section 5) */
     char *lens;
     bool lens_ekit;
     bool lens_pwr_req;              /* slot-B TX TLV 0x0A data[1] bit0 */
     DeviceState *lens_dev;          /* a5k-lens (lens=ekit) */
-    /* sub-micro power-off (docs/RE_REBOOT.md section A.5, 4.4) */
+    /* sub-micro power-off (docs/RE/emulator/RE_REBOOT.md section A.5, 4.4) */
     uint8_t poff_req;               /* slot-B TX TLV 0x0A data[1] & 0x42 */
     bool poff_ack_logged;
     bool sm_rd_pending;             /* previous slot-A TX was a 0x41 */
@@ -169,7 +169,7 @@ struct A5KMachineState {
     int poff_mode;                  /* A5K_POFF_* from poff= (auto) */
     char *poff;
     QEMUTimer *poff_t;
-    /* boot shoot-mode (docs/RE_MODE_DIAL.md): there is no mode-dial hardware
+    /* boot shoot-mode (docs/RE/emulator/RE_MODE_DIAL.md): there is no mode-dial hardware
      * on the a5000 -- the "dial" is a soft dial persisted in Backup.  This
      * optional machine knob makes the stage-1 loader pre-set it in the RAM
      * Backup copy so the camera powers up in P/A/S/M/SCN instead of SCN. */
@@ -185,7 +185,7 @@ struct A5KMachineState {
     Notifier wakeup;
     Notifier suspend;
     int reset_kind;                 /* A5K_RESET_* consumed on reset */
-    /* warm off -> HOT resume (docs/RE_WARM_RESUME.md section 3) */
+    /* warm off -> HOT resume (docs/RE/emulator/RE_WARM_RESUME.md section 3) */
     bool warm_resume;               /* -M warm-resume=on|off */
     bool hdmi;                      /* -M hdmi=on|off: cable plugged */
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
@@ -309,7 +309,7 @@ static void a5k_write_stub(void)
      *    as level interrupts they would re-enter endlessly) [hypothesis];
      *  - same for the NFC data-ready IRQ 125 (P0.4, ICFGR7 bit 27): its
      *    ISR nfc_rsrc_irq only posts an event, one reader command must be
-     *    one ISR run (docs/RE_NFC.md section 4.3) [hypothesis];
+     *    one ISR run (docs/RE/emulator/RE_NFC.md section 4.3) [hypothesis];
      *  - r0 = 0, r1 = machine id, r2 = tags, jump to the kernel.
      */
     uint32_t stub[A5K_STUB_TABLE + 56] = {
@@ -421,7 +421,7 @@ static void a5k_regfile(const char *name, hwaddr base, uint64_t size)
 
 /*
  * Sub-micro (power/front micro) HLE, transport level only
- * (docs/RE_SUBMICRO_LINK.md).  The micro strobes p0.12 (IRQ 133, link event
+ * (docs/RE/emulator/RE_SUBMICRO_LINK.md).  The micro strobes p0.12 (IRQ 133, link event
  * 0) while its request line p3.17 stays low; av-cam then runs one 128-byte
  * full-duplex exchange: CPU status frame (type 0x31) out, micro status frame
  * (0x30) in.  On its periodic tick the CPU also clocks a 128-byte slot-A
@@ -483,7 +483,7 @@ static void a5k_submicro_front_key(A5KMachineState *s, int bit, bool down)
 }
 
 /*
- * Battery-backed clock of the sub-micro (docs/RE_RTC.md sections 1.1, 7).
+ * Battery-backed clock of the sub-micro (docs/RE/emulator/RE_RTC.md sections 1.1, 7).
  * RX slot A bytes 6..12 = {status 2 = valid, yy, mon, day, hour, min, sec},
  * binary, UTC, year 2000 + yy (av-cam 43AC65FA).  Time source: the QEMU RTC
  * (-rtc base=...) plus a session offset set by the CPU's clock writes.
@@ -557,7 +557,7 @@ static void a5k_rtc_tx(A5KMachineState *s, const uint8_t *tx)
 }
 
 /*
- * Micro memory read/written through slot-A packets 0x41 (docs/RE_REBOOT.md
+ * Micro memory read/written through slot-A packets 0x41 (docs/RE/emulator/RE_REBOOT.md
  * section A.4): the four regions of av-cam's table 0x43EA797C.  On a cold
  * power-off av-cam reads 0x20000500 and 0x00030100 (256 bytes each) and
  * only commits the micro's power mode 0x0D20 once both reads completed.
@@ -630,7 +630,7 @@ static void a5k_submicro_mem_tx(A5KMachineState *s, const uint8_t *tx)
 }
 
 /*
- * Off data in the slot-A TX frame (docs/RE_REBOOT.md B.1, B.4).  upm
+ * Off data in the slot-A TX frame (docs/RE/emulator/RE_REBOOT.md B.1, B.4).  upm
  * k_upm_snd_hcrn_ura sends the end data (factor, warm, restart) to av-cam;
  * av-cam's TX item 38 writer 439126DC fills +0x1B (0x80 | warm), +0x1C..+0x1D
  * (439121A8: restart kind delay, returns next boot 32 / 33), +0x1E = factor,
@@ -718,7 +718,7 @@ static uint8_t *a5k_submicro_tlv(uint8_t *f, int id, int minlen)
  * in TLV 0x03 data[3] bit0 (consumer 436B75CC; RE_LENS_EMOUNT.md 2.3).  Only
  * acknowledged with a lens model attached (lens=ekit).
  *
- * Power mode of the link (docs/RE_REBOOT.md sections A.2, A.3): the CPU asks
+ * Power mode of the link (docs/RE/emulator/RE_REBOOT.md sections A.2, A.3): the CPU asks
  * for mode 0x0D20 (cold power-off) with TX TLV 0x0A data[1] bit 6 and for
  * 0x0D09 with bit 1 (av-cam 4369C580); the slot-B RX parser 4369B88C only
  * commits the mode once the micro reports RX TLV 0x03 data[1] bit 6 (resp.
@@ -809,7 +809,7 @@ static void a5k_submicro_tick(void *opaque)
 
 /*
  * Camera buttons from the host keyboard (QEMU window or HMP "sendkey").
- * Wiring from input.ko's key table (Backup 0x1120000, docs/RE_INPUT_I2C_POWER.md
+ * Wiring from input.ko's key table (Backup 0x1120000, docs/RE/emulator/RE_INPUT_I2C_POWER.md
  * section 7); Sony key codes named by libObj's key-name table (file 0xEE1078:
  * {code, "KEY_TACT_..."}) and mapped to event0 codes by libInputServant
  * (0x3364: 0x03->103, 0x30->108, 0x1AF->106, 0x15->105, 0x1AC->232, ...):
@@ -953,7 +953,7 @@ static void a5k_key_event(DeviceState *dev, QemuConsole *src,
         }
         break;
     case Q_KEY_CODE_T:
-        /* tele: ADC value 0x8001/0x8002 -> event0 610 (docs/RE_WHEEL_ZOOM_DATE.md 2.3) */
+        /* tele: ADC value 0x8001/0x8002 -> event0 610 (docs/RE/emulator/RE_WHEEL_ZOOM_DATE.md 2.3) */
         a5k_adc_key(s, 3, qcode, down, s->key_shift ? 301 : 400);
         break;
     case Q_KEY_CODE_W:
@@ -1012,14 +1012,14 @@ static const QemuInputHandler a5k_key_handler = {
  * Stage 1 writes it when it boots an image whose load addresses are not
  * the normal ones -- the updater core on nflasha1 (/boot/loadaddr.txt
  * "0x81528000,0x80628000": a zImage entered at its load address, cramfs
- * initrd at 0x80628000).  See docs/RE_UPDATER_BOOT.md.
+ * initrd at 0x80628000).  See docs/RE/emulator/RE_UPDATER_BOOT.md.
  */
 #define A5K_DESC_XMAGIC     0x584b3541      /* "A5KX" */
 #define A5K_STUB_ENTRY_LIT  (A5K_STUB_ADDR + A5K_STUB_ENTRY * 4)
 #define A5K_SMP_MBOX        0xC0005010ULL
 
 /*
- * Reset kinds (docs/RE_REBOOT.md section 4.1, docs/RE_WARM_RESUME.md 3).
+ * Reset kinds (docs/RE/emulator/RE_REBOOT.md section 4.1, docs/RE/emulator/RE_WARM_RESUME.md 3).
  * A SoC reset (SYSCTL +0x44, WDT, HMP system_reset) keeps the DDR contents.
  * A cold power-on by the sub-micro (power cycle, or power-on after a cold
  * off) loses them, so a5k_boot_reset clears all of DDR and IRAM before
@@ -1052,7 +1052,7 @@ static void a5k_dump_sa_tx(const char *what, const uint8_t *f)
 }
 
 /*
- * What the sub-micro does on the p0.10 drop (docs/RE_REBOOT.md B.4): with
+ * What the sub-micro does on the p0.10 drop (docs/RE/emulator/RE_REBOOT.md B.4): with
  * poff=auto (default) it follows the latched off data, +0x15 == 0x20 = power
  * cycle (SWITCH_MODE factor 13, UI reset factor 20), anything else = stay
  * off (idle power save factor 8, power lever factor 7, battery, heat, ...);
@@ -1087,7 +1087,7 @@ static void a5k_poff_cycle(void *opaque)
  * wakeup (power lever, APO wake key, HMP system_wakeup) runs
  * a5k_power_wakeup, which powers the SoC up: after a warm off (type 27,
  * sus_error 0) with warm-resume=on a HOT resume from the kept DDR image
- * (docs/RE_WARM_RESUME.md 3.1, 3.2), otherwise like the power cycle: DDR and
+ * (docs/RE/emulator/RE_WARM_RESUME.md 3.1, 3.2), otherwise like the power cycle: DDR and
  * IRAM cleared, cold boot.
  */
 static void a5k_power_off(A5KMachineState *s)
@@ -1106,7 +1106,7 @@ static void a5k_power_off(A5KMachineState *s)
     /*
      * Warm off (+0x1B bit 0) with pm.sus_error == 0: the micro keeps DDR
      * powered (the IRAM code left it in self-refresh) and the bootloader
-     * will resume from it (docs/RE_WARM_RESUME.md 1.3, 3.1).  sus_error is
+     * will resume from it (docs/RE/emulator/RE_WARM_RESUME.md 1.3, 3.1).  sus_error is
      * the bootloader's check; it is read here and again at power-on.
      */
     s->dram_retained = false;
@@ -1155,7 +1155,7 @@ static bool a5k_ddr_range(uint32_t pa, uint32_t len);
  * a5k_boot_reset, so a reset would put the factory page back over the live
  * one (resume vector, sus_error, RTC word).  For a HOT power-on the live page
  * goes into the blob; the factory copy is put back before any other reset
- * (docs/RE_WARM_RESUME.md 3.2 step 3).
+ * (docs/RE/emulator/RE_WARM_RESUME.md 3.2 step 3).
  */
 static void a5k_handoff_keep_live(A5KMachineState *s)
 {
@@ -1316,7 +1316,7 @@ static bool a5k_ddr_range(uint32_t pa, uint32_t len)
 }
 
 /*
- * Bootloader load table preload (docs/RE_RAW_DEVELOP.md §3.2,
+ * Bootloader load table preload (docs/RE/emulator/RE_RAW_DEVELOP.md §3.2,
  * RE_COLD_BOOT_MODE.md §3, §5.4).  Stage 1 copies the load-table rows of
  * Backup prop 0xFA0080 that lie inside a wbimem= region (sa_dfdet.bin ->
  * 0x9EC00000) and records them at A5K_PRELOAD_DESC {"A5KM", n, {start,
@@ -1406,7 +1406,7 @@ static void a5k_boot_reset(void *opaque)
 
     if (hot) {
         /*
-         * HOT power-on (docs/RE_WARM_RESUME.md 3.2): DDR stayed in
+         * HOT power-on (docs/RE/emulator/RE_WARM_RESUME.md 3.2): DDR stayed in
          * self-refresh, only the SoC lost power.  IRAM is gone (rom_reset
          * then restores the bootloader's IRAM/SRAM data as on every
          * power-on); kernel, initrd, kemco and the loader descriptor are
@@ -1516,7 +1516,7 @@ static void a5k_boot_reset(void *opaque)
              * the previous kernel's data ("junk in compressed archive",
              * then a panic in mount_block_root).  The real bootloader's
              * ext2 initrd ignores trailing bytes; ours is a cpio, so clear
-             * the remainder of the window (docs/RE_REBOOT.md).
+             * the remainder of the window (docs/RE/emulator/RE_REBOOT.md).
              */
             if (s->initrd_len < 8 * MiB) {
                 address_space_set(as, A5K_INITRD_ADDR + s->initrd_len, 0,
@@ -1548,7 +1548,7 @@ static void a5k_init_done(Notifier *n, void *data)
 /* ---- machine ---- */
 
 /*
- * Kernel console selection (docs/RE_GUEST_SHELL.md sections 2, 4, 6.1).
+ * Kernel console selection (docs/RE/emulator/RE_GUEST_SHELL.md sections 2, 4, 6.1).
  * Only the console=ttynull token of the stock cmdline is replaced:
  * - ttynull: stock, the cmdline stays exactly a5k_default_cmdline.
  * - ttyAM1 (UART2, 0xF2002000, GIC 152): nobody else uses this port
@@ -1589,18 +1589,18 @@ static const char *a5k_console_token(A5KMachineState *s)
          * to the same console and re-takes the lock (BUG in
          * rt_spin_lock_slowlock) when warnings are queued, as after a HOT
          * resume.  Levels 0-3 still reach the shell console
-         * (docs/RE_UART_RESUME.md).  Debug console only.
+         * (docs/RE/emulator/RE_UART_RESUME.md).  Debug console only.
          */
         return "console=ttyAM1 amba2.console=1 loglevel=4";
     }
     warn_report("sony-a5000: console=ttyAM0 conflicts with av-cam's "
                 "monitor on UART0; the stock UI will not start "
-                "(docs/RE_GUEST_SHELL.md section 2)");
+                "(docs/RE/emulator/RE_GUEST_SHELL.md section 2)");
     return "console=ttyAM0 amba2.console=1";
 }
 
 /*
- * Wi-Fi (docs/RE_WIFI.md section 7.1): mmc1 = F_SDH30 #1 (SDHCI v3,
+ * Wi-Fi (docs/RE/emulator/RE_WIFI.md section 7.1): mmc1 = F_SDH30 #1 (SDHCI v3,
  * vendor window 0x100+ in the io-f0 register file like mmc0) at 0xF0301000,
  * GIC 221 (RE_STORAGE_USB section 3; mmcioWrapper channel = Backup
  * 0x013E000C & 0xF = 1), with the soldered AR6003 SDIO module on its bus.
@@ -1658,7 +1658,7 @@ static void a5k_init(MachineState *ms)
         object_property_set_int(o, "reset-cbar", A5K_PERIPH_BASE,
                                 &error_abort);
         /* cxd90014_cpu_resume runs two instructions after its MMU enable
-         * from an XN identity section (docs/RE_WARM_RESUME.md 3.3) */
+         * from an XN identity section (docs/RE/emulator/RE_WARM_RESUME.md 3.3) */
         object_property_set_bool(o, "sctlr-fetch-delay", true,
                                  &error_abort);
         /* The kernel enters in SVC mode from a non-secure-agnostic
@@ -1850,7 +1850,7 @@ static void a5k_init(MachineState *ms)
                                          pic[GIC_ID(215 + u)]);
     }
 
-    /* control-wheel TPU counter (docs/RE_WHEEL_ZOOM_DATE.md 1) */
+    /* control-wheel TPU counter (docs/RE/emulator/RE_WHEEL_ZOOM_DATE.md 1) */
     s->jog = qdev_new(TYPE_CXD90014_JOG);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s->jog), &error_fatal);
     sysbus_mmio_map_overlap(SYS_BUS_DEVICE(s->jog), 0, 0xF2404000, 0);
@@ -1886,7 +1886,7 @@ static void a5k_init(MachineState *ms)
     }
 
     /* NFC dynamic tag: SIO2, SW P7.10, SEL P7.14, RFDET P0.8, data-ready
-     * IRQ GIC 125 (docs/RE_NFC.md section 4); nfc=ID = virtual phone */
+     * IRQ GIC 125 (docs/RE/emulator/RE_NFC.md section 4); nfc=ID = virtual phone */
     {
         Chardev *nfc_chr = NULL;
         if (s->nfc) {
@@ -1921,7 +1921,7 @@ static void a5k_init(MachineState *ms)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(83)]);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, pic[GIC_ID(84)]);
 
-    /* ---- camera front end (docs/RE_SENSOR_ISP.md §4.a) ---- */
+    /* ---- camera front end (docs/RE/emulator/RE_SENSOR_ISP.md §4.a) ---- */
     {
         /* P2S sensor register writer, IRQ 38 */
         dev = qdev_new("cxd90014-p2s");
@@ -1938,7 +1938,7 @@ static void a5k_init(MachineState *ms)
          * {base, channels}; the CamCore unit groups follow their unit's
          * frame end, the others complete after a delay.  irq1/irq3 = GIC
          * line of channel 1 / 3 (0 = none): ISRs 438CB804.. watch these
-         * channels' status nibbles (RC objects, docs/RE_SENSOR_ISP.md §7.1) */
+         * channels' status nibbles (RC objects, docs/RE/emulator/RE_SENSOR_ISP.md §7.1) */
         static const struct { hwaddr base; int nch, irq1, irq3; } aifg[] = {
             { 0xF3002000, 6 }, { 0xF3102000, 6 }, { 0xF3131000, 1 },
             { 0xF3020000, 4 }, { 0xF3041000, 2 },
@@ -1958,7 +1958,7 @@ static void a5k_init(MachineState *ms)
             if (aifg[i].base == 0xF3881000) {
                 /* RC output ch26 = nibble 3 writes the ch51 live-view
                  * buffer; debug lv-source frames go there only
-                 * (docs/RE_LIVEVIEW_IMAGE.md §2.1, §4) */
+                 * (docs/RE/emulator/RE_LIVEVIEW_IMAGE.md §2.1, §4) */
                 qdev_prop_set_int32(aif[i], "lv-ch", 3);
             }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
@@ -1975,7 +1975,7 @@ static void a5k_init(MachineState *ms)
 
         /* IDT develop/FOPD control 0xF3020400 (IRQ 72), its frame ends on
          * the completion of AIF group 0xF3020000 = aif[3]; OPD units
-         * 0xF3030000 (IRQs 67-70).  docs/RE_RAW_DEVELOP.md §7.2-§7.3 */
+         * 0xF3030000 (IRQs 67-70).  docs/RE/emulator/RE_RAW_DEVELOP.md §7.2-§7.3 */
         dev = qdev_new("cxd90014-idt");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3020400);
@@ -1997,7 +1997,7 @@ static void a5k_init(MachineState *ms)
         for (int i = 0; i < ARRAY_SIZE(pig); i++) {
             dev = qdev_new("cxd90014-campig");
             qdev_prop_set_uint64(dev, "base", pig[i].base);
-            /* Sgc1 SG + Iif, docs/RE_CAPTURE_COMPLETION.md §5 */
+            /* Sgc1 SG + Iif, docs/RE/emulator/RE_CAPTURE_COMPLETION.md §5 */
             qdev_prop_set_bit(dev, "input-unit", pig[i].irq == 35);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, pig[i].base);
@@ -2009,7 +2009,7 @@ static void a5k_init(MachineState *ms)
         }
     }
 
-    /* ---- SA DSP cores, "null SA" (docs/RE_SA_DSP.md §5) ----
+    /* ---- SA DSP cores, "null SA" (docs/RE/emulator/RE_SA_DSP.md §5) ----
      * Four cores (av-cam accessors 43923E74..43924660), each with source
      * A/B/C interrupts.  A GO completes on source A with factor 0x01; B and
      * C are wired but never raised.  ID strings from the task-44 compare
@@ -2058,7 +2058,7 @@ static void a5k_init(MachineState *ms)
         }
         if (u == 0 && s->lens_ekit) {
             /*
-             * E-mount lens HLE (docs/RE_LENS_EMOUNT.md 9.7): UART1 bytes
+             * E-mount lens HLE (docs/RE/emulator/RE_LENS_EMOUNT.md 9.7): UART1 bytes
              * through mdma ch0/ch1, handshake P5.4 -> P0.5, P2.11 -> P2.10
              */
             DeviceState *mdma = dev;
@@ -2077,7 +2077,7 @@ static void a5k_init(MachineState *ms)
         }
     }
 
-    /* DDR controller (IRAM sleep code, docs/RE_REBOOT.md 4.3) */
+    /* DDR controller (IRAM sleep code, docs/RE/emulator/RE_REBOOT.md 4.3) */
     sysbus_create_simple("cxd90014-ddrc", 0xF0104000, NULL);
 
     /* DMP SMAPH-S30 GPU (grm_gles.ko + libObj rm_*), GIC 76 */
@@ -2110,7 +2110,7 @@ static void a5k_init(MachineState *ms)
     a5k_regfile("io-38", 0x38000000, 0x00100000);
     create_unimplemented_device("a5k.nandc", 0x10000000, 0x10000);
 
-    /* USB device side (docs/RE_USB_DEVICE_CONTROLLER.md): F_USB20HDC UDC
+    /* USB device side (docs/RE/emulator/RE_USB_DEVICE_CONTROLLER.md): F_USB20HDC UDC
      * 0xF0210000 (GIC 227), its HDMAC 0xF0204000 (GIC 228/229, error only)
      * and the VBUS/ID glue 0xF2920000 (+0x10, GIC 232/233).  The A5KU
      * virtual cable is the device's "chardev" (usb-socket=HOST:PORT, or
@@ -2141,7 +2141,7 @@ static void a5k_init(MachineState *ms)
     /* HDMI TX core 0xF2A24000 (hdmi.ko, polled, no IRQ) and CEC
      * 0xF3C10000 (cec.ko); -M hdmi=on plugs the cable (default off = no
      * cable, stock).  TMDS active drives the VPH line output, shown on
-     * QEMU console 1 (docs/RE_HDMI.md section 4.2). */
+     * QEMU console 1 (docs/RE/emulator/RE_HDMI.md section 4.2). */
     dev = qdev_new("cxd90014-hdmi");
     object_property_add_child(OBJECT(ms), "hdmi-tx", OBJECT(dev));
     if (s->hdmi_edid) {
@@ -2233,7 +2233,7 @@ static void a5k_init(MachineState *ms)
 
     /*
      * Hand-off word 0x800210E4 (read by udate_init_clock through Backup
-     * 0x00FA00A5; docs/RE_RTC.md sections 2, 5, 7.3).  The factory page in
+     * 0x00FA00A5; docs/RE/emulator/RE_RTC.md sections 2, 5, 7.3).  The factory page in
      * data/handoff_80021000.bin has 1, which makes udate mark the clock
      * UNSET and libObj start the first-boot area/date/time setup on every
      * boot.  A normal power-on with a retained clock presents 0
@@ -2297,7 +2297,7 @@ static void a5k_init(MachineState *ms)
         s->cmdline = g_strdup(cmd);
     }
     /*
-     * shoot-mode=<name>: there is no mode-dial hardware (docs/RE_MODE_DIAL.md);
+     * shoot-mode=<name>: there is no mode-dial hardware (docs/RE/emulator/RE_MODE_DIAL.md);
      * the shooting mode is a soft dial persisted in Backup (exposure-mode
      * 0x1070009, dial position 0x10708BF), read live by getRecViewFromDial and
      * applied by the on-screen mode-dial selector via
@@ -2552,7 +2552,7 @@ static void a5k_set_poff(Object *o, const char *v, Error **errp)
  * (Backup 0x10708BF, mapped to the RecView by getRecViewFromDial).  Values are
  * from the selector's own writes (viewUnified8 sub_2B8C8 cases 0x1C..0x20);
  * p (enum 1) and m (enum 4) are verified on the OSD, a/s inferred from the
- * P-A-S-M case order, scn (enum 6) is the camera's default.  docs/RE_MODE_DIAL.md.
+ * P-A-S-M case order, scn (enum 6) is the camera's default.  docs/RE/emulator/RE_MODE_DIAL.md.
  */
 static const struct {
     const char *name;
@@ -2660,7 +2660,7 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "shoot-mode",
         "Power up in this shooting mode instead of SCN: p|a|s|m|scn.  The "
         "a5000 has no mode-dial hardware; this pre-sets the soft dial in the "
-        "RAM Backup copy via the loader (docs/RE_MODE_DIAL.md).  Default "
+        "RAM Backup copy via the loader (docs/RE/emulator/RE_MODE_DIAL.md).  Default "
         "unset = stock (whatever Backup holds)");
     object_class_property_add_str(oc, "nand", a5k_get_nand, a5k_set_nand);
     object_class_property_set_description(oc, "nand",
@@ -2690,7 +2690,7 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "wifi",
         "AR6003 SDIO Wi-Fi module on mmc1 (default on = stock hardware); "
         "-nic/-netdev + -global ar6003-sdio.netdev=ID give it a network, "
-        "ar6003-sdio.aps= the virtual APs (docs/RE_WIFI.md)");
+        "ar6003-sdio.aps= the virtual APs (docs/RE/emulator/RE_WIFI.md)");
     object_class_property_add_bool(oc, "rtc-lost", a5k_get_rtclost,
                                    a5k_set_rtclost);
     object_class_property_set_description(oc, "rtc-lost",
@@ -2719,13 +2719,13 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "usb-socket", a5k_get_usbsock,
                                   a5k_set_usbsock);
     object_class_property_set_description(oc, "usb-socket",
-        "HOST:PORT of the A5KU USB cable server (docs/RE_USB_HOST_PATH.md); "
+        "HOST:PORT of the A5KU USB cable server (docs/RE/emulator/RE_USB_HOST_PATH.md); "
         "a connected client = cable plugged");
 
     object_class_property_add_str(oc, "nfc", a5k_get_nfc, a5k_set_nfc);
     object_class_property_set_description(oc, "nfc",
         "-chardev id of the NFC virtual phone (line protocol: field on|off, "
-        "cmd <hex>, read, tap [ms], status; docs/RE_NFC.md section 4.4)");
+        "cmd <hex>, read, tap [ms], status; docs/RE/emulator/RE_NFC.md section 4.4)");
 
     mc->desc = "Sony ILCE-5000 (CXD90014, Cortex-A5 MPCore)";
     mc->init = a5k_init;

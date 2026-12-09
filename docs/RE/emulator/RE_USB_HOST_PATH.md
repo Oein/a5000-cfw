@@ -4,7 +4,7 @@ Scope: what has to happen above the USB device controller so that the host tools
 (`pmca-console info / install / firmware / updatershell`) can talk to the emulated a5000 (firmware 1.10, unmodified).
 It covers the firmware userland side (why the gadget did not start, what the updater core waits for), what each tool
 expects on the wire, and a host-side connection design that works on macOS. The register-level controller model is in
-`docs/RE_USB_DEVICE_CONTROLLER.md`. The software stack and VBUS glue are in `docs/RE_USB.md`. Neither is repeated here.
+`RE_USB_DEVICE_CONTROLLER.md`. The software stack and VBUS glue are in `RE_USB.md`. Neither is repeated here.
 
 Evidence:
 * One dynamic run (r1) of the repository binary at HEAD `71e9fc0` on a pristine NAND clone, no SD card. VBUS was forced
@@ -210,7 +210,7 @@ Notes:
   emulation shows up here.
 * `install -f <apk>` works end to end with no extra model work: the camera's Android side tunnels TLS to PMCA over USB,
   installs the package and lists it in the Application List; the unset guest date does not break the TLS handshake
-  (`docs/RE_USB_APP_INSTALL.md`).
+  (`RE_USB_APP_INSTALL.md`).
 * `serviceshell` (not one of the four tools): MSC device → vendor control request `bmRequestType 0x43, bRequest 1, wValue
   0x37FF, wIndex 0xD7AA` → SENSER 054C:0336, 4 bulk EPs, authentication with fixed keys. It needs the libusb-style backend
   (`isinstance(driver, GenericUsbDriver)`), which the socket backend provides.
@@ -299,7 +299,7 @@ Rules:
 
 ### 5.4 Device side: mapping to the controller model
 
-References are to `docs/RE_USB_DEVICE_CONTROLLER.md`.
+References are to `RE_USB_DEVICE_CONTROLLER.md`.
 
 | Event / message | Model behaviour |
 |---|---|
@@ -438,7 +438,7 @@ Later milestones and their extra needs:
 ## 9. Implementation status
 
 * **Emulator:** the A5KU server of §5 is part of `cxd90014-usbhdc` (`hw/usb/cxd90014_usbhdc.c`, controller status in
-  `docs/RE_USB_DEVICE_CONTROLLER.md` §9). Chardev property `chardev`, or the machine option `usb-socket=HOST:PORT`
+  `RE_USB_DEVICE_CONTROLLER.md` §9). Chardev property `chardev`, or the machine option `usb-socket=HOST:PORT`
   (creates `tcp:HOST:PORT,server=on,wait=off`). All messages of §5.3 are implemented: HELLO/HELLO_ACK, RESET, CONTROL,
   OUT (ZLP flags), IN (short packet / ZLP / N bytes, OVERFLOW), CANCEL (IN packets already taken are kept for the next
   request on that endpoint), EVENT ATTACHED/DETACHED with the generation counter, NODEV for requests of a detached
