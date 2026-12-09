@@ -378,7 +378,7 @@ are from `qemu-overlay/hw/misc/cxd90014_opd.c` / `cxd90014_idt.c`. `[?]` = not p
 | Consumer call chain | `Stage_OPD` **`sub_4385B90C`** (`Stage_OPD.cpp:428`, pipeline stage 42; `v0 = sub_43A59C60()` = capture record = rec) → **`sub_43A7B9A6`**`(v0+1044, v0+8)` → `sub_437904F8(v0+13912 /*=rec+0x3658=ctx*/, v0+4180, v0+6588)`. The divide runs only when `*(ctx+32) ∉ {8,27,20,10,16}` **or** `*(a2+416)==0` (`sub_43A7B9A6` gate) — so it is capture-mode dependent, which is why the forced lever-off run of `RE_RAW_DEVELOP.md` (a different mode/branch) reached the IRQ-69 wait without hitting this divide. |
 | Who should produce the grid | The **IDT/OPD develop-param pipeline** `sub_4377DEB4` (stage markers `sub_43806B6C(32..54, 0/1)`), reached via `sub_4377D7DA` (stage 19) ← `sub_4377D7D4`. Its final stage **`sub_43785F24`** does `sub_4394A9D0(a17+240, a15+820, 1188)` — a **memcpy of the exact 1188 = 0x4A4-byte grid** (99×12) from the global working buffer `&unk_43D995B4 + 0x820` into a develop context. The grid values in `unk_43D995B4` are computed by the earlier pipeline stages (`sub_43780DD8`, `sub_437923E8`, …) from the OPD detection results + IDT param tables (`idt_cam.bin`). |
 | **Emulator gap** | **`cxd90014_opd.c` and `cxd90014_idt.c` raise completion IRQs but write no result data.** Their own headers: OPD = *"No data is moved (the OPD tables / results are not written)."*; IDT = *"No image data is moved (the FOPD output at bus 0x1EC00000 is not written)."* So the OPD detection block never fills the per-zone accumulators. Every zone's `count` (the divisor) stays 0 → `sum/count` → divide-by-zero. Gate 2 (the flag-22 completion waits) passes **because only the IRQ is needed there**; gate 3 needs the *data*, which no device produces. |
-| **Minimal faithful fix** | When an OPD detection pass completes (`cxd90014_opd.c` `opd_done`, i.e. `OPD_CTRL +0x0C` bit 1 0→1), the model must deposit **non-zero per-zone detection results** where the firmware reads them — at minimum per-zone `count > 0` for all 99 zones. **The sink is now resolved (§0.5): (a)** the on-chip OPD result table **0xF3031000..0xF30317FF** (512 words, cleared pre-pass by `436ADB7A`), populated on **OPD unit-2 `opd_done`** by the hardware pass `FUN_43973f50`; **not** (b) the DRAM FOPD buffer at 0x9EC00000 (that is the separate focus/phase-detect output). A faithful `count` is **computed in firmware** from the 11×9 detection-window geometry (`count = window-area/4`, `FUN_4396c18c`), so it becomes non-zero automatically once the model deposits any per-zone `sum`; set `sum = count * mid-gray`. This is a **hardware-model data-production gap, not a register-address gap.** |
+| **Minimal faithful fix** | When an OPD detection pass completes (`cxd90014_opd.c` `opd_done`, i.e. `OPD_CTRL +0x0C` bit 1 0→1), the model must deposit **non-zero per-zone detection results** where the firmware reads them — at minimum per-zone `count > 0` for all 99 zones. **The sink was mis-identified and is corrected in §0.6:** `0xF3031000` is a firmware-owned descriptor/config table (mode/param words via `FUN_436adb90`/`436adb9c`), **not** the per-zone photometry sink, and `0x9EC00000` is the separate FOPD focus output. A faithful `count` is **computed in firmware** from the 11×9 detection-window geometry (`count = window-area/4`, `FUN_4396c18c`) and written unconditionally when `*0xF3031090==0` (true in the model), so the zero `count` is a **zero detection-window geometry / an OPD pass that never ran with a valid descriptor**, not a missing table write. The `sum` the firmware normalises comes from a **DRAM AE-photometry buffer** (address from the `+0x7C0` region) that is still unpinned. This is a **hardware-model data-production gap** best closed by the live-view-safe `waddr` experiment of §0.6, not by writing `0xF3031000`. |
 
 ### 0.1 Experiment (2026-12-09): Gate 3 confirmed live; a blind deposit breaks live view
 
@@ -618,6 +618,46 @@ depend on either: **populate `0xF3031000` with a plausibly-scaled per-zone lumin
 `cxd90014_opd.c` and validate empirically. (Subagent artifacts, read-only: `prod3.out` OPDxform decompile,
 `hw.out` capture loop, `readout.out` count formula, `mmio.out` register writers + `FUN_439690ac` geometry,
 `fopd.out` base resolution.)
+
+### 0.6 CORRECTION (2026-12-09, deeper static pass): `0xF3031000` is NOT the hardware photometry sink
+
+Re-decompiling the two `0xF3031000` accessors and every function that references the OPD MMIO window
+(`avcam_proj_D`, base 0x43541000; scratch `avcam_opd_format.txt`/`_copy.txt`/`_refs.txt`/`_sink.txt`/
+`_callers.txt`) overturns §0.5's "deposit per-zone luminance into `0xF3031000` on `opd_done`" fix. What is
+**confirmed** stays confirmed — the grid format (`{u16 count,u16 pad,u32 sumA,u32 sumB}`, 9×`0x84`×11×`0xc`
+at `ctx+0x1ec`), the **geometric** `count = ((x1+1−x0)(y1+1−y0))>>2`, and the normalise `(b·sum)/count`
+(`FUN_439515a4`). What changes:
+
+* **`0xF3031000` is a firmware-owned descriptor/config table, not a HW result sink.** Its only two accessors
+  are generic indexed cells: writer `FUN_436adb90(idx,v): *(0xF3031000+idx*4)=v` and reader
+  `FUN_436adb9c(idx): return *(0xF3031000+idx*4)`. The **writer's callers are the OPD/IDT driver-init
+  functions** `FUN_43ae47ce`/`43ae4914`/`43ae484c`/`43ae4d62`/`43a4944c`/`43a4945c` — they program **mode/param
+  words** (`[0x1080]=2`, `[0x1084]=0x1100`), not per-zone photometry; the reader has a single thunk caller. No
+  code path reads 99 per-zone `{sum}` values out of `0xF3031000`.
+* **There is no `0xF3031000 → grid` copy instruction** (the §0.5 residual) because **none exists**: `count`
+  is computed geometrically by `FUN_4396c18c`/`FUN_4396ba6c` (block writing `puVar[0x21] = area>>2`), and the
+  per-zone **`sum` is read from a DRAM working buffer** (`FUN_4396c18c`: `uVar21 = *(puVar18+8)`,
+  `puVar18 = *(global ptr)`), not from the OPD register window. The hardware delivers raw luminance to a
+  **DRAM buffer whose address the firmware programmed** (the `0xF30317C0`/`+0x7C0` output-address region), the
+  same mechanism as the FOPD `0x9EC00000` focus output — a *different* DRAM buffer for AE photometry, still
+  **unpinned**.
+* **The grid-fill (incl. geometric `count`) is gated on `*0xF3031090 == 0`** in both `FUN_4396c18c` (line
+  `*DAT_4396c42c==0`) and `FUN_4396ba6c` (`iVar22 == 0`). In the emulator that register reads 0 (reset/
+  read-back), so the gate **passes** — i.e. this is not the bug; the count *is* written, geometrically.
+* **Therefore the capture-path `count == 0` can only mean the capture-develop's zone-window geometry was
+  zero** — the detection-window descriptor (`+0x5c/+0x5e/+0x60/+0x62`) for that pass was never built from a
+  valid frame width/height (`FUN_439690ac`/`FUN_43978328`). In **live view the windows are non-zero** (AE runs,
+  grid `count` non-zero — §0.2 live-view AE stayed intact), so the zero is **specific to the capture-develop
+  OPD pass not being configured/completed** in the emulator, which loops back to the non-deterministic capture
+  trigger (`imaging/0011` §6.1).
+
+**Revised faithful-fix target.** Not "populate `0xF3031000`." Either (a) make the capture-develop OPD pass run
+with a valid window descriptor so the firmware's own geometric `count` becomes non-zero (needs the capture to
+trigger — trigger work is the upstream blocker), or (b) model the **AE-photometry DRAM output buffer** the HW
+fills (address from the `+0x7C0` region) so `FUN_4396c18c`'s `sum` source is realistic on every pass. Pinning
+that DRAM address is the live-view-safe experiment (`waddr`/gdb watchpoint on `FUN_4396c18c`'s `*(puVar18+8)`
+read, which runs every live-view AE frame — **no capture needed**), and supersedes §0.5's on-chip-table claim.
+The `wblock` injection (§0.2) remains the interim end-to-end unblock.
 
 ### 1. The divide (firmware)
 
