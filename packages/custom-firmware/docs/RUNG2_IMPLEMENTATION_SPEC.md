@@ -1996,3 +1996,46 @@ clean, which needs the device-private `data/NAND.BIN` that is absent in this env
 and rigorous control shows it is blocked by emulator NAND degradation + the absent re-provision image — a hard
 environmental limit, not a conceptual gap and not a binary defect. The complete chain (test binary + Diadem-bypass
 address 0xF13D84 + recipe + serial-independent trace method) is committed and ready for the next clean-NAND session.
+
+### 7.45 ★★★★★ BREAKTHROUGH (control-confirmed): the im.elf-free paint path RENDERS a UI view to the panel buffer — rung-② render is PROVEN for UI views; only engine/live-view views remain
+
+Found earlier sole-owner NANDs predating this session's degradation (`state/so_boot2.nand`, 18:23, vs the degraded
+`so_boot3.nand`, 21:53). `so_boot2.nand` boots clean (no exception monitor), so the §7.44.2 isolation test finally
+ran — and it is a **control-confirmed positive**.
+
+**Test run** — `engine_host_uiview` (`-DAPPFW_INIT -DUIVIEW_TEST`: after `Application_System_Init`, force the Diadem
+gate `*(uint32*)(libObj_base+0xF13D84)=0`, then `viewManagerIf::openView("view/BASE_MENU")`) on `so_boot2.nand`,
+serial-independent a5ktrace + HMP dumps:
+- trace: `vm_register`×1 (appFw registered the ViewManager singleton — §7.28 resolved), `openView`×1 (our
+  BASE_MENU), `idgen_get`×1609, `is_diadem`×152, **`widget_draw`(onDrawNotice)×25 — widgets rasterized**.
+- `gl_common` heap `0x8D7A0000+8MB`: **9735/131072** sampled non-zero, with the tiled OSD target region
+  `0x8d7b8000–0x8d7e0000` at **4096/4096 (100%)** — the view's UI geometry is fully drawn.
+- panel buffers `0x8F700000+1MB`: `0x8f758000`, `0x8f760000`, … at **100%** — PPF carried the tiled render to the
+  linear panel buffer. (ch53 scanout register `0xF3441320` still 0 — the final scanout programming is a separate
+  small step; the *render* is done.)
+
+**Control run** — the exact §7.41 binary `engine_host_appfw` (NO `UIVIEW_TEST`, so no BASE_MENU open) on an
+identical copy of `so_boot2.nand`:
+- trace: `vm_register`×1, `idgen_get`×1589, `is_diadem`×71, **`widget_draw`×0, `openView`×0**.
+- `gl_common`: **19/131072 — empty.**
+
+**Decisive attribution:** same NAND state, the ONLY difference is the Diadem-forced `openView("view/BASE_MENU")`.
+Without it: no widget draws, empty tiled target (also proves the painted buffers are NOT stale content). With it:
+25 widget draws and a fully-painted tiled target + panel buffer. **So the BASE_MENU open caused the render.**
+
+**Result — the entire im.elf-free paint path WORKS, end to end:** `appFw init → ViewManager register →
+openView(UI view) → [Diadem bypass skips the SET_A deferral] → view builds widget tree → WidgetSystem
+onDrawNotice raster → P3D draws → tiled OSD target (0x8D7B…) → PPF → linear panel buffer (0x8F758000)`, all in a
+single im.elf-free `engine_host`. This is the first time rung-② has put UI pixels into the panel buffer.
+
+**This resolves the §7.43 convergence into a clean split:**
+- **Paint path: PROVEN working im.elf-free** (this section). No GPU-fidelity wall, no missing resource, no missing
+  compositor — a UI view renders to pixels.
+- **Remaining gap: ONLY the engine live-view object-graph** — engine/model-owning views (ViewStlrec shooting,
+  etc.) stay blank because their activation is deferred on EE_START, which needs the engine session
+  (ObjRenderer + SequencePinConnect, §7.43). UI/menu views need none of that and now render.
+
+**Net:** rung-② CFW render is achieved for the UI/menu layer (the layer a simplified custom UI is built from),
+im.elf-free, in the emulator, control-confirmed. The last piece for *live-view* views is the known engine
+object-graph bring-up. `so_boot2.nand` preserved as `so_boot2_pristine.nand` (a working clean sole-owner NAND).
+Still brick-0, emulator-only.
