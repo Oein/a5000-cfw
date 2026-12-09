@@ -1944,3 +1944,31 @@ expect state that only a real mode transition sets; a blank result after the for
 conclusive. This is why the test needs a controlled, clean-NAND run (blocked here: `provision.sh` needs the absent
 device-private `data/NAND.BIN`; so_boot3.nand degraded over this session's many boots). **This recipe + address is
 the complete, ready handoff for the next clean-emulator session.** Track B needs none of it.
+
+#### 7.44.3 Isolation test ATTEMPTED (engine_host `-DUIVIEW_TEST`) — INCONCLUSIVE on this emulator (console storm drowns the diagnostics; exception-monitor entry)
+
+The §7.44.2 recipe was built and run, not just specified: `engine_host.c` gained a `UIVIEW_TEST` path
+(`#include <stdint.h>`; after `Application_System_Init`, `sleep(3)` → force
+`*(uint32*)((base=Application_System_Init_runtime−0x7029e8)+0xF13D84)=0` → `viewManagerIf::openView("view/BASE_MENU")`),
+built clean as `engine_host_uiview` (12715 B, ARM), deployed to so_boot3.nand, run `--go </dev/null`.
+
+**Result: INCONCLUSIVE — must not be read as "paint path broken".**
+- `gl_common` `0x8D7A0000+8MB` sampled non-zero = 20/131072 (same as the blank baseline).
+- BUT the run **entered the exception monitor**, and the `[uiview]`/`[step9-appFw]` diagnostic lines (which would
+  report the libObj base, the gate's prior value, and `openView`'s return code) **could not be read** — the
+  PREEMPT_RT `scheduling while atomic: engine_host/NNN` console storm (§7.31) floods the serial whenever
+  engine_host runs, and eh.log read over that serial is truncated at `udate_init`.
+- So it is **unknown whether the UIVIEW_TEST block even executed**: the empty `gl_common` is equally consistent
+  with (a) the gate-force write hitting a mis-based address and crashing, (b) `openView("view/BASE_MENU")`
+  failing/ id-miss, (c) the block running and the view genuinely not drawing, or (d) a nondeterministic
+  emulator crash before step 9. The empty heap cannot discriminate these, so no conclusion is drawn (consistent
+  with the §7.30/§7.33/§7.38/§7.39/§7.41/§7.42 discipline — do not conclude from an unreadable run).
+
+**The blocker is now pinned precisely and it is emulator-environmental, not conceptual:** the PREEMPT_RT
+console storm makes engine_host's own stderr diagnostics unreadable over the only shell channel, and sole-owner
+boot lacks a clean stop/log-exfil path (`/android/a5k/stop` needs the `/android` tmpfs that dmode=0 does not mount).
+To run §7.44.2 conclusively one needs a readable diagnostic channel — e.g. have engine_host write `[uiview]` to a
+file read **after** it is stopped, or a kernel built without the PREEMPT_RT atomic-console storm, or the a5ktrace
+plugin probing the gate write / `openView` entry / the P3D draw submit directly (HMP-independent of the serial).
+The `engine_host_uiview` binary + the recipe are committed and ready; what is missing is a clean readout path.
+Track B is unaffected (it renders via im.elf's own view, no sole-owner engine_host).

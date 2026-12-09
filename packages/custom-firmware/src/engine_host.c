@@ -42,6 +42,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <signal.h>
+#include <stdint.h>
 
 /* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
  * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
@@ -371,6 +372,27 @@ int main(int argc, char **argv) {
                       fprintf(stderr, "  [step9-appFw] returned; appFw thread running, entering OSAL loop to service it\n"); }
             else fprintf(stderr, "  [step9-appFw] Application_System_Init symbol unresolved\n");
         }
+#ifdef UIVIEW_TEST
+        {   /* SPEC §7.44.2 isolation test: engine PARKED → the appFw's first (engine) view activation is
+             * DEFERRED (SET_A, gated on EE_START which never completes with the engine parked), so the tiled
+             * OSD target stays empty (§7.42). Force Diadem mode (dword_F13D84 = libObj+0xF13D84 = 0) so a
+             * NON-engine UI view's activation SKIPS the SET_A deferral and draws immediately — isolating the
+             * paint path (widget build→WidgetSystem raster→P3D→tiled→PPF→panel) from the engine live-view. */
+            void *aisym = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
+            typedef int (*openview_fn)(const char *name, int variant);
+            openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
+            if (aisym && ov) {
+                sleep(3);  /* let the appFw thread register the ViewManager + settle its first view */
+                uintptr_t base = (uintptr_t)aisym - 0x7029e8;
+                volatile unsigned int *gate = (volatile unsigned int *)(base + 0xF13D84);
+                fprintf(stderr, "  [uiview] libObj base=%p gate(dword_F13D84)@%p was=%u -> force 0 (Diadem)\n",
+                        (void*)base, (void*)gate, *gate);
+                *gate = 0;
+                int rc = ov("view/BASE_MENU", 0);
+                fprintf(stderr, "  [uiview] openView(\"view/BASE_MENU\")=%d (Diadem-forced; expect immediate activate+draw w/o engine)\n", rc);
+            } else fprintf(stderr, "  [uiview] symbols unresolved (ai=%p ov=%p)\n", aisym, (void*)ov);
+        }
+#endif
 #elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the
