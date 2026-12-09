@@ -1078,3 +1078,56 @@ real fix is to make the engine's own cascade complete.
 **What is now empirically locked:** parked-inits-clean, vdf_bringup-completes, self-gate-works,
 openView-runs. The single remaining gap is the port connect — localized to the pin-mgr-ownership / cascade
 completeness, with a concrete trace plan to close it.
+
+### 7.23 ★★ STATIC RE settles the connect mechanism: it is an ENGINE-INTERNAL `MWF::ObjPin::Connect` driven by `ObjRenderer::SequencePinConnect` — the external-message PinConnect handler is a `halt` stub. The band-aid cannot work; rung-② needs the engine's object-graph/scenario, which reaffirms Track B. (2026-12-09)
+
+Ghidra on `libObj.so` (reused project `/tmp/ghidra_proj/libObj`, IMAGE_BASE 0x10000 → file off = Ghidra−0x10000;
+`vdf_if_port_init` @Ghidra 0x5ec640 = file+0x5dc640 ✓ cross-checks our offsets). Three decompiles close §7.22's
+open question:
+
+**[A] The real connect = `MWF::ObjPin::Connect(src, dst)`.** `ConnectPinWrapper::Connect` (file+0x833b08):
+```c
+void ConnectPinWrapper::Connect(this, ObjPin *dst, ObjStatusViewer *sv) {
+    lock(this+8);
+    if (this[0x15]==0) MWF::ObjPin::Connect(*(ObjPin**)(this+4), dst);  // ← the actual pin link
+    else this[0x16]=1;
+    *(this+0xc)=dst; *(this+0x10)=sv; unlock(this+8);
+}
+```
+The port's downstream completion callback (the §7.15 `subchannel+8` that was NULL at the FIRE) is installed by
+this `MWF::ObjPin::Connect`. It is a C++ method on live `ObjPin` objects — **not** a message any outside process
+can send.
+
+**[B] It is driven by `[ObjRenderer]SequencePinConnect` = `FUN_00225948` (file+0x215948).** This renderer-object
+scenario builds `DataflowInfraCh[32]` + `INFRA_GET_PIN[32]` + a stack of `ParamStd_Template<…>` (these ARE the
+§7.16 SetPathVDF/PanelOut/Mute/Bright/Color params), fetches pin #4 off the renderer object
+(`(*(*piVar6+8))(piVar6,4)`), calls the connect with `(dstPinDesc, statusViewer, …, srcPin)`, then pushes the
+param set. **So the §7.16 "9-message scenario_run case-33 set" is not something an external host injects — it is
+what the engine emits internally when the renderer object's SequencePinConnect runs.**
+
+**[C] The external PinConnect command handler is a dead stub.** `AVBIZ::UNIVERSE::UPinCmdHandler::
+HandlePinConnectCmd` (file+0xf18a0c) decompiles to exactly `halt_baddata();`. The command-message pin-connect
+entry is compiled out in this firmware. **⇒ The hand-rolled external PinConnect in `vdf_bringup` can never
+establish the connection** (confirming §7.22's `rc=-31` no-ack): there is no live servicer, by design.
+
+**Conclusion — the band-aid is the wrong layer, and this reframes rung-②.** Connecting the VDF port requires the
+engine to (1) instantiate the `ObjRenderer` object, (2) build its pin graph, and (3) run its `SequencePinConnect`
+scenario — all of which stock does inside `openView → Event(0x11012001) → EE_START → scenario_run`. Our
+`engine_host` re-host completes the 13 leaf inits and `grm_init`, but it does **not** reconstruct im.elf's
+**object graph** (the `ObjRenderer`/`MWF::Obj` instances and their scenario wiring). That object-graph +
+scenario construction is a large slice of im.elf itself, not a short init list — which is the real reason the
+`im.elf`-free render does not come up.
+
+**Strategic consequence (reaffirms the CLAUDE.md §4 track order).** **Track B (inject `a5kinproc.so` into the
+running `im.elf`)** sidesteps this entirely: im.elf has already built the object graph and connected the VDF
+pins, so the custom UI only has to overlay the OSD plane (route-b VDF detour-swap) — no re-hosting of the
+scenario engine. Track B remains the pragmatic PRIMARY path to a working custom UI; the `engine_host`
+full-replacement (rung-②) is correct as a long-horizon goal but is gated on replicating im.elf's object-graph
+construction, not merely its init order.
+
+**For `engine_host` specifically:** `vdf_bringup` (`-DVDF_CONNECT`) stays as a *validated Dataflow-ABI harness*
+(it proved `DataflowInfraMsg`/`Sender`/`Receiver` construction + `osal_*` work), but it is removed from the
+render path — it cannot connect the pin. The next rung-② experiment, if pursued, is to drive the engine's own
+scenario: get `openView`'s `EE_START` cascade to reach `scenario_run` and instantiate `ObjRenderer` (trace which
+object-factory/registration im.elf runs that our 13 inits omit), rather than to inject messages. Evidence:
+`packages/data/re/engine_live/libObj_vdf_connect_decomp.txt`.
