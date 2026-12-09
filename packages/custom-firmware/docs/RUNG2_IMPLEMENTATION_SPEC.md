@@ -1235,3 +1235,40 @@ sub_70BF90 → EE_START` (LIB+OFF runtime-resolved, per §7.20) to find the last
 names the missing object/resource/peer. Because the engine is confirmed live and healthy pre-openView, a probe
 run is now clean to set up (no release-fault noise). Evidence:
 `engine_host_release_only_osal_loop_clean.txt`, `engine_host_release_openview_fault.txt`.
+
+### 7.27 Trace tooling extended to the sole-owner host; openView fault localized to ov_worker → EventManager::push (2026-12-09)
+
+a5ktrace now resolves libObj in the **engine_host** process (not just im.elf): `find_libobj` accepts comm
+`"engine_host"` in addition to `"Appframework"`, and libObj's base is found by its unique r-x size 0xe0e000
+(e.g. `A5KB libObj base 044a1000`, ASLR-varying). With `libobj=2,pc=0x4003df40,r0=<impossible>` (the swi bootstrap
+triggers `find_libobj` without logging every syscall) the `+OFF` fn-probes load against the resolved base.
+
+**One clean trace (`openview_cascade_trace.txt`) localizes the fault.** Milestones hit, in timestamp order:
+`fn719988`, `fn7198e0` (both during init — view-manager helpers, not openView-specific), `grm_init` (init loop),
+then ~1 s later **`openView` → `ov_worker`** (FUN_003a4944, file+0x394944). **`push_cascade` (sub_70bf90) never
+fires.** So the cascade dies in or just after `ov_worker`, before the view event is processed.
+
+**`ov_worker` decompile (file+0x394944)** — it builds and posts the view event:
+```c
+// view-name lookup (FUN_0039f624/516/4ba/4ca) if the viewmgr singleton is set
+id   = IdGenerator::Get(name);                       // "view/STLREC"
+ev   = new Event; Event::Event(ev, 0x11012001, 4, 0);
+Event::addParameter(ev, param#6  = id);
+Event::addParameter(ev, param#0x1a = variant);
+FUN_0071a770(*global_EventManager, ev);              // ← EventManager::push (file+0x70a770), LAST call
+```
+The last call is **`FUN_0071a770` = EventManager::push (file+0x70a770)**, which dispatches via the installed
+`s_postEventFunc` to the view/model handler (eventually sub_70bf90). Since sub_70bf90 never runs, **the fault is
+in the push/dispatch** — most likely the EventManager failing to resolve the first-view's **model object**
+(modelId 2 / the ObjRenderer-side graph), which our re-host has not instantiated (ties to §7.23/§7.24: the model
+object graph that the scenario would build is absent). I.e. the event posts but there is no live model/view
+object to receive it.
+
+**Trace caveat + the reliable-retrace recipe.** The probes are one-shot and TCG caches translated blocks, so a
+probe placed *after* `ov_worker`'s only execution misses it (seen in a second run where base resolved too late).
+To retrace deeper reliably, add a short `getenv`-gated delay in engine_host *after* `dlopen(libObj)* and before the
+inits/openView, so the ~500 ms fn= reload instruments the cascade blocks before their first execution; then probe
+`FUN_0071a770` (0x70a770), the postEventFunc (sub_38d14c), and the model-lookup inside the dispatch to confirm the
+exact fault instruction and the missing object. **Net: the rung-② render blocker is now localized to the
+EventManager::push dispatch finding no live first-view model object — consistent with "the model graph is not
+instantiated" (§7.24), and the concrete next probe/target is named.** Evidence: `openview_cascade_trace.txt`.

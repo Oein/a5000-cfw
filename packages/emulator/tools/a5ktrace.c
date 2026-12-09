@@ -175,7 +175,9 @@ static void find_libobj(unsigned int cpu)
         return;
     }
     rdstr(task + 0x1e8, comm, sizeof(comm));
-    if (strncmp(comm, "Appframework", 12)) {
+    /* im.elf's main thread is "Appframework"; the rung-② sole-owner host is "engine_host"
+     * (SPEC §7.26 trace). Resolve libObj in either process's mm. */
+    if (strncmp(comm, "Appframework", 12) && strncmp(comm, "engine_host", 11)) {
         return;
     }
     uint32_t mm = rd32(task + 0xcc), v = mm ? rd32(mm) : 0;
