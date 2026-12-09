@@ -300,6 +300,43 @@ static void wb_hit(unsigned int cpu, void *udata)
 }
 
 /*
+ * "rdlog=PC:REG:OFF:NBYTES" (repeatable): on every execution of PC, read NBYTES
+ * (1..8) at guest vaddr [REG+OFF] and log the value + the base.  Observes a
+ * dynamic field (e.g. the capture-trigger state ctx+0x4A00 = [r4+0x4A00] at
+ * 0x437D0C72) across live view.  First 64 hits logged "A5KRD"; then quiet.
+ */
+#define MAXRD 8
+static struct { uint64_t pc; int reg; uint32_t off; int nb; int hits; } rdlogs[MAXRD];
+static int nrdlogs;
+
+static void rd_hit(unsigned int cpu, void *udata)
+{
+    int i = GPOINTER_TO_INT(udata);
+    uint32_t base = rd_reg(cpu, rdlogs[i].reg);
+    if (base < 0x1000u) {
+        return;
+    }
+    rdlogs[i].hits++;
+    if (rdlogs[i].hits > 64) {
+        return;
+    }
+    GByteArray *b = g_byte_array_new();
+    bool ok = qemu_plugin_read_memory_vaddr(base + rdlogs[i].off, b, rdlogs[i].nb);
+    uint64_t v = 0;
+    if (ok) {
+        for (int k = 0; k < rdlogs[i].nb && k < (int)b->len; k++) {
+            v |= (uint64_t)b->data[k] << (8 * k);
+        }
+    }
+    g_byte_array_free(b, TRUE);
+    g_autofree char *t = g_strdup_printf(
+        "A5KRD cpu%u pc=%08" PRIx64 " [r%d=%08x +%x] = %0*" PRIx64 " %s hit=%d\n",
+        cpu, rdlogs[i].pc, rdlogs[i].reg, base, rdlogs[i].off,
+        rdlogs[i].nb * 2, v, ok ? "ok" : "FAIL", rdlogs[i].hits);
+    qemu_plugin_outs(t);
+}
+
+/*
  * "waddr=ADDR:LEN" (single): register a write-memory callback on every insn and
  * log the storing PC whenever a store's vaddr falls in [ADDR, ADDR+LEN).  Finds
  * the producer that writes a target global (e.g. the grid source unk_43D995B4+
@@ -604,6 +641,12 @@ static void tb_trans(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
                     insn, wb_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
             }
         }
+        for (int i = 0; i < nrdlogs; i++) {
+            if (rdlogs[i].pc == va) {
+                qemu_plugin_register_vcpu_insn_exec_cb(
+                    insn, rd_hit, QEMU_PLUGIN_CB_R_REGS, GINT_TO_POINTER(i));
+            }
+        }
         if (wa_hi) {
             qemu_plugin_register_vcpu_mem_cb(
                 insn, wa_mem_cb, QEMU_PLUGIN_CB_NO_REGS, QEMU_PLUGIN_MEM_W,
@@ -665,6 +708,14 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id,
             wblocks[nwblocks].val = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
             wblocks[nwblocks].nwords = *e == ':' ? strtol(e + 1, &e, 0) : 1;
             nwblocks++;
+        } else if (!strncmp(argv[i], "rdlog=", 6) && nrdlogs < MAXRD) {
+            char *e;
+            rdlogs[nrdlogs].pc = g_ascii_strtoull(argv[i] + 6, &e, 0);
+            rdlogs[nrdlogs].reg = *e == ':' ? strtol(e + 1, &e, 0) : 0;
+            rdlogs[nrdlogs].off = *e == ':' ? g_ascii_strtoull(e + 1, &e, 0) : 0;
+            rdlogs[nrdlogs].nb = *e == ':' ? strtol(e + 1, &e, 0) : 4;
+            if (rdlogs[nrdlogs].nb < 1 || rdlogs[nrdlogs].nb > 8) rdlogs[nrdlogs].nb = 4;
+            nrdlogs++;
         } else if (!strncmp(argv[i], "waddr=", 6)) {
             char *e;
             wa_lo = g_ascii_strtoull(argv[i] + 6, &e, 0);
