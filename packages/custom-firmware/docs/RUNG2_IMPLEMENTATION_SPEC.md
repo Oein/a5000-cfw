@@ -1803,3 +1803,49 @@ stock, to see whether the view is asked to paint and whether it has content. Thi
 render work, one layer above the (working) present pipeline. **Track B renders today because im.elf drives a view
 that has content and is told to paint.** Evidence: stock `gl_common` 1061/131072 with dense UI geometry
 (`0x8d7c8000`=34%) vs our 20/131072 (header only), tiled target `0x8D7B0500` 0% in our host.
+
+### 7.43 ★★★ CONVERGENCE: the render wall IS the engine-live-view / object-graph wall — the empty tiled target = an engine view waiting for the (parked) live-view session (2026-12-09)
+
+Chasing §7.42's root (why the opened view emits no P3D draws) with existing RE, not another flaky run, resolves it —
+and unifies the whole render arc with the project's original rung-② core wall.
+
+1. **The `.uxc` layouts are PRESENT, not missing** — `packages/data/rootfs_usr/share/app/` has 224 `.uxc` (viewStlrec
+   via `image_*`, `master_{camera,network,other,browser}.uxc`, `LayoutMaster_Menu.uxc`, `string_*`, `global.xdb`,
+   …). So an opened view *can* build its widget tree; resource absence is not the gap.
+2. **A view has no `draw()`** (`subsystems/0009` §3): it only builds a widget tree from its `.uxc` and handles
+   events; **rasterization/submission is done by the appFw main loop + WidgetSystem/GraphicsEngine/UpdateManager**,
+   via the widget vtable (`WidgetBase::onDrawNotice` @0x5048dc), not a view method. So "no P3D geometry" means the
+   loop had an **empty/blank widget tree to rasterize**, not that a draw call was missing.
+3. **Our exact symptom is documented for stock** (`emulator/RE_ENGINE_TICK` §10): while the app *waits for a mode
+   transition to complete*, "the next frames contain only a **PSC clear + PPF transfer, with no P3D drawing (blank
+   screen)**." That is precisely our host: `egl_swap_backend`/PPF (§7.41) + `present`/`vdf_send` (§7.39) fire on
+   blank frames, tiled target `0x8D7B0500` = 0% (§7.42).
+4. **Our runs keep the engine PARKED** (`== SKIP gate (engine PARKED) ==`, the `GATE_SKIP` path — used since §7.26
+   to avoid the grm_init VDF fault that the live engine triggers). An **engine / model-owning first view**
+   (`ViewStlrec` chain: ctor `setModelRequest(true)` → activation `requestModel("model/STILL_REC")` →
+   `Event 0x11004002` → SystemModel STILL_REC → MWF `ObjStillRec` → **EE_START** → YC1Pin/OSDPin → VDF live-view,
+   `subsystems/0009` §2) **blocks on that live-view session**. With the engine parked, EE_START never completes, so
+   the view sits in the "waiting for mode transition" state forever → blank widget tree → empty tiled target →
+   blank panel.
+
+**CONVERGENCE (the key result):** the render wall reached from the pixel side (§7.37→§7.42) is the **same wall** as
+the original rung-② engine wall documented from the engine side (§7.15–§7.26; memory `rung2-render-wall-objgraph`):
+rung-② live-view render requires the engine's own scenario to instantiate `ObjRenderer` + run `SequencePinConnect`
+(= reconstruct im.elf's object graph) so that `model/STILL_REC → EE_START → VDF connect` brings up the live-view
+session a model-owning view waits on. The two approaches meet at the same root:
+- **engine PARKED** (our workaround) → view waits on EE_START → blank (this section);
+- **engine LIVE** → `grm_init` faults because the engine FIREs VDF but the object graph isn't reconstructed (§7.29,
+  memory).
+
+**Honest consequence:** there is **no shortcut from the render side** — rung-② full render needs the engine
+live-view object-graph bring-up, which is the project's known hard long-term problem (the replacement-transition
+core, CLAUDE.md §4). The §7.37–§7.42 arc is valuable as a *confirmation from a second direction* + a precise map of
+the entire present pipeline (all of which works), not as a new easy path to pixels.
+
+**Concrete next, to isolate cleanly (in emulator scope):** open a **non-engine UI view** (a settings dialog /
+non-model-owning view, which draws its widget tree without a live-view session) in our im.elf-free host and check
+whether the appFw paint path fills the tiled target. If a UI dialog *does* render, it proves the entire paint path
+(widget build → WidgetSystem raster → P3D → PPF → panel) works im.elf-free, isolating the remaining rung-② gap
+purely to the engine live-view object-graph bring-up. Residual to capture: log the exact first-view name our host
+opens (the §7.31 console storm drowned it). Evidence: 224 `.uxc` present; engine PARKED in all runs; symptom ==
+RE_ENGINE_TICK §10 blank-while-waiting.
