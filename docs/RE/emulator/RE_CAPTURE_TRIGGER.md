@@ -308,6 +308,39 @@ no RE wall left. Once it fires, **one capture live-verifies DCV + NR + AE + WB `
 
 ---
 
+### 3.8 Execution attempt — route-b pipeline works; architecture boundary corrects §3.6/§3.7 (2026-12-09)
+Built and injected a capture payload (`tools/cap_so.c` → `cap.so`, a5k-cross) to drive the §3.7 recipe, and
+**the whole Track-B capture-payload pipeline is validated end-to-end**, but it surfaced an architecture fact
+that corrects the §3.6/§3.7 assumption:
+* **Pipeline works:** full-stack boot (engine live, `SHD 20×`), `im.elf pid=145`, `a5kshell` push of
+  `cap.so`+`a5kinject`, `a5kinject 145 /android/a5k/cap.so c37cc` → `dlopen handle=0x1886a0` (loaded), the
+  self-gated worker thread ran inside `im.elf`, read `/proc/self/maps`, polled the control file and logged.
+  So the **build→inject→resident-worker→command-file mechanism is proven** in the emulator.
+* **Boundary found (the correction):** the clean sender `scalar::CameraSeqUtil` (libcameraseq.so) is **not
+  mapped in `im.elf`** — `im.elf` maps `libObj.so` (`0x05a18000`, `requestModelExecute`) and `libsdcom.so`
+  (`0x08dc3000`) only. `libcameraseq`/`CameraSeqUtil` lives in the **scalar daemon / camera service** side
+  (a bionic process). And **`a5kinject` can only inject glibc processes** (it calls glibc
+  `__libc_dlopen_mode`); the Android/bionic processes (`mediaserver` 173, `system_server`, etc.) are **not**
+  injectable with it. So §3.7's "call `CameraSeqUtil::getInstance()` from an `im.elf` payload" is **not
+  reachable** — that API is in a process the tool can't enter.
+* **`libsdcom` has no singleton** (`SDComIPC` is created per-owner via `SDComIPC(listener,…)` + `connect`), and
+  `libObj::requestModelExecute` uses the appFw/`EventManager` channel (not `SDComIPC`), so neither gives a
+  ready capture-send from `im.elf`.
+
+**Corrected remaining options for #5** (all emulator-safe, no RE wall, but more than a one-liner):
+1. **Instantiate an `SDComIPC` inside `im.elf`** from the payload — `SDComIPC(listener,…)` + `connect(channel,…)`
+   (`libsdcom @0xd03c`) + `send(SDComMsg(0x1008,…))` (`@0xbf5c`). Needs the engine SDCom **channel id** for
+   `connect` (and a minimal listener vtable) — a bounded extra decode of `SDComIPC::connect` callers.
+2. **Find an injectable (glibc) process that already owns a connected camera `SDComIPC`** and inject there
+   instead of `im.elf` (which process sends `0x1008` natively — check its binary is glibc not bionic).
+3. **Drive capture through the appFw path** `libObj::requestModelExecute` from `im.elf` **if** a capture/release
+   `model/CAMERA` command exists (the mode dial proves this channel reaches the engine; capture-cmd TBD).
+
+So the execution is **not yet complete** — the recipe named in §3.7 targets an API that is not in the
+injectable process. The pipeline is proven; the precise remaining work is the `SDComIPC::connect` channel
+(option 1) or the owning-process / appFw-command question (options 2/3). `cap_so.c` is kept as the working
+payload skeleton (control-file-driven SDCom sender) for whichever option resolves the instance.
+
 ## Appendix — key functions
 
 | VA | role |
