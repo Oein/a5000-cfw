@@ -58,6 +58,43 @@ uint64_t sa_minifloat_decode(uint16_t v)
     return ((uint64_t)1u << e) * m;
 }
 
+/* round-half-up unsigned divide of FUN_4355c3a8: num/den with +（den>>1) rounding,
+ * den==0 -> 0 (the recovered null-store abort modelled as a no-deconvolution 0). */
+static int32_t dcv_rhu_div(int32_t num, int32_t den)
+{
+    if (den == 0) {
+        return 0;
+    }
+    return (num + (den >> 1)) / den;
+}
+
+void sa_dcv_decon_coeffs(int plane, int32_t cal_target,
+                         const int32_t cal[8], const int32_t base[8],
+                         int32_t out[8])
+{
+    int32_t Sk[4], CS = 0;
+    for (int k = 0; k < 4; k++) {
+        Sk[k] = cal[2 * k] + cal[2 * k + 1];
+        CS += Sk[k];
+    }
+    int32_t T = cal_target << 2;
+    if (T == CS) {                          /* balanced -> no deconvolution */
+        for (int i = 0; i < 8; i++) out[i] = 0;
+        return;
+    }
+    int32_t iVar3 = (plane == 0) ? 1 : 2;
+    int32_t S = iVar3 * cal_target;         /* = iVar3*(T>>2) */
+    for (int k = 0; k < 4; k++) {
+        int32_t dev = S - Sk[k];
+        int32_t num = base[2 * k] + base[2 * k + 1];
+        int32_t ok = (dev == 0) ? 0 : dcv_rhu_div(num, dev);
+        out[2 * k] = out[2 * k + 1] = ok;
+    }
+    if (plane == 0) {                       /* R plane: halve every coeff */
+        for (int i = 0; i < 8; i++) out[i] >>= 1;
+    }
+}
+
 int32_t sa_lensmount_shd_scale(int32_t v, int mount_mult, int exp2)
 {
     int32_t x = v * mount_mult;                 /* mount-class multiplier ×6/7/9 */

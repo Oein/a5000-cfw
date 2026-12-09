@@ -47,6 +47,24 @@ uint64_t sa_minifloat_decode(uint16_t v);
  * P[4],Q[4] per-region arrays, gain g; writes 4 signed outputs out[4]. */
 void sa_dcv_tilt(const int32_t P[4], const int32_t Q[4], int32_t g, int16_t out[4]);
 
+/* DCV::job_YC_CalcParam section-3 deconvolution blend (FUN_43827174, the
+ * param_2==1 per-plane path) @docs/RE/imaging/0011 §6.2.  For Bayer plane 0..3,
+ * redistribute each of four sub-regions' base-coefficient sum inversely to how far
+ * the per-plane target exceeds that region's calibration sum (the iris->
+ * deconvolution-strength kernel):
+ *   Sk = cal[2k]+cal[2k+1] (k=0..3);  CS = ΣSk;  T = cal_target<<2
+ *   balanced guard: if T==CS -> all 8 out = 0 (no deconvolution)
+ *   iVar3 = (plane==0)?1:2;  S = iVar3*cal_target  (= iVar3*(T>>2))
+ *   dev_k = S - Sk;  out_k = (dev_k==0)?0 : round_half_up((base[2k]+base[2k+1]) / dev_k)
+ *   both coeffs of pair k = out_k; for plane 0 every coeff is then >>1.
+ * round_half_up is FUN_4355c3a8's (num + (dev>>1))/dev with dev==0 guarded to 0
+ * (the divide shared with the Gate-3 OPD divide).  cal[] and base[] are 8 words
+ * (four pairs); out[] receives 8 words.  NOTE: the recovered regime keeps dev>=0
+ * (target >= region sum); the HW divide is unsigned there. */
+void sa_dcv_decon_coeffs(int plane, int32_t cal_target,
+                         const int32_t cal[8], const int32_t base[8],
+                         int32_t out[8]);
+
 /* SHD::job_LensMountSHD_GainCalc @0x4387abc8 — lens-mount shading scale (scalar
  * part, before the 64-pt Q14 curve): v * mount_mult(6|7|9) * 0.9 * 2^exp.
  * The 0.9 uses the recovered rounded form round_div(x*9+5,10). */

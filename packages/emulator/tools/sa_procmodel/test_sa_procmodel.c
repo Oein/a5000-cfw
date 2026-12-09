@@ -90,6 +90,32 @@ int main(void)
         CK("ae_step(Sxx=0)",   sa_ae_exposure_step(xd,yd,3), 0);
     }
 
+    /* 10. DCV section-3 deconvolution blend (docs/RE/imaging/0011 §6.2).
+     * cal pairs {3,4, 5,2, 1,1, 2,2} -> Sk={7,7,2,4}, CS=20.
+     * base pairs {10,10, 20,0, 6,6, 8,8} -> base_sum={20,20,12,16}. */
+    {
+        int32_t cal[8]  = {3,4, 5,2, 1,1, 2,2};
+        int32_t base[8] = {10,10, 20,0, 6,6, 8,8};
+        int32_t o[8];
+        /* plane 1 (iVar3=2), cal_target=10 -> S=20, T=40 != CS=20.
+         * dev={13,13,18,16}; out=rhu(sum/dev)={ (20+6)/13=2, 2, (12+9)/18=1, (16+8)/16=1 } */
+        sa_dcv_decon_coeffs(1, 10, cal, base, o);
+        CK("dcv_decon p1 k0", o[0], 2);
+        CK("dcv_decon p1 k1", o[2], 2);
+        CK("dcv_decon p1 k2", o[4], 1);
+        CK("dcv_decon p1 k3", o[6], 1);
+        CK("dcv_decon p1 pair", o[1], o[0]);     /* both coeffs of a pair equal */
+        /* plane 0 (iVar3=1, >>1), cal_target=10 -> S=10. dev={3,3,8,6};
+         * out=rhu={ (20+1)/3=7, 7, (12+4)/8=2, (16+3)/6=3 } then >>1 -> {3,3,1,1} */
+        sa_dcv_decon_coeffs(0, 10, cal, base, o);
+        CK("dcv_decon p0 k0>>1", o[0], 3);
+        CK("dcv_decon p0 k2>>1", o[4], 1);
+        CK("dcv_decon p0 k3>>1", o[6], 1);
+        /* balanced guard: cal_target=5 -> T=20==CS=20 -> all zero */
+        sa_dcv_decon_coeffs(1, 5, cal, base, o);
+        CK("dcv_decon balanced", o[0] | o[3] | o[7], 0);
+    }
+
     printf("\n%d/%d passed, %d failed\n", total - fails, total, fails);
     return fails ? 1 : 0;
 }
