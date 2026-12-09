@@ -1356,3 +1356,34 @@ real-device read, out of the emulator-only autonomous scope), and **(b)** likely
 (not just drain+free) launcher-queue messages so the appFw bring-up handshake completes. Once (a) is in place this
 is directly testable in the emulator. The render wall is no longer an RE unknown — it is a known init
 (`Application_System_Init`) plus a missing module.
+
+### 7.30 ★ CORRECTION to §7.29: `AppConfig.so` is NOT a missing-module blocker — stock never loads it either; the real gate is the appFw thread not progressing to the first-view open (in emulator scope) (2026-12-09)
+
+§7.29 concluded the render gate was a missing `AppConfig.so`. **That was wrong — corrected here by direct
+observation of the stock boot (`stock_boot.nand`, im.elf pid 148, 230 procs):**
+- `find / -name 'AppConfig*.so'` on the stock guest → **empty**, and `grep -c AppConfig /proc/<im.elf>/maps` →
+  **0**. Stock im.elf does **not** load `AppConfig.so` at all. The IMDB table passes the string `"AppConfig.so"`
+  to `Application_System_Init`, but it is a **config identifier interpreted internally**, not a `dlopen` target —
+  so its absence from our dump is irrelevant. `viewUnified1.so`'s absence is likewise irrelevant.
+- Stock's live view modules are **`viewUnified2.so` + `viewUnified8.so`** (mapped in im.elf), and **both are
+  present in our extract** (`nflasha15/lib`). So the view system is built from modules we already have — **there is
+  no missing artifact.**
+
+**The real, in-scope gate.** In our `-DAPPFW_INIT` run the appFw runtime starts (`I/stella … Created
+HeapAllocator`) but then **stalls right there** — it loads **zero** view libs (`grep viewUnified …/maps` = 0),
+whereas stock has `viewUnified2/8` mapped. So the appFw thread never reaches the first-view open (which is what
+`dlopen`s the viewUnified module via the `IdSoTable` resolver). The gate is **getting the appFw thread to
+progress**, and the likely causes are all emulator-testable, not real-device:
+1. **Our 13-init list is too short.** Stock's IMDB walk runs many more modules *before* appFw (IMDB step 9:
+   HapiLib, Selector, udate, InfraAvbbc, media/USB/HDMI/CEC/NFC/net/gps). If stella waits on one of those services,
+   it stalls at startup. → reproduce more of the IMDB order before `Application_System_Init`.
+2. **The host OSAL loop only drains.** Our loop does `rcv(LAUNCHER_Q); free(msg)` — it never *dispatches*. If the
+   appFw bring-up posts a message and waits for a serviced reply, a drain-only loop stalls it. → dispatch launcher
+   messages the way im.elf's `main` loop does.
+3. **A service/event the appFw thread blocks on** (a backup read, a resource grant) is not wired.
+
+**Net (corrected).** Rung-② render is **not** blocked by a missing firmware module — every needed module
+(`viewUnified2/8`) is present, and the correct non-faulting entry (`Application_System_Init`) brings the appFw
+runtime up im.elf-free. The remaining work is **fuller bring-up so the appFw thread opens the first view**, which
+is entirely within the emulator-only autonomous scope. §7.29's "source `AppConfig.so`" next-step is retracted.
+Evidence: stock `stock_boot.nand` maps (`viewUnified2.so`+`viewUnified8.so`, no `AppConfig.so`).
