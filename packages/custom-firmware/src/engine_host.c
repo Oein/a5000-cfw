@@ -531,6 +531,16 @@ int main(int argc, char **argv) {
                     typedef void (*move_fn)(void *dst, void *src);
                     tick_fn objmgr_tick = (tick_fn)(base + 0x3099b0 + 1);   /* FUN_003099b0 (Thumb) */
                     move_fn stage       = (move_fn)(base + 0x3320be + 1);   /* FUN_003320be (case1 pre-walk) */
+                    /* §7.49.56 RECON: the scenario-ctrl slot *(0xefd56c) was NULL in iter10. Its ONLY creator is
+                     * FUN_00330dfc (sole caller of the ctor FUN_00330ca8), itself called ONLY from FUN_003122e0 —
+                     * the ModelConfig/IMDB model bring-up, which has NO static xref (vtable-dispatched, §7.28) and
+                     * is the init step the re-host skips. Before risking a call into that 14-sub-init function,
+                     * log the ModelConfig singleton (*(0xf100c0), from getModelConfig) and its +4 framework ctx:
+                     * if ModelConfig is populated, calling FUN_003122e0(ModelConfig) becomes viable (next iter). */
+                    void *modelcfg = *(void **)(base + 0xf100c0);           /* getModelConfig() singleton */
+                    void *mc4 = ((uintptr_t)modelcfg >= 0x10000) ? *(void **)((char*)modelcfg + 4) : (void*)0;
+                    fprintf(stderr, "  [recon] ModelConfig(*0xf100c0)=%p  ModelConfig+4(fwctx)=%p  scn-ctrl slot *(0xefd56c)=%p\n",
+                            modelcfg, mc4, *(void **)(base + 0xefd56c));
                     void *scn = *(void **)(base + 0xefd56c);                /* scenario singleton (*DAT_003325d8) */
                     fprintf(stderr, "  [dwalk] scn=%p objmgr_tick=%p stage=%p\n", scn, (void*)objmgr_tick, (void*)stage);
                     if ((uintptr_t)scn >= 0x10000) {
