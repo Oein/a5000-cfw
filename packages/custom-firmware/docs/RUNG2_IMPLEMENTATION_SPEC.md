@@ -3557,3 +3557,31 @@ the push (and re-reads after +3 s) if g_pEvtMgr < 0x10000, so a not-yet-initiali
 crashing. Rebuilt; second boot-test running. This is live implementation progress: the first real defect in the
 replay path is found and fixed; next the corrected read shows whether g_pEvtMgr is a valid push target and whether
 the lifecycle reaches object-create. brick-0, emulator-only (a wrong `this` only faults the boot). Track B PRIMARY.
+
+#### 7.49.43 EVENT REPLAY iteration 2 — the Thumb-bit fix cleared the crash (EXC=0, clean runs) but pushEvent(g_pEvtMgr) does NOT reach the scenario: g_pEvtMgr=0xbb420 is the EventManager, not the AbstractUtilityManager pushEvent needs; scn_sm/objcreate/objmgr all 0 (2026-12-10)
+
+Rebuilt with the masked base and re-ran (sole-owner, clean boots qB/qD/qE reached the block, EXC=0 — no fault):
+```
+  [pushev] base=0x459f000 g_pEvtMgr=0xbb420 evctor=... pushev=... (Diadem forced)
+  [pushev] pushEvent(g_pEvtMgr, Event(0x16060006)) [create(case1)]   (+connect/start)
+```
+Results: the push no longer crashes (the Thumb-mask fix is confirmed — base is now even and g_pEvtMgr reads a real,
+mapped value 0xbb420). BUT the a5ktrace probes show scn_ctor=1 and scn_sm=0, objcreate_helper=0, objmgr_tick=0 — the
+pushed lifecycle events did NOT reach the scenario and object-create did not run. Two diagnostic facts:
+- g_pEvtMgr=0xbb420 was identical across three boots with three different libObj bases → it is a base-independent
+  (early/fixed-heap) pointer; pushEvent accepted it without faulting but it is almost certainly the EventManager
+  object (the symbol is literally g_pEvtMgr), NOT the AbstractUtilityManager whose pushEvent broadcasts over the
+  utility list at this+0x14 (§7.49.34). Calling AbstractUtilityManager::pushEvent on an EventManager `this` is a
+  type mismatch that happens to be non-faulting here but delivers nowhere.
+- scn_sm=0 even naturally (vs 3 in the §7.49.35 diagnostic), suggesting the early Diadem-force + push timing (sleep 3)
+  ran before the scenario/pump were in the state where the natural setup events flow.
+
+So iteration 2 fixed defect #1 (misaligned global read) and exposed defect #2: WRONG push target / wrong delivery
+primitive. Next iterations (bounded, named): (a) recover the real AbstractUtilityManager instance — not g_pEvtMgr;
+candidates: the appFw context param_1[2] (§7.49.34 Diadem dispatch FUN_0071ccc8), or a sibling global near g_pEvtMgr
+(pViewManager@0xf13da4 / timerManager@0xf13d90 are in the same block — scan the 0xf13xxx globals for the utilmgr), or
+read it by instrumenting UtilityManager::regist(this,…) at runtime (the scenario's registrar `this` IS the utilmgr);
+(b) alternatively drive via the EventManager's own post+pump path; (c) fix timing — push after the scenario shows its
+natural 0x17001001 setup (gate the push on a readiness signal, not a fixed sleep). This is the expected iterate-on-
+runtime pattern: each boot-test exposes and fixes one concrete defect. brick-0, emulator-only, pristine NAND
+preserved. Track B PRIMARY.
