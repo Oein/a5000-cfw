@@ -3855,3 +3855,29 @@ list is populated (realize) and objmgr_tick fires node_realize, objcreate/node_r
 = rung-② object graph built im.elf-free. If the list is empty, realize did not stage it and the topology events
 (keyed ParamList, §7.49.53) are required after all — the log prints the count either way, so iter10 is decisive.
 brick-0, emulator-only (a wrong object ptr only crashes this boot). Track B PRIMARY.
+
+#### 7.49.55 iter10: DIRECT WALK blocked — the object-manager/scenario-ctrl singleton *(0xefd56c) is NULL in the re-host (same as the utilmgr 0xefdddc). The 0xefdxxx singleton slots are not populated by the re-host's incomplete appFw init, so there is no global handle to the object graph to walk (2026-12-10)
+
+iter10 (10 boots, EXC=0): the DIRECT WALK ran but `scn = *(base+0xefd56c)` came back **NULL every time**, so it logged
+"scenario singleton invalid" and did nothing (no crash). FUN_00330dfc (the scenario creator) stores the object to
+`*DAT_00330e34`, and case1 reads `*DAT_003325d8` (pool value 0xefd56c) — i.e. the object-manager/scenario-ctrl lives
+at *(0xefd56c). That slot is NULL in the re-host, exactly like the viewManagerIf utilmgr at 0xefdddc (§7.49.47/48).
+
+So the whole 0xefdxxx singleton region — utilmgr (0xefdddc), object-manager/scenario-ctrl (0xefd56c) — is NOT
+populated by the re-host's appFw init. These are written by the IMDB/viewManagerIf bring-up that engine_host's init
+does not complete (the long-standing §7.28/7.30 "init list too short"). The scenario OBJECT still exists and fires
+scn_sm (r0 ~= 0xc9xxx = the live scenario ptr, captured in the trace) because it is reached through the live event
+path (g_pEvtMgr -> pump -> broadcast -> utility 0x80), whose utilmgr comes from the appFw thread context, not a
+global. But there is no GLOBAL handle to the object-manager, so engine_host cannot replicate case1's walk, and the
+pending object list it would walk is not globally reachable (and likely not populated — the graph infra is what the
+missing init builds).
+
+Consolidated conclusion for rung-② object-create: everything on the EVENT side is solved (delivery, class, heap
+ownership, timing, handler semantics — §7.49.42-53), and the DIRECT WALK shortcut is ruled out (§7.49.54-55). The
+true remaining blocker is the one this memory has pointed at since §7.28/7.48: the re-host's appFw/IMDB init does not
+populate the 0xefdxxx singletons / build the object-graph infrastructure. Driving object-create therefore requires
+EITHER (a) completing that init so the object-manager + its pending list exist and case1 (keyed-ParamList event,
+§7.49.53) can walk them, OR (b) capturing the exact stock keyed-ParamList event sequence (which advances the
+sub-state and builds the graph through the handlers) and replaying it faithfully. Both are substantial — this is the
+"replacement-transition core" (CLAUDE.md §4), not a quick injection. Track B remains the PRIMARY practical path
+(im.elf performs this whole bring-up natively). brick-0, emulator-only.
