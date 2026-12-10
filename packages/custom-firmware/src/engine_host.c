@@ -46,6 +46,30 @@
 #include <pthread.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <ucontext.h>
+
+/* §7.49.62 fault catcher: iter14 showed initializeModelConfig does not hang — it CRASHES (a SIGSEGV in the
+ * watchdog thread took the whole process down before the 5s dump). Install a SA_SIGINFO handler to log the
+ * faulting user PC (minus libObj base = the exact crash offset) + fault address, so the crash site is named. */
+static unsigned long g_sig_base = 0;
+static void bs_sig_handler(int sig, siginfo_t *si, void *uc) {
+    ucontext_t *u = (ucontext_t *)uc;
+    unsigned long pc = (unsigned long)u->uc_mcontext.arm_pc;
+    unsigned long lr = (unsigned long)u->uc_mcontext.arm_lr;
+    unsigned long fa = (unsigned long)si->si_addr;
+    char b[256];
+    int n = snprintf(b, sizeof b,
+        "  [SIG] sig=%d fault=0x%lx pc=0x%lx(libObj+0x%lx) lr=0x%lx(libObj+0x%lx)\n",
+        sig, fa, pc, pc - g_sig_base, lr, lr - g_sig_base);
+    write(2, b, n);
+    _exit(42);
+}
+static void bs_install_fault_catcher(unsigned long base) {
+    g_sig_base = base;
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = bs_sig_handler; sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGILL, &sa, 0); sigaction(SIGABRT, &sa, 0);
+}
 
 /* §7.49.61 bootstrap watchdog: run a (possibly-hanging) init in a thread and, if it does not
  * return within a timeout, dump every thread's /proc state so the block point is pinpointed.
@@ -588,6 +612,7 @@ int main(int argc, char **argv) {
                              * if it does not return in 5s, dump every thread's /proc state to pinpoint the block
                              * (which thread/lock the init is stuck on, and where the appFw thread is). */
                             fprintf(stderr, "  [boot] step1: ModelConfig NULL -> initializeModelConfig() in watchdog thread\n"); fflush(stderr);
+                            bs_install_fault_catcher((unsigned long)base);  /* §7.49.62: name the crash site */
                             g_bs_fn = init_mc; g_bs_done = 0;
                             pthread_t th;
                             if (pthread_create(&th, 0, bs_thread, 0) == 0) {

@@ -3999,3 +3999,33 @@ init thread and the appFw thread are both in futex_wait on the same address, it 
 user PCs show both the blocking call and what the appFw thread was doing when it stalled. This is a fully autonomous,
 brick-0 emulator diagnostic (only /proc reads; a wrong read cannot brick anything). Result in the next entry; it
 should name the precise block site that the appFw model bring-up is stuck on.
+
+#### 7.49.62 Fault caught: calling initializeModelConfig from engine_host crashes with a NULL/near-NULL call (SIGSEGV pc=0xc, fault=0xc). operator_new (PLT @0xeb34c) is NOT the cause — the working Event::Event ctor shares the exact same PLT — so the bootstrap crash is a subtle re-host relocation/context issue that needs gdb single-step, not a missing symbol. Bootstrap avenue exhausted (2026-12-10)
+
+Fault catcher (SA_SIGINFO) result (iter15): `sig=11 fault=0xc pc=0xc(libObj+huge) lr=0x9910` — the CPU branched to
+address 0xc, i.e. a call through a NULL (or near-NULL) object/vtable/pointer. Disassembly of initializeModelConfig
+(@0x312260) shows its ONLY call before any crash is `blx 0x000eb34c` = **operator.new** (confirmed: 0xeb34c is the
+operator_new PLT stub, GOT slot 0xf272d8); the rest of the path (FUN_0031223c @0x31223c, FUN_00312220 @0x312220) are
+direct `bl`s that only compute a vtable pointer via GOT-relative loads and store it — no virtual call.
+
+Decisive cross-check: **Event::Event (evctor @0x7142d4) uses the SAME `blx 0x000eb34c` operator_new PLT** (at
+0x7142e2/0x7142f0), and that ctor WORKED in iter9 (it allocates the event's ParamList via operator_new and the pushes
+succeeded). So operator_new is resolved and functional in the re-host — it is NOT the crash cause. Also iter12
+(init called on the main thread) and iter15 (on a watchdog pthread) crashed with DIFFERENT signatures (external abort
+0xa1f7fe9d vs pc=0xc), so it is not purely a thread-context/TLS issue either.
+
+The crash is therefore a subtle re-host issue (an unresolved/misrelocated GOT DATA slot that FUN_00312220/FUN_0031223c
+read to build the ModelConfig vtable pointer, or a context precondition) that cannot be pinned from the outside — it
+needs gdb single-step over initializeModelConfig via the qemu gdbstub (-s), a focused interactive runtime-debug
+session. That is the documented next step IF this avenue is resumed.
+
+VERDICT (bootstrap avenue, iter12-15 + 6 RE batches): the model layer cannot be brought up by calling
+initializeModelConfig/FUN_003122e0 from engine_host — the call crashes in the re-hosted libObj. Combined with
+§7.49.57-60 (the appFw thread that owns the real bring-up is itself stalled), this exhausts the "construct the model
+layer from the re-host" approach. rung-② live-view render requires either (a) a re-host that fully reproduces the
+appFw/loader environment libObj's model init needs — the replacement-transition-core reconstruction (CLAUDE.md §4,
+future phase), whose first concrete task is now a gdb single-step to pin this exact crash — or (b) Track B, where a
+live im.elf provides that environment natively and the custom UI rides on top. Track B remains the PRIMARY practical
+path. rung-② is now mapped end to end from the event layer down to this precise crash; all autonomous static-RE and
+black-box emulator avenues are exhausted. brick-0, emulator-only throughout; the PUSHEV_TEST bootstrap/fault-catcher
+code is experiment-only and never in a production build path.
