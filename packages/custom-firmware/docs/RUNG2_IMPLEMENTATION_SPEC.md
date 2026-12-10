@@ -4308,3 +4308,40 @@ conclusively, onto §7.49.67: the render blocker lives in the engine/subcpu doma
 provide = the replacement-transition reconstruction. The -DMEDIA_STACK path is kept in engine_host as a
 compile-flag experiment (crash-free, faithful) but flagged NOT-SUFFICIENT for -1020. brick-0, emulator-only.
 Track B PRIMARY.
+
+#### 7.49.75 ★★★ BREAKTHROUGH: MEDIA_CONFIG -1020 CLEARED im.elf-free by InfraMediaConfig_Init (+InfraStillPool_Init/InfraDatabase_Init) — the host-side servicer now registers; the blocker ADVANCES from "no servicer" (-1020) to "Unknown Attribute:0xA" (2026-12-10)
+
+§7.49.74 falsified loading the media-DETECT libs (they SEND to queue 0xcf016d). RE_UI_BRINGUP + §7.49.8 identify
+the ACTUAL MEDIA_CONFIG servicer (owner of "0xCF016D MediaConfig GetMediaInfo") as the i1 init group
+InfraMediaConfig_Init / InfraStillPool_Init / InfraDatabase_Init — all libObj exports (InfraMediaConfig_Init
+@0x10d050), which §7.49.9 NEVER tested (it only ran InfraAvbbc_Init + Selector_init). Added those three to the
+PREAPPFW_INIT pre[] group (libObj exports, no new lib, void ABI), built engine_host_media (PREAPPFW+APPFW+STLREC,
+NO MEDIA_STACK — isolating the MediaConfig-group effect), ran on clean so_boot2_pristine.
+
+RESULT (boot m3, EXC=0, survived to the ~42 s subcpu window):
+- All three ran CRASH-FREE: `[pre-appFw] CALL InfraMediaConfig_Init / InfraStillPool_Init / InfraDatabase_Init`,
+  then appFw came up.
+- **MEDIA_CONFIG -1020 IS CLEARED.** `0xFFFFFC04` occurrences = **0** (was 26); `osal_snd_sync_msg NG`
+  occurrences = **0** (was 26). The subcpu's cross-CPU sync-msg now REACHES a registered host-side servicer.
+- The blocker ADVANCED to a new, deeper error: `< 83:: a>[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute() Unknown
+  Attribute:0xA` (1×) → `createMediaInfo() l_pPrmStruct==NULL` (1×). The flood (26 retries on no-servicer)
+  collapsed to a single definitive servicer response — the servicer is alive and processing; it just does not
+  resolve attribute 0xA.
+
+SIGNIFICANCE. This is the FIRST time the MEDIA_CONFIG blocker (chased since §7.49.6) has been cleared im.elf-free,
+and it VINDICATES the §7.49.70 course-correction + §7.49.6's original "tractable — start the services" framing,
+while REFUTING §7.49.8's "no dlopen/init clears -1020" (that was wrong; it just required the correct component,
+InfraMediaConfig_Init, which §7.49.9 never tried — the media-DETECT libs of §7.49.74 were the wrong target,
+being senders). The i1 group (InfraMediaConfig/StillPool/Database) is the host-side MEDIA_CONFIG servicer, and
+calling it registers the owner of queue 0xcf016d so the subcpu's getMediaIdByAttribute is serviced.
+
+REMAINING (new, downstream). `getMediaIdByAttribute(attribute=0xA)` returns "Unknown Attribute:0xA" → the still-rec
+scenario's createMediaInfo still gets l_pPrmStruct==NULL (now because the media id is unknown, NOT because the
+servicer is absent). So object-create (FUN_003325dc) still does not fire — but the gate has moved from
+"servicer missing" to "attribute 0xA unresolved". Attribute 0xA (10) is likely a recording-media descriptor the
+MediaConfig DB resolves only when a recording medium (SD card) is present/registered — plausibly an emulator
+"no media mounted" condition, or a further init (CameraStillDate/AdjMedia, the rest of the i1 group) that
+populates the media DB. NEXT: RE what attribute 0xA is in getMediaIdByAttribute, and whether mounting/registering
+a media (or the remaining i1 inits) makes it resolve → unblocking the scenario toward object-create. This is now a
+concrete, in-scope, bounded sub-goal with real momentum. PREAPPFW_INIT pre[] permanently carries the i1 group
+(golden-order-correct + now proven to clear -1020). brick-0, emulator-only. Track B PRIMARY.

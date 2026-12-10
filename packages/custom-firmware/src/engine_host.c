@@ -431,7 +431,14 @@ int main(int argc, char **argv) {
              * and no object-create. Stock runs InfraAvbbc_Init in its init group because the subcpu is already
              * live at boot; engine_host keeps the subcpu PARKED until the SELF_GATE release just above, so we
              * call it HERE (engine now live, still before appFw). void(void) per the uniform IMDB .init ABI. */
-            static const char *pre[] = { "InfraAvbbc_Init", "Selector_init", 0 };
+            /* §7.49.75: §7.49.74 proved loading the media-DETECT libs (SENDERS to queue 0xcf016d) does NOT
+             * clear -1020. RE_UI_BRINGUP + §7.49.8 identify the ACTUAL MEDIA_CONFIG servicer as the i1 init group
+             * InfraMediaConfig_Init/InfraStillPool_Init/InfraDatabase_Init — all libObj exports (already loaded),
+             * and the thing that owns "0xCF016D (MediaConfig GetMediaInfo)". §7.49.9 only tested InfraAvbbc_Init+
+             * Selector_init, never this group. In stock these run host-side (im.elf) and satisfy the subcpu's
+             * cross-CPU sync-msg — so calling them here is the correctly-targeted test of clearing -1020. void ABI. */
+            static const char *pre[] = { "InfraAvbbc_Init", "Selector_init",
+                                         "InfraMediaConfig_Init", "InfraStillPool_Init", "InfraDatabase_Init", 0 };
             int k;
             for (k = 0; pre[k]; k++) {
                 init_fn f = (init_fn)resolve_sym("/usr/lib/libObj.so", pre[k]);
