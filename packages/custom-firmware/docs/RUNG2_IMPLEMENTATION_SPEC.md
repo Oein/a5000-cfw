@@ -2844,3 +2844,28 @@ launch shortcuts are proven insufficient. The remaining work is the substantial 
 (im.elf-hosted) stays PRIMARY because im.elf provides that routing natively. engine_host keeps the three test
 paths (STLREC_DIADEM / REQEXEC_TEST / REQEXEC_DIADEM / PREAPPFW_INIT) compile-flagged as documented attempts.
 brick-0, emulator-only.
+
+#### 7.49.18 Clarifies why the DRIVE failed: ModelConfig (the utility-0x80 scenario owner) is a CONFIG SINGLETON (initializeModelConfig/getModelConfig lifecycle), NOT a "model/XXX" view-model — so requestModelExecute was the wrong mechanism; the scenario kick is the engine EE_START/sequence orchestration (2026-12-10)
+
+Searched libObj for the model owning the utility-0x80 scenario. The scenario controller is created by
+`ModelConfig::realize` (§7.49.13), and `ModelConfig` (RTTI "11ModelConfig", base "15ModelConfigBase") is a
+**configuration SINGLETON** with lifecycle `initializeModelConfig` @0x312260 / `terminateModelConfig` @0x31227c /
+`getModelConfig` @0x312294 — it is NOT in the `model/XXX` path namespace (the real view-models are
+`model/STILL_REC` @0xbc9d22, `model/SCALAR_CAMERA`, `model/MOVIE_REC`, etc., resolved by IdGenerator::Get). So
+**ModelConfig is not a requestModelExecute target.**
+
+This explains the §7.49.15/§7.49.17 negatives cleanly: `requestModelExecute("model/STILL_REC")` targets a
+view-model execute path, but the object-create scenario at utility 0x80 belongs to the ModelConfig config
+singleton, which is driven through its own realize/activation lifecycle, not a view-model execute event. The
+host-side requestModelExecute DRIVE was aimed at the wrong mechanism — a useful elimination, not a fix.
+
+**Firm, evidence-based terminus for rung-② live-view.** Across §7.49.6-18, two independent methods (static RE
+§7.48 + runtime trace) and three eliminated host-side DRIVEs converge on: the ModelConfig scenario controller
+(utility 0x80) is created but ticked only by the engine's EE_START/scenario-SEQUENCE orchestration (the
+SequenceManager-driven activation, delivered through the appFw pump in Diadem mode and/or over the subcpu→host
+UIPC channel), which the re-host does not reproduce. This IS the replacement-transition core (CLAUDE.md §4), not a
+bounded API call. The full mechanism is mapped (observability channel, engine LIVE, scenario created-not-ticked,
+kick=event to utility 0x80, pump Diadem-gated, scenario owner = ModelConfig config singleton). Track B (im.elf-
+hosted) remains PRIMARY because im.elf runs this sequence orchestration natively. Next dedicated effort: reproduce
+im.elf's ModelConfig scenario-sequence activation (the EE_START/SequenceManager drive), OR wire the subcpu→host
+UIPC activation-event channel. brick-0, emulator-only.
