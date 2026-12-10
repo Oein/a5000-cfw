@@ -10,6 +10,7 @@
 | 0006 | [emuNAND — how far is it possible on the real device](0006.%20emunand-on-real-camera-feasibility.md) | storage stack and loop/bind/SD raw reads observed (emulator), guard hook points derived, userland switch unverified |
 | 0007 | [NAND write guard spec](0007.%20nand-write-guard-spec.md) | hook targets derived (Ghidra), **probe module insmod/rmmod verified in emulator, 8 chokepoints resolved**, CoW patch not implemented |
 | 0008 | [FTL physical leaf call contract (lld.ko)](0008.%20ftl-physical-leaf-contract.md) | **confirmed** (triple-verified by Ghidra+ELF+live): leaf=lld.ko (base 0x3f00f000), write/read/erase args, returns, (pblk,page) key, and shadow hook plan settled. Some field meanings need one runtime confirmation |
+| 0009 | [emunand-design-roadmap](<0009. emunand-design-roadmap.md>) | **emuNAND consolidated design + roadmap** (Workflow: 6-angle sweep+synthesis). Confirms A5K_GUARD_SHADOW live-verified (13 FTL leaves, oracle-delta-0 ×2); maps DONE/PARTIAL/OPEN (RAM-only shadow, teardown=cold-reboot, 2/3 consecutive-pass gate); SD-persistent vdisk design, full write-path coverage audit, FTL-leaf completeness, teardown hardening, a6400 emunand_vdisk ref; 10-step roadmap |
 
 ## Open items
 - emuNAND ([0006]/[0007]): ✅ oracle (physical-write counter) · ✅ guard spec (Ghidra) · ✅ loop offset tool (X5) done. Remaining: implement `a5k_nandguard.ko` + emulator insmod verification, FAT/exFAT parser, cold-boot SD userland switch, whether a bootloader dump exists
