@@ -4429,3 +4429,30 @@ emulator renders — and whose remaining blocker (MENU/funcMode-23, STATUS.md + 
 runtime ch53-record + funcMode dump that is now feasible in the emulator (normal boot renders; a5kinject injects).
 rung-② remains the long-term im.elf-free goal with the compositor reconstruction as its gating work item; the
 §7.49.75 MEDIA_CONFIG clearance and the view-logic advance are banked gains for it. brick-0, emulator-only.
+
+#### 7.49.79 ★ STATIC render wall CLOSED — av-cam VDF engine-compositor reconstructed at struct/ABI level (the §7.49.67/77 gating item), only 4 runtime values remain (2026-12-10)
+
+The engine-compositor reconstruction named in §7.49.77-78 as the gating work item was taken as far as static RE allows.
+av-cam was fully mapped (docs/RE/imaging/0013: 35034 fns; also RESOLVES §7.49.75 — av-cam has ZERO 0xcf016d/
+MEDIA_CONFIG, so that path is entirely im.elf/libObj Linux-side, confirming the host-side InfraMediaConfig fix), then
+the 4 VDF render clusters were decompiled into a RECONSTRUCTION SPEC (docs/RE/display/0010):
+  1. VPH scanout: 5-word descriptor {dim0,dim1,mode,colorspace,sel} + field derivation + program sequence
+     (drv->vt[0xa2c]=enable gate, drv->vt[0xa34]=set-VPH(5 args)) + mode 0x1b→10 special-case + the feeders.
+  2. OSD MapGen (ch53 custom-UI layer): 4× resource-id 0x2c5 OSD8888 planes (pixels at plane[i]+0x10), the 0x88/0x94
+     param-block layouts, MapGen OSD-type map (eng+0x12c query → 0/1/2), alpha via VdfDisplayCmdSetOsdAlpha.
+  3. Pin-connect = THE render wall, mechanism recovered: ObjPin::Connect is an osal SendAndRecv of a 0x70-byte
+     category-4 pin-command {pin_channel, opcode(2=free/else connect), sub, data} to the pin-manager task, whose
+     reply is committed into a connection-table singleton (FUN_439b292a/2a86). YC(ch51) producer = a 10×0x4c
+     stocker ring. This is literally why §7.49.67/77 was a wall: the connect IPCs a task whose external handlers are
+     halt-stubs when the engine is parked → reconstruction must keep that task alive OR replay the SendAndRecv +
+     replicate the edge-commit directly.
+  4. Submission ABI: osal envelope {class,len,msgId,body≤256}, 0x108-byte MSGQ::Get record, send-prim driver-vtable
+     slots (valloc +0x1f0 / send +0x1d4 / reply +0x1f8 / free +0x1f4), VFCScheduler = a 16-entry (handler,ctx) jump table.
+HONEST STATIC/RUNTIME SPLIT: everything structural is now known; the remaining wall is INTRINSIC (not an analysis gap) =
+4 runtime-only values, because every VDF driver/servicer object is a runtime-initialized global (singletons at
+0x43d6178c/88/84, VPH live-state 0x43d60380 — all 0x0 statically): (1) the concrete vtable leaves behind the virtual
+slots (esp. VPH vt+0xa2c/+0xa34 → the HW register write), (2) the numeric VDF-servicer + pin-manager queue ids, (3) the
+live vph_desc + engine geometry (vt+0x19c), (4) the pin-manager parked-state at reconstruction time. These are exactly
+the deferred emulator/device phase (CLAUDE.md §4). A practical bring-up path is given in display/0010 §bring-up. So the
+rung-② gating work item is no longer "reconstruct the compositor" (done statically) but "dump 4 runtime values + drive
+the recovered sequences" — a much smaller, well-delimited emulator task. brick-0, emulator-only.
