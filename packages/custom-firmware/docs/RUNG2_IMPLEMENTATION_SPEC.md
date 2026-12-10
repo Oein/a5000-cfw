@@ -2995,3 +2995,36 @@ It is NOT yet validated: it needs the correct object names, the ObjMsg construct
 object names + pin-connect order the still-rec sequence uses (from libBizFw sequence tables or the ViewStlRec
 model). If tractable, a direct-ObjIf engine_host DRIVE could create the live-view object graph without the
 SequenceManager — a genuinely new, in-scope avenue. Still brick-0, emulator-only; Track B remains PRIMARY.
+
+#### 7.49.23 MWF::ObjIf API structure decoded + the two activation sub-paths CONVERGE on one missing artifact: the still-rec SEQUENCE DEFINITION (object names + pin topology + order) (2026-12-10)
+
+Decompiled the three ObjIf primitives:
+- `CreateObject(name, ObjMsg*, ErrCd*)`: validates name (non-null, ≤0x32 chars) and ObjMsg; looks the name up in a
+  registry (50 slots × 0x6c bytes, strcmp-keyed); on miss, `OpenLib(name)` then `InitLib(name)` — i.e. it dlopens
+  `<name>` and constructs the instance, caching it by name. So objects are created BY NAME (the name resolves to a
+  loadable object module), returning a handle.
+- `StartObject(obj)`: thin wrapper → `(*obj->vtable[0x1c])(obj)`.
+- `ConnectPin(obj, ObjMsg*, dst, viewer)`: thin wrapper → `(*obj->vtable[0xc])(obj, ObjMsg, dst, viewer)`.
+- ObjMsg is a `Param`-derived structure (ParamDump::dump((Param*)ObjMsg)) — a structured key/value message, not a
+  flat struct; building one needs the Param API.
+
+**Convergence.** There are exactly two ways to light up the live-view object graph im.elf-free, and both need the
+SAME artifact:
+1. Reproduce the SequenceManager (libBizFw) so it runs the still-rec sequence → it issues CreateObject/GetPin/
+   ConnectPin/StartObject in the right order. Needs the sequence definition + the ExecCmd/Sequence factories.
+2. Replay the object operations DIRECTLY from engine_host via MWF::ObjIf (bypassing the SequenceManager). Needs
+   the exact object names, the ObjMsg/Param contents, and the pin-connect topology+order the sequence uses.
+
+Both reduce to recovering the **still-rec sequence definition**: which objects (names) are created, which pins are
+connected to which, and in what order (SequencePinConnect guards on pins populated by earlier steps — §7.46/7.48).
+That definition lives in libBizFw (AbstractSequenceFactory / the per-model sequence tables) and/or the Mpr model
+DB (libmpr/libmprctrl/libInfraScalarMpr). So the next concrete RE artifact is that sequence/pin table for
+model/STILL_REC — after which the direct-ObjIf replay (sub-path 2) is the smaller, more tractable, in-scope DRIVE
+to attempt in engine_host (CreateObject the graph, ConnectPin per the recovered topology, StartObject), with the
+Param/ObjMsg construction as the remaining build detail.
+
+This closes the §7.49 arc's characterization at full depth: blank panel ← ch53=0 ← no object-create ← scenario SM
+(utility 0x80, event 0x16060006) never driven ← no sequence emitter ← the still-rec sequence is never run/replayed.
+Every layer is now mapped with named, addressed entry points; the one unrecovered artifact is the still-rec
+sequence definition (object+pin table). brick-0, emulator-only, static. Track B remains PRIMARY (im.elf runs the
+sequence natively).
