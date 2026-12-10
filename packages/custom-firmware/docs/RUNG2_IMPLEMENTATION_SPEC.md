@@ -4236,3 +4236,33 @@ RISK/COST: wrong init order/args or StartThreads-before-proper-ctor can fault th
 first concrete, in-scope, evidence-backed experiment to actually TEST (not statically assume) whether MEDIA_CONFIG
 -1020 is clearable by bringing up the media stack — the step §7.49.8 foreclosed. brick-0, emulator-only. Track B
 PRIMARY.
+
+#### 7.49.72 ★ MEDIA_STACK experiment RUN (first result): media stack loads+inits CRASH-FREE im.elf-free, but -1020 persists exactly as §7.49.71 predicted → StartThreads is confirmed the needed step (2026-12-10)
+
+Implemented the §7.49.70-71 experiment: added opt-in `-DMEDIA_STACK` to engine_host (kDeps += libInfraMedia
+Common/Detect/Mount RTLD_GLOBAL; PREAPPFW block += `mcmn_init → InfraMediaDetect_Init → InfraMediaMount_Init` in
+the golden order, after InfraAvbbc_Init+Selector_init, before Application_System_Init). Built engine_host_media
+(a5k-cross: PREAPPFW_INIT+MEDIA_STACK+APPFW_INIT+STLREC_TEST="view/STLREC"), ran it on clean so_boot2_pristine via
+full_go2_present.py (engine PARKED/GATE_SKIP, printk-quiet). Boot m6 (after m1-m5 retries, the ~50% sole-owner
+nondeterminism), EXC=0:
+
+CONFIRMED RESULTS:
+- **The media stack loads and initializes CRASH-FREE in the re-host.** All three `[media] CALL mcmn_init /
+  InfraMediaDetect_Init / InfraMediaMount_Init` ran, `media stack init done`, then Application_System_Init +
+  appFw came up normally. So loading+init'ing the unloaded media stack is brick-0-safe im.elf-free — the implicit
+  "don't bother / risky" posture behind §7.49.8's static dismissal is empirically wrong: it is safe to do.
+- **MEDIA_CONFIG -1020 PERSISTS (26 occurrences):** `< 83:: a>[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute()
+  osal_snd_sync_msg NG:0xFFFFFC04` + `createMediaInfo() l_pPrmStruct==NULL` still flood from the engine subcpu
+  (`< 83::` = the subcpu client). So calling the three _Init functions did NOT clear -1020 — EXACTLY as the
+  §7.49.71 caveat predicted: _Init creates the objects + registers Mcmd command handlers but does NOT call
+  StartThreads, and StartThreads (its threads' Main) is what calls osal_reg_msg_queue_cb to register the HOST-side
+  servicer for queue 0xcf016d. Without that registration the subcpu's cross-CPU sync-msg finds no servicer.
+
+READING: this is a POSITIVE incremental result, not a dead end. It (a) de-risks the approach (crash-free), (b) puts
+the media servicer objects in-process, and (c) empirically confirms the recipe's remaining step is StartThreads
+(the osal queue-callback registration), narrowing the §7.49.71 uncertainty to a single concrete action. The client
+being `< 83::` (subcpu) confirms the servicer must be registered HOST-side for the cross-CPU (UIPC) sync-msg to
+resolve — which is precisely what InfraMediaDetect/Mount::StartThreads do. NEXT: drive
+`InfraMediaDetect::StartThreads` (+ InfraMediaMount::StartThreads) after the _Init calls. They take only `this`
+(the object the _Init stored in a static slot); retrieve `this` (static slot = lib_base + RVA) and call the
+exported mangled symbols. brick-0, emulator-only. Track B PRIMARY.

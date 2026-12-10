@@ -149,6 +149,16 @@ static const lib_dep_t kDeps[] = {
      * that path spins/blocks and hangs the host under QEMU TCG (observed: the stack loads in <25 s
      * without it, then hangs >170 s once it is dlopen'd). So it is loaded only on the --go path,
      * in the kInit loop, after odl/MWF/ABT/infra inits have run. */
+#ifdef MEDIA_STACK
+    /* SPEC §7.49.70-71: the MEDIA_CONFIG sync-msg channel (well-known queue 0xcf016d) is serviced by the
+     * media/mpr subsystem stack that engine_host does NOT load — libInfraMediaDetect/Mount run receive-loop
+     * threads on that channel (StartThreads: SetSendId(0xcf016d)+osal_reg_msg_queue_cb+osal_rcv_msg_tmo).
+     * §7.49.8 dismissed loading this stack on STATIC grounds only; §7.49.9 never actually loaded it. Load it
+     * (RTLD_GLOBAL, as stock's preload set does) so its inits can register/own the queue. Opt-in only. */
+    { "/usr/lib/libInfraMediaCommon.so", 1 },
+    { "/usr/lib/libInfraMediaDetect.so", 1 },
+    { "/usr/lib/libInfraMediaMount.so",  1 },
+#endif
     { 0, 0 }
 };
 
@@ -429,6 +439,37 @@ int main(int argc, char **argv) {
                 else     fprintf(stderr, "  [pre-appFw] %s unresolved\n", pre[k]);
             }
             usleep(300 * 1000);  /* let AVBBC settle its subcpu channel before appFw brings up the model graph */
+        }
+#endif
+#ifdef MEDIA_STACK
+        {   /* SPEC §7.49.70-71: bring up the media stack so the MEDIA_CONFIG channel (queue 0xcf016d) gets an
+             * owning servicer and the persistent -1020 ("no servicer") can clear. Golden order (§7.49.8): the
+             * media group runs after the pre-appFw infra inits, before Application_System_Init.
+             *   mcmn_init            (libInfraMediaCommon) — void, self-contained (mon/mem/mmap/buf/log/param/
+             *                          drv/dmm/mcmd sub-inits), the low driver layer the detect/mount threads sit on
+             *   InfraMediaDetect_Init (libInfraMediaDetect) — new InfraMediaDetect + ctor + RegisterCommand
+             *   InfraMediaMount_Init  (libInfraMediaMount)  — likewise
+             * NB (§7.49.71): these _Init fns create the objects + register command handlers but do NOT call
+             * StartThreads (which actually spawns the receive-loop threads that register the osal queue callback).
+             * This first MEDIA_STACK test registers the servicer objects and relies on the LIVE engine subcpu
+             * (§7.49.6, already issuing media sync-msgs) + the OSAL loop to drive the start commands. If -1020
+             * persists, the follow-up drives InfraMediaDetect::StartThreads / InfraMediaMount::StartThreads
+             * (exported: _ZN16InfraMediaDetect12StartThreadsEv / _ZN15InfraMediaMount12StartThreadsEv) explicitly.
+             * All brick-0, emulator-only, opt-in via -DMEDIA_STACK. */
+            static const struct { const char *lib; const char *sym; } med[] = {
+                { "/usr/lib/libInfraMediaCommon.so", "mcmn_init" },
+                { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init" },
+                { "/usr/lib/libInfraMediaMount.so",  "InfraMediaMount_Init" },
+                { 0, 0 }
+            };
+            int mi;
+            for (mi = 0; med[mi].sym; mi++) {
+                init_fn mf = (init_fn)resolve_sym(med[mi].lib, med[mi].sym);
+                if (mf) { fprintf(stderr, "  [media] CALL %-22s (%s) (SPEC §7.49.71)\n", med[mi].sym, med[mi].lib); mf(); }
+                else      fprintf(stderr, "  [media] %-22s unresolved (%s)\n", med[mi].sym, med[mi].lib);
+            }
+            usleep(300 * 1000);  /* let the media threads/commands settle before appFw */
+            fprintf(stderr, "  [media] media stack init done (SPEC §7.49.71); -1020 cleared? -> check WRPPR_MEDIA_CONFIG in log\n");
         }
 #endif
 #ifdef APPFW_INIT
