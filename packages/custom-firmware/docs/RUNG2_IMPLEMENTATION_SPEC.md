@@ -3077,3 +3077,23 @@ points at every layer and runtime verification at the creation layer; all host-s
 evidence; the sole unrecovered artifact is the CAMERA_SCN_EE_* still-rec scenario's object+pin sequence table,
 whose recovery is a dedicated deep-RE effort feeding a direct MWF::ObjIf object-graph replay in engine_host (or a
 SequenceManager reproduction). UI/menu-layer render is achieved im.elf-free (§7.45). Track B remains PRIMARY.
+
+#### 7.49.26 Addendum (object-type registry located; confirms the missing artifact is the per-mode SEQUENCE, not the registry): objmgr_tick advances lifecycle only; object type names self-register at known sites (2026-12-10)
+
+Two more data points narrowing the one remaining artifact:
+- `objmgr_tick` FUN_003099b0 does NOT call `Obj*_Create` — it advances an already-created pending item's lifecycle
+  (FUN_0030958c prep → FUN_00328d44 ×2 pin checks → sets item+4 = 0xb/0xc → FUN_00328dc8 connect + FUN_00308728).
+  So objects exist by the time objmgr_tick runs; it drives their pin-connect/start. Creation happens earlier (at
+  enqueue time, from the model realize path).
+- The object-TYPE names are defined strings with code xrefs = the per-type self-registration (name→factory) the
+  CreateObject(name) lookup uses: `ObjStillRecorder` @0xb3aeaf → FUN_0081bfe8/FUN_0081c080/FUN_0081c110 (near
+  ObjStillRecorder_Create 0x825d18); `ObjDisplay` @0xb3ae93 → FUN_00a0a7e8; `ObjScalar` @0xb212a0 → FUN_002a7e7c/
+  FUN_002a7f14. This is the object-type REGISTRY, present and mapped.
+
+This confirms the split precisely: the object-type registry and the create/connect/start primitives are all present
+and located; the ONLY unrecovered piece is the per-mode (still-rec) SEQUENCE — which object types to instantiate,
+the pin topology among them, and the order — which lives in the model-realize/sequence code and is reached by
+numeric scenario-id, not by the trace-string table (§7.49.25). Recovering it = trace model/STILL_REC's realize →
+enqueue sites → the scenario case-1 (event 0x16060006) list-walk, capturing per-item object type + pin wiring. That
+is the dedicated deep-RE task; all surrounding machinery is now addressed. (Registry entry points above are the
+starting handles.) brick-0, emulator-only, static. Track B PRIMARY.
