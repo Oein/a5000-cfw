@@ -3804,3 +3804,35 @@ likely BUILDS the pending list and case1 (or a state advance) TRIGGERS the walk.
 boot-test running) of FUN_0032ecb0 (case6) and FUN_003325dc + its caller to find the exact sub-state gate / trigger.
 Note: running heavy Ghidra concurrently with a boot-test starves the emulator CPU and fails the boot (§7.49.48/49A),
 so this RE runs only while no boot campaign is active. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.53 DECISIVE: object-create is case1 (0x16060006) and it (like case6) requires a keyed ParamList on the event — bare events can never fire it. Exact remaining recipe now fully mapped (2026-12-10)
+
+Static RE of the scenario handler FUN_00332d34 (safe: no boot-test running) fully explains why iter4-iter9 never
+fired object-create, and it is NOT a delivery problem:
+
+- **Handler switch** = `case = getId + 0xe9f9fffb` (so case1 = id 0x16060006, case6 = 0x1606000b).
+- **case1 (0x16060006) IS the object-create trigger** (reconfirms §7.49.21 over the §7.49.35 reading): it walks
+  `*(DAT_003325d8)+0x6c` (the pending list) calling FUN_003099b0 (objmgr_tick) per entry, and sets that object's
+  state to 0xb. BUT it is gated three ways:
+  1. `FUN_0032ed1c(scn, ev) != 0` — which does `ParamList::get(Event::getParamList(ev), 0x16060005, 1)`. The event
+     MUST carry a ParamList containing a param keyed 0x16060005. A bare event (empty ParamList) returns 0 -> case1
+     early-exits (debugPrint 0x52), no object-create. **This is why my iter4/iter7 0x16060006 did nothing.**
+  2. `*(scn+8) == 1` — but the scenario ctor FUN_00330ca8 sets `*(scn+8) = 0` and `*(scn+0x10) = 0xa`. Something must
+     advance the sub-state to 1 first (setter not yet located — a state transition driven by earlier events).
+  3. pending list (+0x6c) non-empty (§7.49.11 observed 6 entries from realize).
+- **case6 (0x1606000b topology)** likewise needs a keyed ParamList: FUN_0032ecb0 does
+  `ParamList::get(getParamList(ev), 0x16060004, 1)`; the param VALUE is the ObjMsg (0x12005006...). My iter8/9 put the
+  key at event+0x14, which the handler ignores -> empty-ParamList error 0x57, no pending-list build.
+
+So EVENT REPLAY with bare Events is structurally incapable of driving object-create. The exact remaining recipe:
+1. Build each event with a real ParamList (ParamList::ParamList @0x71912e, ParamList::add(pl,key,ParamBase*)
+   @0x7195d6, Event::setParamList @0x714352) carrying a ParamBase whose value is the ObjMsg, keyed 0x16060004
+   (topology) / 0x16060005 (object-create).
+2. Advance the scenario sub-state *(scn+8) to 1 (find/trigger the setter).
+3. Then case1 walks the pending list -> object-create.
+
+Remaining RE to start the next build: the ParamBase subtype that carries an unsigned-long ObjMsg and its ctor (so
+the ParamList::add value can be constructed), and the *(scn+8)->1 setter. This is precisely the stock orchestrator's
+event-construction (ParamList-carrying topology+create events), i.e. the §7.48 "SequenceManager/EE_START
+orchestration" expressed concretely. Delivery, class, heap-ownership, timing, and the handler semantics are now all
+solved/mapped; the next phase is ParamList event construction. brick-0, emulator-only. Track B PRIMARY.
