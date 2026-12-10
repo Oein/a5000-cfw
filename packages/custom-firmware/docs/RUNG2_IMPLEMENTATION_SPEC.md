@@ -2910,3 +2910,22 @@ orchestration and/or the subcpu over UIPC). Remaining work, now precisely bounde
 queue-identity for -1020 (host↔subcpu msgq unification). Both are the replacement-transition orchestration core
 (CLAUDE.md §4); Track B (im.elf-hosted) stays PRIMARY because im.elf emits this activation natively. brick-0,
 emulator-only.
+
+#### 7.49.20 Refinement: FUN_0032ea4e/ea28 are widely-called ENQUEUE helpers (not a one-shot activation target), and they no-op/error until the scenario is pre-activated (main state 0xa→0xb AND sub-state *(scn+8) 0→1/2) — confirming activation precedes object enqueue (2026-12-10)
+
+Chasing "what emits the category-0x12000000 event": FUN_0032ea4e/FUN_0032ea28 are called (UNCONDITIONAL_CALL)
+from ~150 sites across libObj, i.e. they are a shared "enqueue an object into the object-create scenario" helper,
+not a callback and not a single activation entry point. FUN_0032ea4e reads the scenario sub-state `*(scn+8)`
+(initialized to 0 by the ctor) and branches: sub-state 1 → append work item (operator_new(0x38) → scenario
+pending list +0x9c); sub-state 2 → same after a trace; sub-state 0 (or subfield==0x16) → testmode_debugPrint
+error, returns code 0x43 WITHOUT enqueuing. So while the scenario sits at ctor defaults (main state 0xa, sub-state
+0), these helpers error out rather than enqueue. Also confirmed FUN_0032eba0 and FUN_0032eb78 are BOTH
+`setBlogData(7,…)` trace loggers (param<<4 trace codes), not state machinery.
+
+Consequence: the activation is strictly prior to and separate from object enqueue — the scenario must first be
+advanced (main 0xa→0xb and sub-state 0→1/2) by the session/sequence orchestration before any of the ~150 enqueue
+sites can populate the build list and before FUN_003325dc/objmgr_tick drain it. This rules out "just call an
+enqueue helper from the host" as a shortcut (it would hit the sub-state-0 error path) and reconfirms that the only
+correct driver is the EE_START/SequenceManager activation that sets the scenario running — the replacement-
+transition orchestration core. No new host-side shortcut remains; the live-view terminus stands, now characterized
+down to the scenario's dual-state (main+sub) activation precondition. brick-0, emulator-only, static-only.
