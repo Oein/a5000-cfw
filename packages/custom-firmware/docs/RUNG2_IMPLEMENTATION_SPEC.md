@@ -2646,3 +2646,39 @@ OBJECT-CREATE tick specifically, now cleanly separated from the model-realize ph
 Net: the rung-② live-view terminus is two precisely-separated host-side gaps — (a) msgq-id/branch of the media
 servicer reg, (b) the object-create tick's gating event — both now probe-addressable in libObj. brick-0,
 emulator-only.
+
+#### 7.49.11 Static terminus for gap (b): the object-create tick FUN_003325dc is dispatched via computed/vtable addressing (0x33278c/0x3328fc, Ghidra-unanalyzable) — independently reaching the subagent's "needs a runtime model-manager dump" conclusion; gap (a) media-servicer shows a static qid/servicer-reg global difference likely unified at runtime (2026-12-10)
+
+Decompiled the object-create path (Ghidra, libObj):
+- `FUN_003325dc` (activation/object-create tick): its **param_3==0 branch** is the object-create driver — it walks
+  the pending-object list at `*DAT_003325d8 + 0x6c` (the §7.49.3 list filled with 6 entries) and calls
+  `FUN_003099b0` (objmgr_tick) per object → Obj*_Create → SequencePinConnect. The param_3!=0 branch does NOT
+  create objects (state bookkeeping + a conditional FUN_00332474). So for paint, FUN_003325dc must run with
+  param_3==0 and a non-empty list.
+- **Callers of FUN_003325dc** = `FUN_00332474` (@0x33251c) and `FUN_0032ea28` (@0x332756; FUN_0032ea28 is a
+  ~150-caller generic utility, not a specific path — and this region's Ghidra function boundaries are unreliable).
+- **Callers of FUN_00332474** = FUN_003325dc (mutual), FUN_003323d8, and **0x33278c / 0x3328fc — addresses in a
+  region Ghidra leaves with no function ("?")**: the undefined indirect-dispatch area (the §7.28 computed-dispatch
+  pattern). So the activation entry into the object-create path is a **vtable / function-pointer dispatch**, not a
+  statically resolvable call.
+
+This independently reaches the RE subagent's §7.49.8 conclusion: the engine model-manager dispatches model
+activation (and thus FUN_003325dc) via **computed addressing** that static analysis cannot follow — determining
+why it does not fire in the re-host needs a **runtime trace of the indirect-dispatch site** (a watchpoint/trace on
+the DAT_003325d8 state object and the 0x33278c/0x3328fc dispatch, during a good boot). The runtime trace already
+localized the break: `modelmgr_sm` (FUN_00715d60) fires ×21 and the model realize methods run (ModelConfig::realize
+×1, §7.49.10), but the activation tick FUN_003325dc fires ×0 — so the break is specifically at the computed
+activation-dispatch between "models realized" and "FUN_003325dc(param_3==0)".
+
+Gap (a) note (media servicer): statically, the client `getMediaIdByAttribute` sends to queue `*0xe90c10`
+(static 0xcf016d) while the servicer `FUN_0030bb9c` (called unconditionally by ModelConfig::realize) registers
+`osal_reg_sync_msg_queue_cb(*0xe90c14)` (static 0x87017b) — different globals/values. Since stock works, these are
+almost certainly osal_dynamic_id TEMPLATES unified to a single runtime id by an init before use (the DATA writes at
+0x30a6dc/0x30a6e0), OR the client (`< 83::` prefix = engine SUBCPU) and the host-side servicer (engine_host libObj,
+where ModelConfig::realize fired) are in two different libObj instances communicating over UIPC — a host/subcpu
+split that makes MEDIA_CONFIG a likely SYMPTOM of gap (b), not the paint-critical blocker. Deferring gap (a) as
+secondary.
+
+**Paint-critical next step (dedicated):** runtime vtable-dispatch trace of the FUN_003325dc activation — instrument
+the 0x33278c/0x3328fc indirect call and the DAT_003325d8 state object to find the missing condition/event between
+model-realize and object-create. brick-0, emulator-only.
