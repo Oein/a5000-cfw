@@ -2614,3 +2614,35 @@ The remaining question is exactly the subagent's un-found item: why the host mod
 not proceed from realize to activation. NEXT: a runtime trace of the model-manager state machine during a good
 boot — what it dispatches/waits on between realize_dispatch (fires ×6) and the activation tick (FUN_003325dc,
 fires ×0) — to find the missing transition/event. brick-0, emulator-only.
+
+#### 7.49.10 ★ Surprise refinement (runtime model-manager trace): ModelConfig::realize DOES run (×1) — so the realize methods ARE dispatched; the wall splits into (a) the media servicer staying ineffective despite realize running and (b) the object-CREATE tick (FUN_003325dc/objmgr_tick) never firing (2026-12-10)
+
+Runtime a5ktrace of the model-manager (engine_host_stlrecp, clean EXC=0 boot, `openView("view/STLREC")=0`×6),
+libObj file-offset probes:
+- `realize_dispatch` (0x708eb6) = **6**, `modelmgr_sm` (FUN_00715d60, 0x705d60) = **21**
+- `modelconfig_descreg` (0x3022a4, ModelConfig descriptor[0]) = **1**
+- **`modelconfig_realize` (0x3022e0, ModelConfig descriptor[1] = the §7.49.8 servicer registrar via FUN_0030bb9c)
+  = 1 — it IS called**
+- `activation_tick` (FUN_003325dc, 0x3225dc) = **0**, `objmgr_tick` (FUN_003099b0, 0x2f99b0) = **0**
+
+This **partly refutes** the §7.49.4/§7.49.9 framing that the model realize/activation methods are never dispatched:
+the model realize methods DO run — including `ModelConfig::realize` (0x3022e0), the function the subagent
+identified as the one that registers the MEDIA_CONFIG msgq-0xcf016d servicer. So the wall is NOT "activation not
+dispatched at all". It splits into two sharper, separate gaps:
+
+**(a) Media servicer ineffective despite ModelConfig::realize running.** `ModelConfig::realize` fired once, yet
+`[WRPPR_MEDIA_CONFIG] … -1020` persists. So either its servicer-registration branch (FUN_0030bb9c →
+osal_reg_sync_msg_queue_cb) is not reached (an early-return path), or it registers a different msgq id than the
+client's 0xcf016d (the subagent's flagged id-match ambiguity), or it is a timing race vs the engine's t≈39
+query. Decisive next probe: FUN_0030bb9c (0x2fbb9c) — does the servicer-reg call actually fire inside
+ModelConfig::realize?
+
+**(b) Object-CREATE tick never fires.** `activation_tick`/`objmgr_tick` = 0 ⇒ ObjCamera/ObjRenderer are not
+instantiated and no SequencePinConnect runs, so even with media working nothing would paint. This is a SEPARATE
+step from the model realize methods (which run): FUN_003325dc (the object-create driver) is gated on something
+the re-host doesn't provide, downstream of realize. The §7.49.4 "single event" localization still holds for the
+OBJECT-CREATE tick specifically, now cleanly separated from the model-realize phase (which works).
+
+Net: the rung-② live-view terminus is two precisely-separated host-side gaps — (a) msgq-id/branch of the media
+servicer reg, (b) the object-create tick's gating event — both now probe-addressable in libObj. brick-0,
+emulator-only.
