@@ -596,6 +596,55 @@ static int sdb_deser(const u8 *buf)
     g_sdb_restored++;
     return 1;
 }
+
+/* --- flush / restore engine (host-testable; block I/O is a pluggable sink/src) ---
+ * Layout on the EMUNAND.SHD extent is a FIXED 1:1 map: slot s -> record at byte
+ * offset s*SDB_REC_SZ. No journal needed — each record is self-describing
+ * (magic+crc), empty slots never carry a valid magic so restore just skips them.
+ * The sink writes one SDB_REC_SZ record for slot s; the src reads it back. Both
+ * return 0 on success. The kernel build wires these to a bio-based block I/O
+ * (below, !A5K_SHADOW_HOSTTEST); the host test wires an in-RAM array, so all of
+ * the drain/dedup/offset/restore logic here is unit-tested off-target. */
+static int  (*g_sdb_sink)(const u8 *rec, u32 slot);
+static int  (*g_sdb_src)(u8 *rec, u32 slot);
+static u8   g_sdb_recbuf[SDB_REC_SZ];     /* module BSS scratch (not on stack: 4.5 KB) */
+static u32  g_sdb_synced, g_sdb_restore_runs, g_sdb_drain_runs;
+
+/* serialize slot s and hand the record to the sink. returns 1 if written. */
+static int sdb_flush_one(u32 s)
+{
+    if (!g_sdb_sink) return 0;
+    if (!sdb_ser(s, g_sdb_recbuf)) return 0;          /* empty slot: nothing */
+    if (g_sdb_sink(g_sdb_recbuf, s) == 0) { g_sdb_synced++; return 1; }
+    return 0;
+}
+
+/* drain the dirty ring to the sink. On ring-overflow (g_dr_resync) fall back to a
+ * full walk of every non-empty slot. Caller holds whatever serializes the ring. */
+static void sdb_flush_drain(void)
+{
+    g_sdb_drain_runs++;
+    if (g_dr_resync) {
+        u32 s;
+        g_dr_resync = 0;
+        g_dr_head = g_dr_tail = 0;                     /* ring superseded by full walk */
+        for (s = 0; s < SH_N; s++)
+            if (g_slot[s].state != ST_EMPTY) sdb_flush_one(s);
+        return;
+    }
+    while (!sdb_ring_empty()) sdb_flush_one(sdb_ring_pop());
+}
+
+/* read every record slot back through the src and apply it. returns #applied. */
+static u32 sdb_restore_all(void)
+{
+    u32 s, n = 0;
+    if (!g_sdb_src) return 0;
+    g_sdb_restore_runs++;
+    for (s = 0; s < SH_N; s++)
+        if (g_sdb_src(g_sdb_recbuf, s) == 0 && sdb_deser(g_sdb_recbuf)) n++;
+    return n;
+}
 #endif /* A5K_GUARD_SDBACK */
 
 /* is (pblk,page) serviceable from shadow (written page, or page of an erased

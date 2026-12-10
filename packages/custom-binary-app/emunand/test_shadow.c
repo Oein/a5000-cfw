@@ -80,6 +80,16 @@ static int mock_orig_rd(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
     return 0;
 }
 
+#ifdef A5K_GUARD_SDBACK
+/* in-RAM mock of the SD extent: one SDB_REC_SZ record per shadow slot (1:1 map) */
+static u8 (*g_mock_sd)[SDB_REC_SZ];
+static u32 g_mock_writes;
+static int mock_sink(const u8 *rec, u32 slot)
+{ if (slot >= SH_N) return -1; memcpy(g_mock_sd[slot], rec, SDB_REC_SZ); g_mock_writes++; return 0; }
+static int mock_src(u8 *rec, u32 slot)
+{ if (slot >= SH_N) return -1; memcpy(rec, g_mock_sd[slot], SDB_REC_SZ); return 0; }
+#endif
+
 static int g_fail;
 static void chk(const char *name, int ok)
 {
@@ -358,6 +368,62 @@ int main(void)
         chk("tomb record applied", sdb_deser(trec) == 1);
         chk("row removed by tomb restore", sh_find((13u << 6) | 5u, 0) == SH_N);
     }
+    /* S10: flush-drain -> mock SD -> wipe -> restore-all round-trip + resync path */
+    printf("== S10 SD-back flush/restore engine (GAP E kernel-logic half) ==\n");
+    g_mock_sd = malloc((size_t)SH_N * SDB_REC_SZ);
+    if (!g_mock_sd) { fprintf(stderr, "mock_sd malloc\n"); return 2; }
+    memset(g_mock_sd, 0, (size_t)SH_N * SDB_REC_SZ);   /* all-empty records */
+    g_sdb_sink = mock_sink; g_sdb_src = mock_src;
+    reset_shadow();
+    g_mock_writes = 0;
+    {
+        u32 npg = 4, tot = npg * PAGE_SZ, i;
+        u8 *wbuf = lo_alloc(tot); pat_fill(wbuf, tot, 88);
+        u32 lensw[1] = { tot };
+        u32 *pp = mk_ppage(20, 40), *sg = mk_sg(wbuf, lensw, 1), out = 0;
+        sh_w_pblk(pp, npg, &out, sg, 0);
+        chk("4 pages written+dirty", g_sh_count == 4 &&
+            ((g_dr_head - g_dr_tail + SDB_RING_N) % SDB_RING_N) == 4);
+
+        sdb_flush_drain();
+        chk("drain synced 4 records", g_sdb_synced == 4 && g_mock_writes == 4);
+        chk("ring emptied by drain", g_dr_head == g_dr_tail);
+
+        /* wipe RAM shadow, restore from mock SD */
+        for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
+        g_sh_count = 0; g_sdb_restored = 0;
+        chk("table empty pre-restore", g_sh_count == 0);
+        u32 nr = sdb_restore_all();
+        chk("restore applied 4 (skipped empty slots)", nr == 4 && g_sh_count == 4);
+
+        u8 *rbuf = lo_alloc(tot); memset(rbuf, 0, tot);
+        u32 lensr[1] = { tot };
+        u32 *pp2 = mk_ppage(20, 40), *sg2 = mk_sg(rbuf, lensr, 1), o2 = 0;
+        chk("read restored ret 0", sh_r_pblk(pp2, npg, &o2, sg2, 0) == 0);
+        chk("restored data == original", pat_ok(rbuf, tot, 88));
+    }
+
+    /* S10b: ring-overflow resync falls back to a full-slot walk */
+    printf("== S10b resync full-walk fallback (GAP E) ==\n");
+    memset(g_mock_sd, 0, (size_t)SH_N * SDB_REC_SZ);
+    reset_shadow();
+    g_mock_writes = 0;
+    {
+        /* seed 3 slots directly, then force resync (as if the ring overflowed) */
+        u8 *wbuf = lo_alloc(PAGE_SZ); pat_fill(wbuf, PAGE_SZ, 7);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 blks[3] = { 30, 31, 32 }, k;
+        for (k = 0; k < 3; k++) {
+            u32 *pp = mk_ppage(blks[k], 1), *sg = mk_sg(wbuf, lens1, 1), o = 0;
+            sh_w_pblk(pp, 1, &o, sg, 0);
+        }
+        g_dr_resync = 1;                 /* simulate overflow: ring indices now untrusted */
+        g_sdb_synced = 0; g_mock_writes = 0;
+        sdb_flush_drain();
+        chk("resync cleared", g_dr_resync == 0);
+        chk("full-walk synced all 3 non-empty slots", g_sdb_synced == 3 && g_mock_writes == 3);
+    }
+    free(g_mock_sd); g_mock_sd = 0; g_sdb_sink = 0; g_sdb_src = 0;
 #endif /* A5K_GUARD_SDBACK */
 
     printf("\n%s (fails=%d)\n", g_fail ? "SOME TESTS FAILED" : "ALL TESTS PASSED", g_fail);
