@@ -4456,3 +4456,24 @@ live vph_desc + engine geometry (vt+0x19c), (4) the pin-manager parked-state at 
 the deferred emulator/device phase (CLAUDE.md §4). A practical bring-up path is given in display/0010 §bring-up. So the
 rung-② gating work item is no longer "reconstruct the compositor" (done statically) but "dump 4 runtime values + drive
 the recovered sequences" — a much smaller, well-delimited emulator task. brick-0, emulator-only.
+
+#### 7.49.80 ★ The §7.49.24 "one remaining artifact" (EE_SETUP_START_STOP object/pin table) RECOVERED SYMBOL-LEVEL (2026-12-10)
+
+RE of the scenario plugin `CAMERA_SCN_EE_SETUP_START_STOP.so` (docs/RE/binaries/0034) — a symbol-BEARING binary, far clearer
+than the stripped av-cam — recovers the full EE (engine-eval live-view) SETUP/START/STOP orchestration that §7.48/§7.49
+identified as the render-wall kick, and byte-for-byte CONFIRMS the §7.16 hardcode. It is the only one of the 35 scenario
+plugins that links dataflowInfraFramework.so and drives the typed DataflowInfra pin bus (not InterSndMsgSync):
+  - scenario_run(args,8): osal_dynamic_id(42,220,&myId) (src 0xdc0000); SETUP nibble-unpacks 8 bytes → 10 SetPram* setters
+    with dirty flags; SetPramMode maps mode→scenario code 0x3000 idle / 0x3003 EE-start / 0x3006 stop.
+  - START (9 steps): PinConnect → SetPathVDF{0x2001,0x400,0x80} → SetPanelMute{..,0x301} → SetPanelEvfOut{..,0x100} →
+    SetPanelBrightness{..,0x102} → SetPanelColor{..,0x104} → SetStill → SetMovie → SetMode → cam_scn_scn_mode, + SetEE 0x3003.
+  - PinConnect emitter: `_MSG_PIN_REQUEST_CONNECT` = 0x28-byte msg {msgId 0x1000, ver 1, size 0x28, class 2}, SRC{type0,dir2,
+    sub0,pathId} + DST{type0,dir1,sub0,pathId}, literals pathId 0x50004 / 0x59000E, via DataflowInfraSender::SendASync +
+    DataflowInfraReceiver::ReceiveASync, reply 0x8001 (round-trip = SndDataFlowMsgAsyncCheckComp). STOP = SetMode +
+    SetPanelEvfOut(2) + PinDisConnect (0x14-byte, reply 0x8002).
+This is the Linux/im.elf-side counterpart of display/0010's engine-side VDF pin-connect (§7.49.79 cluster 3): display/0010
+showed the av-cam subcpu RECEIVES a category-4 SendAndRecv pin-connect; THIS shows the exact message im.elf SENDS to start
+EE (DataflowInfra bus, 0x28-byte _MSG_PIN_REQUEST_CONNECT, pathId 0x50004→0x59000E, reply 0x8001). Both ends of the
+pin-connect handshake are now symbol-level known. For rung-②, driving this exact SETUP(0x3003)→9-step START sequence (via
+DataflowInfraSender) is the concrete Linux-side kick that §7.49.17-21 found could not be triggered by a host DRIVE API —
+it must come through the scenario/dataflow path this plugin embodies. brick-0, emulator-only.
