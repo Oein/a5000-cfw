@@ -4477,3 +4477,28 @@ EE (DataflowInfra bus, 0x28-byte _MSG_PIN_REQUEST_CONNECT, pathId 0x50004→0x59
 pin-connect handshake are now symbol-level known. For rung-②, driving this exact SETUP(0x3003)→9-step START sequence (via
 DataflowInfraSender) is the concrete Linux-side kick that §7.49.17-21 found could not be triggered by a host DRIVE API —
 it must come through the scenario/dataflow path this plugin embodies. brick-0, emulator-only.
+
+#### 7.49.81 ★★★ RUNTIME BINDING RESOLVED in-emulator — the emulator EXECUTES av-cam, so 3 of display/0010's 4 runtime values are now dumped (the §7.49.79 render-wall closure extended from static ABI to live pointers) (2026-12-10)
+
+docs/RE/display/0011. Booted stock FW to a RENDERED live-view (QEMU, HMP `xp` physical-memory dump; PA = VA + 0x40000000)
+and resolved the runtime-only gaps §7.49.79/display-0010 left open. **Decisive finding: the emulator genuinely EXECUTES
+av-cam** (not an HLE peripheral shortcut) — the four 0x43d6xxxx VDF-driver BSS singletons (0x0 statically) are all live,
+non-zero, and point into av-cam's own rodata (byte-identical to the file), and the VPH-state object even carries a live HW
+framebuffer address. So these values are NOT real-hardware-only; they are capturable in the emulator.
+
+- **Singletons dumped:** [0x43d6178c]=0x43e894e0, [0x43d61788]=0x43e88368, [0x43d61784]=0x43e88338, [0x43d60380 VPH]=0x43e882d0.
+- **Model correction to display/0010:** the slot address IS the object base (vptr stored directly at the slot) → `[slot]`=vtable,
+  `vtable+0xa2c/+0xa34`=leaves — one level shallower than 0010's "slot→objptr→[+0]=vtable". Proven by disassembling VphDrvCall.
+- **Gap #1 CLOSED (VPH leaves):** enable `0x43a2dfeb` = `movw 0x2001; strh [r1]; mov 0x200; strh [r2]; bx lr` (ctrl 0x2001 + mode 0x200);
+  set-VPH `0x43a2e145` chains vtable slots +0x08→+0x6a0→+0x54→+0x84→+0x78 (geometry/commit); variant `0x43a2e4c5` = mode 0x206;
+  lower bank-write body calls `[vtable+0x8c]` with r1=0x1200 (0x1206 variant) = the register-bank write primitive.
+- **Gap #3 CLOSED (live vph_desc):** VPH object = {+0:vptr, +4:0x8ce00000 HW framebuffer base, +8:0x02040480, +0x10:0x02040400,
+  +0x24/28/38:1} = the concrete descriptor being scanned out.
+- **Only gap #2 OPEN:** the numeric osal servicer/pin-manager queue id (runtime `osal_alloc_msgq_id`) — needs one more emulator
+  boot with an osal-queue-registry walk (or an a5ktrace probe on osal_alloc_msgq_id). Gap #4 (pin-manager parked-state) is moot
+  on a live boot: the engine is LIVE, so the pin-manager handlers are real, not halt-stubs — a reconstruction that keeps the
+  engine running inherits them.
+
+Net: the rung-② render-wall reconstruction is now substantially closed end-to-end (VPH program + OSD MapGen + pin-connect both
+ends + submission ABI + runtime binding + VPH leaves + live descriptor); the single remaining runtime value is the osal qid.
+brick-0, emulator-only, read-only (no flash writes).
