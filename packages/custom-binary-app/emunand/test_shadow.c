@@ -245,6 +245,31 @@ int main(void)
         chk("next write still fail-closed", sh_w_pblk(pp2, 1, &out2, sg2, 0) == A5K_FTL_WRFAIL);
     }
 
+    /* S7: partial write AFTER erase -> unwritten pages must stay 0xFF, not stale flash (GAP C) */
+    printf("== S7 partial-write-after-erase keeps 0xFF (GAP C) ==\n");
+    reset_shadow();
+    {
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *eblk = (u32 *)lo_alloc(12); eblk[0] = 0; eblk[1] = 0; eblk[2] = 9;
+        chk("erase blk9 ret 0", sh_e_pblk(eblk) == 0);
+        chk("blk9 erased", blk_erased(9));
+        /* write ONE page (20) of the just-erased block */
+        u8 *wbuf = lo_alloc(PAGE_SZ); pat_fill(wbuf, PAGE_SZ, 77);
+        u32 *ppw = mk_ppage(9, 20), *sgw = mk_sg(wbuf, lens1, 1), outw = 0;
+        chk("write page20 ret 0", sh_w_pblk(ppw, 1, &outw, sgw, 0) == 0);
+        chk("blk9 STILL erased after partial write (GAP C)", blk_erased(9));
+        /* written page 20 -> shadow data */
+        u8 *r20 = lo_alloc(PAGE_SZ); memset(r20, 0, PAGE_SZ);
+        u32 *pp20 = mk_ppage(9, 20), *sg20 = mk_sg(r20, lens1, 1), o20 = 0;
+        chk("read page20 ret 0", sh_r_pblk(pp20, 1, &o20, sg20, 0) == 0);
+        chk("page20 = written data", pat_ok(r20, PAGE_SZ, 77));
+        /* unwritten page 21 -> 0xFF, NOT stale flash 0xAA (the GAP C bug) */
+        u8 *r21 = lo_alloc(PAGE_SZ); memset(r21, 0, PAGE_SZ);
+        u32 *pp21 = mk_ppage(9, 21), *sg21 = mk_sg(r21, lens1, 1), o21 = 0;
+        chk("read page21 ret 0", sh_r_pblk(pp21, 1, &o21, sg21, 0) == 0);
+        chk("unwritten page21 = 0xFF (not stale flash 0xAA)", all_byte(r21, PAGE_SZ, 0xFF));
+    }
+
     printf("\n%s (fails=%d)\n", g_fail ? "SOME TESTS FAILED" : "ALL TESTS PASSED", g_fail);
     return g_fail ? 1 : 0;
 }

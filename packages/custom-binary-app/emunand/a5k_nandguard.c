@@ -468,7 +468,8 @@ static void mcpy(u8 *d, const u8 *s, u32 n) { while (n--) *d++ = *s++; }
 
 static int blk_erased(u32 pblk) { return (g_erased[pblk >> 5] >> (pblk & 31)) & 1; }
 static void set_erased(u32 pblk) { g_erased[pblk >> 5] |= 1u << (pblk & 31); }
-static void clr_erased(u32 pblk) { g_erased[pblk >> 5] &= ~(1u << (pblk & 31)); }
+/* clr_erased removed (GAP C): block-erased is now cleared only by a re-erase's
+ * absence, never by a write; see do_write. */
 
 /* tombstone-safe open addressing. create: reuse first tomb/empty. */
 static u32 sh_find(u32 row, int create)
@@ -598,7 +599,12 @@ static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
     g_tr[6] = pblk; g_tr[7] = page0; g_tr[8] = npages;
     sg_stream(sg, npages, cb_capture, &c);
     oob_capture(pblk, page0, npages, (u8 *)extra);
-    { u32 i; for (i = 0; i < npages; i++) clr_erased(pblk); }  /* page now has data */
+    /* GAP C (boot/0014 §5): do NOT clear the whole-block erased flag here. A
+     * written page is served from its ST_DATA shadow slot (sh_find has
+     * precedence in cb_serve/oob_serve), while the still-unwritten pages of an
+     * erased block must keep reading 0xFF -- clearing the block flag made them
+     * fall through to stale pre-erase flash. Page-granularity is thus implicit:
+     * shadow slot = written, else erased-flag = 0xFF, else flash overlay. */
     g_tr[9] = g_sh_count;
 }
 /* GAP D (boot/0014 §9.3): non-zero = write failed. 0 is the only success code
