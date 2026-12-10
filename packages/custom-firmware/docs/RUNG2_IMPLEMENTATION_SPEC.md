@@ -2519,3 +2519,28 @@ the other core) sync-msg queue servicers in stock's IMDB order, and start them i
 — airplane/EyeFi/net/salvage — are connectivity status and almost certainly not on the render-critical path;
 MEDIA_CONFIG/media-store is.) Still brick-0, emulator-only, `so_boot2_pristine`. Track B unaffected (im.elf starts
 all these daemons).
+
+#### 7.49.7 Servicer libs IDENTIFIED: the missing MEDIA_CONFIG servicer is the libInfraMedia* stack (not loaded by engine_host) — confirmed from firmware inventory + exports (2026-12-10)
+
+Followed §7.49.6's lead to the servicer side. `getMediaIdByAttribute`/`WRPPR_MEDIA_CONFIG`/`createMediaInfo`
+strings live ONLY in libObj.so (the CLIENT that sends the sync-msg). A firmware-rootfs inventory
+(`…/nflasha15_unpacked_unpacked/`) of libs engine_host does NOT load, filtered for media/service names, plus
+`readelf` of their exported init symbols, pins the servicer stack:
+- **lib/libInfraMediaDetect.so** — exports `InfraMediaDetect_Init`; contains
+  `InfraMediaDetectThread{Default,RM}::GetMediaInfo(uint)`, `CheckInsertedMedia`, MediaInfo/mediaId fields.
+  **Prime servicer for `getMediaIdByAttribute`.**
+- **lib/libInfraMediaMount.so** — exports `InfraMediaMount_Init`; `InfraMediaMountThread::GetMediaID()`.
+- **lib/libInfraMediaCommon.so** — exports `mcmn_init` + a large `mcmn_drv_*_init` family (mmc/ms/sata/scsi/
+  onand drivers, buf/dmm/mem/mmap/param/mon); strings `osal_alloc_msgq_id`, `osal_snd_sync_msg`. The low media
+  layer the Detect/Mount threads sit on.
+Other unloaded service libs map to the OTHER (cosmetic) failures: `libNetService.so` (WCM/WS/P2P/WLAN) =
+WRPPR_NET_SVC/EYEFI; `libInfra{Msc,Mtp,Streaming}Server.so` = USB/MTP/streaming; these are connectivity/status
+and almost certainly NOT on the still-shooting live-view render path.
+
+So the §7.49.6 diagnosis is now concrete: engine_host's 13-init list omits the **media-service stack**
+(`libInfraMediaCommon` → `libInfraMediaDetect` → `libInfraMediaMount`), so no servicer owns the msgq that
+libObj's WRPPR_MEDIA_CONFIG queries → -1020 → the engine's imaging-object scenario can't resolve a record/media
+target → object-create never runs. The exact init order/args/dependencies im.elf uses for this stack are being
+extracted from `bin/im.elf` (Ghidra/IDA) to port into engine_host's kDeps[]/kInit[] tables; wrong ordering/args
+would crash the guest, so that recipe is gated on decompiled call-site evidence before the engine_host change.
+brick-0, emulator-only.
