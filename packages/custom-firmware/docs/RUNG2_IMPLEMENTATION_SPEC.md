@@ -3768,3 +3768,21 @@ id 0x1606000b and `*(u32*)(ev+0x14) = 0x1200a041`. One kick should transition 0x
 (+0x6c) -> objmgr_tick -> Obj*_Create. If object-create fires but needs all 24 ops as separate events, the recipe
 (§7.49.27-32) is ready to replay in full. If the payload must go through the ParamList (+0xc) rather than +0x14,
 that is the next refinement. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.51 iter8: the 0x1606000b kick + payload now lands structurally identical to stock (scn_sm w[5]=0x1200a041 confirmed at +0x14) but still before state 0xa, and 0x1200a041 is only op 1 of 24. iter9 replays the full 24-op object-graph recipe after a 15s wait (2026-12-10)
+
+iter8 (yC, EXC=0): my Event(0x1606000b, class=1, pl@0x14=0x1200a041) reached the scenario and the raw scn_sm dump is
+now byte-identical to stock's at the key word — `1606000b 00000108 <ParamList> 00000000 1200a041` — i.e. the payload
+attachment at event+0x14 is correct. Still objcreate/objmgr = 0. Two residual causes, both evidenced:
+- **Timing:** my 0x1606000b (n=1, t=735881834) still fired ~3.6s BEFORE the natural state-0xa event (n=2,
+  0x17000004, t=739508446), despite sleep(9). The scenario reaches state 0xa only ~12.6s into the run; a 0x1606000b
+  arriving earlier no-ops. Fix: sleep 15.
+- **Only 1 of 24 ops:** 0x1200a041 = 0x12000000+(0x0a<<12)+0x41 is just the first row of the 24-op recipe
+  (§7.49.27-32). The full object graph needs all 24 topology ops.
+
+iter9: after sleep(15), replay all 24 ops — Event 0x1606000b (class-1, heap) with ObjMsg key
+0x12000000+(node<<12)+pin at +0x14 for each recipe row, in order, 150 ms apart. If objcreate_helper/objmgr_tick now
+fire, the object graph is being built im.elf-free and ch53 scanout is the only remaining step. If still zero, the
+next refinements are: confirm state-0xa timing from the trace, try routing the key through the ParamList (+0xc)
+instead of +0x14, or interleave the state-advancing events (0x17001001) the stock stream carries before the
+topology burst. brick-0, emulator-only. Track B PRIMARY.

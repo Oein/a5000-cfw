@@ -494,8 +494,8 @@ int main(int argc, char **argv) {
             evtctor_fn evctor = (evtctor_fn)resolve_sym("/usr/lib/libObj.so", "_ZN5EventC1Emhh");
             empush_fn  empush = (empush_fn) resolve_sym("/usr/lib/libObj.so", "_ZN12EventManager4pushEP5Eventb");
             if (aisym5 && evctor && empush) {
-                sleep(9);  /* §7.49.50: wait past the natural setup so the scenario reaches state 0xa (natural
-                            * 0x17000004) BEFORE the object-create kick — iter7 pushed at t~3s, before state 0xa. */
+                sleep(15); /* §7.49.51: the natural scenario setup reaches state 0xa only ~12.6s in (iter8: my
+                            * 0x1606000b still landed ~3.6s BEFORE the natural 0x17000004). Wait past that. */
                 /* resolve_sym returns the Thumb-bit-set address (odd); MASK it before offsetting, else
                  * base is off-by-1 and base+OFF reads are misaligned (g_pEvtMgr came back 0xbb4 garbage). */
                 uintptr_t base = ((uintptr_t)aisym5 & ~(uintptr_t)1) - 0x7029e8;
@@ -521,27 +521,30 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
                 }
                 if ((uintptr_t)evtmgr >= 0x10000) {
-                    /* §7.49.50: the object-create KICK (stock capture §7.49.35) is the topology event 0x1606000b
-                     * (case6), NOT 0x16060006 (case1). It carries an ObjMsg payload at event+0x14: stock had
-                     * w[5]=0x1200a041 = 0x12000000 + (node 0x0a<<12) + pin 0x41 (first of the 24-op recipe,
-                     * §7.49.27-32). iter7 pushed 0x16060006/8/a (wrong case, no payload): they reached scn_sm but
-                     * object-create never fired. Push 0x1606000b WITH the payload. One kick should drive the
-                     * scenario to walk its pending list (+0x6c) -> objmgr_tick -> Obj*_Create. */
-                    unsigned long ids[1] = {0x1606000bUL};
-                    unsigned long pls[1] = {0x1200a041UL};
-                    const char *nm[1] = {"topology/object-create(case6)"};
+                    /* §7.49.51: iter8 proved a single 0x1606000b (payload 0x1200a041 placed correctly at +0x14,
+                     * matching stock's scn_sm w[5]) reaches the scenario but did not drive object-create — it
+                     * arrived before state 0xa, and 0x1200a041 is only the FIRST of the 24-op object-graph recipe
+                     * (§7.49.27-32). Replay the FULL recipe: 24 topology events, each id 0x1606000b with the ObjMsg
+                     * key 0x12000000 + (node<<12) + pin at +0x14. One per recipe row, in order. The scenario walks
+                     * its pending list (+0x6c) -> objmgr_tick -> Obj*_Create as the topology ops arrive. */
+                    static const unsigned long pls[24] = {
+                        0x12005006UL,0x12006002UL,0x12008009UL,0x1200a041UL,0x1200b002UL,0x1200c002UL,
+                        0x1200f002UL,0x1200f05dUL,0x12010102UL,0x1202b004UL,0x12031005UL,0x1205a002UL,
+                        0x1205b006UL,0x1205c002UL,0x12067002UL,0x1207b006UL,0x1209a004UL,0x120d2003UL,
+                        0x120d402fUL,0x120d9004UL,0x120dc003UL,0x120ed002UL,0x120f500aUL,0x120fd005UL };
                     int i;
-                    for (i = 0; i < 1; i++) {
+                    fprintf(stderr, "  [pushev] replaying 24 topology ops (Event 0x1606000b + ObjMsg key @+0x14)\n");
+                    for (i = 0; i < 24; i++) {
                         /* §7.49.49: Event MUST be heap-allocated — class-1 immediate dispatch runs the pump which
                          * delete()s the event; a stack buffer crashed free(). malloc; framework owns+frees it. */
                         void *evbuf = malloc(64);
-                        if (!evbuf) { fprintf(stderr, "  [pushev] malloc failed\n"); break; }
+                        if (!evbuf) { fprintf(stderr, "  [pushev] malloc failed at %d\n", i); break; }
                         memset(evbuf, 0, 64);
-                        evctor(evbuf, ids[i], 8, 1);   /* class-1 => immediate dispatch */
-                        *(volatile unsigned long *)((char*)evbuf + 0x14) = pls[i];  /* ObjMsg payload (stock w[5]) */
-                        fprintf(stderr, "  [pushev] push(g_pEvtMgr=%p, Event(%#lx,class=1,pl@0x14=%#lx)@%p) [%s]\n", evtmgr, ids[i], pls[i], evbuf, nm[i]);
+                        evctor(evbuf, 0x1606000bUL, 8, 1);   /* class-1 => immediate dispatch */
+                        *(volatile unsigned long *)((char*)evbuf + 0x14) = pls[i];  /* ObjMsg key (stock w[5]) */
+                        fprintf(stderr, "  [pushev] push(g_pEvtMgr=%p, Event(0x1606000b,class=1,key@0x14=%#lx)@%p) op %d/24\n", evtmgr, pls[i], evbuf, i+1);
                         empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch now; framework owns+frees evbuf */
-                        usleep(400000);
+                        usleep(150000);
                     }
                     sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
                 } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
