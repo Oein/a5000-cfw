@@ -469,7 +469,43 @@ int main(int argc, char **argv) {
                 else      fprintf(stderr, "  [media] %-22s unresolved (%s)\n", med[mi].sym, med[mi].lib);
             }
             usleep(300 * 1000);  /* let the media threads/commands settle before appFw */
-            fprintf(stderr, "  [media] media stack init done (SPEC §7.49.71); -1020 cleared? -> check WRPPR_MEDIA_CONFIG in log\n");
+            /* SPEC §7.49.72/73: the _Init fns above created the servicer objects but did NOT start their
+             * receive-loop threads — and it is those threads' Main that calls osal_reg_msg_queue_cb to register
+             * the HOST-side servicer for queue 0xcf016d (the §7.49.72 run proved -1020 persists without this).
+             * So drive InfraMediaDetect::StartThreads + InfraMediaMount::StartThreads. StartThreads takes only
+             * `this`; each _Init stored `this` in a .bss slot (static RE §7.49.73): InfraMediaDetect @ +0x2ac10,
+             * InfraMediaMount @ +0x188b0. dladdr(init_sym) -> dli_fbase gives the lib's runtime load base. */
+            {
+                static const struct { const char *lib; const char *initsym; const char *startsym; unsigned long slot; } st2[] = {
+                    /* SLOT RVA corrected (§7.49.74): Ghidra loads these at image base 0x10000, so real ELF
+                     * RVA = Ghidra addr - 0x10000 (re-tools rule). Detect: Ghidra 0x2ac10 -> 0x1ac10 (.bss
+                     * 0x1ac0c-0x1ac30); Mount: Ghidra 0x188b0 -> 0x88b0 (.bss 0x88ac-0x88d0). The first run
+                     * (§7.49.73) used the Ghidra addrs uncorrected and faulted at base+0x2ac10 (past RW seg). */
+                    { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init", "_ZN16InfraMediaDetect12StartThreadsEv", 0x1ac10 },
+                    { "/usr/lib/libInfraMediaMount.so",  "InfraMediaMount_Init",  "_ZN15InfraMediaMount12StartThreadsEv",  0x88b0 },
+                    { 0, 0, 0, 0 }
+                };
+                typedef void (*startthreads_fn)(void *self);
+                int si;
+                for (si = 0; st2[si].lib; si++) {
+                    void *isym = resolve_sym(st2[si].lib, st2[si].initsym);
+                    startthreads_fn sf = (startthreads_fn)resolve_sym(st2[si].lib, st2[si].startsym);
+                    Dl_info di;
+                    if (isym && sf && dladdr(isym, &di) && di.dli_fbase) {
+                        void *slotp = (void *)((char *)di.dli_fbase + st2[si].slot);
+                        fprintf(stderr, "  [media] %s base=%p slot=%p (reading this...)\n", st2[si].startsym, di.dli_fbase, slotp); fflush(stderr);
+                        void *self = *(void **)slotp;
+                        fprintf(stderr, "  [media]   this=%p\n", self); fflush(stderr);
+                        if (self) { fprintf(stderr, "  [media]   -> StartThreads(%p)\n", self); fflush(stderr);
+                                    sf(self);
+                                    fprintf(stderr, "  [media]   StartThreads returned OK\n"); fflush(stderr); }
+                        else fprintf(stderr, "  [media]   this slot NULL — _Init did not store (skip)\n");
+                    } else fprintf(stderr, "  [media] StartThreads resolve/dladdr failed for %s (isym=%p sf=%p)\n", st2[si].startsym, isym, (void*)sf);
+                    fflush(stderr);
+                }
+                usleep(400 * 1000);  /* let the servicer threads register the osal queue callback before the subcpu queries */
+            }
+            fprintf(stderr, "  [media] media stack init+StartThreads done (SPEC §7.49.73); -1020 cleared? -> check WRPPR_MEDIA_CONFIG in log\n");
         }
 #endif
 #ifdef APPFW_INIT

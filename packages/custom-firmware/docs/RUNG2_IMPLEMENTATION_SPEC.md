@@ -4266,3 +4266,45 @@ resolve — which is precisely what InfraMediaDetect/Mount::StartThreads do. NEX
 `InfraMediaDetect::StartThreads` (+ InfraMediaMount::StartThreads) after the _Init calls. They take only `this`
 (the object the _Init stored in a static slot); retrieve `this` (static slot = lib_base + RVA) and call the
 exported mangled symbols. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.73 StartThreads slot-RVA bug + fix: Ghidra loads these libs at image base 0x10000, so the static slot RVAs were 0x10000 too high → first StartThreads run faulted at base+0x2ac10 (2026-12-10)
+
+The first StartThreads-driving run (engine_host_media v2) faulted: `page translation fault at 0x0410ac10`,
+exactly base+0x2ac10 — the uncorrected InfraMediaDetect slot. Root cause: Ghidra loaded these libs at IMAGE BASE
+0x10000 (the re-tools rule: real ELF RVA = Ghidra addr − 0x10000), which I forgot for the slot constants. readelf
+confirmed the real layout: libInfraMediaDetect RW LOAD at vaddr 0x1a000 (memsz 0xc30), .bss at 0x1ac0c-0x1ac30;
+libInfraMediaMount .bss at 0x88ac-0x88d0. So the real slots are InfraMediaDetect +0x1ac10 (not 0x2ac10) and
+InfraMediaMount +0x88b0 (not 0x188b0). The uncorrected 0x2ac10 landed past the RW segment → unmapped → fault.
+Fixed the two constants; added fflush to the StartThreads prints so the sequence survives a crash.
+
+#### 7.49.74 ★★ CONCLUSIVE (direct experiment): the full media stack brought up host-side (init + StartThreads, crash-free, StartThreads returned OK) does NOT clear MEDIA_CONFIG -1020 — the client is the av-cam SUBCPU (<83::), whose sync-msg needs a SUBCPU-domain servicer. §7.49.70's reopening is empirically falsified; §7.49.8's conclusion confirmed, now with the precise cross-CPU reason (2026-12-10)
+
+Corrected run (engine_host_media v3, clean so_boot2_pristine, EXC=0, survived to the ~43 s subcpu query window):
+- StartThreads driving WORKED with the fixed slots:
+  `InfraMediaDetect::StartThreads base=0x6003000 slot=0x601dc10 this=0x8bf40 -> StartThreads returned OK`
+  `InfraMediaMount::StartThreads  base=0x601e000 slot=0x60268b0 this=0x8cb28 -> StartThreads returned OK`
+  Both `this` are valid heap pointers (operator_new'd by the _Init); StartThreads ran to completion with NO crash
+  and NO relocation cascade. So the ENTIRE media stack bring-up (mcmn_init + InfraMediaDetect_Init +
+  InfraMediaMount_Init + both StartThreads) is crash-free im.elf-free — the recipe runs clean.
+- **YET MEDIA_CONFIG -1020 STILL PERSISTS, 26×, at ~43 s:** `< 83:: a>[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute()
+  osal_snd_sync_msg NG:0xFFFFFC04` → `createMediaInfo() l_pPrmStruct==NULL`, identical to the no-media baseline
+  (§7.49.72 m6). The run did NOT crash this time (so the ~43 s window is genuine, not preempted) — the servicer
+  is simply still absent from the client's point of view.
+
+CONCLUSION (empirical, decisive). Bringing up the media stack HOST-SIDE in engine_host does NOT clear -1020. The
+client is `< 83::` = the av-cam ENGINE SUBCPU, and its `osal_snd_sync_msg` to queue 0xcf016d is serviced in the
+SUBCPU's own osal domain (and/or via a SYNC-queue registration), not by the async `osal_reg_msg_queue_cb`
+servicer threads my host-side StartThreads started. This directly CONFIRMS §7.49.10's host/subcpu two-instance
+hypothesis (client <83:: = subcpu, any host-side servicer = a different osal node) and the §7.49.69 note that the
+owner is engine-side. So §7.49.70's reopening of "load the media stack to clear -1020" is EMPIRICALLY FALSIFIED —
+and §7.49.8's conclusion ("loading the media stack won't clear -1020") was correct after all, now backed by a
+direct experiment and a precise mechanism (cross-CPU domain) rather than static inference.
+
+VALUE OF THE DETOUR (honest). The §7.49.70-74 experiment was a legitimate test that replaced an assumption with
+proof: it (a) proved the media stack loads+inits+StartThreads crash-free im.elf-free (a reusable capability if a
+host-side media servicer is ever wanted), (b) corrected the record that -1020 is NOT a host-side missing-init, and
+(c) pinned the reason to the subcpu osal domain. The MEDIA_CONFIG path therefore CONVERGES, once more and now
+conclusively, onto §7.49.67: the render blocker lives in the engine/subcpu domain the parked re-host does not
+provide = the replacement-transition reconstruction. The -DMEDIA_STACK path is kept in engine_host as a
+compile-flag experiment (crash-free, faithful) but flagged NOT-SUFFICIENT for -1020. brick-0, emulator-only.
+Track B PRIMARY.
