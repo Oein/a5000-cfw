@@ -2712,3 +2712,34 @@ known long-term replacement-transition core. Entry points mapped: scenario handl
 FUN_003323d8/FUN_00332474, transition-post FUN_0032eb78, dispatcher region 0x33278c/0x3328fc, state object
 DAT_003325d8 (`*obj+0x10` = state). Gap (a) media servicer remains a secondary symptom. brick-0, emulator-only.
 Track B (im.elf-hosted) remains the project's PRIMARY path and renders because im.elf drives this scenario launch.
+
+#### 7.49.13 ★★ Kick mechanism pinned: the scenario controller IS created by ModelConfig::realize (initial state 0xa, registered as UtilityManager utility id 0x80) but is never TICKED — the missing "single event" is an event delivered to UtilityManager utility 0x80 (2026-12-10)
+
+Traced the scenario-controller lifecycle from the DAT writers (all five DAT_ pointers resolve to the same
+singleton at 0xefd56c):
+- **Creation**: `FUN_00330dfc` (called by `FUN_003122e0` = ModelConfig::realize @0x3122fc) does
+  `if (*0xefd56c==0){ p=operator_new(0xb0); FUN_00330ca8(p,arg); *0xefd56c=p; }`. Since ModelConfig::realize ran
+  ×1 (§7.49.10), the scenario controller object **IS allocated and constructed** — confirming §7.49.12's
+  "created, not entered" over "not created".
+- **Constructor `FUN_00330ca8`**: sets up sub-objects + vtable DAT_00330df4, sets **initial state `*(obj+0x10)=10`
+  (0xa)**, and calls **`UtilityManager::regist(mgr, 0x80, obj)`** — registering the scenario as **UtilityManager
+  utility id 0x80**; then reads Backup config (Bkup_Read loop).
+- **Destruction**: `FUN_0032ed88` (called by FUN_00312332 = ModelConfig::unrealize) clears 0xefd56c via the vtable
+  dtor.
+- **Tick/event handler**: `FUN_0032ea4e`/`FUN_0032ea28` (the §7.49.11 dispatcher that switches on `*(obj+0x10)`
+  and calls the state handlers FUN_003325dc etc.) is a generic UtilityBase event handler with ~150 callers — it
+  runs when an **event is delivered to the utility object**.
+
+**So the kick is precisely: an event delivered to UtilityManager utility 0x80 (the scenario controller).** The
+controller is created at state 0xa and waits; the state-0xa→0xb(object-create) advance happens only when it is
+ticked by a delivered event. In the re-host that event never arrives, so the SM sits at state 0xa and
+FUN_003325dc (object-create) never runs (§7.49.12). The §7.49.4 "single missing event", the §7.48 EE_START
+orchestration, and this all unify to: **the activation event into UtilityManager utility 0x80 is not posted**
+(stock's engine/view activation posts it on the EE_START-completion path; the live subcpu engine does not post it
+to the re-host, or the host appFw pump does not route it there).
+
+**Concrete DRIVE candidate (next, in-scope):** find UtilityManager's event-delivery API (the counterpart to
+`UtilityManager::regist`) and the event id/type the scenario expects at state 0xa, then post that event to
+utility 0x80 from engine_host after openView — a host-side kick of the scenario SM, testing whether it then
+advances to object-create → ObjRenderer → SequencePinConnect → ch53 WITHOUT needing the full engine EE_START
+handshake. If it works, that is the rung-② live-view launch trigger. brick-0, emulator-only.
