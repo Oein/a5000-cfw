@@ -3280,3 +3280,25 @@ ObjStillRecorder/ObjDisplay), the full 24-op object-graph RECIPE with its id enc
 create ObjMsg structures. The still-rec object graph — the one artifact that blocked the im.elf-free live-view — is
 now recovered and structured. Remaining to render: node→object naming + pin wiring (bounded, data in hand) → an
 engine_host MWF::ObjIf replay. UI/menu-layer render already achieved im.elf-free (§7.45). Track B PRIMARY.
+
+#### 7.49.33 node→object-type correlation (timing hint from the saved capture) + the definitive-capture spec (2026-12-10)
+
+Time-ordered the saved §7.49.31 capture (objcreate_helper node ids vs the four factory creates). The node_id
+enqueued just before each leaf factory fired:
+- renderer_create ← node 0x031 (id 0x12031005)
+- display_create  ← node 0x006 (id 0x12006002)
+- cam_create      ← node 0x0ed (id 0x120ed002)
+- stillrec_create ← immediately after cam (node 0x0ed group)
+
+This is a HINT, not proof: enqueue (objcreate_helper) and actual Obj*_Create are decoupled (objmgr_tick processes
+the queue asynchronously), so the immediately-preceding node is only probable. The definitive node→type map needs a
+capture that reads the created object's vtable at each factory hit (fnwords already dumps r0; add a pointer-chase to
+[r0]→vtable, or dump the objmgr_tick item at +0x10 together with its node id) and matches the vtable to the known
+per-type vtables (e.g. the scenario vtable pattern). That single targeted capture closes the node→type map; the
+remaining 20 non-leaf nodes are intermediate pins/sub-objects whose roles follow from the leaf anchoring + the
+pin_id fields.
+
+Net: the object graph is recovered (24-op recipe, §7.49.31-32), the four leaves are typed, their node_ids are
+probably {renderer:031, display:006, camera:0ed, stillrec:~0ed-group} pending the vtable-confirm capture. With that,
+an engine_host MWF::ObjIf replay (CreateObject per leaf + ConnectPin per pin_id topology + StartObject) becomes a
+concrete build-and-test task. brick-0, emulator-only. Track B PRIMARY.
