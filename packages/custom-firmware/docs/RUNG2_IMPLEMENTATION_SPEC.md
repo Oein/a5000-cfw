@@ -2869,3 +2869,44 @@ kick=event to utility 0x80, pump Diadem-gated, scenario owner = ModelConfig conf
 hosted) remains PRIMARY because im.elf runs this sequence orchestration natively. Next dedicated effort: reproduce
 im.elf's ModelConfig scenario-sequence activation (the EE_START/SequenceManager drive), OR wire the subcpu→host
 UIPC activation-event channel. brick-0, emulator-only.
+
+#### 7.49.19 ★★★ RUNTIME-VERIFIED: ModelConfig::realize DOES run → scenario IS created (state 0xa) → the blocker is definitively "created-not-ticked", NOT "never created"; servicer-reg runs yet -1020 persists (= queue-routing, not missing init); activation event category = 0x12000000 (2026-12-10)
+
+Probed the baseline `engine_host_stlrec` (APPFW_INIT + openView STLREC) on a clean EXC=0 boot (zA, first try):
+```
+1 initcfg        initializeModelConfig ran
+1 mc_realize     ModelConfig::realize (FUN_003122e0) RAN
+1 scn_create     scenario create (FUN_00330dfc) RAN  -> singleton @0xefd56c, state 0xa, UtilityManager::regist(0x80)
+1 servicer_reg   FUN_0030bb9c RAN (osal_reg_sync_msg_queue_cb)
+0 objcreate_tick FUN_003325dc never fired
+0 objmgr_tick    FUN_003099b0 never fired
+```
+
+**Decisive facts (now runtime-verified, no longer assumed):**
+1. ModelConfig::realize runs exactly once on the normal appFw/openView path → the object-create scenario IS created
+   in state 0xa and registered as UtilityManager utility 0x80. The blocker is DEFINITIVELY "created but never
+   ticked", and the "never created" alternative is eliminated.
+2. The servicer registration FUN_0030bb9c DOES run, yet the subcpu's WRPPR_MEDIA_CONFIG sync-msg still returns
+   -1020 ("no servicer"). So gap (a) is not a missing init — it is a QUEUE-IDENTITY/ROUTING mismatch (the host
+   registers a servicer for one msgq; the subcpu's MEDIA_CONFIG targets a different one — consistent with the
+   static split *0xe90c10=0xcf016d qid vs *0xe90c14=0x87017b servicer id). A host-side re-host symptom of the
+   two-libObj (host + subcpu) UIPC topology, secondary to the tick blocker.
+3. Correction to the earlier SM map: `FUN_0032eb78` is NOT a transition-post — it is `setBlogData(7,...)` trace
+   logging (param<<4 = a trace code). So "transitions posted via FUN_0032eb78(n)" was a misread; those are BEGIN/
+   END trace markers (FUN_00330dfc wraps the create in FUN_0032eb78(0)/FUN_0032eb78(1) = trace enter/leave).
+
+**Activation handle (static).** The scenario's event handlers FUN_0032ea4e/FUN_0032ea28 build their event key
+via `FUN_00311fd8(0x12000000, …)` and, on a matching event, allocate a work item (operator_new(0x38)) and append
+it to the scenario's pending list at `+0x9c`. So the scenario ticks on an event of **category 0x12000000**
+delivered to utility 0x80. The state-0xa→0xb activation is therefore a category-0x12000000 event — NOT a
+RequestModelExecute (category differs), which is why §7.49.15/17's requestModelExecute never ticked it even with
+the pump dispatching.
+
+**Verified terminus + precise handoff.** The rung-② live-view blocker is now runtime-verified end to end: engine
+LIVE, ModelConfig::realize runs, scenario created in state 0xa (utility 0x80), never ticked; it ticks only on a
+category-0x12000000 event, which the re-host does not emit (normally originated by the engine session/sequence
+orchestration and/or the subcpu over UIPC). Remaining work, now precisely bounded: (i) emit/route a category-
+0x12000000 activation event to utility 0x80 (the EE_START/SequenceManager drive), and (ii) resolve the servicer
+queue-identity for -1020 (host↔subcpu msgq unification). Both are the replacement-transition orchestration core
+(CLAUDE.md §4); Track B (im.elf-hosted) stays PRIMARY because im.elf emits this activation natively. brick-0,
+emulator-only.
