@@ -7,6 +7,8 @@
 |---|---|---|
 | 0001 | [Wi-Fi/NFC/USB/app feature flows + route-b verdict](0001.%20wifi-nfc-usb-apps.md) | derived (static) + emulator-observed. Full mapping of the 6 feature flows. Includes new RE of orb-server (WebAPI :10000) |
 | 0002 | [native/Android boundary per protocol](<0002. native-android-boundary-per-protocol.md>) | **D3.** Wi-Fi/USB/PTP/PTP-IP/NFC are all **native** (im.elf infra libs + WS_SubProcess.elf wpa_supplicant + orb-server), kernel `.ko` via `syscall(128)`; Android NOT in the control path. Correction: a **native PTP-IP responder** (`PtptIp`, port 15740) exists. `mtpd` = Android VPN, not camera MTP. UI triggers/subscribes; only orb-server is "run-it-ourselves" |
+| 0003 | [Wi-Fi/streaming infra trio: mDNS, streaming server, NetContUtil](<0003. wifi-streaming-mdns-server-netcontutil.md>) | derived (static Ghidra). mDNS responder + SSHLA streaming server + NetContUtil DB bridge |
+| 0004 | [Wi-Fi remote control + net connection/device-info libs](<0004. wifi-remote-control-net-connection-deviceinfo.md>) | derived (static Ghidra). libInfraRemoteControlNet / NetConnectionManager / NetDeviceInfo — relevant to the mobile-remote protocol |
 
 ## Current summary (one line each)
 - **Smartphone control / Smart Remote** = Sony **Camera Remote API** (`orb-server` standalone daemon, TCP **:10000**, endpoints `/sony/camera|guide|system`, live view MJPEG **:60152**). The im.elf WebApiAddon handles the actual camera commands; orb-server is an HTTP↔im.elf bridge. route-b **can launch it directly** (RAM binary).
