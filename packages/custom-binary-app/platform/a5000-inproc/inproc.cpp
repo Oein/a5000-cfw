@@ -128,7 +128,11 @@ static void setStockShootingHook(bool on) {
 }
 
 void *worker(void *) {
+    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
+      if (fd>=0){ ::write(fd,"worker enter\n",13); ::close(fd);} }   // DIAGNOSTIC §8.8
     wait_osd_on();
+    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
+      if (fd>=0){ ::write(fd,"past wait_osd_on\n",17); ::close(fd);} }   // DIAGNOSTIC §8.8
 
     // Resolve im.elf internals (libObj / viewUnified2 bases, per-boot).
     static a5kinproc::Engine eng;
@@ -339,7 +343,14 @@ void *worker(void *) {
 __attribute__((constructor))
 static void a5kinproc_ctor(void) {
     char comm[32]; comm_of_self(comm, sizeof comm);
+    // DIAGNOSTIC (re-inject debug, §8.8): prove the constructor runs on every (re-)inject,
+    // independent of uicore::logf flushing. Appends "<comm> ctor" then the thread result.
+    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
+      if (fd>=0){ ::write(fd,comm,strlen(comm)); ::write(fd," ctor\n",6); ::close(fd);} }
     if (strcmp(comm, "im.elf") != 0) return;     // inert everywhere but im.elf
     pthread_t t;
-    if (pthread_create(&t, 0, worker, 0) == 0) pthread_detach(t);
+    int rc = pthread_create(&t, 0, worker, 0);
+    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
+      if (fd>=0){ char b[40]; int n=snprintf(b,sizeof b,"pthread_create rc=%d\n",rc); ::write(fd,b,n); ::close(fd);} }
+    if (rc == 0) pthread_detach(t);
 }
