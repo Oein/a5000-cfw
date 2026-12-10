@@ -3920,3 +3920,28 @@ This is no longer a quick-injection target. The practical PRIMARY path remains T
 im.elf), where im.elf performs this entire bring-up natively and the custom UI rides on top of a live engine. The
 rung-② RE is now fully mapped end to end; the remaining work is a bring-up reconstruction project, well-scoped by the
 init chain above. brick-0, emulator-only throughout.
+
+#### 7.49.58 Bootstrap feasibility verdict: the rung-② model init reduces to initializeModelConfig() + wiring ModelConfig+4 + FUN_003122e0(), and the ONLY input static RE cannot supply is a live UtilityManager handle for ModelConfig+4 — a single runtime-captured pointer (2026-12-10)
+
+Traced the init chain UP from FUN_003122e0 to judge whether engine_host can bootstrap the model layer directly:
+- `initializeModelConfig` (@0x312260) and `getModelConfig` (@0x312294) are **EXPORTED** (dynsym, "Entry Point EXTERNAL") → callable by dlsym, not just by offset. initializeModelConfig does `new(8); FUN_0031223c(); *(0xf100c0)=obj`; FUN_0031223c sets only obj[0] = the vtable ptr (ModelConfig vtable @0xe5352c, confirmed: it holds FUN_003122a4, **FUN_003122e0** at slot ~2, FUN_00312332, ...). So after initializeModelConfig, ModelConfig = {vtable, +4 uninitialized}.
+- FUN_003122a4 (the slot before FUN_003122e0) does IdGenerator::SetTable — it does NOT set ModelConfig+4.
+- FUN_003122e0's first sub-init FUN_00333398 is a **self-contained module initializer** (sets its own PTR_DAT globals, calls FUN_00333140) — no external-object dependency. Encouraging: the 14 sub-inits may be largely self-contained.
+- The hard dependency is `*(ModelConfig+4)`: FUN_003122e0 passes it to FUN_00330dfc, which hands it to the scenario ctor FUN_00330ca8, which does `UtilityManager::regist(*(scenario+4), 0x80, scenario)` — i.e. ModelConfig+4 must be a **live UtilityManager instance**. `UtilityManager::regist` (@0x3a11e4) is exported but there is **no UtilityManager getInstance/singleton getter** in the symbol table; the instance is an appFw-created object and is NOT in any known global (the viewManagerIf utilmgr at 0xefdddc is NULL in the re-host, §7.49.47).
+
+VERDICT. The rung-② model bring-up is NOT a large opaque reconstruction — it reduces to a short, concrete sequence
+that engine_host could run:
+  1. initializeModelConfig()                       // exported; creates ModelConfig at *(0xf100c0)
+  2. *(ModelConfig+4) = <a live UtilityManager>     // ← the ONE missing input
+  3. FUN_003122e0(ModelConfig)                      // runs the 14 sub-inits + scenario-ctrl create + realize
+Everything except step 2 is supplied by static RE (exported entry + known offsets). The sole blocker is obtaining a
+valid UtilityManager handle, which static RE cannot provide because it lives only as an appFw-created heap object. A
+working UtilityManager DOES exist in the re-host (the scn state-machine broadcasts through one), so the handle is
+obtainable at RUNTIME — e.g. capture the scn state-machine's +4 when scn_sm fires (a5ktrace r0 at FUN_00332d34, then
+read +4), or trace the UtilityManager the EventManager pump uses from g_pEvtMgr. That is a single pointer to capture.
+
+So the boundary is now exact: rung-② object-create is one runtime-captured UtilityManager pointer away from a
+testable 3-step bootstrap. This needs a runtime session (device excluded; a driven emulator run that reaches scn_sm
+and dumps r0→+4). Until that pointer is captured, launching the bootstrap would crash at UtilityManager::regist(NULL).
+Static RE is now fully exhausted for rung-②; the next step is explicitly a runtime capture, well-defined above.
+brick-0, emulator-only. Track B remains PRIMARY.
