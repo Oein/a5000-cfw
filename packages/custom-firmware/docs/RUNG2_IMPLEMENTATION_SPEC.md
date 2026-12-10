@@ -3054,3 +3054,26 @@ scenario's ordered object+pin table. Recovering it (an xref-driven deep-RE sub-i
 strings) then enables either sub-path of §7.49.23 — preferably the direct MWF::ObjIf replay in engine_host. This is
 the well-scoped next dedicated effort; Track B (im.elf-hosted) remains the PRIMARY shipping path because im.elf
 runs these CAMERA_SCN_EE_* scenarios natively. brick-0, emulator-only, static.
+
+#### 7.49.25 Boundary note: the CAMERA_SCN_EE_* scenario names are NOT referenced by a simple pointer table — recovering the still-rec object/pin sequence is a dedicated deep-RE effort (2026-12-10)
+
+Attempted to recover the scenario definition by xref from the scenario-name strings (CAMERA_SCN_EE_START_STOP
+@0xa97270, CAMERA_SCN_EE_SETUP_START_STOP @0xa97420, CAMERA_SCN_EE_SET_PRM @0xa972b8). Ghidra shows no direct
+code refs and no aligned data-word pointers to these addresses anywhere in the image. So the scenario DB is not a
+flat `{char* name, factory*}` table reachable by pointer scan — the names are reached via PC-relative literal-pool
+loads (base+offset) or an encoded/indexed string blob, i.e. the scenario registry is woven into code, not a plain
+descriptor array. (They may also be pure trace strings for scenario-transition logging, with the real registry
+keyed by numeric scenario id — consistent with the event-id SM of §7.49.21.)
+
+Consequence for the handoff: recovering the still-rec object list + pin-connect topology/order is a dedicated
+deep-RE sub-investigation (trace the PC-relative refs / the numeric scenario-id registry from the SM, not a quick
+table dump). This is the one remaining artifact; everything above it is mapped (§7.49.19-24). The pragmatic path to
+a working result stays Track B (im.elf runs these scenarios natively); the im.elf-free rung-② live-view requires
+this scenario-definition recovery as its next focused effort. brick-0, emulator-only, static.
+
+---
+**§7.49 ARC CLOSE (2026-12-10).** rung-② live-view render is characterized end-to-end with named/addressed entry
+points at every layer and runtime verification at the creation layer; all host-side shortcuts are eliminated with
+evidence; the sole unrecovered artifact is the CAMERA_SCN_EE_* still-rec scenario's object+pin sequence table,
+whose recovery is a dedicated deep-RE effort feeding a direct MWF::ObjIf object-graph replay in engine_host (or a
+SequenceManager reproduction). UI/menu-layer render is achieved im.elf-free (§7.45). Track B remains PRIMARY.
