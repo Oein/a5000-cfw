@@ -3477,3 +3477,35 @@ create/connect/start events drives the graph; if empty, the staging (setup) phas
 (EMITTER TRIGGER) side-steps this by running the orchestration that natively posts the whole ordered stream. Either
 way the RE is now complete down to the per-phase methods; what remains is implementation + boot-test. brick-0,
 emulator-only, static (full SM) + runtime (both sides). Track B PRIMARY.
+
+#### 7.49.40 Option ① implementation API surface confirmed — exported event-delivery symbols (Event::Event, AbstractUtilityManager::pushEvent, ParamList ctors); remaining prep item = the AbstractUtilityManager singleton `this` (no exported getInstance) (2026-12-10)
+
+Enumerated libObj's exported symbols for the EVENT REPLAY path. All the primitives are exported and directly
+resolvable by engine_host's resolve_sym:
+- `Event::Event(unsigned long, unsigned char, unsigned char)` @0x7042d5 — `_ZN5EventC1Emhh` (id, size, flag) — the
+  CONSTRUCT primitive (matches the §7.49.38 `blx 0x000ea8c4` site).
+- `AbstractUtilityManager::pushEvent(Event*)` @0x702849 — `_ZN22AbstractUtilityManager9pushEventEP5Event` — delivers
+  an event to every registered utility (the scenario = utility 0x80 included); this is the public front of the
+  §7.49.34 broadcast FUN_003a0cc8.
+- `AbstractUtilityManager::createRequestModelExecuteEvent(int, unsigned long, ParamList*)` @0x702889 — builds a
+  model-execute event (what viewManagerIf::requestModelExecute uses; NOT the lifecycle events).
+- `Event::setParamList(ParamList*)` @0x704353, `ParamList::ParamList()` @0x70912f, `ParamList::add(ulong,ParamBase*)`
+  @0x7095d7, `ParamList::~ParamList()` @0x7091f9, `Event::getId`/`getParamList` — for attaching topology ObjMsg
+  payloads to the event.
+
+So a host-side EVENT REPLAY can: `Event ev; Event::Event(&ev, 0x16060006, size, flag); [attach ParamList];
+AbstractUtilityManager::pushEvent(utilmgr, &ev);` and repeat for the create→connect→start lifecycle (§7.49.39). The
+ONE remaining prep item: pushEvent is a non-static method needing the AbstractUtilityManager instance (`this`), and
+there is NO exported getInstance — the instance is created during Application_System_Init and held in a libObj
+global/appFw context. Recovering that pointer (static: where the ctor stores it; or runtime: read it from the appFw
+context engine_host already has) is the last prerequisite before the replay can be coded. §7.49.17's
+requestModelExecute attempt failed precisely because it posts a model-execute event, not the 0x16060006 lifecycle
+event — pushEvent with a hand-built lifecycle Event is the correct primitive, pending the `this`.
+
+**State of the render work.** The blocker is mapped end-to-end (blank → ch53=0 → no object-create → scenario not
+sent the create→connect→start lifecycle → orchestration not running), the delivery path is proven to work
+(§7.49.35), the exact missing events and their handler methods are known (§7.49.39), and the exported API to inject
+them is now enumerated. Remaining = (i) recover the AbstractUtilityManager `this`, (ii) code the lifecycle replay in
+engine_host (construct+pushEvent per phase, stage the pending list), (iii) build + boot-test — iterating on the
+pending-list staging and ParamList payloads. This is bounded, named implementation; no open RE remains on the
+libObj side. brick-0, emulator-only. Track B PRIMARY.
