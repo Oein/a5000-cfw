@@ -499,6 +499,105 @@ static void sh_del(u32 row)
 }
 static u8 *ent(u32 s) { return g_data + (ulong)s * ENT_SZ; }
 
+#ifdef A5K_GUARD_SDBACK
+/* ===================================================================
+ * GAP E (boot/0014 §7, 0009 §3) — SD write-back serialization layer
+ * -------------------------------------------------------------------
+ * The shadow store (g_slot/g_data) is RAM-only (vmalloc), so emuNAND is a
+ * volatile per-session guard. This layer is the PURE, host-testable half of
+ * GAP E: it (a) tracks which shadow slots are dirty in a ring, (b) serializes
+ * a slot to a fixed, LBA-aligned, CRC-checked record for an on-SD EMUNAND.SHD
+ * extent, and (c) restores a record back into the table at insmod.
+ *
+ * The kernel-only half (a flush-kthread draining the ring, the raw block write
+ * to the vdisk_fat-resolved extent via mmcd_blk_request/loop_attach, and the
+ * insmod-time read-back) is deliberately kept OUT of this block — it needs the
+ * external mmcd_blk_request caller RE'd first (boot/0014 §7) and is verified on
+ * the emulator, not on the host. Everything here is deterministic byte logic.
+ *
+ * Record layout (SDB_REC_SZ bytes, little-endian, sector-aligned):
+ *   [0]  u32 magic = SDB_MAGIC     [4]  u32 row = (pblk<<6)|page
+ *   [8]  u32 state = ST_DATA|ST_TOMB (ST_EMPTY is never serialized)
+ *   [12] u32 crc  = crc32(ent bytes)   [16..16+ENT_SZ) ent (4096 data + 8 OOB)
+ * NOTE: the physical (pblk,page) key is incoherent across a cold FTL rescan
+ * (0009 §6 CRITICAL) — this buys within-boot durability + removes the RAM cap,
+ * it is explicitly NOT reboot-surviving.
+ * =================================================================== */
+#define SDB_MAGIC   0x53533553u                       /* 'S5SD' */
+#define SDB_HDR     16u
+#define SDB_REC_SZ  (((SDB_HDR + ENT_SZ) + 511u) & ~511u)   /* 4120 -> 4608 */
+#define SDB_RING_N  4096u
+
+static u32 g_dring[SDB_RING_N];      /* dirty slot indices pending flush */
+static u32 g_dr_head, g_dr_tail;     /* head==tail empty; (head+1)%N==tail full */
+static u32 g_dr_resync;              /* ring overflowed -> flush must walk all slots */
+static u32 g_sdb_flushed, g_sdb_restored, g_sdb_badrec;
+
+static u32 sdb_crc32(const u8 *p, u32 n)
+{
+    u32 c = 0xFFFFFFFFu, i, k;
+    for (i = 0; i < n; i++) {
+        c ^= p[i];
+        for (k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (u32)(-(int)(c & 1)));
+    }
+    return ~c;
+}
+static void w32(u8 *b, u32 v) { b[0]=(u8)v; b[1]=(u8)(v>>8); b[2]=(u8)(v>>16); b[3]=(u8)(v>>24); }
+static u32  r32(const u8 *b) { return b[0] | ((u32)b[1]<<8) | ((u32)b[2]<<16) | ((u32)b[3]<<24); }
+
+/* record a dirty slot for the flush-kthread. Duplicates are harmless (the
+ * drain re-serializes the slot's current bytes). Ring overflow sets a resync
+ * flag so the drain walks every ST_DATA/ST_TOMB slot instead. */
+static void sdb_mark(u32 s)
+{
+    u32 nh = (g_dr_head + 1u) % SDB_RING_N;
+    if (nh == g_dr_tail) { g_dr_resync = 1; return; }
+    g_dring[g_dr_head] = s;
+    g_dr_head = nh;
+}
+static int sdb_ring_empty(void) { return g_dr_head == g_dr_tail; }
+static u32 sdb_ring_pop(void)    /* caller checks !empty */
+{
+    u32 s = g_dring[g_dr_tail];
+    g_dr_tail = (g_dr_tail + 1u) % SDB_RING_N;
+    return s;
+}
+
+/* serialize slot s into buf (>= SDB_REC_SZ). returns SDB_REC_SZ, or 0 if the
+ * slot is empty (nothing to persist). */
+static u32 sdb_ser(u32 s, u8 *buf)
+{
+    if (s >= SH_N || g_slot[s].state == ST_EMPTY) return 0;
+    mset(buf, 0, SDB_REC_SZ);
+    w32(buf + 0, SDB_MAGIC);
+    w32(buf + 4, g_slot[s].row);
+    w32(buf + 8, g_slot[s].state);
+    mcpy(buf + SDB_HDR, ent(s), ENT_SZ);
+    w32(buf + 12, sdb_crc32(buf + SDB_HDR, ENT_SZ));
+    g_sdb_flushed++;
+    return SDB_REC_SZ;
+}
+
+/* restore one record into the shadow table. returns 1 applied, 0 rejected. */
+static int sdb_deser(const u8 *buf)
+{
+    u32 row, state, crc, s;
+    if (r32(buf + 0) != SDB_MAGIC) { g_sdb_badrec++; return 0; }
+    crc = r32(buf + 12);
+    if (sdb_crc32(buf + SDB_HDR, ENT_SZ) != crc) { g_sdb_badrec++; return 0; }
+    row   = r32(buf + 4);
+    state = r32(buf + 8);
+    if (state == ST_TOMB) { sh_del(row); g_sdb_restored++; return 1; }
+    if (state != ST_DATA) { g_sdb_badrec++; return 0; }
+    s = sh_find(row, 1);
+    if (s >= SH_N) { g_overflow = 1; return 0; }   /* table full on restore -> fail-closed */
+    mcpy(ent(s), buf + SDB_HDR, ENT_SZ);
+    g_sdb_restored++;
+    return 1;
+}
+#endif /* A5K_GUARD_SDBACK */
+
 /* is (pblk,page) serviceable from shadow (written page, or page of an erased
  * block with no later write)? */
 static int page_shadowed(u32 pblk, u32 page)
@@ -533,7 +632,12 @@ static void sg_stream(u32 *sg, u32 npages,
 static void cb_capture(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
 {
     u32 s = sh_find(((c->pblk) << 6) | (c->page0 + pi), 1);
-    if (s < SH_N) mcpy(ent(s) + within, p, len);
+    if (s < SH_N) {
+        mcpy(ent(s) + within, p, len);
+#ifdef A5K_GUARD_SDBACK
+        sdb_mark(s);                        /* GAP E: queue for SD write-back */
+#endif
+    }
     else { g_overflow = 1; g_tr[12]++; }   /* GAP D: fail-closed, not silent drop */
 }
 static void cb_serve(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
@@ -552,7 +656,12 @@ static void oob_capture(u32 pblk, u32 page0, u32 npages, u8 *extra)
     if (!extra) return;
     for (i = 0; i < npages; i++) {
         u32 s = sh_find((pblk << 6) | (page0 + i), 1);
-        if (s < SH_N) mcpy(ent(s) + PAGE_SZ, extra + i * OOB_SZ, OOB_SZ);
+        if (s < SH_N) {
+            mcpy(ent(s) + PAGE_SZ, extra + i * OOB_SZ, OOB_SZ);
+#ifdef A5K_GUARD_SDBACK
+            sdb_mark(s);                     /* GAP E: queue for SD write-back */
+#endif
+        }
         else { g_overflow = 1; g_tr[12]++; }   /* GAP D: OOB loss is also fail-closed */
     }
 }

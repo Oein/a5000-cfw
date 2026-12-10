@@ -24,6 +24,7 @@
 
 #define A5K_GUARD_SHADOW
 #define A5K_SHADOW_HOSTTEST
+#define A5K_GUARD_SDBACK      /* exercise the GAP E serialize/restore logic (host half) */
 #include "a5k_nandguard.c"
 
 /* ---- low-2GiB arena so u32 fields can hold real pointers ---- */
@@ -99,6 +100,10 @@ static void reset_shadow(void)
     for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
     for (i = 0; i < 16; i++) g_tr[i] = 0;
     g_sh_count = g_sh_full = g_overflow = 0;
+#ifdef A5K_GUARD_SDBACK
+    g_dr_head = g_dr_tail = g_dr_resync = 0;
+    g_sdb_flushed = g_sdb_restored = g_sdb_badrec = 0;
+#endif
     g_apos = 0;   /* reuse arena per test */
 }
 
@@ -269,6 +274,91 @@ int main(void)
         chk("read page21 ret 0", sh_r_pblk(pp21, 1, &o21, sg21, 0) == 0);
         chk("unwritten page21 = 0xFF (not stale flash 0xAA)", all_byte(r21, PAGE_SZ, 0xFF));
     }
+
+#ifdef A5K_GUARD_SDBACK
+    /* S8: GAP E SD write-back serialize/restore round-trip (pure host-logic half).
+     * Proves the on-SD record format + dirty ring + CRC + restore path, which the
+     * kernel-only flush-kthread/block-write will drive. */
+    printf("== S8 SD-back serialize/restore round-trip (GAP E) ==\n");
+    reset_shadow();
+    {
+        u32 npg = 3, tot = npg * PAGE_SZ, i;
+        u8 *wbuf = lo_alloc(tot);
+        pat_fill(wbuf, tot, 55);
+        u32 lensw[1] = { tot };
+        u32 *pp = mk_ppage(12, 30), *sg = mk_sg(wbuf, lensw, 1), out = 0;
+        chk("write 3 pages ret 0", sh_w_pblk(pp, npg, &out, sg, 0) == 0);
+        chk("shadow has 3 pages", g_sh_count == 3);
+        chk("dirty ring has 3 entries",
+            ((g_dr_head - g_dr_tail + SDB_RING_N) % SDB_RING_N) == 3);
+        chk("no ring resync", g_dr_resync == 0);
+
+        /* drain the ring -> records, deduped by slot row */
+        static u8 recs[8][SDB_REC_SZ];
+        u32 nrec = 0;
+        while (!sdb_ring_empty() && nrec < 8) {
+            u32 s = sdb_ring_pop(), dup = 0, r;
+            for (r = 0; r < nrec; r++) if (r32(recs[r] + 4) == g_slot[s].row) dup = 1;
+            if (!dup && sdb_ser(s, recs[nrec])) nrec++;
+        }
+        chk("serialized 3 unique records", nrec == 3);
+        chk("record0 magic ok", r32(recs[0]) == SDB_MAGIC);
+        chk("record0 state=ST_DATA", r32(recs[0] + 8) == ST_DATA);
+        chk("record size sector-aligned", (SDB_REC_SZ % 512u) == 0);
+
+        /* wipe the whole table (simulate a fresh insmod with empty RAM shadow) */
+        for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
+        g_sh_count = 0;
+        chk("table empty after wipe", sh_find((12u << 6) | 30u, 0) == SH_N);
+
+        /* restore every record */
+        for (i = 0; i < nrec; i++) chk("deser applied", sdb_deser(recs[i]) == 1);
+        chk("3 slots restored", g_sdb_restored == 3 && g_sh_count == 3);
+
+        /* read back pages 30..32 -> must equal the original pattern */
+        u8 *rbuf = lo_alloc(tot); memset(rbuf, 0, tot);
+        u32 lensr[1] = { tot };
+        u32 *pp2 = mk_ppage(12, 30), *sg2 = mk_sg(rbuf, lensr, 1), out2 = 0;
+        chk("read restored ret 0", sh_r_pblk(pp2, npg, &out2, sg2, 0) == 0);
+        chk("restored data matches original", pat_ok(rbuf, tot, 55));
+
+        /* corruption rejection: flip one data byte -> crc mismatch -> rejected */
+        {
+            u32 bad0 = g_sdb_badrec;
+            recs[0][SDB_HDR + 100] ^= 0xFF;
+            chk("corrupted record rejected (crc)",
+                sdb_deser(recs[0]) == 0 && g_sdb_badrec == bad0 + 1);
+            recs[0][SDB_HDR + 100] ^= 0xFF;   /* restore for cleanliness */
+        }
+        /* bad magic rejected */
+        {
+            u32 bad0 = g_sdb_badrec;
+            w32(recs[1], 0xDEADBEEFu);
+            chk("bad-magic record rejected",
+                sdb_deser(recs[1]) == 0 && g_sdb_badrec == bad0 + 1);
+        }
+    }
+
+    /* S9: TOMB record restore removes a present row (delete persistence) */
+    printf("== S9 SD-back tombstone restore (GAP E) ==\n");
+    reset_shadow();
+    {
+        u8 *wb = lo_alloc(PAGE_SZ); pat_fill(wb, PAGE_SZ, 9);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *ppx = mk_ppage(13, 5), *sgx = mk_sg(wb, lens1, 1), ox = 0;
+        sh_w_pblk(ppx, 1, &ox, sgx, 0);
+        chk("row present pre-tomb", sh_find((13u << 6) | 5u, 0) < SH_N);
+
+        u8 trec[SDB_REC_SZ];
+        memset(trec, 0, SDB_REC_SZ);
+        w32(trec + 0, SDB_MAGIC);
+        w32(trec + 4, (13u << 6) | 5u);
+        w32(trec + 8, ST_TOMB);
+        w32(trec + 12, sdb_crc32(trec + SDB_HDR, ENT_SZ));
+        chk("tomb record applied", sdb_deser(trec) == 1);
+        chk("row removed by tomb restore", sh_find((13u << 6) | 5u, 0) == SH_N);
+    }
+#endif /* A5K_GUARD_SDBACK */
 
     printf("\n%s (fails=%d)\n", g_fail ? "SOME TESTS FAILED" : "ALL TESTS PASSED", g_fail);
     return g_fail ? 1 : 0;
