@@ -3097,3 +3097,35 @@ numeric scenario-id, not by the trace-string table (§7.49.25). Recovering it = 
 enqueue sites → the scenario case-1 (event 0x16060006) list-walk, capturing per-item object type + pin wiring. That
 is the dedicated deep-RE task; all surrounding machinery is now addressed. (Registry entry points above are the
 starting handles.) brick-0, emulator-only, static. Track B PRIMARY.
+
+#### 7.49.27 ★ METHOD PIVOT: the still-rec object/pin sequence is DATA-DRIVEN (ModelStillRec has no inline object-create calls), so it cannot be read off statically — it must be captured at RUNTIME on STOCK im.elf (where the scenario actually runs), not reconstructed from libObj (2026-12-10)
+
+Decompiled ModelStillRec: `ModelStillRecToInstance` @0x5bcbdc → operator_new(0xd40) + ctor FUN_005bc9ec. The ctor is
+pure member init (~50 sub-objects), sets the vtable, and contains NO object-type names, NO CreateObject calls, NO
+pin wiring. A string-ref scan of the whole ModelStillRec code region (0x5bc000–0x5bf000) finds zero Obj/Pin/model-
+name/SCN references. So the still-rec object graph is NOT inline code — the object selection and pin topology are
+DATA/CONFIG-DRIVEN: the model carries parameters, and the scenario/object-manager infrastructure resolves object
+types by name via the registry (dlsym) and wires pins per config, at runtime.
+
+This is a decisive method pivot. The ordered object+pin list is materialized only when the scenario walks its
+pending list (event 0x16060006 → FUN_00332d34 case 1 → objmgr_tick), and that walk never executes in engine_host —
+which is the blocker itself. So the sequence is recoverable neither by static libObj reading (data-driven/opaque)
+nor by engine_host runtime capture (the code path never runs there). The ONLY tractable recovery is a RUNTIME
+CAPTURE on STOCK im.elf, where the still-rec scenario genuinely runs: probe Obj*_Create (ObjCamera_Create 0x1b4..,
+ObjRenderer_Create 0x1b4ee4, ObjStillRecorder_Create 0x825d18, ObjDisplay_Create) + objmgr_tick FUN_003099b0 +
+the pin-connect (FUN_00328dc8 / SequencePinConnect 0x215948) during a real live-view, logging per-call the object
+type and pin wiring. That yields the exact object list + pin topology + order to replay via MWF::ObjIf in
+engine_host (§7.49.23 sub-path 2).
+
+This aligns the live-view recovery with the already-noted Track B runtime-dump methodology (cf. the funcMode23
+runtime-dump approach): static RE of the re-host has been exhausted; the remaining artifact must come from
+observing stock. **Next effort (method-corrected): instrument a STOCK im.elf boot (emulator or Track-B injection)
+to capture the still-rec Obj*_Create + pin-connect trace.** Track B remains PRIMARY — it already runs inside stock
+im.elf, so it is also the natural vehicle for this capture. brick-0, emulator-only for the capture.
+
+---
+**§7.49 ARC — FINAL (method-corrected).** Every layer of the im.elf-free live-view path is mapped, addressed, and
+runtime-verified at the creation layer; all host-side activation shortcuts are eliminated with evidence; and the
+one remaining artifact (the data-driven still-rec object+pin sequence) is now shown to require runtime capture on
+STOCK im.elf, not further static RE of libObj. That capture is the concrete next effort and dovetails with Track B.
+UI/menu-layer render is achieved im.elf-free (§7.45). Static-RE recovery of the re-host is complete.
