@@ -3716,3 +3716,30 @@ NULL utilmgr rather than idle. Findings:
      the dormant pump. Probe set eh_probes3 (adds +3a4820 setter) is staged for the post-iter6 boot.
 
 brick-0, emulator-only. Track B remains PRIMARY; this rung-② work is the long-horizon im.elf-free goal.
+
+#### 7.49.49 Two fixes that turn iter6 from "all boots die" into a clean class-1 dispatch: (A) harness printk-quiet defeats the §7.31 console cascade so engine_host survives to the push block; (B) the Event must be HEAP-allocated — class-1 immediate dispatch runs the pump which delete()s the event, and a stack buffer crashed free() (2026-12-10)
+
+(A) **Harness §7.31 fix.** iter6 first failed 24/24 boots with EXC=1 before the push block, even with the CPU free.
+Root cause was NOT CFW logic: engine_host ran fine (Application_System_Init("AppConfig.so") returned, appFw thread
+up, stella `Created HeapAllocator`/`Replaced log-hook`), then the guest dropped to `Entering exception monitor` with
+`BUG: scheduling while atomic`. That is the §7.31 PREEMPT_RT cascade: stella redirects its logs to the kernel ring
+buffer (printk, §7.6) and under PREEMPT_RT pl011_console_write floods in atomic context. Fix: before `--go`, set
+`/proc/sys/kernel/printk` to `1 4 1 7` (+`dmesg -n 1`) — logs stay in the ring buffer (readable via dmesg) but the
+serial flood stops. iter6 then reached the push block on the 3rd boot (wC). Also cut the --go poll CAP 85->40.
+
+(B) **Event must be heap-allocated.** With engine_host surviving, the class-1 push produced the decisive signal:
+```
+[pushev] EventManager::push(g_pEvtMgr=0xbb420, Event(0x16060006,class=1), true) [create(case1)]
+*** glibc detected *** free(): invalid pointer: 0x3e9f3c5c ***   (0x3e9f3c5c = a STACK address)
+  /lib/libc.so.6(cfree) <- /usr/lib/libObj.so(+0x702de4) <- (+0x702f3a)   (the pump FUN_00712e3c, §7.49.16)
+```
+So class-1 immediate dispatch WORKS — it reached the appFw pump — and the only defect was that I built the Event on
+the stack (`unsigned char evbuf[64]`). The pump processes the event then Event::~Event -> delete(ev); deleting a
+stack pointer = invalid free -> crash. class-0 (iter4) never crashed only because it enqueues without the immediate
+delete, and the re-host pump never loops to free it. Fix: `void *evbuf = malloc(64)` per event; the framework takes
+ownership and frees it (do not free it ourselves). This is a plain ownership bug, not an environmental or structural
+blocker.
+
+Net: class-1 + heap Event is the correct primitive; the create event 0x16060006 now reaches the pump without
+crashing. iter7 (rebuilt, 12727 B) tests whether the dispatched create drives object-create (objcreate_helper/
+objmgr_tick) and ch53. brick-0, emulator-only. Track B PRIMARY.

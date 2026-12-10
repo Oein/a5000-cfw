@@ -524,11 +524,17 @@ int main(int argc, char **argv) {
                     const char *nm[3] = {"create(case1)","connect(case3)","start(case5)"};
                     int i;
                     for (i = 0; i < 3; i++) {
-                        unsigned char evbuf[64];
-                        memset(evbuf, 0, sizeof evbuf);
+                        /* §7.49.49: the Event MUST be heap-allocated. class-1 immediate dispatch runs the pump
+                         * (FUN_00712e3c), which processes the event and then Event::~Event -> delete(ev). A stack
+                         * buffer made delete free() a stack pointer -> "free(): invalid pointer" crash (libObj
+                         * +0x702de4/+0x702f3a). malloc here; the framework takes ownership and frees it. Do NOT
+                         * free it ourselves. 64 bytes covers the Event layout (id@+4, class@+9, ParamList*@+0xc). */
+                        void *evbuf = malloc(64);
+                        if (!evbuf) { fprintf(stderr, "  [pushev] malloc failed\n"); break; }
+                        memset(evbuf, 0, 64);
                         evctor(evbuf, ids[i], 8, 1);   /* ev+9 = 1 => CLASS-1 => immediate dispatch */
-                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx,class=1), true) [%s]\n", evtmgr, ids[i], nm[i]);
-                        empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch vtable[g_pEvtMgr+4]() now */
+                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx,class=1)@%p, true) [%s]\n", evtmgr, ids[i], evbuf, nm[i]);
+                        empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch now; framework owns+frees evbuf */
                         usleep(400000);
                     }
                     sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
