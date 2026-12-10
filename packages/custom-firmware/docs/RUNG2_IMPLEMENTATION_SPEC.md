@@ -4105,3 +4105,42 @@ bootstrap, and attack the two residual sub-walls there: MEDIA_CONFIG servicer in
 object-create tick (FUN_003325dc) not firing after realize. Both still ultimately need the engine's in-cascade
 activation that the parked re-host does not provide (§7.49.67) — i.e. the replacement-transition reconstruction — but
 the openView variant is the correct, furthest-along starting point. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.69 ★ MEDIA_CONFIG -1020 pinned at the OSAL-queue level: queue 0xcf016d is a fixed well-known id with NO owner in the parked re-host; realize's FUN_0030bb9c only ADDS a (trace-stub) callback, it does not create/own the queue — so -1020 needs the engine-side queue OWNER, converging on §7.49.67 (2026-12-10)
+
+Static RE (local Ghidra, libObj.so) resolved the exact mechanism behind the persistent
+`[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute() osal_snd_sync_msg NG:0xFFFFFC04 (-1020)`:
+
+CONFIRMED (static):
+- The client `getMediaIdByAttribute` (FUN_0030a7a8) does `osal_valloc_msg_wait(*DAT_0030a8e8,…)` then
+  `osal_snd_sync_msg(*DAT_0030a8e8, buf)`. `DAT_0030a8e8 -> 0xe90c10`, and `*0xe90c10 = 0xcf016d` = the target
+  sync-msg **queue id**.
+- `0xe90c10` has **no writer anywhere in libObj** (every reference is a READ, from the three client fns
+  FUN_0030a39c/FUN_0030a7a8/FUN_0030a4c4; the one DATA ref is the literal-pool word). So `0xcf016d` is a
+  **fixed, statically-initialized well-known queue id** — a protocol constant, not a dynamically-allocated queue.
+- realize (FUN_003122e0) calls FUN_0030bb9c (its 2nd of 14 calls, UNCONDITIONAL) which does
+  `osal_reg_sync_msg_queue_cb(*0xe90c14 = 0x87017b, ctx=0xefd074, cb=0x30a349, 0)`. The registered callback
+  FUN_0030a348 is a **one-line trace stub** (`FUN_0030a30e(0,0x53b,0,0,0); return;`) — it logs and returns. So
+  FUN_0030bb9c **registers a per-message (0x87017b) notify/trace callback; it does NOT allocate or take ownership
+  of queue 0xcf016d.**
+- `osal_snd_sync_msg` returning -1020 "no servicer" means **no process currently OWNS queue 0xcf016d**. libObj is
+  full of the ownership pattern elsewhere — ObjPlayer/CamMgr/CapWaiMgr/Cam/ObjDisplay each
+  `osal_alloc_msgq_id` + service their own queues (their error strings are present) — but none of those owns the
+  MEDIA_CONFIG queue, and realize's callback-add presupposes an already-owned queue.
+
+INFERENCE (to test, not asserted): the owner of well-known queue 0xcf016d is an engine-side media/record
+component (the still-rec media-store service) that `osal_alloc_msgq_id`s and pumps 0xcf016d. In the parked
+re-host that component is not brought up, so the queue has no owner → every client send gets -1020.
+
+CONCLUSION. This corrects BOTH earlier framings: §7.49.6 ("just start the service daemons") and §7.49.7
+("dlopen the libInfraMedia* stack") were wrong (already corrected by §7.49.8), AND the implicit hope that driving
+realize would register the servicer is ALSO insufficient — realize's FUN_0030bb9c only adds a trace callback; it
+never creates/owns queue 0xcf016d. Clearing -1020 requires the **engine-side queue-0xcf016d owner thread**, which
+is exactly the engine infrastructure the parked re-host does not provide (§7.49.67). So the MEDIA_CONFIG angle
+CONVERGES with the object-graph / VDF-connect / model-init walls onto the same conclusion: the replacement-
+transition reconstruction. This is now established STATICALLY (no boot needed), closing the "is -1020 a tractable
+start-a-service fix?" question as NO.
+
+Decisive cheap future probe (if the engine owner is ever reconstructed): trace which stock thread
+`osal_alloc_msgq_id`s / owns queue 0xcf016d (grep the full engine, not just libObj), and port that owner — not
+realize's callback-add — to bring the media-store servicer up im.elf-free. brick-0, emulator-only. Track B PRIMARY.
