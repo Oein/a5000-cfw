@@ -2480,3 +2480,42 @@ engine-side: (a) issue `SetEE`/`scn_mode` after the view opens (does the engine 
 runtime trace of the EE_START command/reply on the released av-cam subcpu engine (needs a non-serial channel, §7.31)
 — both target whether/why the released engine never completes EE_START. Code committed: `engine_host.c`
 `STLREC_DIADEM` option. brick-0, emulator-only.
+
+### 7.49.6 ★★★ OBSERVABILITY + ENGINE-SIDE BREAKTHROUGH: the engine subcpu + ViewStlRec ARE live; the live-view stall is MISSING BACKEND osal sync-msg SERVICE DAEMONS (WRPPR_MEDIA_CONFIG/NET_SVC/… return -1020 "no servicer"), not a deep object-graph wall — reframes the blocker as tractable (start the services) (2026-12-10)
+
+**Observability breakthrough.** The §7.31 "no render oracle" / console-storm problem is bypassed: stella's
+`Replaced log-hook` redirects the engine's own logs to the **kernel log ring buffer** (ulogio/kikilog), readable
+with `busybox dmesg` over the UART2 root shell AFTER the run (one read, storm-filtered with `grep -ivE 'scheduling
+while atomic|…'`). This exposes the engine subcpu's own diagnostics for the first time — the missing non-serial
+channel §7.49.5 called for was there all along (the kernel ring buffer).
+
+**Engine-side finding (engine_host_stlrec, clean boot, `openView("view/STLREC")=0`):** the engine subcpu and the
+shooting view are **LIVE and running**, far past where the libObj-side a5ktrace suggested:
+- `[ViewStlRec] ActionEyeFocusOff` / `Eyefocus_On`, `[ViewStlrec] ActionChangeSelfShootingMode in`,
+  `[CmnViewMgrSetSave] MAAJID`, `[INPUTSERVICE] toActive insert key_code=…`, `[LKMNG gpx] SetMute true->false`.
+  The shooting view executes its view-level logic and input is serviced.
+- **All the failures are backend wrapper services failing on `osal_snd_sync_msg` with `0xFFFFFC04` (= -1020):**
+  `[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute() osal_snd_sync_msg NG:0xFFFFFC04` → `createMediaInfo()
+  l_pPrmStruct==NULL` (repeated many times), `[WRPPR_NET_SVC] osal_snd_sync_msg error -1020` /
+  `setEventListener ERROR`, `[WRPPR_SLVG_STATUS] … NG`, `[M_AIRPLANE] sync msg send error`,
+  `[WRPPR_EYEFI_CTRL] … NG -1020`.
+
+**Diagnosis.** `-1020`/`0xFFFFFC04` from `osal_snd_sync_msg` means the **target sync-message queue has no registered
+servicer** — the backend **service daemon** that owns that queue is not running in the re-host. Our 13-init list
+brings up the core engine libs (libObj/libMWF/arbiter/ScalarDaemon) but **not the peripheral/backend service daemons
+(media-store/MEDIA_CONFIG, network, salvage, airplane, EyeFi/WLAN)** that stock's IMDB `main` starts (the §7.30
+candidate-1 "broader IMDB services", now CONFIRMED and NAMED). The imaging-object scenario (EE_START →
+ObjCamera/ObjRenderer create) evidently blocks on one of these sync-msg services — **`WRPPR_MEDIA_CONFIG` is the
+prime suspect**: `getMediaIdByAttribute()` failing → `createMediaInfo()` returning NULL is exactly the kind of
+engine-session precondition (a media/record target) that would stop the object graph from being instantiated, which
+matches the a5ktrace result (`Obj*_Create`×0, `SequencePinConnect`×0) while the view itself runs.
+
+**This REFRAMES the live-view blocker from intractable to tractable.** It is **not** "re-implement im.elf's
+object-graph subsystem" (§7.48's pessimistic read) and **not** a view-mode deferral (§7.49.5). The engine and view
+are alive; what is missing is a set of **backend osal sync-msg service daemons** the re-host never started. The
+concrete next step is bounded RE + an init addition: identify which daemon/init registers the `MEDIA_CONFIG` (and
+the other core) sync-msg queue servicers in stock's IMDB order, and start them in `engine_host` before/with
+`Application_System_Init`, then re-check whether `Obj*_Create`/`SequencePinConnect`/ch53 advance. (The cosmetic ones
+— airplane/EyeFi/net/salvage — are connectivity status and almost certainly not on the render-critical path;
+MEDIA_CONFIG/media-store is.) Still brick-0, emulator-only, `so_boot2_pristine`. Track B unaffected (im.elf starts
+all these daemons).
