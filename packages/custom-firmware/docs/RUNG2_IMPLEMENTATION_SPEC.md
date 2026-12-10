@@ -4409,3 +4409,23 @@ MEDIA_CONFIG was a genuine but NON-terminal blocker on the view-logic path, now 
 RENDER is therefore not reachable by host-side init alone; it requires the engine compositor reconstruction. The
 view-logic advance (ViewStlRec actions firing im.elf-free) stands as this arc's concrete gain and de-risks the
 view side for the reconstruction phase. brick-0, emulator-only. Track B remains PRIMARY for a shippable live-view.
+
+#### 7.49.78 Cross-check CONFIRMS §7.49.77 and validates the Track B venue: the emulator's dmp_smaph DOES render the stock UI when the engine runs normally (normal boot screendump = 78.87% non-black live-view), so the rung-② black frame is specifically the parked compositor, and Track B (inject into the live im.elf) is emulator-verifiable (2026-12-10)
+
+Prior normal-boot captures (capture_nr4.py: full stock firmware + SD card, NO liro park, Enter past the
+"create image DB?" modal → live-view, HMP screendump) were re-analyzed:
+  scr4_before_enter.ppm : 640×480, 42 colors,  7.56% non-black  (the DB-create modal — dark + text)
+  scr4_after_enter.ppm  : 640×480, 497 colors, 78.87% non-black (RENDERED live-view — greenish image content)
+  scr4_after_capture.ppm: 640×480, 73 colors, 11.64% non-black  (post-capture review)
+So when the engine (and its display pipeline) runs normally, the emulator's hw/display/dmp_smaph.c scans out real
+rendered content. This DOUBLY CONFIRMS §7.49.77: the rung-② im.elf-free frame is 100% black ONLY because
+GATE_SKIP parks the engine compositor — not because the emulator cannot display. The two gates stand:
+view-logic (MEDIA_CONFIG, host-fixable, §7.49.75) vs pixel scanout (engine compositor, needs the engine running).
+
+STRATEGIC CONSEQUENCE. A shippable im.elf-free live-view via rung-② requires reconstructing the engine compositor
+(the replacement-transition phase, CLAUDE.md §4 — deferred, large). The realistic shippable live-view path is
+Track B (route-b a5kinproc.so injected into the LIVE im.elf), where the engine+compositor already run and the
+emulator renders — and whose remaining blocker (MENU/funcMode-23, STATUS.md + docs/RE/display/0005 §6) is a
+runtime ch53-record + funcMode dump that is now feasible in the emulator (normal boot renders; a5kinject injects).
+rung-② remains the long-term im.elf-free goal with the compositor reconstruction as its gating work item; the
+§7.49.75 MEDIA_CONFIG clearance and the view-logic advance are banked gains for it. brick-0, emulator-only.
