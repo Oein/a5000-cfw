@@ -3945,3 +3945,20 @@ testable 3-step bootstrap. This needs a runtime session (device excluded; a driv
 and dumps r0→+4). Until that pointer is captured, launching the bootstrap would crash at UtilityManager::regist(NULL).
 Static RE is now fully exhausted for rung-②; the next step is explicitly a runtime capture, well-defined above.
 brick-0, emulator-only. Track B remains PRIMARY.
+
+#### 7.49.59 BOOTSTRAP experiment: engine_host calls initializeModelConfig() + wires ModelConfig+4 = g_pEvtMgr + calls FUN_003122e0() to build the skipped model layer, then checks whether the scenario-ctrl slot populates (2026-12-10)
+
+Acting on the §7.49.58 verdict (the model init reduces to 3 steps, the only unknown being a live UtilityManager for
+ModelConfig+4). The candidate for that UtilityManager is g_pEvtMgr (*(0xF13B1C)): class-1 event dispatch goes through
+`(**(g_pEvtMgr+4))()`, and AbstractUtilityManager::pushEvent/createRequestModelExecuteEvent live in that same appFw
+layer, so g_pEvtMgr is the most likely object whose +0x14 registration map the pump consults. UtilityManager::regist
+(@0x3a11e4) was confirmed to insert (id,util) into `this+0x14`.
+
+engine_host bootstrap block (built, iter12): after the recon log, (1) if ModelConfig is NULL, call
+initializeModelConfig (base+0x312260, exported, Thumb) and re-read *(0xf100c0); (2) write ModelConfig+4 = g_pEvtMgr;
+(3) call FUN_003122e0(ModelConfig) (base+0x3122e0). Each step logged; then the DIRECT WALK reads *(0xefd56c). This is
+the first attempt to CONSTRUCT the missing model layer from the re-host rather than only observe its absence. Three
+outcomes: (a) slot populates + DIRECT WALK creates objects = rung-② object graph built im.elf-free (major); (b) a sub
+-init/realize faults = the log localizes which of the 14 sub-inits needs more state (maps the next missing piece);
+(c) g_pEvtMgr is the wrong UtilityManager = regist corrupts g_pEvtMgr+0x14 or the scenario is unreachable. brick-0,
+emulator-only. Track B PRIMARY. Result in the next entry.

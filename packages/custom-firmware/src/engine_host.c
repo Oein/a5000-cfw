@@ -541,6 +541,33 @@ int main(int argc, char **argv) {
                     void *mc4 = ((uintptr_t)modelcfg >= 0x10000) ? *(void **)((char*)modelcfg + 4) : (void*)0;
                     fprintf(stderr, "  [recon] ModelConfig(*0xf100c0)=%p  ModelConfig+4(fwctx)=%p  scn-ctrl slot *(0xefd56c)=%p\n",
                             modelcfg, mc4, *(void **)(base + 0xefd56c));
+                    /* §7.49.59 BOOTSTRAP: build the model layer the re-host's appFw init skipped (§7.49.57-58).
+                     * initializeModelConfig (@0x312260, exported) creates the ModelConfig singleton at *(0xf100c0);
+                     * wire ModelConfig+4 = g_pEvtMgr (the candidate UtilityManager the pump dispatches through —
+                     * regist stores to this+0x14, §7.49.58); FUN_003122e0 (@0x3122e0) runs the 14 sub-inits +
+                     * FUN_00330dfc (scenario-ctrl create -> UtilityManager::regist(*(scn+4),0x80,scn)) + realize.
+                     * If *(0xefd56c) populates afterwards, the DIRECT WALK below has a real object graph to walk.
+                     * Each step is logged so a fault localizes. brick-0 (a wrong UtilityManager only crashes this boot). */
+                    {
+                        typedef void (*init_mc_fn)(void);
+                        typedef void (*bringup_fn)(void *mc);
+                        init_mc_fn init_mc = (init_mc_fn)(base + 0x312260 + 1);   /* initializeModelConfig (Thumb) */
+                        bringup_fn bringup = (bringup_fn)(base + 0x3122e0 + 1);   /* FUN_003122e0 (Thumb) */
+                        if ((uintptr_t)modelcfg < 0x10000) {
+                            fprintf(stderr, "  [boot] ModelConfig NULL -> initializeModelConfig()...\n");
+                            init_mc();
+                            modelcfg = *(void **)(base + 0xf100c0);
+                            fprintf(stderr, "  [boot] after initializeModelConfig: ModelConfig=%p\n", modelcfg);
+                        }
+                        if ((uintptr_t)modelcfg >= 0x10000) {
+                            void *um = *(void **)(base + 0xF13B1C);   /* g_pEvtMgr = candidate UtilityManager */
+                            *(void **)((char*)modelcfg + 4) = um;     /* wire framework ctx (§7.49.58) */
+                            fprintf(stderr, "  [boot] wired ModelConfig+4=g_pEvtMgr=%p; FUN_003122e0(mc)...\n", um);
+                            bringup(modelcfg);
+                            fprintf(stderr, "  [boot] FUN_003122e0 returned OK; scn-ctrl slot *(0xefd56c)=%p (non-nil => graph up)\n",
+                                    *(void **)(base + 0xefd56c));
+                        } else fprintf(stderr, "  [boot] ModelConfig still NULL -> initializeModelConfig ineffective; abort bootstrap\n");
+                    }
                     void *scn = *(void **)(base + 0xefd56c);                /* scenario singleton (*DAT_003325d8) */
                     fprintf(stderr, "  [dwalk] scn=%p objmgr_tick=%p stage=%p\n", scn, (void*)objmgr_tick, (void*)stage);
                     if ((uintptr_t)scn >= 0x10000) {
