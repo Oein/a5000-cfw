@@ -78,6 +78,12 @@ struct CXDNandState {
     uint64_t oracle_write_ops;   /* do_write calls (page-program requests) */
     uint64_t oracle_write_pages; /* data pages programmed */
     uint64_t oracle_erase_blks;  /* blocks erased */
+    /* GAP B (boot/0014 §4/§9.2): the two mutation paths the original oracle was
+     * blind to. Without these, a mark_bad (cmd 2/3) or a bare extra/OOB program
+     * (cmd 10) would silently mutate the backing image while the acceptance
+     * delta still read 0 = a false PASS. Folded into the acceptance window. */
+    uint64_t oracle_mark_ops;    /* mark_bad_pblk/_pblkgroup (cmd 3/2) blocks retired */
+    uint64_t oracle_extra_ops;   /* write_extra_of_page (cmd 10) OOB-only programs */
 };
 
 /* ---------------- backing store ---------------- */
@@ -422,6 +428,7 @@ static void arm7_command(CXDNandState *s)
             gread(x, e, XSZ);
             prog_bytes(pg_extra(s, blk, page), e, XSZ);
             pg_set_prog(s, blk, page);
+            s->oracle_extra_ops++;   /* GAP B: OOB-only program is a mutation */
         }
         break;
     case 4: {   /* read_extra_of_top_pages(PBLK, n, extra, stat):
@@ -508,6 +515,7 @@ static void arm7_command(CXDNandState *s)
                 prog_bytes(pg_extra(s, b, pg), e + 8 * (cmd == 2 ? p : 0), 8);
                 pg_set_prog(s, b, pg);
             }
+            s->oracle_mark_ops++;   /* GAP B: a block retire is a mutation */
         }
         break;
     }
@@ -562,6 +570,10 @@ static uint64_t nreg_read(void *opaque, hwaddr off, unsigned size)
     case 0xFF0C: return (uint32_t)(s->oracle_write_pages >> 32);
     case 0xFF10: return (uint32_t)s->oracle_erase_blks;
     case 0xFF14: return (uint32_t)(s->oracle_erase_blks >> 32);
+    case 0xFF18: return (uint32_t)s->oracle_mark_ops;        /* GAP B */
+    case 0xFF1C: return (uint32_t)(s->oracle_mark_ops >> 32);
+    case 0xFF20: return (uint32_t)s->oracle_extra_ops;       /* GAP B */
+    case 0xFF24: return (uint32_t)(s->oracle_extra_ops >> 32);
     case 0xFFFC: return 0x4e414e44;     /* "NAND" magic: oracle present */
     }
     return s->reg[off / 4];
