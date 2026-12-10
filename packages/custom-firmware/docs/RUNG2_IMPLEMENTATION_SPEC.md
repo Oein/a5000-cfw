@@ -4502,3 +4502,33 @@ framebuffer address. So these values are NOT real-hardware-only; they are captur
 Net: the rung-② render-wall reconstruction is now substantially closed end-to-end (VPH program + OSD MapGen + pin-connect both
 ends + submission ABI + runtime binding + VPH leaves + live descriptor); the single remaining runtime value is the osal qid.
 brick-0, emulator-only, read-only (no flash writes).
+
+#### 7.49.82 ★★★ gap #2 CLOSED — rung-② render-wall reconstruction COMPLETE (all 4 runtime values resolved); VDF pin-manager osal qid = the Linux EE_START pathId 0x59000E, unifying both handshake ends (2026-12-10)
+
+docs/RE/display/0011 §5. A second booted-live-view pass (QMP `pmemsave` object scan via RTTI vptr match + a5ktrace
+send-probe) pinned the last open value from §7.49.81:
+
+- **VDF pin-manager task — two live osal qids: `0x0059000e` and `0x0058003f`** (in the single live `AdfPinMgr` object
+  @0x43d29ae8, fields +0x1c / +0x2c; `AdfMsgq` servicer @0x43d29aac with AdfPinMgr embedded at +0x3c). Both are hot
+  destinations in the live send-traffic map (0x0059000e ×19781, 0x0058003f ×19757) = real/active, not stale. qid encoding
+  (binaries/0014 §1): u32 {idx[0:14], local-bit[15], domain[16:30]} — both remote.
+- **★ CROSS-LINK:** `0x0059000e` is exactly the **VDF video-config / pin-connect pathId `0x59000E`** used by display/0010
+  cluster 4 AND the Linux im.elf-side EE_START send (binaries/0034 / §7.49.80: `_MSG_PIN_REQUEST_CONNECT`, pathId
+  0x50004→0x59000E). So the Linux-side pathId and the engine-side pin-manager osal queue id are **the same number** — both
+  ends of the pin-connect handshake (§7.49.79 cluster 3 receive + §7.49.80 send) are now numerically unified.
+- **VFCScheduler (VDF command-servicer) has NO dedicated osal qid** (structural finding): its live cluster
+  (VFCScheduler @0x43cede74, VFCScheMcmd @0x43cedeb4, VFCSchedulerFacadeImpl @0x43cee210) holds only CateId/MsgId constants.
+  It is a software ADF command-list processor (VFCScheCmdList/VFCReScheCmdList) fed by the ADF CateId router (generic
+  dispatcher FUN_435a2e8f), not a task owning a fixed listen-queue. VDF command CateId window = 0x3000–0x301d and
+  0xf000–0xf011. A reconstruction drives the VFC by posting ADF commands keyed on CateId — no qid to look up.
+
+**Tooling corrections (future emulator work):** HMP `pmemsave` is broken in this QEMU fork (expr parser mis-reads the
+filename) → use QMP `pmemsave` (typed args); HMP `xp` is fine for small reads. `FUN_4355daa0` (VA 0x4355daa0) is the osal
+SEND path (r0@entry = dest qid), NOT alloc (alloc returns qid via out-param). av-cam ITRON engine log → UART0 monitor
+console, NOT the Linux kernel ring buffer (`busybox dmesg` shows no MSGQ_GID/ADF lines).
+
+**Net — the §7.49.67/77 engine-side render wall is now FULLY reconstructed** (§7.49.79 static clusters + §7.49.81 runtime
+binding/VPH leaves/live descriptor + §7.49.82 pin-manager qids). No runtime value remains open. The remaining work for a
+shippable im.elf-free live-view is pure IMPLEMENTATION — driving these recovered sequences in engine_host — which is the
+replacement-transition phase (CLAUDE.md §4), gated on in-person device work (NAND backup + recovery + presence), NOT RE.
+brick-0, emulator-only, read-only.
