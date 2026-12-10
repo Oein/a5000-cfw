@@ -3168,3 +3168,19 @@ function (seqpinconnect address was wrong) and capture the pin topology/order th
 contents at each create (extend the probe to read r1/r2 memory). Both are now straightforward extensions of this
 working capture harness. This is concrete, reproducible progress toward the im.elf-free live-view. brick-0,
 emulator-only; capture harness = stock boot + a5ktrace libobj=1 + pc=0x4003df40 bootstrap. Track B still PRIMARY.
+
+#### 7.49.29 Pin-connect re-location: the libObj objmgr accessors (FUN_00328dc8/FUN_00328d44) are field getters, not the connect; pin wiring lives in the common dispatcher module (runtime lr=0x048f9ecb, below libObj base = libMWF/im.elf) → next capture probes that module's ConnectPin absolutely (2026-12-10)
+
+Checked the functions objmgr_tick touches for pin wiring: FUN_00328dc8 = `return *(obj + idx*4 + 0xc)` and
+FUN_00328d44 = `return *(u8*)(obj + idx + 8)` — both trivial field accessors, NOT the pin-connect operation. The
+actual object-graph wiring is not a single named libObj function; from §7.49.28 the common object dispatcher is at
+runtime lr=0x048f9ecb, which is BELOW the libObj base (0x05887000) — i.e. in another module (libMWF object-manager
+or im.elf), the same place MWF::ObjIf::CreateObject/ConnectPin (libMWF 0x38c7c/0x381d4) live. So the pin topology
+must be captured by probing that module's ConnectPin at its runtime address.
+
+Next capture step (extends the working §7.49.28 harness): on a stock boot, read /proc/<im.elf>/maps over the UART2
+root shell to get libMWF's load base, compute ConnectPin's absolute address (base + 0x381d4), add it as an absolute
+`pc=` a5ktrace probe, and also add memory-read probes (A5KRD `[r1 +off]`) at the four Obj*_Create hits to dump the
+ObjMsg/Param contents. That yields the pin topology + the create/connect parameters — the full still-rec object
+graph for the engine_host MWF::ObjIf replay (§7.49.23 sub-path 2). The object LIST and driver are already recovered
+(§7.49.28); this completes the wiring. brick-0, emulator-only. Track B PRIMARY.
