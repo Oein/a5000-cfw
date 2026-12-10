@@ -3891,3 +3891,32 @@ Chased the iter10 NULL (*(0xefd56c)=0) up the creation chain by xref:
 - FUN_003122e0 has **NO static xref** — vtable-dispatched (the §7.28 appFw pattern), so it is exactly the init the re-host's incomplete appFw bring-up skips. param_1 is the ModelConfig (the vtable `this`); getModelConfig (@0x312294) resolves it to *(base+0xf100c0) (pool 0xbeae24 + pc 0x31229c). FUN_003122e0 uses *(param_1+4) as the framework context handed to the scenario ctor.
 
 So the whole rung-② object-create block reduces to one missing call: FUN_003122e0(ModelConfig). Calling it is attractive (it would create the scenario-ctrl + populate the slot + run the model init) but risky — its 14 sub-inits assume earlier state, several take no args and operate on other singletons that may also be NULL in the re-host, so a naive call may fault on one of them. §7.49.56 therefore adds a RECON-only step to engine_host first: log ModelConfig = *(0xf100c0) and *(ModelConfig+4) and the scn-ctrl slot, WITHOUT calling anything. If ModelConfig is populated and +4 is a sane heap ptr, a follow-up iter calls FUN_003122e0(ModelConfig) under heavy guards; if ModelConfig is itself NULL, the entire model layer is uninitialized and completing the init is the larger multi-function task (option A). brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.57 Definitive root cause: the ENTIRE ModelConfig/model layer is uninitialized in the re-host — ModelConfig itself is NULL (*(0xf100c0)=0), so the whole init chain (initializeModelConfig -> FUN_003122e0 -> scenario-ctrl + realize) is skipped. rung-② render requires reconstructing the appFw model bring-up, which is the replacement-transition core — Track B stays PRIMARY (2026-12-10)
+
+iter11 RECON (10 boots): ModelConfig = *(base+0xf100c0) = **NULL**, ModelConfig+4 = NULL, scn-ctrl slot = NULL, on
+every boot. So not just the scenario-ctrl slot but the ModelConfig singleton ITSELF is never created. The complete
+uninitialized chain, confirmed from the ground up (§7.49.54-57):
+  initializeModelConfig (0x312260, sets *(0xf100c0))                -> DID NOT RUN (ModelConfig NULL)
+    FUN_003122e0 (model/IMDB bring-up, needs a live ModelConfig)    -> DID NOT RUN (no static xref; vtable-dispatched)
+      FUN_00330dfc (scenario-ctrl creator, sets *(0xefd56c))        -> DID NOT RUN (slot NULL)
+        FUN_00330ca8 (scenario-ctrl ctor) + ModelConfig::realize    -> never reached -> no object graph, no pending list
+
+Consequence for every rung-② object-create route tried this session:
+- DIRECT WALK (§7.49.54-55): reads *(0xefd56c) = NULL -> nothing to walk.
+- keyed-ParamList event -> case1 (§7.49.53): case1 reads *DAT_003325d8 (=*(0xefd56c)) = NULL -> would deref NULL+0x6c.
+- bootstrap by calling FUN_003122e0(ModelConfig) (§7.49.56): impossible — ModelConfig is NULL; and a freshly
+  initializeModelConfig'd ModelConfig has +4 (framework ctx) = NULL, so FUN_00330dfc(NULL) -> scenario ctor with a
+  NULL framework faults immediately. The framework ctx at ModelConfig+4 is wired by the appFw bring-up itself.
+
+DEFINITIVE CONCLUSION. Everything on the EVENT side of rung-② is solved and byte-verified (delivery, class, heap
+ownership, timing, full handler semantics — §7.49.42-53). The render wall is NOT an event problem; it is that the
+re-host (engine_host) completes the EventManager + the scn state-machine but NOT the ModelConfig/model/object-graph
+layer, because that layer is brought up by the vtable-dispatched appFw init that §7.28/7.30 already showed the re-host
+does not complete. Driving an im.elf-free live-view render therefore requires RECONSTRUCTING that appFw model
+bring-up (create+wire ModelConfig with its framework ctx, run FUN_003122e0's 14 sub-inits, run realize) — i.e. the
+"replacement-transition core" (CLAUDE.md §4), which the project explicitly defers to the future replacement phase.
+This is no longer a quick-injection target. The practical PRIMARY path remains Track B (a5kinproc.so injected into
+im.elf), where im.elf performs this entire bring-up natively and the custom UI rides on top of a live engine. The
+rung-② RE is now fully mapped end to end; the remaining work is a bring-up reconstruction project, well-scoped by the
+init chain above. brick-0, emulator-only throughout.
