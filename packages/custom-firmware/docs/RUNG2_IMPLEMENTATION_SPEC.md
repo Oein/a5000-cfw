@@ -2682,3 +2682,33 @@ secondary.
 **Paint-critical next step (dedicated):** runtime vtable-dispatch trace of the FUN_003325dc activation — instrument
 the 0x33278c/0x3328fc indirect call and the DAT_003325d8 state object to find the missing condition/event between
 model-realize and object-create. brick-0, emulator-only.
+
+#### 7.49.12 ★ Decisive convergence (state-machine probe): the object-create scenario state machine is NEVER ENTERED (not stuck mid-way) — model realize runs but the object-create sequence never launches; runtime side converges with §7.48's EE_START/SequenceManager orchestrator finding (2026-12-10)
+
+Runtime a5ktrace of the scenario state-machine handlers (engine_host_stlrecp, clean EXC=0, openView=0×6):
+- `transition_post` (FUN_0032eb78, the generic state-transition post) = **2**
+- `h_objcreate_0xb` (FUN_003325dc) = **0**, `h_state_0x12` (FUN_003323d8) = **0**, `h_332474` (FUN_00332474) = **0**,
+  `disp_ea28` (FUN_0032ea28) = **0**, `cond_fdb8` (FUN_0032fdb8) = **0**.
+
+Reading: the state-machine INFRASTRUCTURE works — `FUN_0032eb78` fires ×2 (other state machines tick, consistent
+with ViewStlRec running its view-level logic). But **none of the object-create scenario's state handlers
+(FUN_00332474 / FUN_003323d8 / FUN_003325dc) run at all.** So the wall is NOT "the scenario SM is stuck at an
+early state" — it is "**the object-create scenario state machine is never ENTERED**". Combined with §7.49.10 (the
+model realize methods DO run, ModelConfig::realize ×1), the precise gap is the launch transition
+**model-realized → start-the-object-create-scenario**: the scenario/sequence that instantiates ObjCamera/
+ObjRenderer and runs SequencePinConnect never starts.
+
+**Convergence.** This independently confirms §7.48's static conclusion from the runtime side: the object-graph is
+built by an EE_START/SequenceManager-driven SCENARIO (libMWF SequenceManager + libBizFw AbstractSequenceFactory +
+the state-machine cluster mapped in §7.49.11), and the re-host never DRIVES that scenario launch. The engine subcpu
+is live and the model layer realizes, but the host-side object-create sequence is not kicked off. The §7.49.4
+"single missing event" is now precisely: the event/command that LAUNCHES the still-rec object-create scenario state
+machine (the EE_START → SequenceManager → scenario-SM entry), not a mid-scenario transition.
+
+**Status of the live-view terminus.** Fully characterized and convergent across two independent methods (static RE
+§7.48 + runtime trace §7.49.10-12): rung-② live-view render requires DRIVING the EE_START/SequenceManager scenario
+launch so the object-create state machine runs. That launch is the engine-session/sequence orchestration — the
+known long-term replacement-transition core. Entry points mapped: scenario handlers FUN_003325dc(0x3325dc)/
+FUN_003323d8/FUN_00332474, transition-post FUN_0032eb78, dispatcher region 0x33278c/0x3328fc, state object
+DAT_003325d8 (`*obj+0x10` = state). Gap (a) media servicer remains a secondary symptom. brick-0, emulator-only.
+Track B (im.elf-hosted) remains the project's PRIMARY path and renders because im.elf drives this scenario launch.
