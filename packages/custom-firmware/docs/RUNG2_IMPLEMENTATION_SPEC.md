@@ -4376,3 +4376,36 @@ now serviced, and the only residue (attribute 0xA) is a static-table omission th
 fixing and probably benign. The open question returns to the RENDER arc proper: with -1020 gone, does the
 still-rec scenario now reach object-create (FUN_003325dc) / advance the object graph? That is the next probe.
 PREAPPFW pre[] permanently carries the full i1 group. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.77 ★ DECISIVE render-check (HMP screendump): with -1020 cleared the view-logic ADVANCES to ViewStlRec action handlers im.elf-free, but the dmp_smaph framebuffer is 100% BLACK — the two gates are now empirically separated, and the terminal scanout gate is the PARKED engine display pipeline (= §7.49.67 reconstruction), NOT MEDIA_CONFIG (2026-12-10)
+
+Boot (full i1 group, EXC=0): after §7.49.75 cleared -1020, the still-rec scenario advanced past MEDIA_CONFIG. The
+dmesg ring buffer (t≈42-47 s) shows, AFTER the "Unknown Attribute:0xA" / createMediaInfo==NULL pair (1× each, the
+benign static-table probe of §7.49.76), the view running its action handlers:
+  < 83:: 1>[ViewStlRec] Entering Function - ActionEyeFocusOff, Line 21518
+  < 83:: 1>[ViewStlRec] Entering Function - Eyefocus_On (×2)
+  < 83:: 8>[ViewStlrec] ActionChangeSelfShootingMode in
+i.e. the ViewStlRec view's action dispatch is ALIVE and processing — the furthest the scenario has ever reached
+im.elf-free, directly attributable to the -1020 clearance (before §7.49.75 the view stalled at the MEDIA_CONFIG
+flood and these never fired).
+
+RENDER CHECK (new probe). Captured the dmp_smaph framebuffer via HMP `screendump` over the monitor (the
+established a5000 render-capture method; the display device is hw/display/dmp_smaph.c). Result: render_shot.ppm =
+640×480 P6, and pixel analysis = **1 distinct color, (0,0,0), 100.00% of 307200 px — a fully BLACK frame. No
+pixels are rendered.**
+
+DECISIVE CONCLUSION (two gates separated empirically). The render wall is NOT one blocker but two, and only the
+first is host-side-fixable im.elf-free:
+  1. MEDIA_CONFIG servicer (gates VIEW-LOGIC bring-up): CLEARED host-side by InfraMediaConfig_Init+i1 group
+     (§7.49.75-76). The view now runs its scenario/action logic. ✓
+  2. Display-pipeline SCANOUT (gates actual PIXELS): still blank. The ViewStlRec view produces its render tree,
+     but nothing composites/scans-out to dmp_smaph because the engine's display pipeline (VDF/stella compositor,
+     the ObjPin::Connect graph whose external handlers are halt-stubs per [[rung2-render-wall-objgraph]]) is
+     PARKED (GATE_SKIP via liro.ko). Un-parking it = running the engine = not im.elf-free + the VDF-connect crash
+     (§7.26-7.49.37). ✗
+This is exactly the §7.49.67 convergence, now PROVEN by a direct framebuffer capture rather than inferred: the
+terminal render gate is the engine display-pipeline reconstruction (the replacement-transition phase), and
+MEDIA_CONFIG was a genuine but NON-terminal blocker on the view-logic path, now removed. The im.elf-free live-view
+RENDER is therefore not reachable by host-side init alone; it requires the engine compositor reconstruction. The
+view-logic advance (ViewStlRec actions firing im.elf-free) stands as this arc's concrete gain and de-risks the
+view side for the reconstruction phase. brick-0, emulator-only. Track B remains PRIMARY for a shippable live-view.
