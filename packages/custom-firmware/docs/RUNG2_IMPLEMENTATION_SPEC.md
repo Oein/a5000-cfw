@@ -3129,3 +3129,42 @@ runtime-verified at the creation layer; all host-side activation shortcuts are e
 one remaining artifact (the data-driven still-rec object+pin sequence) is now shown to require runtime capture on
 STOCK im.elf, not further static RE of libObj. That capture is the concrete next effort and dovetails with Track B.
 UI/menu-layer render is achieved im.elf-free (§7.45). Static-RE recovery of the re-host is complete.
+
+#### 7.49.28 ★★★★★ BREAKTHROUGH — STOCK runtime capture SUCCEEDED: recovered the live-view object graph (ObjCamera + ObjRenderer + ObjStillRecorder + ObjDisplay, ×1 each) and VALIDATED the static SM identity (FUN_00332d34) from a real stock im.elf boot (2026-12-10)
+
+Executed the §7.49.27 method pivot. Booted STOCK im.elf (state/a5000.nand, A5K_LENS=ekit) under QEMU with a5ktrace
+probes on the object factories + scenario SM, libobj=1 (im.elf's libObj), bootstrapped with an absolute pc=0x4003df40
+trigger so the plugin resolves libObj base from the Appframework thread's VMA list. libObj base = 0x05887000.
+Over the stock live-view bring-up the probes captured:
+```
+  1 cam_create        ObjCamera_Create      (file 0x8bd524)
+  1 renderer_create   ObjRenderer_Create    (file 0x1b4ee4)
+  1 stillrec_create   ObjStillRecorder_Create (file 0x825d18)
+  1 display_create    ObjDisplay_Create     (file 0x9fb6d4)
+ 24 objcreate_helper  FUN_003325dc          (file 0x3225dc)
+ 28 objmgr_tick       FUN_003099b0          (file 0x2f99b0)
+218 scn_sm            FUN_00332d34          (file 0x322d34)
+```
+(ObjScalar_Create = 0; seqpinconnect @file 0x205948 = 0 — that symbol/address is not the live pin-connect path, to
+be re-located.)
+
+**Recovered facts (from stock, the first data the re-host could never produce — in engine_host all these = 0):**
+- The live-view (still-rec) object graph is exactly four objects: **ObjCamera, ObjRenderer, ObjStillRecorder,
+  ObjDisplay**, one instance each.
+- All four are created through ONE common creation dispatcher: every factory hit has lr=0x048f9ecb (below libObj
+  base ⇒ the dispatcher lives in another module — im.elf/libMWF object-manager), r3=0x0403a12c (shared context),
+  r0 = the per-object param/ObjMsg, r1/r2 = ObjMsg structures on the stack (0x128fa8xx/0x128fa9xx).
+- Driver confirmed: scn_sm fired 218× with constant this=0x0011b070 (the scenario singleton), r1 = a distinct
+  Event* each time, dispatched by UtilityManager at lr=0x05c17cf7 (→ Ghidra 0x3a0cf7). objcreate_helper's 24 calls
+  all come from lr=0x05ba975b (→ Ghidra 0x33275b = FUN_00332d34 case 1), exactly the §7.49.21 case-1 path.
+- Runtime-validated the static map: scn_sm return r3=0x05ba9d35 → (−base+0x10000) → Ghidra 0x332d35 = FUN_00332d34,
+  confirming the scenario SM identity. Ordering: SM event → objcreate_helper → objmgr_tick → Obj*_Create, repeated,
+  building the graph incrementally (renderer, then display, interleaved with camera/stillrec + ticks).
+
+**Significance.** The §7.49.27 pivot is validated: what was unrecoverable statically (data-driven object list) is
+cleanly captured from stock. We now have the object LIST + the driver + the per-object create-call register state.
+Remaining for a direct MWF::ObjIf replay in engine_host (§7.49.23 sub-path 2): (1) re-locate the live pin-connect
+function (seqpinconnect address was wrong) and capture the pin topology/order the same way; (2) dump the ObjMsg/Param
+contents at each create (extend the probe to read r1/r2 memory). Both are now straightforward extensions of this
+working capture harness. This is concrete, reproducible progress toward the im.elf-free live-view. brick-0,
+emulator-only; capture harness = stock boot + a5ktrace libobj=1 + pc=0x4003df40 bootstrap. Track B still PRIMARY.
