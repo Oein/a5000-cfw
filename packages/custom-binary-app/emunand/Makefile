@@ -54,6 +54,18 @@ build/a5k_nandguard_shadow.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-readelf -s $@ | grep UND
 	file $@
 
+# SHADOW guard + GAP E SD write-back (durability, docs/RE/boot/0014 §7). Separate
+# output name; the production SHADOW .ko above is left byte-identical (no SDBACK).
+sdback: build/a5k_nandguard_sdback.ko
+build/a5k_nandguard_sdback.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_SDBACK -Wall -c a5k_nandguard.c -o build/a5k_nandguard_sdback.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_sdback.o build/a5k_nandguard_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+	file $@
+
 # Host unit test for the SHADOW core logic (runs on x86-64, no QEMU).
 shtest: build/test_shadow
 	./build/test_shadow

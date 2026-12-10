@@ -939,6 +939,122 @@ static void add_sink(const char *name)
     printk("a5k_nandguard: sink %s @ %08lx (was %08x %08x)\n", name, a, p[0], p[1]);
 }
 
+#if defined(A5K_GUARD_SDBACK) && !defined(A5K_SHADOW_HOSTTEST)
+/* --- GAP E kernel block-I/O binding (bio) — see docs/RE/boot/0014 §7 ---
+ * The sink/src of the flush/restore engine (host-tested, above) are wired here to
+ * real bio reads/writes of one SDB_REC_SZ record per slot on the SD block device
+ * (major 250 minor 10 = mmca10, subsystems/0015). bio struct offsets are the ones
+ * usbg_storage.ko (FUN_0001067c) uses on THIS 3.0.27 kernel:
+ *   bi_sector @0x00 (u64), bi_bdev @0x0c, bi_flags @0x10, bi_end_io @0x3c,
+ *   bi_private @0x40; bio_alloc(gfp, nvec); bio_add_page(bio, page*, len, off);
+ *   submit_bio(rw, bio) is ASYNC (rw: 1=write 0=read).
+ * Minimal durability model: restore on insmod, flush dirty on rmmod (a periodic
+ * kthread is the production refinement). Completion = a bi_end_io flag + msleep
+ * poll (process context only — cleanup_module/insmod, never the atomic hook path). */
+#ifndef SDB_SD_MAJOR
+#define SDB_SD_MAJOR 250
+#endif
+#ifndef SDB_SD_MINOR
+#define SDB_SD_MINOR 10
+#endif
+#ifndef SDB_EXTENT_LBA
+#define SDB_EXTENT_LBA 2048u            /* record area starts 1 MiB into the SD */
+#endif
+#define SDB_DEV (((u32)(SDB_SD_MAJOR) << 20) | (u32)(SDB_SD_MINOR))   /* Linux MKDEV */
+#define BIO_OFF_SECTOR 0x00
+#define BIO_OFF_BDEV   0x0c
+#define BIO_OFF_FLAGS  0x10
+#define BIO_OFF_ENDIO  0x3c
+#define BIO_OFF_PRIV   0x40
+
+static void *(*k_blkdev_get)(u32 dev, int mode, void *holder);
+static void  (*k_blkdev_put)(void *bdev, int mode);
+static void *(*k_bio_alloc)(u32 gfp, int nvec);
+static int   (*k_bio_add_page)(void *bio, void *page, u32 len, u32 off);
+static void  (*k_submit_bio)(int rw, void *bio);
+static void  (*k_bio_put)(void *bio);
+static void *(*k_vmalloc_to_page)(const void *addr);
+static void  (*k_msleep)(u32 ms);
+static void *g_sdb_bdev;                /* struct block_device* */
+static void *g_sdb_bounce;              /* vmalloc'd, page-aligned bio buffer */
+static volatile int g_sdb_bio_done;
+
+static void sdb_endio(void *bio, int err) { (void)bio; (void)err; g_sdb_bio_done = 1; }
+
+/* one record (SDB_REC_SZ bytes, = 9 sectors) at slot*9 + SDB_EXTENT_LBA. */
+static int sdb_bio_rw(u8 *rec, u32 slot, int is_write)
+{
+    void *bio, *pg; int added, i; u32 len, off;
+    if (!g_sdb_bdev || !g_sdb_bounce) return -1;
+    if (is_write) mcpy(g_sdb_bounce, rec, SDB_REC_SZ);
+    bio = k_bio_alloc(0x20 /*GFP_ATOMIC, as usbg*/, 4);
+    if (!bio) return -1;
+    *(u32  *)((u8 *)bio + BIO_OFF_SECTOR)     = SDB_EXTENT_LBA + slot * (SDB_REC_SZ >> 9);
+    *(u32  *)((u8 *)bio + BIO_OFF_SECTOR + 4) = 0;              /* bi_sector high */
+    *(void **)((u8 *)bio + BIO_OFF_BDEV)      = g_sdb_bdev;
+    *(u32  *)((u8 *)bio + BIO_OFF_FLAGS)     |= 1;              /* BIO_UPTODATE, as usbg */
+    *(void **)((u8 *)bio + BIO_OFF_ENDIO)     = (void *)sdb_endio;
+    *(void **)((u8 *)bio + BIO_OFF_PRIV)      = 0;
+    for (off = 0; off < SDB_REC_SZ; off += 0x1000) {
+        len = SDB_REC_SZ - off; if (len > 0x1000) len = 0x1000;
+        pg = k_vmalloc_to_page((u8 *)g_sdb_bounce + off);
+        if (!pg) { k_bio_put(bio); return -1; }
+        added = k_bio_add_page(bio, pg, len, 0);
+        if (added < (int)len) { k_bio_put(bio); return -1; }
+    }
+    g_sdb_bio_done = 0;
+    k_submit_bio(is_write ? 1 : 0, bio);
+    for (i = 0; i < 5000 && !g_sdb_bio_done; i++) k_msleep(1);  /* <=5 s */
+    k_bio_put(bio);
+    if (!g_sdb_bio_done) return -1;
+    if (!is_write) mcpy(rec, g_sdb_bounce, SDB_REC_SZ);
+    return 0;
+}
+static int sdb_bio_write(const u8 *rec, u32 slot) { return sdb_bio_rw((u8 *)rec, slot, 1); }
+static int sdb_bio_read (u8 *rec, u32 slot)       { return sdb_bio_rw(rec, slot, 0); }
+
+static void sdb_kernel_init(void)
+{
+    void *bd;
+    k_blkdev_get      = (void *)kallsyms_lookup_name("blkdev_get_by_dev");
+    k_blkdev_put      = (void *)kallsyms_lookup_name("blkdev_put");
+    k_bio_alloc       = (void *)kallsyms_lookup_name("bio_alloc");
+    k_bio_add_page    = (void *)kallsyms_lookup_name("bio_add_page");
+    k_submit_bio      = (void *)kallsyms_lookup_name("submit_bio");
+    k_bio_put         = (void *)kallsyms_lookup_name("bio_put");
+    k_vmalloc_to_page = (void *)kallsyms_lookup_name("vmalloc_to_page");
+    k_msleep          = (void *)kallsyms_lookup_name("msleep");
+    g_sdb_bounce      = k_vmalloc(SDB_REC_SZ);
+    if (!k_blkdev_get || !k_blkdev_put || !k_bio_alloc || !k_bio_add_page ||
+        !k_submit_bio || !k_bio_put || !k_vmalloc_to_page || !k_msleep || !g_sdb_bounce) {
+        printk("a5k_nandguard: SDBACK helper resolve failed\n");
+        return;
+    }
+    bd = k_blkdev_get(SDB_DEV, 3 /*FMODE_READ|WRITE*/, 0);
+    if ((ulong)bd >= (ulong)-4095) {   /* IS_ERR */
+        printk("a5k_nandguard: SDBACK blkdev_get(%x) failed %p\n", SDB_DEV, bd);
+        return;
+    }
+    g_sdb_bdev = bd;
+    g_sdb_sink = sdb_bio_write;
+    g_sdb_src  = sdb_bio_read;
+    printk("a5k_nandguard: SDBACK bdev %x open, restoring...\n", SDB_DEV);
+    { u32 n = sdb_restore_all();
+      printk("a5k_nandguard: SDBACK restored %u recs (badrec %u)\n", n, g_sdb_badrec); }
+}
+static void sdb_kernel_exit(void)
+{
+    if (g_sdb_bdev) {
+        sdb_flush_drain();
+        printk("a5k_nandguard: SDBACK flush: synced %u (drain runs %u)\n",
+               g_sdb_synced, g_sdb_drain_runs);
+        k_blkdev_put(g_sdb_bdev, 3);
+        g_sdb_bdev = 0;
+    }
+    if (g_sdb_bounce) { k_vfree(g_sdb_bounce); g_sdb_bounce = 0; }
+}
+#endif /* A5K_GUARD_SDBACK && !A5K_SHADOW_HOSTTEST */
+
 #ifndef A5K_SHADOW_HOSTTEST    /* host unit test (test_shadow.c) supplies its own main */
 int init_module(void)
 {
@@ -1005,12 +1121,18 @@ int init_module(void)
     k_stop_machine(patch_cb, 0, 0);
     printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
            g_nhk, (void *)g_tr);
+#ifdef A5K_GUARD_SDBACK
+    sdb_kernel_init();     /* open SD, restore prior records (GAP E, boot/0014 §7) */
+#endif
     return 0;
 }
 
 void cleanup_module(void)
 {
-    k_stop_machine(unpatch_cb, 0, 0);
+    k_stop_machine(unpatch_cb, 0, 0);     /* hooks off first: no concurrent sdb_mark */
+#ifdef A5K_GUARD_SDBACK
+    sdb_kernel_exit();     /* flush dirty records to SD (reads g_slot/g_data), close */
+#endif
     k_vfree(g_slot);
     k_vfree(g_data);
     printk("a5k_nandguard: SHADOW restored (%u pages shadowed, %u overflow), "
