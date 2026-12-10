@@ -3384,3 +3384,34 @@ sub-state — a potentially BOUNDED kick, unlike re-running the whole orchestrat
 node 0x1200a041 is staged in the scenario before 0x1606000b is processed, so the two 0x17001001 events (or their
 side effects) must have run first; engine_host does receive those two, so staging may already be in place. brick-0,
 emulator-only, runtime-captured both sides. Track B PRIMARY.
+
+#### 7.49.37 The missing event 0x1606000b is a "WRPPR_TOPOLOGY" (object-graph wiring) event — FUN_00308ae8 is its handler, not its emitter; 0x1606000b..0x16060012 is the topology-event family. The emitter is the (non-running) orchestration (2026-12-10)
+
+The constant 0x1606000b lives only in libObj, in two const tables read by handlers (no copy in libMWF/libBizFw).
+Decompiled FUN_00308ae8, which reads it: it is an event handler stringed "WRPPR_TOPOLOGY ... eventHandle" (Wrapper
+Topology). It switches on Event::getId over a family based at DAT_00308be4 = 0x1606000b:
+- id in [0x1606000b .. 0x1606000e]: FUN_002ebc44(paramList, 0x16060008, …) path
+- id == 0x16060012 (base+7): pulls a PrmObjMsg (GET key 0x16060001) → getParamTypeObjMsg → MWF::ObjMsg::ObjMsg →
+  FUN_00308824 — i.e. it consumes an ObjMsg carried in the event (object-graph node payload)
+- a second const table at 0x307f08 lists 0x1606000b/c/f/0x16060010 with more handler strings.
+So 0x1606000b..0x16060012 is the object-graph TOPOLOGY event family: these events carry ObjMsg payloads and drive
+graph build/wiring. The scenario's case 6 (§7.49.36) and this WRPPR_TOPOLOGY handler both consume them.
+
+Crucially these are HANDLERS (match-and-consume), not the EMITTER. The literal 0x1606000b appears only as a
+match target; the poster constructs the event by NAME via IdGenerator (§7.49.31) or a computed id and posts it to
+the event queue — that poster is the orchestration (SequenceManager/EE_START/engine-ready notify) which does not run
+in engine_host (§7.49.34). So the chain is fully consistent: orchestration posts topology events 0x1606000b+ carrying
+the recipe ObjMsgs → broadcast (FUN_003a0cc8, works in re-host) → scenario case 6 + WRPPR_TOPOLOGY build the graph →
+ch53 scanout. engine_host lacks only the poster.
+
+**Concrete render plan (two options, both data-driven now):**
+1. EVENT REPLAY — capture the full stock topology-event sequence (ids + ObjMsg payloads; the harness already dumps
+   them, §7.49.31/36) and, in engine_host, post each in order through the working broadcast/queue path. Bounded by
+   the captured data; no orchestration needed. Cost: build an event-poster in engine_host + reconstruct ObjMsg
+   payloads (the recipe nodes 0x12xxxxxx + connection ptrs).
+2. EMITTER TRIGGER — find and call the 0x1606000b poster (the SequenceManager still-rec sequence / EE_START) from
+   engine_host so it generates the stream natively. Cost: locate the poster (name→id via IdGenerator) and satisfy
+   its preconditions.
+Both are implementation phases (code + build + boot-test), not further bounded RE — the RE that localizes the
+blocker is complete: render is gated on a single, named, well-understood missing poster. brick-0, emulator-only,
+both sides runtime-captured. Track B PRIMARY (it runs this orchestration natively).
