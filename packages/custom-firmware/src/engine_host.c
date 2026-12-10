@@ -43,6 +43,36 @@
 #include <unistd.h>
 #include <signal.h>
 #include <stdint.h>
+#include <pthread.h>
+#include <fcntl.h>
+#include <dirent.h>
+
+/* §7.49.61 bootstrap watchdog: run a (possibly-hanging) init in a thread and, if it does not
+ * return within a timeout, dump every thread's /proc state so the block point is pinpointed.
+ * /proc/<tid>/syscall ends with "... SP PC" (user PC) and, for futex, arg0 = the lock address. */
+static volatile int g_bs_done = 0;
+static void (*g_bs_fn)(void) = 0;
+static void *bs_thread(void *a) { (void)a; if (g_bs_fn) g_bs_fn(); g_bs_done = 1; return 0; }
+static void bs_dump_threads(unsigned long base) {
+    DIR *d = opendir("/proc/self/task");
+    if (!d) { fprintf(stderr, "  [boot]   (no /proc/self/task)\n"); return; }
+    struct dirent *e; char path[160];
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char comm[64] = {0}, sc[256] = {0}, wc[128] = {0};
+        int fd, n;
+        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, comm, sizeof comm - 1); if (n > 0 && comm[n-1]=='\n') comm[n-1]=0; close(fd); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/syscall", e->d_name);
+        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, sc, sizeof sc - 1); if (n > 0) { sc[n]=0; if (sc[n-1]=='\n') sc[n-1]=0; } close(fd); }
+        snprintf(path, sizeof path, "/proc/self/task/%s/wchan", e->d_name);
+        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, wc, sizeof wc - 1); if (n > 0) wc[n]=0; close(fd); }
+        fprintf(stderr, "  [boot]   tid %s comm=%-16s wchan=%-20s syscall=[%s]\n", e->d_name, comm, wc, sc);
+    }
+    closedir(d);
+    fprintf(stderr, "  [boot]   (libObj base=0x%lx; user-PC in syscall minus base = libObj offset; futex arg0 = lock addr)\n", base);
+    fflush(stderr);
+}
 
 /* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
  * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
@@ -554,10 +584,23 @@ int main(int argc, char **argv) {
                         init_mc_fn init_mc = (init_mc_fn)(base + 0x312260 + 1);   /* initializeModelConfig (Thumb) */
                         bringup_fn bringup = (bringup_fn)(base + 0x3122e0 + 1);   /* FUN_003122e0 (Thumb) */
                         if ((uintptr_t)modelcfg < 0x10000) {
-                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> calling initializeModelConfig()\n"); fflush(stderr);
-                            init_mc();
-                            modelcfg = *(void **)(base + 0xf100c0);
-                            fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
+                            /* §7.49.61: iter13 showed initializeModelConfig HANGS. Run it in a watchdog thread;
+                             * if it does not return in 5s, dump every thread's /proc state to pinpoint the block
+                             * (which thread/lock the init is stuck on, and where the appFw thread is). */
+                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> initializeModelConfig() in watchdog thread\n"); fflush(stderr);
+                            g_bs_fn = init_mc; g_bs_done = 0;
+                            pthread_t th;
+                            if (pthread_create(&th, 0, bs_thread, 0) == 0) {
+                                int w; for (w = 0; w < 50 && !g_bs_done; w++) usleep(100000);
+                                if (!g_bs_done) {
+                                    fprintf(stderr, "  [boot] step1 HUNG after 5s — thread dump (base=0x%lx):\n", (unsigned long)base); fflush(stderr);
+                                    bs_dump_threads((unsigned long)base);
+                                } else {
+                                    pthread_join(th, 0);
+                                    modelcfg = *(void **)(base + 0xf100c0);
+                                    fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
+                                }
+                            } else { fprintf(stderr, "  [boot] step1: pthread_create failed\n"); fflush(stderr); }
                         }
                         if ((uintptr_t)modelcfg >= 0x10000) {
                             void *um = *(void **)(base + 0xF13B1C);   /* g_pEvtMgr = candidate UtilityManager */

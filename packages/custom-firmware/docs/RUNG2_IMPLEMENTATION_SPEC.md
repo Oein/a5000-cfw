@@ -3987,3 +3987,15 @@ static pass. rung-② static RE and the from-engine_host construction attempts a
 end to end. Track B (a5kinproc.so into a live im.elf, which performs this bring-up natively) remains the PRIMARY
 practical path. brick-0, emulator-only throughout; the PUSHEV_TEST bootstrap block is experiment-only (never in a
 production build path).
+
+#### 7.49.61 Watchdog diagnostic: run initializeModelConfig in a thread, and on a 5s timeout dump every thread's /proc {comm,wchan,syscall} to pinpoint exactly where the hang blocks (2026-12-10)
+
+§7.49.60 established initializeModelConfig hangs rather than returns. To find WHERE — which lock, which thread holds
+it, where the appFw thread sits — without a device session, engine_host now runs init in a watchdog thread and, if it
+does not finish in 5s, walks `/proc/self/task/*` logging each thread's `comm`, `wchan` (kernel sleep site) and
+`syscall`. `/proc/<tid>/syscall` is the key: its last two fields are the user SP and **user PC** (subtract the libObj
+base → the exact libObj offset the thread is stuck at), and for a futex wait its arg0 is the **lock address**. If the
+init thread and the appFw thread are both in futex_wait on the same address, it is a shared-lock deadlock and the two
+user PCs show both the blocking call and what the appFw thread was doing when it stalled. This is a fully autonomous,
+brick-0 emulator diagnostic (only /proc reads; a wrong read cannot brick anything). Result in the next entry; it
+should name the precise block site that the appFw model bring-up is stuck on.
