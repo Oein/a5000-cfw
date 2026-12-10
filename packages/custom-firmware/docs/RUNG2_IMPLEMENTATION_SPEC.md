@@ -3509,3 +3509,27 @@ them is now enumerated. Remaining = (i) recover the AbstractUtilityManager `this
 engine_host (construct+pushEvent per phase, stage the pending list), (iii) build + boot-test — iterating on the
 pending-list staging and ParamList payloads. This is bounded, named implementation; no open RE remains on the
 libObj side. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.41 Singleton-recovery path for the event-replay implementation: the global g_pEvtMgr (@0xf13b1c) is readable from engine_host the same way the Diadem gate is; the 0x702xxx push API region is Ghidra-unanalyzed, so confirming the exact pushEvent `this` is a runtime step — the next action is implementation, not static RE (2026-12-10)
+
+libObj exports DATA globals in the 0xf13xxx block, read by engine_host via `Application_System_Init - 0x7029e8 +
+<off>` (the mechanism it already uses for the Diadem gate @0xF13D84):
+- **g_pEvtMgr** @0xf13b1c — the global event manager (the broadcast front, §7.49.34/40)
+- pViewManager @0xf13da4, timerManager @0xf13d90, InputService::m_pMyInstance @0xeeda80
+So Step 1 (recover the push target) has a concrete path: read `*(void**)(Application_System_Init - 0x7029e8 +
+0xF13B1C)` once the appFw is up. Whether g_pEvtMgr is exactly the AbstractUtilityManager `this` that pushEvent wants,
+or holds it at an offset, cannot be settled statically here: the pushEvent / createRequestModelExecuteEvent bodies
+(symbols @0x702849 / 0x702889) sit in a region Ghidra did not analyze (no function, pc-relative data refs). That is
+itself the signal that the remaining work is RUNTIME implementation: resolve the symbols by name (they ARE exported),
+read g_pEvtMgr, and verify-by-running that `pushEvent(g_pEvtMgr, Event(0x16060006,…))` reaches the scenario (the
+delivery path is proven, §7.49.35).
+
+**Render work status — RE/prep complete, implementation is the only remaining phase.** The full libObj-side picture
+is mapped and, where it matters, runtime-confirmed; every symbol the event-replay needs is named and exported; the
+singleton-recovery path is identified. What remains is strictly engine_host C development + emulator boot-test:
+(1) read g_pEvtMgr + resolve Event::Event/pushEvent, (2) construct and push the create→connect→start lifecycle
+(§7.49.39) with the recipe ObjMsg payloads (§7.49.31), staging the scenario pending list, (3) iterate build/boot
+until ch53 is programmed — tuning the event order, sub-state, and ParamList payloads against runtime behaviour. This
+is a substantial, iteration-heavy, uncertain implementation effort (each sole-owner boot ~2 min, ~50% exception-
+monitor retry) ending in real-device validation that is out of autonomous scope. No open RE remains on the libObj
+side. brick-0, emulator-only. Track B PRIMARY (runs this natively).
