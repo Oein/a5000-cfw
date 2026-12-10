@@ -2544,3 +2544,42 @@ target → object-create never runs. The exact init order/args/dependencies im.e
 extracted from `bin/im.elf` (Ghidra/IDA) to port into engine_host's kDeps[]/kInit[] tables; wrong ordering/args
 would crash the guest, so that recipe is gated on decompiled call-site evidence before the engine_host change.
 brick-0, emulator-only.
+
+#### 7.49.8 ★ CORRECTION to §7.49.7 + new tractable lead: MEDIA_CONFIG servicer is ModelConfig.realize (IN libObj, not a missing dlopen) — so -1020 is a SYMPTOM of the §7.49.4 model-activation wall; but the IMDB golden order reveals engine_host's kInit OMITS InfraAvbbc_Init/Selector_init/HapiLib_Init before appFw (all but HapiLib already in loaded libObj) (2026-12-10)
+
+An opus subagent decompiled `bin/im.elf` + the media libs (Ghidra). Two results; the first CORRECTS §7.49.7.
+
+**Correction (confirmed by decompilation).** The MEDIA_CONFIG sync-msg servicer is NOT in the unloaded
+libInfraMedia* libs. Both the client and the servicer are already IN libObj.so (which engine_host loads):
+- client `getMediaIdByAttribute` = `FUN_0030a7a8` (RVA 0x2fa7a8) sends to msgq id `*0xe90c10` = **0xcf016d**,
+  msg id `*0xe90c14` = 0x87017b.
+- servicer registration = `FUN_0030bb9c` (RVA 0x2fbb9c) via `osal_reg_sync_msg_queue_cb`; its only caller is
+  `FUN_003122e0` (RVA 0x3022e0) = the C++ Model class **"ModelConfig"** realize/activate method (RTTI
+  `11ModelConfig`; descriptor table .data.rel.ro 0xe53530 = {0x3122a4, **0x3122e0=realize→servicer reg**,
+  0x312332, 0x312372, 0x312378}). `FUN_003122e0` has NO static code xref → dispatched by the engine
+  model-manager via computed addressing (the §7.49 realize path).
+
+So **`WRPPR_MEDIA_CONFIG … -1020` is a downstream symptom of the §7.49.4 model-ACTIVATION stall**, not an
+independent missing dlopen: ModelConfig's activate (which registers the servicer) never runs because the
+per-model activation dispatch (FUN_003325dc → the vtable realize methods) is not invoked. §7.49.7's "just
+dlopen the media stack" would NOT clear -1020 — corrected. (This REUNIFIES the media finding with the §7.49.4
+wall: model INSTANCES are created (realize_dispatch×6 = the ToInstance factory) but model ACTIVATION methods
+like ModelConfig::realize are not called.)
+
+**New tractable lead (the useful half).** The subagent also recovered the IMDB golden init order from
+libIMDB.so's module table, and it shows engine_host's 13-entry kInit[] OMITS several pre-appFw inits that stock
+runs before `Application_System_Init` — matching the §7.49.2-narrowed gap exactly:
+`InfraAvbbc_Init` (AVBBC = the subcpu engine channel, flagged prerequisite), `Selector_init`,
+`HapiLib_Init`, `core_sync_user_init`, then the media group, then appFw. Symbol-location check:
+**`InfraAvbbc_Init`, `Selector_init`, `InfraMediaConfig_Init`, `InfraStillPool_Init`, `InfraDatabase_Init`
+are all exported by the ALREADY-LOADED libObj.so** (HapiLib_Init in libHapiLib.so; mcmn/Fsys/Mount/Detect/
+CacheMgr in their own libs). **Hypothesis:** with AVBBC (the subcpu channel) uninitialized in the re-host, the
+model-manager cannot complete its handshake with the live subcpu engine to dispatch model activation → no
+FUN_003325dc → no ModelConfig::realize → MEDIA_CONFIG -1020 + no object-create. Adding `InfraAvbbc_Init` +
+`Selector_init` (zero new libs) to kInit before appFw is a bounded, low-risk test of this.
+
+**Honesty.** CONFIRMED by decompilation: the client/servicer msgq linkage, ModelConfig::realize = the servicer
+registrar, the golden-order omissions, and the symbol locations. INFERENCE (to test, not asserted): that the
+missing InfraAvbbc_Init/Selector_init is what prevents model activation. The subagent could NOT statically trace
+the engine dispatcher that calls FUN_003122e0 (computed addressing) — that remains the §7.49 wall's core, and the
+init-order test is the next experiment against it. brick-0, emulator-only.
