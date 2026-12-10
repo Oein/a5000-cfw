@@ -3028,3 +3028,29 @@ This closes the §7.49 arc's characterization at full depth: blank panel ← ch5
 Every layer is now mapped with named, addressed entry points; the one unrecovered artifact is the still-rec
 sequence definition (object+pin table). brick-0, emulator-only, static. Track B remains PRIMARY (im.elf runs the
 sequence natively).
+
+#### 7.49.24 Sequence-definition recon: the object factories are libObj-defined and NAME/dlsym-driven (not imported by other libs); the EE_START scenarios are named CAMERA_SCN_EE_START_STOP / CAMERA_SCN_EE_SETUP_START_STOP — the handle for recovering the still-rec object/pin sequence (2026-12-10)
+
+Symbol-import scan across all firmware libs: `ObjRenderer_Create`, `ObjStillRecorder_Create`, `ObjCamera_Create`,
+`ObjDisplay_Create` are all DEFINED (exported) in libObj.so and imported by NO other lib; `SequencePinConnect` is
+not even an exported dynamic symbol. Combined with §7.48's "zero libObj refs", this means the factories are reached
+by NAME via dlsym from within libObj's own object machinery (consistent with MWF::ObjIf::CreateObject's
+OpenLib→dlopen/dlsym("<name>_Create") path, §7.49.23). So the object graph is created by name — the object TYPE
+names are the key, and they resolve to libObj's own exported `Obj<Name>_Create` factories, no external sequence lib
+needed for the factories themselves.
+
+String scan of libObj surfaced the SCENARIO name namespace: `CAMERA_SCN_EE_START_STOP`,
+`CAMERA_SCN_EE_SETUP_START_STOP`, `CAMERA_SCN_EE_SET_PRM`, `CAMERA_SCN_EE_START_STOP`, `CAMERA_SCN_MOVIE_REC_START`,
+`CAMERA_SCN_SET_ZOOM_DRV`, `CAMERA_SCN_VIDEOLIGHT_SW`, `CAMERA_SCN_EXTERNAL_RAW_RECORD`, `CAMERA_SCN_FACE_REC_DATA`
+— i.e. the EE_START orchestration this arc has been chasing is the `CAMERA_SCN_EE_*` scenario family, named and
+living in libObj. This is the concrete handle for the next effort: find the `CAMERA_SCN_EE_SETUP_START_STOP` /
+`CAMERA_SCN_EE_START_STOP` scenario definition (its ordered object list + pin-connect table), which drives the
+Obj*_Create + SequencePinConnect calls. That table is the §7.49.23 "still-rec sequence definition" artifact,
+reachable from these scenario-name strings by xref.
+
+**Checkpoint.** The rung-② live-view stack is mapped end to end with named/addressed entry points at every layer,
+runtime-verified at the creation layer (§7.49.19), down to a single unrecovered artifact: the CAMERA_SCN_EE_*
+scenario's ordered object+pin table. Recovering it (an xref-driven deep-RE sub-investigation from the scenario-name
+strings) then enables either sub-path of §7.49.23 — preferably the direct MWF::ObjIf replay in engine_host. This is
+the well-scoped next dedicated effort; Track B (im.elf-hosted) remains the PRIMARY shipping path because im.elf
+runs these CAMERA_SCN_EE_* scenarios natively. brick-0, emulator-only, static.
