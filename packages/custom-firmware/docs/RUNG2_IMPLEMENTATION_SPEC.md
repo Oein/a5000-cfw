@@ -2815,3 +2815,32 @@ requestModelExecute**: (a) requestModelExecute posts the execute event, (b) forc
 IsViewModeDiadem()==1) makes the pump DISPATCH it to utility 0x80 → the scenario SM should tick 0xa→0xb →
 FUN_003325dc → objmgr_tick → ObjRenderer → SequencePinConnect → ch53. `engine_host_reqxd` (REQEXEC_DIADEM forces
 Diadem immediately before the requestModelExecute call) tests exactly this. brick-0, emulator-only.
+
+#### 7.49.17 Diadem + requestModelExecute ALSO negative — the three host-side DRIVE attempts are exhausted: the object-create scenario launch is NOT a simple host API call but the engine/event-ROUTING orchestration (2026-12-10)
+
+`engine_host_reqxd` on a clean EXC=0 boot (yG): both `[reqexec] force Diadem` and `[reqexec] viewManagerIf::
+requestModelExecute("model/STILL_REC",0,NULL)` ran (confirmed), so the appFw pump was in dispatch mode AND the
+RequestModelExecute event was posted. Result: object-create probes still ALL zero (objcreate_tick/objmgr_tick/
+objrenderer_create/seqpinconnect/objstillrec_create), ch53 = 0, MEDIA_CONFIG -1020 persists. **Negative.**
+
+So the three bounded host-side DRIVE attempts are now exhausted, all negative:
+1. §7.49.3/5 openView (drives requestModel/REALIZE) — scenario SM created, not ticked.
+2. §7.49.15 requestModelExecute (non-Diadem) — event posted but DELETED by the pump (§7.49.16).
+3. §7.49.17 Diadem + requestModelExecute — pump dispatching AND event posted, yet scenario still not ticked.
+
+**Conclusion.** Launching the object-create scenario is NOT reachable by a single host-side API call. (3) rules
+out the "pump deletes the event" explanation as the sole cause: even with the pump dispatching, the posted
+RequestModelExecute("model/STILL_REC") event does not tick the scenario SM (utility 0x80). The most likely
+remaining causes are (a) model-identity — "model/STILL_REC" is not the model whose scenario is the one at utility
+0x80 (ModelConfig's), so IdGenerator::Get routes the event elsewhere/nowhere; and/or (b) the activation that
+normally ticks this scenario originates on the ENGINE SUBCPU (the `< 83::` ViewStlRec) and is delivered to the
+host over UIPC — a subcpu→host event channel the re-host does not wire, which no host-side push can substitute
+for. Either way, the rung-② live-view launch is the engine-session/event-ROUTING orchestration (the §7.48
+EE_START/SequenceManager core, the replacement-transition phase), confirmed by elimination of the simple DRIVEs.
+
+This is a firm, well-evidenced terminus: the live-view blocker is fully mapped (observability channel, engine
+LIVE, scenario SM created-not-ticked, kick = event to utility 0x80, pump Diadem-gated) and the three host-side
+launch shortcuts are proven insufficient. The remaining work is the substantial orchestration/IPC effort; Track B
+(im.elf-hosted) stays PRIMARY because im.elf provides that routing natively. engine_host keeps the three test
+paths (STLREC_DIADEM / REQEXEC_TEST / REQEXEC_DIADEM / PREAPPFW_INIT) compile-flagged as documented attempts.
+brick-0, emulator-only.
