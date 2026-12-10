@@ -357,6 +357,26 @@ int main(int argc, char **argv) {
         osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
         if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
 
+#ifdef PREAPPFW_INIT
+        {   /* SPEC §7.49.8: the IMDB golden order (recovered from libIMDB) runs several infra inits BEFORE
+             * Application_System_Init that engine_host's 13-entry kInit omits — chiefly InfraAvbbc_Init
+             * (AVBBC = the subcpu engine channel, flagged a prerequisite) and Selector_init, both exported by
+             * the already-loaded libObj.so. Hypothesis (§7.49.8): with AVBBC uninitialized the model-manager
+             * cannot complete its handshake with the live subcpu engine, so per-model ACTIVATION (FUN_003325dc
+             * -> ModelConfig::realize etc.) never dispatches -> MEDIA_CONFIG msgq servicer unregistered (-1020)
+             * and no object-create. Stock runs InfraAvbbc_Init in its init group because the subcpu is already
+             * live at boot; engine_host keeps the subcpu PARKED until the SELF_GATE release just above, so we
+             * call it HERE (engine now live, still before appFw). void(void) per the uniform IMDB .init ABI. */
+            static const char *pre[] = { "InfraAvbbc_Init", "Selector_init", 0 };
+            int k;
+            for (k = 0; pre[k]; k++) {
+                init_fn f = (init_fn)resolve_sym("/usr/lib/libObj.so", pre[k]);
+                if (f) { fprintf(stderr, "  [pre-appFw] CALL %s (SPEC §7.49.8)\n", pre[k]); f(); }
+                else     fprintf(stderr, "  [pre-appFw] %s unresolved\n", pre[k]);
+            }
+            usleep(300 * 1000);  /* let AVBBC settle its subcpu channel before appFw brings up the model graph */
+        }
+#endif
 #ifdef APPFW_INIT
         {   /* step 9-appFw (SPEC §7.28/§7.29): the viewManagerIf singleton (libObj DAT_00efddd8/dde0) is
              * registered ONLY by the appFw startup path, which stock im.elf drives via

@@ -2583,3 +2583,34 @@ registrar, the golden-order omissions, and the symbol locations. INFERENCE (to t
 missing InfraAvbbc_Init/Selector_init is what prevents model activation. The subagent could NOT statically trace
 the engine dispatcher that calls FUN_003122e0 (computed addressing) — that remains the §7.49 wall's core, and the
 init-order test is the next experiment against it. brick-0, emulator-only.
+
+#### 7.49.9 Clean negative: InfraAvbbc_Init + Selector_init run without crash but do NOT clear MEDIA_CONFIG -1020 → confirms §7.49.8's correction (servicer = ModelConfig::realize / model-ACTIVATION dispatch, not any dlopen init); narrows the wall to the host model-manager not dispatching activation after realize (2026-12-10)
+
+Tested the §7.49.8 hypothesis: `engine_host_stlrecp` (`-DPREAPPFW_INIT -DSTLREC_TEST="view/STLREC"`) calls
+`InfraAvbbc_Init` + `Selector_init` (both libObj exports) after the SELF_GATE engine release, before
+`Application_System_Init`. On a clean EXC=0 boot (6 tries — boot nondeterminism was worse while the RE subagent's
+Ghidra loaded the host CPU; the page-translation-fault aborts are the known ~50% sole-owner boot failure at the
+ScalarDaemon/udate init window, NOT this change — they pre-date the pre-appFw block entirely):
+- `[pre-appFw] CALL InfraAvbbc_Init` and `[pre-appFw] CALL Selector_init` both ran — **no crash, no unresolved**.
+  So these two libObj inits are safe to add (and are IMDB-order-correct: stock runs them before appFw).
+- BUT the kernel log is **identical to §7.49.6**: `[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute() osal_snd_sync_msg
+  NG:0xFFFFFC04` (many) → `createMediaInfo() l_pPrmStruct==NULL`, ViewStlRec runs
+  (ActionEyeFocusOff/Eyefocus_On/ActionChangeSelfShootingMode), ch53 = 0.
+
+**So adding the missing pre-appFw infra inits does NOT clear the MEDIA_CONFIG -1020 or advance object-create.**
+This CONFIRMS §7.49.8's correction: the msgq-0xcf016d servicer is registered only by `ModelConfig::realize`
+(FUN_003122e0), which the host model-manager must DISPATCH as model activation — no dlopen init (InfraAvbbc_Init
+included) registers it. The missing pre-appFw inits were necessary for IMDB-order completeness but are
+**not sufficient** to drive activation. (PREAPPFW_INIT is kept in engine_host as a faithfulness/correctness
+improvement, flagged necessary-but-not-sufficient.)
+
+**New observation that sharpens the wall.** `createMediaInfo()` IS being called (the CLIENT side runs on the
+engine subcpu) — the still-rec scenario actively tries to set up its media/record target and sends the sync-msg
+to host msgq 0xcf016d, which fails only because the host-side servicer isn't registered. So the engine-side
+scenario is further along than "stalled"; the precise gap is **host-side**: engine_host's libObj model-manager
+realizes the 6 model INSTANCES (ToInstance, §7.49.3) but never DISPATCHES their activation methods
+(FUN_003325dc → ModelConfig::realize et al.), so the servicer ModelConfig::realize would register is absent.
+The remaining question is exactly the subagent's un-found item: why the host model-manager (FUN_00715d60) does
+not proceed from realize to activation. NEXT: a runtime trace of the model-manager state machine during a good
+boot — what it dispatches/waits on between realize_dispatch (fires ×6) and the activation tick (FUN_003325dc,
+fires ×0) — to find the missing transition/event. brick-0, emulator-only.
