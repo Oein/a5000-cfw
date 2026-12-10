@@ -3836,3 +3836,22 @@ the ParamList::add value can be constructed), and the *(scn+8)->1 setter. This i
 event-construction (ParamList-carrying topology+create events), i.e. the §7.48 "SequenceManager/EE_START
 orchestration" expressed concretely. Delivery, class, heap-ownership, timing, and the handler semantics are now all
 solved/mapped; the next phase is ParamList event construction. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.54 DIRECT WALK: replicate case1's object-create body in engine_host, bypassing the keyed-ParamList gate entirely — scenario = *(0xefd56c), walk the +0x6c vector calling FUN_003099b0 (objmgr_tick -> node_realize) (2026-12-10)
+
+Rather than reconstruct keyed-ParamList events (§7.49.53's remaining recipe — substantial: ParamBase construction +
+sub-state setter), replicate case1's object-create body directly. RE of case1 (FUN_00332d34) + the helpers:
+- `DAT_003325d8` pool value = **0xefd56c** = the scenario singleton slot (matches §7.49.19/21). scenario = *(0xefd56c).
+- pending list @scn+0x6c is a `std::vector<void*>` ([0]=begin,[1]=end; count=(end-begin)>>2), populated by
+  ModelConfig::realize (§7.49.11 saw 6 entries).
+- case1 body: `*(scn+0x10)=0xb; FUN_003320be(scn+0x78, scn+0x6c); for each entry e in scn+0x6c: FUN_003099b0(e)`.
+- `FUN_003099b0` (objmgr_tick): checks the object's sub-children (FUN_00328d44) and calls **FUN_00308728
+  (node_realize)** — i.e. engine object creation. So walking the realize-populated list IS object-create.
+
+engine_host DIRECT WALK (new §7.49.54 block, replaces the event-push loop): compute objmgr_tick = base+0x3099b0,
+stage = base+0x3320be; scn = *(base+0xefd56c); read the scn+0x6c vector; if non-empty, set scn+0x10=0xb, call stage,
+then call objmgr_tick on each entry. This bypasses ParamList/sub-state/EventManager/pump entirely. If the pending
+list is populated (realize) and objmgr_tick fires node_realize, objcreate/node_realize/Obj*_Create probes go non-zero
+= rung-② object graph built im.elf-free. If the list is empty, realize did not stage it and the topology events
+(keyed ParamList, §7.49.53) are required after all — the log prints the count either way, so iter10 is decisive.
+brick-0, emulator-only (a wrong object ptr only crashes this boot). Track B PRIMARY.

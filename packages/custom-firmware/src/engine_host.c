@@ -521,33 +521,42 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
                 }
                 if ((uintptr_t)evtmgr >= 0x10000) {
-                    /* §7.49.51: iter8 proved a single 0x1606000b (payload 0x1200a041 placed correctly at +0x14,
-                     * matching stock's scn_sm w[5]) reaches the scenario but did not drive object-create — it
-                     * arrived before state 0xa, and 0x1200a041 is only the FIRST of the 24-op object-graph recipe
-                     * (§7.49.27-32). Replay the FULL recipe: 24 topology events, each id 0x1606000b with the ObjMsg
-                     * key 0x12000000 + (node<<12) + pin at +0x14. One per recipe row, in order. The scenario walks
-                     * its pending list (+0x6c) -> objmgr_tick -> Obj*_Create as the topology ops arrive. */
-                    static const unsigned long pls[24] = {
-                        0x12005006UL,0x12006002UL,0x12008009UL,0x1200a041UL,0x1200b002UL,0x1200c002UL,
-                        0x1200f002UL,0x1200f05dUL,0x12010102UL,0x1202b004UL,0x12031005UL,0x1205a002UL,
-                        0x1205b006UL,0x1205c002UL,0x12067002UL,0x1207b006UL,0x1209a004UL,0x120d2003UL,
-                        0x120d402fUL,0x120d9004UL,0x120dc003UL,0x120ed002UL,0x120f500aUL,0x120fd005UL };
-                    int i;
-                    fprintf(stderr, "  [pushev] replaying 24 topology ops (Event 0x1606000b + ObjMsg key @+0x14)\n");
-                    for (i = 0; i < 24; i++) {
-                        /* §7.49.49: Event MUST be heap-allocated — class-1 immediate dispatch runs the pump which
-                         * delete()s the event; a stack buffer crashed free(). malloc; framework owns+frees it. */
-                        void *evbuf = malloc(64);
-                        if (!evbuf) { fprintf(stderr, "  [pushev] malloc failed at %d\n", i); break; }
-                        memset(evbuf, 0, 64);
-                        evctor(evbuf, 0x1606000bUL, 8, 1);   /* class-1 => immediate dispatch */
-                        *(volatile unsigned long *)((char*)evbuf + 0x14) = pls[i];  /* ObjMsg key (stock w[5]) */
-                        fprintf(stderr, "  [pushev] push(g_pEvtMgr=%p, Event(0x1606000b,class=1,key@0x14=%#lx)@%p) op %d/24\n", evtmgr, pls[i], evbuf, i+1);
-                        empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch now; framework owns+frees evbuf */
-                        usleep(150000);
-                    }
-                    sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
-                } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
+                    /* §7.49.54 DIRECT WALK: §7.49.53 proved bare events cannot pass case1's keyed-ParamList gate, so
+                     * instead replicate case1's object-create BODY directly (handler FUN_00332d34), bypassing the
+                     * ParamList/sub-state/event machinery entirely. case1 does: scn = *(0xefd56c) (the scenario
+                     * singleton, = *DAT_003325d8); set *(scn+0x10)=0xb; FUN_003320be(scn+0x78, scn+0x6c); then walk
+                     * the vector at scn+0x6c (object ptrs populated by ModelConfig::realize) calling FUN_003099b0
+                     * (objmgr_tick) per entry -> FUN_00308728 (node_realize) = engine object creation. */
+                    typedef void (*tick_fn)(void *obj);
+                    typedef void (*move_fn)(void *dst, void *src);
+                    tick_fn objmgr_tick = (tick_fn)(base + 0x3099b0 + 1);   /* FUN_003099b0 (Thumb) */
+                    move_fn stage       = (move_fn)(base + 0x3320be + 1);   /* FUN_003320be (case1 pre-walk) */
+                    void *scn = *(void **)(base + 0xefd56c);                /* scenario singleton (*DAT_003325d8) */
+                    fprintf(stderr, "  [dwalk] scn=%p objmgr_tick=%p stage=%p\n", scn, (void*)objmgr_tick, (void*)stage);
+                    if ((uintptr_t)scn >= 0x10000) {
+                        int **list = (int **)((char*)scn + 0x6c);   /* std::vector<void*>: [0]=begin [1]=end */
+                        char *begin = (char*)list[0], *end = (char*)list[1];
+                        int n = (begin && end && end >= begin) ? (int)((end - begin) >> 2) : -1;
+                        fprintf(stderr, "  [dwalk] pending @scn+0x6c: begin=%p end=%p count=%d\n", (void*)begin, (void*)end, n);
+                        if (n > 0 && n < 256) {
+                            *(volatile int *)((char*)scn + 0x10) = 0xb;      /* case1: scenario state -> 0xb */
+                            stage((char*)scn + 0x78, (char*)scn + 0x6c);     /* case1 pre-walk staging */
+                            begin = (char*)list[0]; end = (char*)list[1];    /* re-read (stage may move it) */
+                            n = (begin && end && end >= begin) ? (int)((end - begin) >> 2) : 0;
+                            fprintf(stderr, "  [dwalk] after stage: count=%d; walking objmgr_tick each\n", n);
+                            int i;
+                            for (i = 0; i < n && i < 256; i++) {
+                                void *obj = ((void **)list[0])[i];
+                                fprintf(stderr, "  [dwalk] objmgr_tick(obj[%d]=%p)\n", i, obj);
+                                if ((uintptr_t)obj >= 0x10000) objmgr_tick(obj);
+                                usleep(100000);
+                            }
+                            fprintf(stderr, "  [dwalk] walk done (%d objects ticked)\n", n);
+                        } else fprintf(stderr, "  [dwalk] pending list empty/insane (n=%d) — realize did not stage it; topology events needed\n", n);
+                    } else fprintf(stderr, "  [dwalk] scenario singleton (*0xefd56c) invalid=%p\n", scn);
+                    (void)evctor; (void)empush;
+                    sleep(3);  /* let node_realize -> Obj*_Create -> ch53 settle */
+                } else fprintf(stderr, "  [dwalk] g_pEvtMgr/libObj still invalid (%p) after retry\n", evtmgr);
             } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p empush=%p\n", aisym5, (void*)evctor, (void*)empush);
         }
 #endif
