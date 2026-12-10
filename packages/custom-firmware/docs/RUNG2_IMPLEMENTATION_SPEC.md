@@ -4144,3 +4144,55 @@ start-a-service fix?" question as NO.
 Decisive cheap future probe (if the engine owner is ever reconstructed): trace which stock thread
 `osal_alloc_msgq_id`s / owns queue 0xcf016d (grep the full engine, not just libObj), and port that owner — not
 realize's callback-add — to bring the media-store servicer up im.elf-free. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.70 ★ Course-correction on MEDIA_CONFIG: queue 0xcf016d is a multi-lib media/mpr channel with SERVICING THREADS in the UNLOADED media stack (libInfraMediaDetect et al.) — §7.49.8's static dismissal of §7.49.7's "load the media stack" lead was premature; re-test it empirically (2026-12-10)
+
+Executing the §7.49.69 "decisive cheap probe" (grep the whole engine for the queue-0xcf016d owner) produced a
+result that partially REOPENS a lead §7.49.8 had closed on static grounds alone.
+
+CONFIRMED (static, byte-scan of all 155 rootfs libs + bin for the LE constant 6d 01 cf 00 = 0xcf016d):
+- 0xcf016d is referenced by libObj.so (21×, the client) AND a cluster of media/mpr libs that engine_host does NOT
+  load: **libInfraMediaDetect.so (7×), libmprctrl.so (5×), libInfraScalarMpr.so (5×), libInfraCacheMgr.so (4×)**,
+  plus libNetContUtil/libInfraCameraProfile/libUsbControl/libInfraMediaMount (fewer). So 0xcf016d is a well-known
+  **multi-lib media-subsystem channel**, not a libObj-internal id.
+- In libInfraMediaDetect, 0xcf016d is loaded by `InfraMediaDetect::StartThreads` (among Init/GetKeyCode/
+  GetDevicePath/GetCurrentDeviceID/CheckInitFixedMedia). StartThreads (0x17c40+) `operator new`s two thread
+  objects (InfraMediaDetectThreadDefault + InfraMediaDetectThreadRM), `SetSendId(0xcf016d)`, then SendAndRecv.
+- libInfraMediaDetect imports and uses the servicing-side OSAL primitives: `osal_reg_msg_queue_cb`,
+  `osal_rcv_msg_tmo`, `osal_valloc_msg_wait`, `osal_snd_sync_msg`, `osal_dynamic_id`. So it runs **message
+  receive-loop threads on the media channel** — exactly the shape of a queue servicer.
+
+WHY THIS MATTERS. §7.49.8 (a subagent's im.elf+media-lib decompilation) concluded "both client and servicer are
+in libObj.so; §7.49.7's 'just dlopen the media stack' would NOT clear -1020" and steered the whole subsequent
+campaign toward the object-graph bootstrap. The byte-scan shows the media/mpr stack is **heavily involved in
+channel 0xcf016d and runs servicing threads on it** — which §7.49.8's "servicer entirely in libObj" framing did
+not account for. §7.49.9 only tested adding InfraAvbbc_Init + Selector_init (two libObj exports); it never
+actually loaded + initialized the media stack (libInfraMediaCommon mcmn_init → libInfraMediaDetect
+InfraMediaDetect_Init/StartThreads → libInfraMediaMount), because §7.49.8 had declared it pointless. That
+declaration rested on static reasoning, not an empirical test.
+
+HONEST UNCERTAINTY (not overclaiming). Static RE cannot settle the OSAL sync-msg ownership model definitively: the
+client uses `osal_snd_sync_msg(queue=0xcf016d)`; libObj's realize (FUN_0030bb9c) registers `osal_reg_SYNC_msg_
+queue_cb(0x87017b, trace-stub)`; libInfraMediaDetect uses `osal_reg_MSG_queue_cb` (async) + `SetSendId(0xcf016d)`
+(which reads as a SENDER role too). So whether loading the media stack actually clears -1020 is an EMPIRICAL
+question, not a static one — and that is precisely the experiment §7.49.8 foreclosed prematurely.
+
+CONCRETE NEXT EXPERIMENT (bounded, in-scope, emulator, brick-0 — gated on init-order evidence per §7.49.7's own
+caution that wrong order/args crashes the guest):
+1. RE the media-stack init order + deps from bin/im.elf (IMDB golden order already partially recovered §7.49.8):
+   libInfraMediaCommon `mcmn_init` (+ mcmn_drv_*_init) FIRST, then libInfraMediaDetect `InfraMediaDetect_Init`
+   (→ StartThreads), then libInfraMediaMount `InfraMediaMount_Init`. Capture exact args/ordering.
+2. Add those dlopen+init calls to engine_host's pre-appFw init (new kDeps[]/kInit[] entries; the libs exist in the
+   rootfs, they are simply not in engine_host's 13-init list).
+3. Boot test: does `[WRPPR_MEDIA_CONFIG] … osal_snd_sync_msg NG:-1020` clear? Does `createMediaInfo()
+   l_pPrmStruct==NULL` resolve to a valid media target? Does the still-rec scenario then PROGRESS past the media
+   gate toward object-create (FUN_003325dc)? §7.49.9 observed the engine-side client (createMediaInfo) is actively
+   trying and only fails on the missing host servicer — so clearing -1020 may be a genuine PREREQUISITE that
+   unblocks scenario progression, not merely a cosmetic log fix.
+
+CAVEAT on scope of the win: even if this clears -1020, the object-create tick wall (FUN_003325dc ×0, §7.49.10/12)
+is separately documented as needing the scenario launch (EE_START/SequenceManager). Clearing -1020 is necessary-
+plausibly-not-sufficient; but it is the first bounded, in-scope, re-testable step that the campaign had written
+off, and §7.49.9's "createMediaInfo is actively blocked on exactly this" makes it a credible unblocker. This does
+NOT overturn the overall §7.49.67 convergence, but it identifies a concrete tractable sub-goal to attempt before
+concluding the whole MEDIA path needs full reconstruction. brick-0, emulator-only. Track B PRIMARY.
