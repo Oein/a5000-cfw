@@ -3686,3 +3686,33 @@ EventManager::push(g_pEvtMgr, ev, true). push's class-1 branch then calls the di
 IMMEDIATELY, exactly as stock does, delivering synchronously without depending on the (dormant) pump thread. Boot-test
 captures scn_sm event ids (fnr1w) to confirm all of 0x16060006/8/a now reach FUN_00332d34 in order, and whether
 objcreate_helper/objmgr_tick fire. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.48 Parallel static-RE (run alongside iter6 boot-test): identified the utilmgr-singleton setter FUN_003a4820, and confirmed the whole appFw/viewManagerIf layer is vtable-dispatched (no direct xrefs) — so init-path tracing must be runtime, not static. Prepped the Path-Y / direct-scenario-call pivots (2026-12-10)
+
+Used the iter6 wall-clock (emulator busy; Ghidra is a disjoint resource, no conflict) to root-cause the §7.49.47
+NULL utilmgr rather than idle. Findings:
+
+1. **utilmgr singleton writer = FUN_003a4820(ctx).** refs-to 0xefdddc show exactly one WRITE, from 0x3a482e inside
+   FUN_003a4820. Decompiled: it sets THREE globals from its arg — `singleton(0xefdddc)=ctx; slot2=*(ctx+0xc);
+   slot3=((*vtbl[0x38])(obj=*(ctx+0x10)))`. So the live utilmgr IS the ctx handed to FUN_003a4820; +0xc/+0x10 are
+   initialized sub-objects. Bringing the singleton up in the re-host (Path Y) therefore needs the real ctx that the
+   stock appFw init constructs — not a value we can synthesize cheaply. g_pEvtMgr (0xf13b1c) by contrast IS populated
+   in the re-host (it has no direct refs either — set via GOT/pc-rel in a path engine_host already runs).
+
+2. **The appFw/viewManagerIf layer is entirely vtable-dispatched.** FUN_003a0cc8 (broadcast), FUN_00332d34
+   (scenario SM), and FUN_003a4820 (singleton setter) ALL have zero direct xrefs — every call is an indirect
+   vtable[N] dispatch. Consequence: static caller-tracing of the init/delivery path structurally dead-ends. The
+   decisive instrument is the runtime trace (a5ktrace) — which is exactly what the boot-tests already do. No further
+   static caller-tracing is worthwhile here.
+
+3. **Pivots prepared for the iter6 outcome:**
+   - iter6 PASS (class-1 dispatch reaches scn_sm for all of 0x16060006/8/a, objcreate fires): document and push for
+     ch53 scanout.
+   - iter6 FAIL (class-1 immediate-dispatch does not reach the scenario): two fallbacks, both runtime-driven —
+     (Y) capture FUN_003a4820's ctx + caller at runtime (probe +3a4820) to learn how stock builds the viewManagerIf
+     ctx, then replay that init so the broadcast path opens; or (Z) capture the scenario `this` pointer at runtime
+     (scn_ctor FUN_00320ca8 r0 / UtilityManager::regist of utility 0x80) and have engine_host call the scenario
+     handler FUN_00332d34(scn, ev) DIRECTLY — the most deterministic delivery, independent of EventManager class and
+     the dormant pump. Probe set eh_probes3 (adds +3a4820 setter) is staged for the post-iter6 boot.
+
+brick-0, emulator-only. Track B remains PRIMARY; this rung-② work is the long-horizon im.elf-free goal.
