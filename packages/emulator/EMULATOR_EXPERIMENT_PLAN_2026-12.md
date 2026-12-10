@@ -84,6 +84,20 @@ wait a few seconds before a screendump (the input→engine→UI pipeline lags ~1
 
 ## 1. Experiment 1 — §1.2 +28-vs-+16 path-B ch53-record device-seal
 
+> ✅ **DONE 2026-12-10 (operator-away). RESULT: RESOLVED (phys@+20).** Ran exactly
+> as specified on `a5000_clean.nand`, pure stock. Bootstrap needed one addition the
+> draft omitted: `libobj=1` alone does NOT resolve the base (the `find_libobj` walk
+> only runs from a `hit()`, and fn= probes can't arm without the base = chicken/egg);
+> add a never-matching kernel probe `pc=0x400f9940,r0=0xdeadbeef` (sys_ioctl) so
+> every ioctl in the `Appframework` task triggers discovery → `A5KB libObj base
+> 059ed000`, 75 libs scanned, 6 probes armed. Use relative `+OFF` probes (depend only
+> on libobj_base), not `libObj.so+OFF` (depends on the lib table too). 187 submits,
+> **ALL path B** (`pathA_senserif`=0, no sensor), every record **phys@+20**
+> (`0x8f758000⇄0x8f7ee000`). Full write-up = `docs/RE/display/0005 §8.9`; raw dump =
+> `packages/data/re/display/exp1_pathb_record_dump.txt` (gitignored). Caveats: path-A
+> never runs on the emulator (mirror of the device, §8.7); the OSD buffer was empty
+> paint (uniform `0x000f`) → §7.42 render-wall re-confirmed.
+
 ### 1.1 Objective and the exact question
 `display/0005 §1.2` split the ch53 OSD submit into two record formats, both
 reaching the single post point `vdf_if_port_send_update` (`sub_5DC3D4`
