@@ -4196,3 +4196,43 @@ plausibly-not-sufficient; but it is the first bounded, in-scope, re-testable ste
 off, and §7.49.9's "createMediaInfo is actively blocked on exactly this" makes it a credible unblocker. This does
 NOT overturn the overall §7.49.67 convergence, but it identifies a concrete tractable sub-goal to attempt before
 concluding the whole MEDIA path needs full reconstruction. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.71 Complete, bounded recipe for the §7.49.70 media-stack experiment + the StartThreads wiring caveat (2026-12-10)
+
+Scoped the full media-stack bring-up so the §7.49.70 experiment is implementable with known risk points (static RE,
+libInfraMediaCommon/Detect/Mount):
+
+- `mcmn_init()` (libInfraMediaCommon) is **void and self-contained**: calls mcmn_mon_init → mcmn_mem_init →
+  mcmn_mmap_init → mcmn_buf_init → mcmn_log_init → mcmn_param_init → mcmn_drv_init → mcmn_dmm_init →
+  mcmn_mcmd_init, in order. Clean foundation init, no args. Safe to call first.
+- `InfraMediaDetect_Init()` (void) = `operator new(0x2c)` + `InfraMediaDetect::InfraMediaDetect(this)` ctor + store
+  `this` to a static slot (DAT @ 0x1856a-rel) + `RegisterCommand()`. **It does NOT call StartThreads.** The
+  servicing threads that actually OWN/pump the media channel are created by
+  `InfraMediaDetect::StartThreads` (mangled `_ZN16InfraMediaDetect12StartThreadsEv`), which operator-news
+  InfraMediaDetectThreadDefault + InfraMediaDetectThreadRM, `SetSendId(0xcf016d)`, SendAndRecv. StartThreads is
+  triggered separately (by a registered command or an explicit call), NOT by _Init.
+- Same shape for libInfraMediaMount: `InfraMediaMount::StartThreads` + `InfraMediaMountThread::StartThread` are
+  separate from the Init/ctor.
+
+RECIPE for engine_host (brick-0, emulator; gated on this evidence per §7.49.7's crash caution):
+1. kDeps[] += `/usr/lib/libInfraMediaCommon.so`, `/usr/lib/libInfraMediaDetect.so`, `/usr/lib/libInfraMediaMount.so`
+   (RTLD_GLOBAL — they exist in the rootfs, just not in engine_host's current dep list).
+2. PREAPPFW_INIT pre[] (the §7.49.9 block, after InfraAvbbc_Init+Selector_init, before Application_System_Init):
+   add `mcmn_init`, then `InfraMediaDetect_Init`, then `InfraMediaMount_Init` (the IMDB golden "media group" order,
+   §7.49.8).
+3. CRITICAL extra step (the §7.49.70 caveat made concrete): after the _Init calls, drive StartThreads so the
+   servicing threads actually come up and own channel 0xcf016d. dlsym the mangled StartThreads symbols
+   (`_ZN16InfraMediaDetect12StartThreadsEv`, `_ZN15InfraMediaMount12StartThreadsEv`) and call them on the objects
+   the _Init functions stored in their static slots — OR send the registered start command. Without this, the
+   objects exist but no thread services the queue, so -1020 would persist and the experiment would wrongly read as
+   a negative.
+4. Boot-test (clean so_boot2_pristine, printk-quiet §7.49.49): does `[WRPPR_MEDIA_CONFIG] … -1020` clear? Does
+   `createMediaInfo() l_pPrmStruct==NULL` resolve? Does the still-rec scenario progress toward object-create
+   (FUN_003325dc, currently ×0)?
+
+RISK/COST: wrong init order/args or StartThreads-before-proper-ctor can fault the guest; the sole-owner boot is
+~50% flaky (retry). This is a focused multi-step effort (engine_host edit + docker a5k-cross build + telnet deploy
++ boot campaign), best run deliberately with CPU free of concurrent heavy Ghidra (§7.49.42 CPU lesson). It is the
+first concrete, in-scope, evidence-backed experiment to actually TEST (not statically assume) whether MEDIA_CONFIG
+-1020 is clearable by bringing up the media stack — the step §7.49.8 foreclosed. brick-0, emulator-only. Track B
+PRIMARY.
