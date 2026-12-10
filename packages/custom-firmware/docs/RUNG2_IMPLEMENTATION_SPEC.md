@@ -3446,3 +3446,34 @@ FUN_003a0cc8 broadcasts (delivery proven to work, §7.49.35). The remaining impl
 primitive symbols, reconstruct the topology-event ObjMsg payloads from the captured recipe, and sequence the posts.
 This is engine_host C development + boot-test, not further localization RE — the blocker, its delivery path, its
 missing trigger, and now its post primitive are all mapped. brick-0, emulator-only, static+runtime. Track B PRIMARY.
+
+#### 7.49.39 ★★ Full scenario state-machine decompiled (FUN_00332d34, all cases) — the object graph is built by a LIFECYCLE event sequence (create→connect→start), each event walking the scenario's pending list with a different per-object method; object-create = case 1 (0x16060006, sub-state 1). Render needs the sequence, not one kick (2026-12-10)
+
+Decompiled FUN_00332d34 in full. switch(Event::getId + 0xe9f9fffb), case N ⇔ id = N + 0x16060005:
+
+| case | event id   | state set            | per-object action over pending list (+0x6c), gated by sub-state *(obj+8) |
+|------|------------|----------------------|--------------------------------------------------------------------------|
+| 0    | 0x16060005 | param+0x10 = 0xc     | (→ LAB_00332254 connect/start branch)                                    |
+| 1    | 0x16060006 | param+0x10 = 0xa; on sub==1 sets *DAT_003325d8 obj +0x10 = **0xb** then walks list → **FUN_003099b0 (objmgr_tick = object-CREATE)**; on sub==2 → FUN_00331db4 + FUN_00332474 |
+| 2    | 0x16060007 | param+0x10 = 0xe     | (→ LAB_00332180)                                                         |
+| 3    | 0x16060008 | param+0x10 = 0xc     | sub==1 → **FUN_0030994a** ; sub==2 → **FUN_0030987e**  (connect phase)    |
+| 4    | 0x16060009 | param+0x10 = 0x10    | sub==1 log 0x2d+clear ; sub==2 → LAB_00332328                            |
+| 5    | 0x1606000a | param+0x10 = 0xe     | sub==1 → **FUN_0030a1dc** ; sub==2 → **FUN_003098e4**  (start phase)      |
+| 6..9 | 0x1606000b..e | —                 | FUN_0032ecb0(scn,evt) → LAB_00332dac (per-node topology op, §7.49.37)     |
+
+So object graph bring-up is a LIFECYCLE SEQUENCE, not a single event: create (0x16060006 / case 1 → objmgr_tick
+FUN_003099b0), then connect (0x16060008 / case 3 → FUN_0030994a/987e), then start (0x1606000a / case 5 →
+FUN_0030a1dc/98e4), with the 0x1606000b..e topology ops interleaved — each event re-walks the scenario's pending
+list applying its phase's method to every staged object. The precondition for the create step is sub-state
+*(obj+8)==1 AND a populated pending list at +0x6c (staged earlier by the setup phase). This resolves the §7.49.36/38
+picture: the single missing event 0x1606000b is one op in a longer orchestrated lifecycle stream; a lone post of it
+(or of 0x16060006) advances only one phase on whatever is already staged.
+
+**Implication for the render implementation.** Option ① (EVENT REPLAY) must replay the ORDERED lifecycle sequence
+(the full captured 0x1606xxxx stream with the pending list staged), not a single kick — and the pending list must be
+populated first. The last runtime unknown that decides difficulty: whether engine_host's scenario pending list
+(+0x6c) is already staged by the two 0x17001001 setup events it does receive (§7.49.36). If staged, replaying the
+create/connect/start events drives the graph; if empty, the staging (setup) phase must be reproduced too. Option ②
+(EMITTER TRIGGER) side-steps this by running the orchestration that natively posts the whole ordered stream. Either
+way the RE is now complete down to the per-phase methods; what remains is implementation + boot-test. brick-0,
+emulator-only, static (full SM) + runtime (both sides). Track B PRIMARY.
