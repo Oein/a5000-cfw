@@ -611,21 +611,40 @@ int main(int argc, char **argv) {
                             /* §7.49.61: iter13 showed initializeModelConfig HANGS. Run it in a watchdog thread;
                              * if it does not return in 5s, dump every thread's /proc state to pinpoint the block
                              * (which thread/lock the init is stuck on, and where the appFw thread is). */
-                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> initializeModelConfig() in watchdog thread\n"); fflush(stderr);
                             bs_install_fault_catcher((unsigned long)base);  /* §7.49.62: name the crash site */
-                            g_bs_fn = init_mc; g_bs_done = 0;
-                            pthread_t th;
-                            if (pthread_create(&th, 0, bs_thread, 0) == 0) {
-                                int w; for (w = 0; w < 50 && !g_bs_done; w++) usleep(100000);
-                                if (!g_bs_done) {
-                                    fprintf(stderr, "  [boot] step1 HUNG after 5s — thread dump (base=0x%lx):\n", (unsigned long)base); fflush(stderr);
-                                    bs_dump_threads((unsigned long)base);
-                                } else {
-                                    pthread_join(th, 0);
-                                    modelcfg = *(void **)(base + 0xf100c0);
-                                    fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
-                                }
-                            } else { fprintf(stderr, "  [boot] step1: pthread_create failed\n"); fflush(stderr); }
+                            /* §7.49.63 WARM-UP: iter9's event loop called evctor many times (-> operator_new, PLT
+                             * 0xeb34c, the SAME PLT initializeModelConfig uses) and worked; the DIRECT WALK replaced
+                             * that loop, so now NOTHING exercises evctor before the bootstrap. If the re-host's lazy
+                             * PLT resolver is broken for a symbol the appFw thread never bound, initializeModelConfig's
+                             * operator_new is the FIRST use -> crash. Force-resolve it first by constructing one
+                             * throwaway heap Event (evctor internally does operator_new via 0xeb34c). If this succeeds
+                             * and then step1 succeeds, the lazy PLT was the cause; if this itself crashes, the resolver
+                             * is broken even for evctor now (names the real re-host limit). */
+                            /* §7.49.65 GOT PATCH: iter17 (main thread) showed operator_new's PLT jumps to 0x138368
+                             * (garbage) via its GOT slot — the re-host's lazy PLT resolver never bound it (lr was
+                             * libObj+0x312269 = right after initializeModelConfig's blx operator_new). The PLT stub
+                             * @0xeb34c loads pc from GOT slot base+0xe80320 (the "00e80320" ref). Patch that slot to
+                             * libc malloc (void*(size_t), ABI-identical to `operator new(size_t)`) so libObj's
+                             * operator_new resolves to a working allocator; then initializeModelConfig + FUN_003122e0
+                             * can run. Also patch the sibling ref slot (0xf272d8) if it too holds a non-libObj value. */
+                            {
+                                /* §7.49.66: iter18 showed operator_new GOT (+0xe80320) = base+0xb0f68c = libObj's OWN
+                                 * internal operator_new, which is valid code but crashes mid-execution (it chains into
+                                 * a further-unresolved slot). (+0xf272d8 is unrelated data — do not touch it.) Bypass
+                                 * libObj's internal operator_new entirely: force its GOT slot to engine_host's own
+                                 * malloc (ABI-identical to operator new(size_t)). Every libObj allocation then uses a
+                                 * known-good allocator in the same address space. */
+                                void **got_new = (void **)(base + 0xe80320);
+                                void *old = *got_new;
+                                *got_new = (void *)(uintptr_t)malloc;
+                                fprintf(stderr, "  [gotfix] operator_new GOT +0xe80320: %p (libObj+0x%lx) -> malloc %p\n",
+                                        old, (unsigned long)((uintptr_t)old - (uintptr_t)base), (void*)(uintptr_t)malloc); fflush(stderr);
+                            }
+                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> initializeModelConfig() on MAIN thread\n"); fflush(stderr);
+                            (void)bs_thread; (void)g_bs_fn; (void)g_bs_done; (void)bs_dump_threads;
+                            init_mc();
+                            modelcfg = *(void **)(base + 0xf100c0);
+                            fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
                         }
                         if ((uintptr_t)modelcfg >= 0x10000) {
                             void *um = *(void **)(base + 0xF13B1C);   /* g_pEvtMgr = candidate UtilityManager */

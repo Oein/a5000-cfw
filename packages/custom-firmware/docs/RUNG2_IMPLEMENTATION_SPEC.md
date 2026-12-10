@@ -4029,3 +4029,33 @@ live im.elf provides that environment natively and the custom UI rides on top. T
 path. rung-② is now mapped end to end from the event layer down to this precise crash; all autonomous static-RE and
 black-box emulator avenues are exhausted. brick-0, emulator-only throughout; the PUSHEV_TEST bootstrap/fault-catcher
 code is experiment-only and never in a production build path.
+
+#### 7.49.63-66 Bootstrap crash chain resolved to a broken-relocation CASCADE in the re-hosted libObj — patching operator_new moves the crash deeper. The re-host lacks the full loader/init state the model bring-up needs; this is the replacement-transition reconstruction, not a finite GOT patch (2026-12-10)
+
+Progression (iter16-19), each step localizing the crash further:
+- §7.49.63 (iter16) WARM-UP: calling evctor first to pre-resolve operator_new — initializeModelConfig still crashed
+  (pc=0xc). Ruled out "operator_new simply unbound".
+- §7.49.64 (iter17) MAIN THREAD: moved the call off the watchdog pthread. Crash CHANGED: pc=0x138368,
+  **lr=libObj+0x312269** (right after initializeModelConfig's `blx operator_new`). So the crash is operator_new's
+  resolved target, thread-independent.
+- §7.49.65 (iter18) GOT READ: operator_new's GOT slot (base+0xe80320) = base+0xb0f68c = **libObj's OWN internal
+  operator_new** (valid code), not garbage — so the crash is INSIDE libObj's operator_new, which chains into a
+  further-unresolved slot. (The sibling +0xf272d8 is unrelated data; patching it was a mistake, reverted.)
+- §7.49.66 (iter19) FORCE-PATCH operator_new GOT (+0xe80320) -> engine_host malloc (ABI-identical). The operator_new
+  crash is GONE; the crash MOVED DEEPER to **pc=libObj+0x2fc940, lr=libObj+0x389c57, fault=0xf107e185** — the next
+  broken relocation/uninitialized-state site in libObj's model-init path.
+
+CONCLUSION (definitive, iter12-19 + ~9 RE batches). The re-hosted libObj cannot run its model bring-up
+(initializeModelConfig → FUN_003122e0 → scenario-ctrl → realize) because that code path was never exercised before
+the re-host (liro.ko/GATE_SKIP) froze the image, so its dynamic relocations / lazy PLT bindings / dependent-singleton
+init are incomplete. Driving it from engine_host hits a CASCADE: fix operator_new and the crash just moves to the next
+unbound slot (0x2fc940). This is not a finite patch set to apply blindly — it is the full appFw/loader environment
+that only a proper load (the real im.elf, or a from-scratch re-host that runs libObj's init in order) provides. That
+is precisely the replacement-transition-core reconstruction (CLAUDE.md §4), a future phase; a focused continuation
+would either (a) run libObj under a real dynamic loader with LD_BIND_NOW + complete init ordering, or (b) gdb
+single-step the cascade patching each site — both substantial. rung-② is now mapped end to end: event layer (solved)
+→ scenario reached (solved) → object-create needs the model layer → model layer needs the appFw bring-up → the
+bring-up cannot run in the re-host due to incomplete relocation/init (this cascade). Track B (a5kinproc.so in a live
+im.elf, where libObj is fully loaded and initialized) remains the PRIMARY practical path for the custom UI. brick-0,
+emulator-only throughout; all PUSHEV_TEST bootstrap/gotfix/fault-catcher code is experiment-only, never in a
+production build path. Black-box autonomous avenues for rung-② are now exhausted.
