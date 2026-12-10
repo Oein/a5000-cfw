@@ -3353,3 +3353,34 @@ delivery. Next diagnostic (bounded): dump the 3 engine_host scn_sm event ids (r1
 stock's first scn_sm events (§7.49.31 showed id field e.g. 0x17001001) — if engine_host's stream starts like stock
 then stops, the halt point is identifiable; if the 3 are unrelated, the live-view sequence never starts at all.
 brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.36 ★★★ The exact divergence point: engine_host's scenario event stream matches stock for the first 2 events (0x17001001) then diverges at event 3 — stock delivers 0x1606000b (case 6 → object-create, state 0xa→0xb), engine_host delivers 0x17000004 and the scenario stays at state 0xa. The single missing trigger is event 0x1606000b (2026-12-10)
+
+Captured engine_host scn_sm event ids (event id = word at r1+4) and compared to the stock capture (§7.49.31,
+re-extracted). The scenario event (Event::getId) selects FUN_00332d34's case via `getId + 0xe9f9fffb`, so
+case N ⇔ id = N + 0x16060005; id 0x1606000b ⇒ case 6, id 0x16060004 ⇒ objmgr tick event.
+
+| scn_sm hit | STOCK                                | ENGINE_HOST                          |
+|------------|--------------------------------------|--------------------------------------|
+| n=1        | id 0x17001001, scn state 0x0a        | id 0x17001001, scn state 0x0a  (==)  |
+| n=2        | id 0x17001001, scn state 0x0a        | id 0x17001001, scn state 0x0a  (==)  |
+| n=3        | id **0x1606000b**, state 0x0b, w[5]=0x1200a041 (first recipe node) → object-create begins | id **0x17000004**, state 0x0a (stays idle) |
+
+The streams START IDENTICALLY (two 0x17001001 system/app events at state 0x0a) and DIVERGE at the third event: in
+stock the scenario receives 0x1606000b (the 0x1606xxxx = engine/object family), transitions to state 0x0b, and the
+recipe node 0x1200a041 is already staged in the scenario object (w[5]) — object-create then runs. In engine_host the
+third event is 0x17000004 (another 0x17xxxxxx system event), the scenario stays at state 0x0a, and object-create
+never starts. This CORRECTS §7.49.21's static guess that case 1 / id 0x16060006 is the object-create driver: at
+runtime the stock driver is id 0x1606000b (case 6).
+
+So the blocker is now a single, named, missing event: **0x1606000b is never posted in engine_host.** This is the
+sharpest the gap has been — not "no events" (the delivery path works, §7.49.35), not "wrong whole stream" (the first
+two events match stock exactly), but one specific engine/object-family event (0x1606000b) that stock's orchestration
+emits after the two 0x17001001 setup events and the re-host does not. Two actionable routes follow: (a) find the
+emitter of 0x1606000b (the 0x1606xxxx id source — IdGenerator/SequenceManager/engine-ready notify) and why it is
+skipped in the re-host; (b) since delivery demonstrably works, synthesize an Event(id=0x1606000b) and post it through
+the working broadcast path (FUN_003a0cc8 / the utility-manager event queue) once the scenario is at the right
+sub-state — a potentially BOUNDED kick, unlike re-running the whole orchestration. Caveat for (b): in stock the recipe
+node 0x1200a041 is staged in the scenario before 0x1606000b is processed, so the two 0x17001001 events (or their
+side effects) must have run first; engine_host does receive those two, so staging may already be in place. brick-0,
+emulator-only, runtime-captured both sides. Track B PRIMARY.
