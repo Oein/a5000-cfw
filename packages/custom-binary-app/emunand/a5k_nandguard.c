@@ -975,6 +975,8 @@ static void  (*k_submit_bio)(int rw, void *bio);
 static void  (*k_bio_put)(void *bio);
 static void *(*k_vmalloc_to_page)(const void *addr);
 static void  (*k_msleep)(u32 ms);
+static int   (*k_blkdev_issue_flush)(void *bdev, u32 gfp, void *err_sector);
+static int   (*k_sync_blockdev)(void *bdev);
 static void *g_sdb_bdev;                /* struct block_device* */
 static void *g_sdb_bounce;              /* vmalloc'd, page-aligned bio buffer */
 static volatile int g_sdb_bio_done;
@@ -1024,6 +1026,8 @@ static void sdb_kernel_init(void)
     k_bio_put         = (void *)kallsyms_lookup_name("bio_put");
     k_vmalloc_to_page = (void *)kallsyms_lookup_name("vmalloc_to_page");
     k_msleep          = (void *)kallsyms_lookup_name("msleep");
+    k_blkdev_issue_flush = (void *)kallsyms_lookup_name("blkdev_issue_flush");
+    k_sync_blockdev   = (void *)kallsyms_lookup_name("sync_blockdev");
     g_sdb_bounce      = k_vmalloc(SDB_REC_SZ);
     if (!k_blkdev_get || !k_blkdev_put || !k_bio_alloc || !k_bio_add_page ||
         !k_submit_bio || !k_bio_put || !k_vmalloc_to_page || !k_msleep || !g_sdb_bounce) {
@@ -1045,9 +1049,14 @@ static void sdb_kernel_init(void)
 static void sdb_kernel_exit(void)
 {
     if (g_sdb_bdev) {
+        int fr = -1;
         sdb_flush_drain();
-        printk("a5k_nandguard: SDBACK flush: synced %u (drain runs %u)\n",
-               g_sdb_synced, g_sdb_drain_runs);
+        /* push writes through any block-layer / mmc-driver write buffer to the
+         * backing store (bio writes alone stayed above the QEMU SD device). */
+        if (k_sync_blockdev) k_sync_blockdev(g_sdb_bdev);
+        if (k_blkdev_issue_flush) fr = k_blkdev_issue_flush(g_sdb_bdev, 0xd0, 0);
+        printk("a5k_nandguard: SDBACK flush: synced %u (drain runs %u) issue_flush=%d\n",
+               g_sdb_synced, g_sdb_drain_runs, fr);
         k_blkdev_put(g_sdb_bdev, 3);
         g_sdb_bdev = 0;
     }
