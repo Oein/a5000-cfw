@@ -98,7 +98,7 @@ static void reset_shadow(void)
     for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
     for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
     for (i = 0; i < 16; i++) g_tr[i] = 0;
-    g_sh_count = g_sh_full = 0;
+    g_sh_count = g_sh_full = g_overflow = 0;
     g_apos = 0;   /* reuse arena per test */
 }
 
@@ -221,6 +221,28 @@ int main(void)
         u32 *pgr = mk_pagegroup(0x3FF, 0x3F), *sgr = mk_sg(rbuf, lens1, 1), outr = 0;
         chk("grp read ret 0", sh_r_grp(pgr, 1, &outr, sgr, 0) == 0);
         chk("grp read data match", pat_ok(rbuf, PAGE_SZ, 42));
+    }
+
+    /* S6: forced shadow-table overflow must fail CLOSED, not silently succeed (GAP D) */
+    printf("== S6 forced overflow fail-closed (GAP D) ==\n");
+    reset_shadow();
+    {
+        u32 i;
+        /* fill every slot with a distinct row so sh_find(create=1) cannot place a new page */
+        for (i = 0; i < SH_N; i++) { g_slot[i].state = ST_DATA; g_slot[i].row = 0x100000u + i; }
+        g_sh_count = SH_N;
+        u8 *wbuf = lo_alloc(PAGE_SZ);
+        pat_fill(wbuf, PAGE_SZ, 33);
+        u32 lens1[1] = { PAGE_SZ };
+        u32 *pp = mk_ppage(7, 20), *sg = mk_sg(wbuf, lens1, 1), out = 0xdeadu;
+        int r = sh_w_pblk(pp, 1, &out, sg, 0);
+        chk("overflow write returns non-zero (fail-closed)", r == A5K_FTL_WRFAIL && r != 0);
+        chk("g_overflow sticky set", g_overflow == 1);
+        chk("overflow drop counted (tr12>=1)", g_tr[12] >= 1);
+        chk("*out left untouched (not claimed success)", out == 0xdeadu);
+        /* a subsequent write while the table is still full also fails closed */
+        u32 *pp2 = mk_ppage(8, 21), *sg2 = mk_sg(wbuf, lens1, 1), out2 = 0xbeefu;
+        chk("next write still fail-closed", sh_w_pblk(pp2, 1, &out2, sg2, 0) == A5K_FTL_WRFAIL);
     }
 
     printf("\n%s (fails=%d)\n", g_fail ? "SOME TESTS FAILED" : "ALL TESTS PASSED", g_fail);

@@ -443,6 +443,11 @@ static struct sh_slot *g_slot;        /* SH_N */
 static u8             *g_data;         /* SH_N * ENT_SZ */
 static u32             g_erased[NBLK / 32];   /* erased-block bitmap */
 static u32             g_sh_count, g_sh_full;
+/* GAP D (boot/0014 §6/§9.3): sticky fail-closed flag. Set the moment any page
+ * (data or OOB) cannot be captured because the shadow table is full; once set,
+ * every write leaf returns a non-zero FTL error instead of silently "succeeding"
+ * with the bytes nowhere. Cleared only by re-init (rmmod/reboot) = the "stop". */
+static u32             g_overflow;
 
 /* debug trace (QEMU monitor `x/16x <va>`), for the 0008 s6 one-time runtime
  * verification of PBLK/PPAGE field offsets and pout_data meaning:
@@ -528,7 +533,7 @@ static void cb_capture(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
 {
     u32 s = sh_find(((c->pblk) << 6) | (c->page0 + pi), 1);
     if (s < SH_N) mcpy(ent(s) + within, p, len);
-    else g_tr[12]++;
+    else { g_overflow = 1; g_tr[12]++; }   /* GAP D: fail-closed, not silent drop */
 }
 static void cb_serve(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
 {
@@ -547,6 +552,7 @@ static void oob_capture(u32 pblk, u32 page0, u32 npages, u8 *extra)
     for (i = 0; i < npages; i++) {
         u32 s = sh_find((pblk << 6) | (page0 + i), 1);
         if (s < SH_N) mcpy(ent(s) + PAGE_SZ, extra + i * OOB_SZ, OOB_SZ);
+        else { g_overflow = 1; g_tr[12]++; }   /* GAP D: OOB loss is also fail-closed */
     }
 }
 static void oob_serve(u32 pblk, u32 page0, u32 npages, u8 *extra)
@@ -595,6 +601,12 @@ static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
     { u32 i; for (i = 0; i < npages; i++) clr_erased(pblk); }  /* page now has data */
     g_tr[9] = g_sh_count;
 }
+/* GAP D (boot/0014 §9.3): non-zero = write failed. 0 is the only success code
+ * the FTL expects; any non-zero makes it treat the program as failed (retry on
+ * another block / retire the block, whose retire leaf we now sink, GAP A) rather
+ * than believing bytes landed that are nowhere. Exact FTL status enum TBC on the
+ * emulator E1 re-run; non-zero is the fail-closed contract. */
+#define A5K_FTL_WRFAIL 1
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra);
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
 {
@@ -603,6 +615,7 @@ int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
     page0 = ppage[1];                       /* PPAGE.page */
     pblk  = ((u32 *)(ulong)ppage[0])[2];    /* PPAGE.blk -> PBLK.pblk */
     do_write(pblk, page0, npages, sg, extra);
+    if (g_overflow) return A5K_FTL_WRFAIL;                   /* GAP D: fail-closed (g_tr[12]=drop count) */
     if (out) *out = npages;
     return 0;
 }
@@ -617,6 +630,7 @@ int sh_w_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra, u32 *out2)
     pblks = (u32 *)(ulong)ginfo[2];          /* pblks[] */
     pblk  = pblks[0];
     do_write(pblk, page0, npages, sg, extra);
+    if (g_overflow) return A5K_FTL_WRFAIL;                   /* GAP D: fail-closed (g_tr[12]=drop count) */
     if (out)  *out  = npages;
     if (out2) *out2 = 0;                      /* no failed block */
     return 0;
@@ -786,7 +800,7 @@ int init_module(void)
     }
     for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
     for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
-    g_sh_count = g_sh_full = 0;
+    g_sh_count = g_sh_full = g_overflow = 0;
     for (i = 0; i < 16; i++) g_tr[i] = 0;
 
     /* original read-leaf trampolines (for partial-shadow reads) */
@@ -812,6 +826,13 @@ int init_module(void)
     add_sink("mumin_devif_dbg_write_raw_page");
     add_sink("PNAND_WritePage");
     add_sink("PNAND_ErasePBlock");
+    /* GAP A (boot/0014 §3/§9.1): sink the FTL bad-block RETIRE leaves (cmd 3/2,
+     * live ~0x3f013d40/0x3f013dd0). The design's end-state (0008 §8.2) requires
+     * no NAND-mutating leaf reach the ARM7 engine; these two were the last
+     * unsunk mutators. Pure sink (returns 0); any retire ATTEMPT is made visible
+     * model-side by the cxd90014_nand oracle counter (GAP B). NOT FOUND = skipped. */
+    add_sink("mumin_devif_mark_bad_pblk");
+    add_sink("mumin_devif_mark_bad_pblkgroup");
     if (g_nhk == 0) {
         printk("a5k_nandguard: no leaves hooked, abort\n");
         k_vfree(g_slot); k_vfree(g_data);
