@@ -3184,3 +3184,29 @@ root shell to get libMWF's load base, compute ConnectPin's absolute address (bas
 ObjMsg/Param contents. That yields the pin topology + the create/connect parameters — the full still-rec object
 graph for the engine_host MWF::ObjIf replay (§7.49.23 sub-path 2). The object LIST and driver are already recovered
 (§7.49.28); this completes the wiring. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.30 Tooling constraint: module load bases VARY per boot (libObj 0x05887000 in §7.49.28 vs 0x05a0e000 here) → absolute libMWF probing is unreliable; pin topology must come from libObj-relative probes, ObjMsg dumps, or the ObjIf trace flag (2026-12-10)
+
+Read stock /proc/146/maps (im.elf): libMWF.so r-xp @0x043e4000, libObj.so @0x05a0e000, libBizFw.so @0x07314000.
+Crucially libObj's base here (0x05a0e000) differs from the §7.49.28 capture's 0x05887000 — module load addresses
+VARY between boots (ASLR or load-order). Consequence: a5ktrace resolves ONLY libObj's base dynamically (libobj=1),
+so libObj-relative `+OFF` probes are robust across boots (that's why §7.49.28's object-factory capture worked), but
+an ABSOLUTE libMWF address (e.g. ConnectPin = libMWF_base + 0x381d4) cannot be precomputed and probed reliably —
+the §7.49.28 dispatcher lr=0x048f9ecb can't even be mapped to a module without that run's own maps.
+
+Revised plan to recover the pin topology + create/connect params (all within the a5ktrace libObj-relative or log
+channels, no fragile absolute addressing):
+1. **ObjMsg/Param dump at create (libObj-relative):** extend the §7.49.28 harness with a5ktrace memory-read probes
+   at the four Obj*_Create hits to dump r1/r2 (the ObjMsg/Param) — the create message likely carries the object's
+   pin spec / connection intent.
+2. **ObjIf API trace flag:** CreateObject/ConnectPin already log the object name + ParamDump(ObjMsg) + connect
+   src/dst when their trace flag (`*pcVar6`) is set (§7.49.23); enabling it makes stock LOG the full ordered
+   create+connect sequence to the console/kernel ring (§7.49.6), base-independent. Flag lives in libMWF, so set it
+   via the monitor/poke once libMWF base is read from /proc/maps in the same boot (two-phase: read maps → poke flag
+   → capture log).
+3. **libObj-relative connect probe:** the per-object ConnectPin vtable method (obj->vtable[0xc]) is in libObj (the
+   object's class), so the renderer/display connect methods are libObj-relative and probeable once their vtable
+   method addresses are resolved statically.
+
+Object LIST + driver are recovered (§7.49.28); the pin topology is the remaining piece, now with three concrete
+tooling-compatible routes. brick-0, emulator-only. Track B PRIMARY.
