@@ -437,8 +437,15 @@ int main(int argc, char **argv) {
              * and the thing that owns "0xCF016D (MediaConfig GetMediaInfo)". §7.49.9 only tested InfraAvbbc_Init+
              * Selector_init, never this group. In stock these run host-side (im.elf) and satisfy the subcpu's
              * cross-CPU sync-msg — so calling them here is the correctly-targeted test of clearing -1020. void ABI. */
+            /* §7.49.76: §7.49.75 cleared -1020 but left "Unknown Attribute:0xA" — the host InfraMediaConfig
+             * servicer does not recognize media attribute 0xA. RE_UI_BRINGUP's full i1 init group is
+             * InfraMediaConfig, EyeFi, StillPool, Database, CameraStillDate, AdjMedia — test whether completing it
+             * (the remaining EyeFi/CameraStillDate/AdjMedia, all libObj exports) populates the media config so
+             * attribute 0xA resolves. Order follows the i1 sequence. void ABI. */
             static const char *pre[] = { "InfraAvbbc_Init", "Selector_init",
-                                         "InfraMediaConfig_Init", "InfraStillPool_Init", "InfraDatabase_Init", 0 };
+                                         "InfraMediaConfig_Init", "InfraEyeFiControl_Init",
+                                         "InfraStillPool_Init", "InfraDatabase_Init",
+                                         "CameraStillDate_init", "InfraAdjMedia_Init", 0 };
             int k;
             for (k = 0; pre[k]; k++) {
                 init_fn f = (init_fn)resolve_sym("/usr/lib/libObj.so", pre[k]);

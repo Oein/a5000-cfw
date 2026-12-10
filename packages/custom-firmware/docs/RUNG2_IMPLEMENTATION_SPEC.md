@@ -4345,3 +4345,34 @@ populates the media DB. NEXT: RE what attribute 0xA is in getMediaIdByAttribute,
 a media (or the remaining i1 inits) makes it resolve → unblocking the scenario toward object-create. This is now a
 concrete, in-scope, bounded sub-goal with real momentum. PREAPPFW_INIT pre[] permanently carries the i1 group
 (golden-order-correct + now proven to clear -1020). brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.76 i1 init group completed (crash-free, -1020 stays cleared); "Unknown Attribute:0xA" fully RE'd = a STATIC 12-entry wrapper-attribute table in libObj that simply omits attribute 0xA — not an init/media gap, and only 1 occurrence (likely a benign scenario probe) (2026-12-10)
+
+Extended PREAPPFW pre[] to the full RE_UI_BRINGUP i1 group — InfraMediaConfig_Init, InfraEyeFiControl_Init,
+InfraStillPool_Init, InfraDatabase_Init, CameraStillDate_init, InfraAdjMedia_Init (all libObj exports; correct
+names: CameraStillDate_init lowercase-i, InfraAdjMedia_Init @0x1276e9, InfraEyeFiControl_Init). Boot m2 (EXC=0):
+all six ran CRASH-FREE, and MEDIA_CONFIG -1020 STAYED cleared (0xFFFFFC04 absent, stable across §7.49.75-76 runs).
+Completing the i1 group did NOT change "Unknown Attribute:0xA" → it is not a missing-init condition.
+
+ROOT CAUSE of "Unknown Attribute:0xA" (fully RE'd, decisive). The client getMediaIdByAttribute = libObj
+FUN_0030a7a8 first calls FUN_0030a74c(attr, &out) = getInfraAttrFromWrapperAttr, a STATIC 12-entry table lookup
+(table @0xb3c628, each entry 8 bytes {wrapperAttr, infraMediaId}); miss → logs DAT_0030a900
+"[WRPPR_MEDIA_CONFIG] getMediaIdByAttribute() Unknown Attribute:0x%X" and returns NULL BEFORE the sync-msg. The
+12 entries are:
+  wrapperAttr -> infraMediaId:  0->1, 1->2, 2->3, 3->0x21, 4->0x22, 8->0x28, 5->0x23, 6->0x25, 9->0x29, 7->0x40,
+  0xB->0x2a, 0xC->0x2b
+Attribute 0xA (10) is CONSPICUOUSLY ABSENT — the table has 0x9 and jumps to 0xB/0xC, skipping 0xA. So 0xA is
+genuinely unmapped in THIS firmware's static table; it is addressable by neither an init nor a mounted medium
+(the table is const .data). It is a different, later query than the -1020 one (static table ⇒ unchanged between
+runs), which CONFIRMS the scenario ADVANCED after §7.49.75 cleared the servicer: the formerly-failing
+osal_snd_sync_msg query now succeeds, and the scenario moved on to a getMediaIdByAttribute(0xA) probe. Only 1
+occurrence (vs the pre-fix 26× -1020 flood) ⇒ a single probe the scenario most likely tolerates (try 0xA, get
+"unknown", proceed with other media), not a hard new blocker. createMediaInfo(0xA) returns l_pPrmStruct==NULL once
+as a consequence, not a regression.
+
+NET. §7.49.75's -1020 clearance is confirmed stable with the full i1 group, all crash-free im.elf-free. The
+MEDIA_CONFIG servicer path is DONE as far as host-side init can take it: the subcpu's media-config sync-msgs are
+now serviced, and the only residue (attribute 0xA) is a static-table omission that is out of scope for init-based
+fixing and probably benign. The open question returns to the RENDER arc proper: with -1020 gone, does the
+still-rec scenario now reach object-create (FUN_003325dc) / advance the object graph? That is the next probe.
+PREAPPFW pre[] permanently carries the full i1 group. brick-0, emulator-only. Track B PRIMARY.
