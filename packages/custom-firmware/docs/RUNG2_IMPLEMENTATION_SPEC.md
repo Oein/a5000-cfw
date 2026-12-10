@@ -4083,3 +4083,25 @@ specific to the im.elf-free rung-② emulator experiments, not Track B on device
 goal; Track B is the working PRIMARY path, with one open view-specific item (MENU/funcMode-23, fix implemented,
 runtime-verification pending — display/0005 §6). rung-② static RE + black-box emulator avenues are fully exhausted
 and documented end to end; the next move on rung-② is the replacement-transition reconstruction (future phase).
+
+#### 7.49.68 Situating note: iter12-19's direct-call bootstrap (§7.49.56-66) is a confirmatory SIDE-PATH below the §7.49.10 openView variant — the more-advanced state for any future resumption (2026-12-10)
+
+Re-reading §7.49.6-10 clarifies where iter12-19 sits relative to the campaign's best state, to keep the record
+accurate:
+- §7.49.8-10 already UNIFIED the MEDIA_CONFIG -1020 finding with the object-graph wall: the missing msgq-0xcf016d
+  servicer is registered by ModelConfig::realize = FUN_003122e0 itself (not a separate dlopen). In the
+  STLREC_TEST/openView variant (engine_host_stlrecp, `openView("view/STLREC")`), ModelConfig::realize DOES run (×1,
+  §7.49.10) because opening a view drives the model-activation dispatch — yet (a) the MEDIA_CONFIG servicer stays
+  ineffective and (b) the object-create tick (FUN_003325dc) still never fires. That is the campaign's most-advanced
+  state and the real frontier.
+- iter12-19 (§7.49.56-66) ran in the APPFW_INIT/PUSHEV variant WITHOUT openView, and tried to force the model layer
+  by calling initializeModelConfig/FUN_003122e0 DIRECTLY. That crashed (operator_new → cascade), which is a
+  CONFIRMATORY result (you cannot shortcut model activation by a direct call in a context where no view has driven
+  the activation handshake) — NOT a regression of the frontier. It independently re-proved the §7.43/§7.49.67
+  convergence from the construction side.
+
+For any future resumption, start from the §7.49.10 openView/STLREC variant (where realize runs), not the direct-call
+bootstrap, and attack the two residual sub-walls there: MEDIA_CONFIG servicer ineffective-despite-realize, and the
+object-create tick (FUN_003325dc) not firing after realize. Both still ultimately need the engine's in-cascade
+activation that the parked re-host does not provide (§7.49.67) — i.e. the replacement-transition reconstruction — but
+the openView variant is the correct, furthest-along starting point. brick-0, emulator-only. Track B PRIMARY.
