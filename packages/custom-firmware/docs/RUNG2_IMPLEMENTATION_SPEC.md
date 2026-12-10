@@ -3210,3 +3210,36 @@ channels, no fragile absolute addressing):
 
 Object LIST + driver are recovered (§7.49.28); the pin topology is the remaining piece, now with three concrete
 tooling-compatible routes. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.31 ★★★★ RECOVERED the still-rec object-graph RECIPE: 24 category-0x12 object-create request ids captured from stock, plus the create ObjMsg structures — the data-driven artifact §7.49.23/27 identified as the sole missing piece (2026-12-10)
+
+Extended the §7.49.28 capture with a5ktrace memory dumps (fnwords/fnr1w/fnr2w). On stock live-view (libObj base
+0x05a2c000 this boot), objcreate_helper (FUN_003325dc) fires 24× and its r0 is a **category-0x12000000 object-create
+request id** (matching the §7.49.21 enqueue category). The full recovered recipe — the 24 ops that build the
+still-rec live-view object graph, in captured order groups:
+```
+12005006 12006002 12008009 1200a041 1200b002 1200c002 1200f002 1200f05d 12010102
+1202b004 12031005 1205a002 1205b006 1205c002 12067002 1207b006 1209a004 120d2003
+120d402f 120d9004 120dc003 120ed002 120f500a 120fd005
+```
+Each id = 0x12 (category) + a 24-bit object/pin selector. objmgr_tick (28×) then advances the created instances
+(r0 = heap object pointers 0x1b6..–0x1b71.., 0x2052..). The four leaf factories fire once each: ObjRenderer,
+ObjDisplay, ObjCamera, ObjStillRecorder (§7.49.28).
+
+Create ObjMsg structures (dumped at r0/r1/r2 of each factory; `0450e528` is the shared type/vtable ptr this boot):
+- renderer: r0-words `09cf0c20 0450e528 0 0x15 09cf2a20 09c00040 0x10 0x1d 06551580 1` (0x15/0x1d = pin counts/ids)
+- display:  r0-words `1b716480 0450e528 0x10 0x4d 1b705e38 09cf0ab0 09cf2948 09cf2990 09cf29a8 09cf29d8`
+            — the trailing heap ptrs (09cf2948…09cf29d8) are display's connected pin/sub-objects
+- camera:   r0-words `00172dc0 0450e528 0 0x11 0450e4e8 00163648 0146574d(=\"MWF\\x01\") 0x11 00172428 0`
+- stillrec: r0-words `00173028 0450e528 0 0x11 0x5 04375270 0x10 0x21 0450ea10 0x21`
+
+The scenario SM (scn_sm/FUN_00332d34) is dispatched with 151 distinct Event* (r1); the event object's id field
+(w1[1]) reads e.g. 0x17001001, the real runtime event ids feeding the SM (the §7.49.21 numeric case mapping, to be
+cross-decoded against these).
+
+**This is the artifact §7.49.23/27 named as the one missing piece — now recovered from stock.** The still-rec
+live-view object graph = the 24-entry 0x12xxxxxx recipe + 4 leaf objects + the per-create ObjMsg (with embedded pin
+counts and connection pointers). Remaining to turn it into an engine_host replay: (1) decode the 0x12xxxxxx ids to
+object/pin identities via the IdGenerator name↔id table (static, libObj), and (2) read the connection pointers in
+the display/renderer ObjMsg to fix the exact pin wiring. Both are now bounded with the data in hand. The capture is
+reproducible (harness in §7.49.28/30). Raw dumps saved to the scratch log. brick-0, emulator-only. Track B PRIMARY.
