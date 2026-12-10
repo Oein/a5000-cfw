@@ -23,8 +23,13 @@ OUT := build-debug
 else
 OUT := build
 endif
+# SONAME is overridable so a no-reboot re-inject gets a FRESH dlopen+constructor.
+# (constructor-once is keyed on DT_SONAME per-process; a new filename with the same
+# soname returns the already-loaded lib and does NOT re-run init. Build device-test
+# iterations with e.g. `make SONAME=a5kinproc_d1.so`.)
+SONAME ?= a5kinproc.so
 LDFLAGS := $(ARCH) -shared -fPIC -static-libstdc++ -static-libgcc \
-           -Wl,--hash-style=sysv -Wl,-soname,a5kinproc.so
+           -Wl,--hash-style=sysv -Wl,-soname,$(SONAME)
 LDLIBS  := -lpthread -lm
 
 OBJDIR  := $(OUT)/obj

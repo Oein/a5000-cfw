@@ -1111,6 +1111,12 @@ public:
                  n, rw[0], rw[3], rw[4], rw[6], rw[7]);
             loggedOk_ = true;
         }
+        // Force the UpdateManager change-gate OPEN each frame so even unchanged stock
+        // content still submits (sub_5DCAB4: mgr+96==1 -> clear + return 1 = submit).
+        // NEVER write mgr+100 (present-disable) -- that is exactly what starved Path A
+        // (it neuters the whole stock pipeline + the completion re-arm). Keeping the
+        // stock present alive is why this sustains where Path A froze. (decompile recipe)
+        *(volatile unsigned *)((unsigned char *)mgr_ + a5kinproc::UPDATEMGR_FORCE_SUBMIT_WORD) = 1u;
         send(mgr_, rec, n);
     }
 

@@ -385,6 +385,7 @@ public:
             int n = drain(out, max);                              // createEvent hook: buttons
             if (n < max) n += drainDial(out + n, max - n);        // InfraDial hook: native dial rotation
             if (n < max) n += drainEvent0(out + n, max - n);      // event0: app-mode dial (compat)
+            if (n < max) n += drainInjectFile(out + n, max - n);  // DEBUG: /android/a5k/key file injection
             if (n > 0) return n;
             if (waited >= timeoutMs) return 0;
             long slice = timeoutMs - waited; if (slice > 8) slice = 8;
@@ -401,6 +402,28 @@ public:
     }
 
 private:
+    // DEBUG key injection (self-test with NO physical input, e.g. operator away):
+    // write an ISV decimal code to /android/a5k/key -> we emit one press+release and
+    // consume the file. Codes: 103=UP 108=DOWN 105=LEFT 106=RIGHT 232=ENTER 514=MENU
+    // 207=PLAYBACK 525=DIAL_CW 526=DIAL_CCW. Only acts when our UI owns input (this
+    // runs in the owned branch); file-gated so it is inert in normal use.
+    int drainInjectFile(InputEvent *out, int max) {
+        if (max <= 0 || ::access("/android/a5k/key", F_OK) != 0) return 0;
+        char b[32]; int r = -1;
+        int fd = ::open("/android/a5k/key", O_RDONLY);
+        if (fd >= 0) { r = (int)::read(fd, b, sizeof b - 1); ::close(fd); }
+        ::unlink("/android/a5k/key");                 // consume regardless of parse
+        if (r <= 0) return 0;
+        b[r] = 0;
+        int isv = 0; for (const char *p = b; *p >= '0' && *p <= '9'; ++p) isv = isv * 10 + (*p - '0');
+        if (isv <= 0) return 0;
+        int n = 0;
+        out[n].kind = EV_KEY; out[n].raw = isv; out[n].value = 1; out[n].arg[0] = 0; n++;                 // press
+        if (n < max) { out[n].kind = EV_KEY; out[n].raw = isv; out[n].value = 0; out[n].arg[0] = 0; n++; } // release
+        logf("input: INJECT key isv=%d (debug /android/a5k/key)", isv);
+        return n;
+    }
+
     int drain(InputEvent *out, int max) {
         int n = 0;
         unsigned h = g_head;
