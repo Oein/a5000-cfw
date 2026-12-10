@@ -3415,3 +3415,34 @@ ch53 scanout. engine_host lacks only the poster.
 Both are implementation phases (code + build + boot-test), not further bounded RE — the RE that localizes the
 blocker is complete: render is gated on a single, named, well-understood missing poster. brick-0, emulator-only,
 both sides runtime-captured. Track B PRIMARY (it runs this orchestration natively).
+
+#### 7.49.38 Found the event POST primitive and the 0x17001001 emitter — the implementation substrate for the EVENT REPLAY render option (2026-12-10)
+
+Disassembled the three 0x17001001 reference sites (data at 0x39ea14/0x39f1f4/0x39f3ac). The emitter is the function
+at 0x0039e9d8:
+```
+  ldrb.w r6,[r0,#0xc90]        ; one-time "already emitted" flag on the object
+  cbnz   r6, 0x39ea10          ; skip if set
+  movs   r0,#0x10 ; blx 0xeb34c ; alloc(0x10)  (operator new)
+  ldr    r1,[=0x17001001]      ; event id
+  movs   r2,#8 ; mov r3,r6      ; size=8, flag=0
+  blx    0x000ea8c4            ; Event::Event(this, id, size, flag)   <- event CONSTRUCT
+  adds   r0,r4,#0x4 ; mov r1,r5
+  bl     0x003a0a22            ; POST(queue = obj+0x4, event)         <- event POST primitive
+```
+So the two libObj primitives the re-host needs for option ① (EVENT REPLAY) are now named:
+- **CONSTRUCT**: `Event::Event(storage, id, size, flag)` = the function reached via `blx 0x000ea8c4`
+- **POST**: `FUN_003a0a22(eventQueue, event)` — posts an event onto a queue at object+0x4 (the queue the pump drains
+  and FUN_003a0cc8 broadcasts from). (Both to be symbol-confirmed before use.)
+The other two sites are in FUN_0039eed4, which reads a run of event-id constants (0x17001001 and neighbours) and
+calls FUN_002ebc44 / FUN_002ebc90 on each — the same FUN_002ebc44 the WRPPR_TOPOLOGY handler (§7.49.37) uses — i.e.
+this is the event-id→handler REGISTRATION for a utility (which ids it subscribes to). So 0x17001001 is a registered,
+one-time, self-posted setup event; the topology ids (0x1606000b+) are registered the same way but POSTED by the
+orchestration via IdGenerator-named ids, not a literal constant (why no literal-0x1606000b post site exists).
+
+Net for the render implementation: EVENT REPLAY (option ①) now has its substrate — construct Event(id, size, flag),
+attach the recipe ObjMsg payload (§7.49.31), and POST via FUN_003a0a22 onto the scenario-manager queue that
+FUN_003a0cc8 broadcasts (delivery proven to work, §7.49.35). The remaining implementation work: confirm the two
+primitive symbols, reconstruct the topology-event ObjMsg payloads from the captured recipe, and sequence the posts.
+This is engine_host C development + boot-test, not further localization RE — the blocker, its delivery path, its
+missing trigger, and now its post primitive are all mapped. brick-0, emulator-only, static+runtime. Track B PRIMARY.
