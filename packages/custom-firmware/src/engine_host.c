@@ -456,6 +456,16 @@ int main(int argc, char **argv) {
             if (rmx) {
                 const char *mn = REQEXEC_TEST;   /* e.g. "model/STILL_REC" */
                 sleep(2);
+#ifdef REQEXEC_DIADEM
+                {   /* SPEC §7.49.16: the appFw event pump FUN_00712e3c DISPATCHES queued events only in Diadem
+                     * mode (IsViewModeDiadem()!=0); in non-Diadem it DEQUEUES+DELETES them without dispatch. So a
+                     * pushed RequestModelExecute event is destroyed (§7.49.15) unless Diadem is forced. Force
+                     * dword_F13D84=0 (=> IsViewModeDiadem()==1) so the pump dispatches our event to utility 0x80. */
+                    void *aisym3 = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
+                    if (aisym3) { volatile unsigned int *g = (volatile unsigned int *)((uintptr_t)aisym3 - 0x7029e8 + 0xF13D84);
+                                  fprintf(stderr, "  [reqexec] force Diadem gate@%p was=%u -> 0 (pump dispatches, not deletes)\n", (void*)g, *g); *g = 0; }
+                }
+#endif
                 fprintf(stderr, "  [reqexec] viewManagerIf::requestModelExecute(\"%s\", 0, NULL) — kick scenario SM (state 0xa->object-create)\n", mn);
                 rmx(mn, 0, (void *)0);
                 sleep(4);  /* let the kicked scenario run object-create + SequencePinConnect */

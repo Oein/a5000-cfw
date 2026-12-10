@@ -2792,3 +2792,26 @@ substantial replacement-transition core; Track B (im.elf-hosted) remains PRIMARY
 this event routing. The REQEXEC_TEST path is kept in engine_host (compile-flagged) as a documented attempt.
 Possible bounded follow-ups: enumerate the 6 realized model names (to execute the correct one), and trace whether
 the pushed RequestModelExecute event is dispatched at all (candidate-2 loop check). brick-0, emulator-only.
+
+#### 7.49.16 ★★★ Decisive mechanism found: the appFw event pump FUN_00712e3c DISPATCHES queued events only in Diadem mode; in non-Diadem it DEQUEUES+DELETES them without dispatch — so §7.49.15's pushed event was destroyed. Test: Diadem + requestModelExecute (2026-12-10)
+
+Decompiled the appFw event pump `FUN_00712e3c`. It branches on `ScalarAppfwIF::IsViewModeDiadem()`:
+```
+iVar4 = ScalarAppfwIF::IsViewModeDiadem();
+if (iVar4 != 0) goto code_r0x00712fd4;      // Diadem: process/dispatch events (FUN_0071bbb8, FUN_0071b7b0(2,0), FUN_00714008 -> dispatch)
+while (FUN_00712c00(param_1)) {             // NON-Diadem: drain queue and DESTROY each event
+    this = FUN_00714008(param_1[6]);
+    Event::~Event(this); operator_delete(this);
+}
+```
+**In non-Diadem mode the pump dequeues queued events and DELETES them without dispatching.** Every STLREC test so
+far (incl. §7.49.15's requestModelExecute) ran WITHOUT forcing Diadem, so the pushed RequestModelExecute event was
+destroyed before reaching utility 0x80 — explaining why the scenario SM never ticked.
+
+This synthesizes the two prior negatives: §7.49.5 (Diadem + openView, but openView posts only requestModel/REALIZE,
+no execute event → nothing to tick the scenario even though the pump dispatched) and §7.49.15 (requestModelExecute
+posts the execute event, but non-Diadem → the pump DELETED it). **The untested combination is Diadem +
+requestModelExecute**: (a) requestModelExecute posts the execute event, (b) forcing Diadem (dword_F13D84=0 ⇒
+IsViewModeDiadem()==1) makes the pump DISPATCH it to utility 0x80 → the scenario SM should tick 0xa→0xb →
+FUN_003325dc → objmgr_tick → ObjRenderer → SequencePinConnect → ch53. `engine_host_reqxd` (REQEXEC_DIADEM forces
+Diadem immediately before the requestModelExecute call) tests exactly this. brick-0, emulator-only.
