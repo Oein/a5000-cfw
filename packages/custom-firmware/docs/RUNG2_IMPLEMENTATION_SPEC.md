@@ -3302,3 +3302,28 @@ Net: the object graph is recovered (24-op recipe, §7.49.31-32), the four leaves
 probably {renderer:031, display:006, camera:0ed, stillrec:~0ed-group} pending the vtable-confirm capture. With that,
 an engine_host MWF::ObjIf replay (CreateObject per leaf + ConnectPin per pin_id topology + StartObject) becomes a
 concrete build-and-test task. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.34 Delivery mechanism fully mapped: FUN_003a0cc8(utilmgr, event) broadcasts an event to every registered utility's vtable[2] (→ scenario FUN_00332d34); engine_host's scenario is silent because the SYSTEM EVENT STREAM (151 events in stock) is never generated — render needs the orchestration running, not a single kick (2026-12-10)
+
+Decompiled the stock scn_sm caller (lr=0x05c17cf7 → Ghidra 0x3a0cc8). FUN_003a0cc8(param_1=utilmgr, param_2=event)
+walks the registered-utility list at utilmgr+0x14 and calls `(*(util->vtable+8))(util, event)` on each — i.e. it
+broadcasts one event to all utilities via their vtable[2]; for the object-create scenario (utility 0x80) vtable[2]
+is FUN_00332d34 (§7.49.28, runtime-confirmed). No direct xref → it is invoked by the EventManager/pump through a
+function pointer when an event is dispatched.
+
+Full delivery chain: event SOURCE → EventManager/appFw pump (Diadem-gated, §7.49.16) → FUN_003a0cc8(utilmgr, event)
+→ scenario vtable[2] FUN_00332d34 → case handler → objcreate/objmgr_tick. In stock this fires for 151 distinct
+events during live-view bring-up (§7.49.31). In engine_host scn_sm = 0 even with Diadem forced (§7.49.17) because
+the EVENTS THEMSELVES are never generated — their sources (the SequenceManager stepping, the engine subcpu, input/
+timer/mode subsystems) do not run in the re-host. The scenario is a consumer of the system's event stream, not a
+thing a single host-side call starts: one synthesized event would at best advance one sub-state, but the graph is
+built across the full 218-dispatch / 151-event stream with ordered sub-state transitions.
+
+**Mechanistic terminus (complete).** Every link from blank panel to the missing cause is now mapped and, at the
+libObj layer, runtime-confirmed: blank ← ch53=0 ← no object-create ← scenario (utility 0x80, FUN_00332d34) not
+dispatched ← FUN_003a0cc8 never called with the activation events ← the system event stream (SequenceManager/engine/
+subsystems) is not running in engine_host. Therefore the im.elf-free live-view render requires RUNNING that
+orchestration (the EE_START/SequenceManager + engine event sources) in the re-host — the replacement-transition
+core (CLAUDE.md §4) — which is a substantial implementation phase, not a bounded kick. The object-graph recipe
+(§7.49.31-32) is recovered as the reference for what that orchestration must produce. Track B (im.elf-hosted) stays
+PRIMARY precisely because it runs this orchestration natively. brick-0, emulator-only, static+runtime-validated.
