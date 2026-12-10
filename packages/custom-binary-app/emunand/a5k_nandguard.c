@@ -431,7 +431,9 @@ typedef unsigned char u8;
 #define ENT_SZ    (PAGE_SZ + OOB_SZ)
 #define PPB       64u            /* pages per block (row = pblk<<6 | page) */
 #define NBLK      2048u          /* total blocks (0x800) */
-#define SH_N      2048u          /* shadow hash entries (~8.4 MB data) */
+#ifndef SH_N
+#define SH_N      2048u          /* shadow hash entries (~8.4 MB data); -DSH_N=N to override (tests) */
+#endif
 
 #define INSN_LDR_PC_M4  0xe51ff004u   /* ldr pc, [pc, #-4] */
 #define INSN_MOV_R0_0   0xe3a00000u   /* mov r0, #0  (return 0 = success) */
