@@ -3743,3 +3743,28 @@ blocker.
 Net: class-1 + heap Event is the correct primitive; the create event 0x16060006 now reaches the pump without
 crashing. iter7 (rebuilt, 12727 B) tests whether the dispatched create drives object-create (objcreate_helper/
 objmgr_tick) and ch53. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.50 iter7 delivered cleanly but drove no object-create — because I was pushing the WRONG events: scn_sm raw capture shows 0x16060006/8/a reach the scenario but carry no ObjMsg payload and fire BEFORE the scenario reaches state 0xa. iter8 pushes the stock object-create kick 0x1606000b (case6) + payload 0x1200a041, after state 0xa (2026-12-10)
+
+iter7 (heap Event, class-1) result = the delivery mechanism is now fully working: EXC=0 (no crash), all three
+pushes logged, and **scn_sm fired 4x / util_broadcast 4x** (vs 1 before). The raw a5ktrace dump confirms my events
+reached the scenario handler FUN_00332d34:
+```
+n=1 scn_sm w1=.. 16060006 00000108 ..   (my create;  word@+0x14 = 0)
+n=2 scn_sm w1=.. 16060008 00000108 ..   (my connect)
+n=3 scn_sm w1=.. 1606000a 00000108 ..   (my start)
+n=4 scn_sm w1=.. 17000004 00000108 .. 00000039 00260062 ..  (natural, state 0xa)
+```
+But objcreate_helper/objmgr_tick stayed 0. Two reasons, both visible in the capture:
+1. **Wrong events.** Stock's object-create kick (§7.49.35 capture, which already CORRECTED the §7.49.21 static
+   guess) is the topology event **0x1606000b (case6)** carrying an ObjMsg payload at event+0x14 — stock had
+   w[5]=0x1200a041 = 0x12000000 + (node 0x0a<<12) + pin 0x41 (first of the 24-op recipe, §7.49.27-32). My
+   0x16060006/8/a are case1/3/5 and carry no payload (word@+0x14 = 0), so the scenario no-ops them.
+2. **Wrong timing.** My three pushes (n=1..3) fired BEFORE the natural state-0xa event (n=4, 0x17000004). The
+   scenario parks at state 0xa waiting for 0x1606000b; pushing before it is set up is too early.
+
+iter8 fix: (a) sleep 9s first so the scenario reaches state 0xa before the kick; (b) push a heap class-1 Event with
+id 0x1606000b and `*(u32*)(ev+0x14) = 0x1200a041`. One kick should transition 0xa->0xb and walk the pending list
+(+0x6c) -> objmgr_tick -> Obj*_Create. If object-create fires but needs all 24 ops as separate events, the recipe
+(§7.49.27-32) is ready to replay in full. If the payload must go through the ParamList (+0xc) rather than +0x14,
+that is the next refinement. brick-0, emulator-only. Track B PRIMARY.

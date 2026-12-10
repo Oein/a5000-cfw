@@ -494,7 +494,8 @@ int main(int argc, char **argv) {
             evtctor_fn evctor = (evtctor_fn)resolve_sym("/usr/lib/libObj.so", "_ZN5EventC1Emhh");
             empush_fn  empush = (empush_fn) resolve_sym("/usr/lib/libObj.so", "_ZN12EventManager4pushEP5Eventb");
             if (aisym5 && evctor && empush) {
-                sleep(3);  /* let the appFw + scenario come up and the 0x17001001 setup events land */
+                sleep(9);  /* §7.49.50: wait past the natural setup so the scenario reaches state 0xa (natural
+                            * 0x17000004) BEFORE the object-create kick — iter7 pushed at t~3s, before state 0xa. */
                 /* resolve_sym returns the Thumb-bit-set address (odd); MASK it before offsetting, else
                  * base is off-by-1 and base+OFF reads are misaligned (g_pEvtMgr came back 0xbb4 garbage). */
                 uintptr_t base = ((uintptr_t)aisym5 & ~(uintptr_t)1) - 0x7029e8;
@@ -520,20 +521,25 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
                 }
                 if ((uintptr_t)evtmgr >= 0x10000) {
-                    unsigned long ids[3] = {0x16060006UL, 0x16060008UL, 0x1606000aUL};
-                    const char *nm[3] = {"create(case1)","connect(case3)","start(case5)"};
+                    /* §7.49.50: the object-create KICK (stock capture §7.49.35) is the topology event 0x1606000b
+                     * (case6), NOT 0x16060006 (case1). It carries an ObjMsg payload at event+0x14: stock had
+                     * w[5]=0x1200a041 = 0x12000000 + (node 0x0a<<12) + pin 0x41 (first of the 24-op recipe,
+                     * §7.49.27-32). iter7 pushed 0x16060006/8/a (wrong case, no payload): they reached scn_sm but
+                     * object-create never fired. Push 0x1606000b WITH the payload. One kick should drive the
+                     * scenario to walk its pending list (+0x6c) -> objmgr_tick -> Obj*_Create. */
+                    unsigned long ids[1] = {0x1606000bUL};
+                    unsigned long pls[1] = {0x1200a041UL};
+                    const char *nm[1] = {"topology/object-create(case6)"};
                     int i;
-                    for (i = 0; i < 3; i++) {
-                        /* §7.49.49: the Event MUST be heap-allocated. class-1 immediate dispatch runs the pump
-                         * (FUN_00712e3c), which processes the event and then Event::~Event -> delete(ev). A stack
-                         * buffer made delete free() a stack pointer -> "free(): invalid pointer" crash (libObj
-                         * +0x702de4/+0x702f3a). malloc here; the framework takes ownership and frees it. Do NOT
-                         * free it ourselves. 64 bytes covers the Event layout (id@+4, class@+9, ParamList*@+0xc). */
+                    for (i = 0; i < 1; i++) {
+                        /* §7.49.49: Event MUST be heap-allocated — class-1 immediate dispatch runs the pump which
+                         * delete()s the event; a stack buffer crashed free(). malloc; framework owns+frees it. */
                         void *evbuf = malloc(64);
                         if (!evbuf) { fprintf(stderr, "  [pushev] malloc failed\n"); break; }
                         memset(evbuf, 0, 64);
-                        evctor(evbuf, ids[i], 8, 1);   /* ev+9 = 1 => CLASS-1 => immediate dispatch */
-                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx,class=1)@%p, true) [%s]\n", evtmgr, ids[i], evbuf, nm[i]);
+                        evctor(evbuf, ids[i], 8, 1);   /* class-1 => immediate dispatch */
+                        *(volatile unsigned long *)((char*)evbuf + 0x14) = pls[i];  /* ObjMsg payload (stock w[5]) */
+                        fprintf(stderr, "  [pushev] push(g_pEvtMgr=%p, Event(%#lx,class=1,pl@0x14=%#lx)@%p) [%s]\n", evtmgr, ids[i], pls[i], evbuf, nm[i]);
                         empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch now; framework owns+frees evbuf */
                         usleep(400000);
                     }
