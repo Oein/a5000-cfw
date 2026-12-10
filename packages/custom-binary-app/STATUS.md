@@ -26,3 +26,18 @@ Last updated: 2026-12-10
 ## Debug tools (2026-11-21)
 - **sdctl** (`sdcom/sdctl.cpp`, standalone, `#ifdef A5K_DEBUG_API`): SDCom get/set/sweep. Verified on the real device — `mode N` actually changes the mode, and `sweep` extracts the set↔get mapping (exposureMode 0~24 mostly self-mapped, flash{0,1,2}, drive{0,1,3}, wb locks to 0 in auto mode = mode-dependent).
 - **In-app debug channel** (`platform/a5000-inproc/debug_channel.cpp`, `#ifdef A5K_DEBUG`, `build.sh a5000-inproc DEBUG=1`→`build-debug/`): a thread inside a5kinproc runs `/android/a5k/dbgcmd`→executes→`dbgout`. **Verified on the real device (192.168.10.181, debug .so injected)**: channel startup, `help`, and **`setparam 263 → SR_OK` (SDCom 0x1003 accepted)** confirmed; recovery and teardown OK, im.elf did not crash. However **in-proc engine reads (getparam/getgroup) give "read failed" in the track-A app foreground context** — the a5kinproc Engine is not fully initialized (needs re-verification in the stock camera foreground). The SDCom path works regardless of context.
+
+## Runtime verification checklist (2026-12-10) — emulator now-feasible, real device authoritative
+
+The RE/analysis side of Track B is closed; what remains is runtime CONFIRMATION of already-written behavior. The emulator route-b venue is now unblocked (SD FAT-injector deploy + a5kinject proven in-emulator, display/0005 §7), so every item below can be exercised on the emulator; a real device is the authoritative final pass and is strictly easier for deploy (adb/telnet vs the serial corruption the SD-injector works around) and for anything needing a live sensor feed.
+
+**Deploy recipe (both venues):**
+- Emulator: build `a5kinproc.so` (`./build.sh a5000-inproc`), inject it into a FAT32 SD image copy with `scratchpad/fm23/fatinject.py` (host has no mkfs.vfat/mtools/loop), boot `run.sh` with `A5K_SD=` + `A5K_SHELL=`, in-guest `cp /android/mnt/sdcard/… /android/a5k/` then `a5kinject <im.elf pid> <so> c37cc`. Drive input via QMP keys.
+- Real device: adb staging → telnet cp to `/android/a5k/` → `a5kinject <pid> <so> c37cc` (CLAUDE.md §5). Teardown = `/android/a5k/stop`.
+
+**Items to confirm (each RAM-only, brick-0, reversible):**
+1. **funcMode gating hand-to-stock (issue 2)** — IMPLEMENTED (`funcModeTick`). Emulator §7 run confirmed no spurious hand-off (stayed funcMode 3). NOT yet exercised: deliberately reach a stock funcMode 21/23 (open a stock view the gate should defer to) and confirm our overlay turns off + auto-resumes on return. 
+2. **Monitor brightness group-120 (issue 6)** — WIRED (`camera_inproc.cpp:413`, group-first apply). Confirm: set brightness in our menu → `groupSetChecked(120,raw)` read-back == raw (log `cam: apply … W1 group120 …`), and on a real device the panel brightness visibly changes.
+3. **§1.2 ch53 path-B device-seal (display/0005 §6.2, still OPEN by construction)** — deliberately drive STOCK into funcMode 23 (hook NOT consuming — e.g. a no-consume build or stock alone) and a5ktrace `vdf_if_port_send_update` (`libObj+0x5DC3D4`) to dump the path-B record (geometry/+16/+20/+28), resolving whether the VDF type-5 handler reads phys from +28 (BMP handle) or +16.
+4. **Passthrough menu render on panel** — in passthrough mode our menu did not reach the emulated panel (= the rung-② render-wall, not funcMode-23). On a real device, where the live im.elf compositor runs fully, confirm whether the detour-swap wins for the menu overlay or the same wall appears.
+5. **In-proc engine reads in the stock foreground** — Debug-tools note above: getparam/getgroup gave "read failed" in the track-A app foreground; re-verify in the stock-camera foreground context where a5kinproc injects.
