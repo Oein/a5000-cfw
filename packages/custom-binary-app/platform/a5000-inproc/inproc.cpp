@@ -324,6 +324,11 @@ void *worker(void *) {
     a5kinproc::handToStock_end();             // force-resume if we quit mid hand-off (restores present state)
     eng.restoreStock();
     if (plat.input) plat.input->shutdown();   // unpatch createEvent hook
+    // CRITICAL for no-reboot re-inject: tear the DISPLAY down too, so VdfDisplay::shutdown()
+    // uninstalls the vdf_if detour hook (vh_uninstall) and unmaps its buffers. Omitting this
+    // leaked the stock-submit hook across injects and corrupted the next instance (dead input
+    // poll / init not re-running) -- the symptom that forced a reboot. display/0005 §8.8.
+    if (plat.display) { plat.display->shutdown(); delete plat.display; plat.display = 0; }
     unlink("/android/a5k/stop");
     uicore::logf("inproc: loop ended, stock gate + input hook restored (stop file cleared)");
     return 0;

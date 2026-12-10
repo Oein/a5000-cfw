@@ -309,6 +309,26 @@ public:
         return 0;
     }
 
+    // ---- POP the current stock view (funcMode-23 auto-exit, display/0005 §8.8) --------
+    // ViewBase::closeView @0x3940E8 (PINNED re/ida/libObj.so.c:726656): posts a close-Event
+    // 0x11012002 via View::pushEvent -- the SAME enqueue-only / engine-queue class as openView
+    // and requestModelExecute (brick-0, nothing writes Backup/flash/NAND). Unlike openView it
+    // needs a live `ViewBase* this`; we pass dword_EEDDE0 (the ViewManager current-view global,
+    // == OFF_g_currentView used in display_rigel.cpp). a2 is a fallback IdGenerator name that the
+    // impl OVERRIDES from the live view when one exists; stock itself passes "" (libObj.so.c:719527).
+    // Popping the paused ShootingInfoDisp view returns stock to a continuous-liveview shooting
+    // funcMode, which then submits path-A at frame rate so our detour-swap carrier stops starving.
+    static const unsigned long OFF_closeView = 0x3940E8;
+    int closeCurrentView() {
+        if (!ok_ || OFF_closeView == 0) return 1;
+        unsigned cur = *(volatile unsigned *)(libObj_ + 0xEEDDE0);  // dword_EEDDE0 = live current-view
+        if (!cur) return 2;                                          // no current view -> honest no-op
+        typedef int (*cv_fn)(void *, const char *);
+        cv_fn cv = (cv_fn)((libObj_ + OFF_closeView) | 1);
+        cv((void *)cur, "");    // this = current ViewBase*; a2 "" = stock's own fallback
+        return 0;
+    }
+
     // ---- VIEW-STATE probes (issue 2/3: gate our OSD to shooting-only, diagnose reads) -----
     // Both read libObj globals and IGNORE `this` (pass libObj_ base, same trick as openStockView).
     // PINNED (re/ida/libObj.so.c): ScalarAppfwIF::IsViewModeDiadem @0x7098B8 = (dword_F13D84==0)

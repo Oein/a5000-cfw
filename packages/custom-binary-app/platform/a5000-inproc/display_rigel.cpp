@@ -163,6 +163,9 @@ struct HandToStock {
 };
 HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0 };
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
+// funcMode-23 auto-exit (display/0005 §8.8): the engine, kept available to funcModeTick even on the
+// clean detour-swap baseline (where g_hts.eng stays null). Set once in VdfDisplay::init(). Read-only use.
+static a5kinproc::Engine *g_fmEng = 0;
 static const long HTS_TIMEOUT_MS = 60000;                 // fail-safe: never hand off forever
 static long hts_mono_ms() {
     struct timeval tv; gettimeofday(&tv, 0);
@@ -531,7 +534,8 @@ public:
           nbuf_(1), back_(0), shadow_(0), line_(0), firstFrame_(true), ok_(false),
           loggedErr_(false), loggedOk_(false),
           patha_(false), mgrDisabled_(false), mgr_(0), mgrSaveWord_(0),
-          pathaBmps_(0), rtFrames_(0), rtSubmit0_(0), suspended_(false) {
+          pathaBmps_(0), rtFrames_(0), rtSubmit0_(0), suspended_(false),
+          fcN_(0), fcOn_(false) {
         bufPhys_[0] = bufPhys_[1] = 0;
         bufMap_[0]  = bufMap_[1]  = 0;
         recBmpOut_[0] = recBmpOut_[1] = 0;
@@ -790,6 +794,9 @@ public:
         // ladder: Path A setup fail -> detour-swap (below) -> software (init returns
         // false). UNSET keeps the device-verified detour-swap as the DEFAULT.
         patha_ = env_int("A5K_VDF_PATHA", 0) || (::access("/android/a5k/vdf_patha", F_OK) == 0);
+        fcOn_  = env_int("A5K_UI_FC", 0) || (::access("/android/a5k/fc", F_OK) == 0);
+        if (fcOn_) plog("vdf: frame-counter diagnostic ON (8-bit bar top-left)");
+        g_fmEng = eng_;   // make the engine available to funcModeTick's fm23 auto-exit (§8.8)
         if (patha_) {
             if (setupPathA()) {
                 plog("vdf: Path A ENGAGED (direct full-rate present; stock cadence bypassed)");
@@ -837,6 +844,7 @@ public:
             return;                 // do not submit / fill our buffer while handed off
         }
         if (suspended_) { exitHandToStock(); suspended_ = false; firstFrame_ = true; }
+        fcN_++;                 // diagnostic: ticks on EVERY present (model-change-independent)
         const int W = c.width(), H = c.height();
         const u8 *src = c.pixels();
         const size_t rowBytes = (size_t)W * 4;
@@ -851,6 +859,7 @@ public:
             int just = back_;                  // the buffer we just rendered
             for (int y = 0; y < H; y++)
                 convRow((volatile u16 *)(dst + (size_t)y * (W * 2)), src + (size_t)y * rowBytes, W);
+            stampFC(dst, W, H);                // diagnostic bar into the back buffer
             // PUBLISH (release): the barrier ensures all the pixel writes above are
             // globally visible before the submit thread can observe the new phys.
             __sync_synchronize();
@@ -915,6 +924,7 @@ public:
             dirtyRows++; dirtyPix += span;
         }
         firstFrame_ = false;
+        stampFC(dst, W, H);     // diagnostic bar in-place (top-left), every present
         // Drain the write-combining buffer so the continuous ch53 scanout observes the new pixels
         // (required for /dev/stream write-buffered mapping; harmless for /dev/mem). RE: docs/RE/display/0006.
         if (dirtyRows > 0) __sync_synchronize();
@@ -938,6 +948,7 @@ public:
     }
 
     void shutdown() {
+        if (g_fmEng == eng_) g_fmEng = 0;  // drop funcModeTick engine ptr (set in init); no stale use post-teardown
         if (patha_) teardownPathA();   // release GRM bitmaps + RESTORE stock mgr+100 (reversible)
         vh_uninstall();                // no-op if Path A (hook never installed)
         for (int i = 0; i < 2; i++) {
@@ -982,6 +993,30 @@ private:
     unsigned rtFrames_;
     unsigned rtSubmit0_;
     bool     suspended_;         // hand-to-stock: our present stepped back (one-time transition)
+    // ---- frame counter diagnostic (marker /android/a5k/fc) ----
+    // Increments every present() and is stamped DIRECTLY into the framebuffer as an
+    // 8-bit bar at the top-left, independent of whether the UI model changed. This
+    // separates "our render loop ticked" (counter advances in the buffer every present)
+    // from "the panel actually refreshed" (counter visibly advances in the capture).
+    // If the capture shows the bar FROZEN while present-rate logs keep climbing, the
+    // panel is submit-gated, not our loop. RAM-only, file-gated, zero side effects.
+    unsigned fcN_;
+    bool     fcOn_;
+    void stampFC(volatile u8 *dst, int W, int H) {
+        if (!fcOn_ || !dst) return;
+        const int bits = 8, bw = 14, bh = 12;
+        unsigned v = fcN_;
+        for (int b = 0; b < bits; b++) {
+            int on = (v >> (bits - 1 - b)) & 1;          // MSB on the left
+            u16 col = on ? (u16)0xFFFF : (u16)0x000F;    // white=1 / black=0 (both opaque)
+            int x0 = b * bw;
+            for (int y = 0; y < bh && y < H; y++) {
+                volatile u16 *row = (volatile u16 *)(dst + (size_t)y * ((size_t)W * 2));
+                for (int x = x0; x < x0 + bw - 2 && x < W; x++) row[x] = col;
+            }
+        }
+        __sync_synchronize();   // flush write-combine so the panel composite sees it
+    }
 };
 
 // ===========================================================================
@@ -1325,6 +1360,38 @@ bool stockShooting_consumeDisp() {
 // is foreground while OUR UI is engaged, step back: our swap/present stop and keys go to stock
 // (the user can exit the stock view). Auto-resumes when stock returns to a shooting funcMode.
 void funcModeTick() {
+    // ---- funcMode-23 AUTO-EXIT (display/0005 §8.8, Candidate A) -------------------------
+    // Marker /android/a5k/fm23_exit (or env A5K_FM23_AUTOEXIT): when the paused ShootingInfoDisp
+    // view (funcMode 23, 0 submits -> our detour-swap carrier starves) is top-of-stack, POP it with
+    // closeCurrentView() (enqueue-only, brick-0). Stock then returns to a continuous-liveview shooting
+    // funcMode and submits path-A at frame rate, so our overlay rides at frame rate. We KEEP our overlay
+    // up (never hand to stock) and OWN the tick in this mode, so the §8.5 60s hand-off never fires.
+    {
+        static int fm23on = -1;
+        if (fm23on < 0)
+            fm23on = (env_int("A5K_FM23_AUTOEXIT", 0) || ::access("/android/a5k/fm23_exit", F_OK) == 0) ? 1 : 0;
+        if (fm23on && g_fmEng && g_fmEng->ok()) {
+            long nowx = hts_mono_ms();
+            static long lastTick = 0;
+            if (nowx - lastTick >= 150) {
+                lastTick = nowx;
+                int m = g_fmEng->currentFuncEventMode();
+                g_funcMode = m;
+                static long lastTry = 0; static int tries = 0;
+                if (m == 23 && g_fmEng->viewIsNative()) {
+                    if (nowx - lastTry > 700 && tries < 10) {
+                        lastTry = nowx; tries++;
+                        int r = g_fmEng->closeCurrentView();
+                        plog("fm23: closeCurrentView() -> %d (pop, try %d, funcMode=%d)", r, tries, m);
+                    }
+                } else if (m != 23 && tries) {
+                    plog("fm23: left 23 -> funcMode=%d (re-arm)", m);
+                    tries = 0;
+                }
+            }
+            return;   // fm23-exit owns the tick: do NOT run the hand-to-stock gate below
+        }
+    }
     Engine *e = g_hts.eng;
     if (!e || !e->ok()) return;
     long now = hts_mono_ms();
