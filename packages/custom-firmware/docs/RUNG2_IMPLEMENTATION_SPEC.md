@@ -3664,3 +3664,25 @@ delivers each lifecycle event synchronously, in order, to the scenario — no pu
 if the pending list is staged (sub-state gating, §7.49.39), objcreate_helper/objmgr_tick > 0 = render path fires.
 Monotonic progress: iter1 crash → iter2/3 primitive+first delivery → iter4 proved scenario reach → iter5 orders the
 full lifecycle. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.47 EVENT REPLAY iteration 5/6 — broadcast path dead (utilmgr @0xefdddc = NULL in re-host); ROOT the "only 1 of 3" to event CLASS: classifier = *(uint8*)(ev+9), Event::Event stores arg3 there, so Event(id,8,0) made all CLASS-0 (enqueue-only, no wake). Fix = CLASS-1 (Event(id,8,1)) -> push's immediate dispatch (2026-12-10)
+
+Iter-5 (direct broadcast FUN_003a0cc8(utilmgr,ev), utilmgr=*(base+0xefdddc)) failed cleanly on all 12 boots:
+utilmgr came back NULL every time (g_pEvtMgr=0xbb420 was valid). So the viewManagerIf/utilmgr singleton at 0xefdddc
+is NOT populated in the re-host — engine_host's appFw init does not run the registration stock's full IMDB bring-up
+does (consistent with the long-standing §7.28/7.30 "init list too short"). The broadcast path is therefore unusable
+until that singleton is brought up; the EventManager (g_pEvtMgr) is the only live front.
+
+Root-caused the iter-4 "only 0x1606000a of 3 delivered": the EventManager classifies each event by a single byte —
+`FUN_0071405c(ev) { return *(uint8*)(ev + 9); }` — and `Event::Event(this,id,b2,b3)` stores `this[8]=b2; this[9]=b3;
+*(this+4)=id`. My `Event(id, 8, 0)` set ev+9 = 0 => CLASS-0 for all three. In EventManager::push the class-0 branch
+only enqueues (`*this`) and never calls the dispatch/wake vtable; only the class-1 branch does `if(bool)
+(**(code**)(this+4))()`. So my three events sat in the class-0 queue waiting for the appFw pump thread, which does
+not loop in the re-host (appfw_pump fired once, §7.49.46) — the single scn_sm(0x1606000a) was most likely a natural
+boot event, not mine.
+
+Iter-6 fix (coded): construct CLASS-1 events — `evctor(evbuf, ids[i], 8, 1)` so ev+9==1 — and push with bool=true via
+EventManager::push(g_pEvtMgr, ev, true). push's class-1 branch then calls the dispatch vtable (**(code**)(g_pEvtMgr+4))()
+IMMEDIATELY, exactly as stock does, delivering synchronously without depending on the (dormant) pump thread. Boot-test
+captures scn_sm event ids (fnr1w) to confirm all of 0x16060006/8/a now reach FUN_00332d34 in order, and whether
+objcreate_helper/objmgr_tick fire. brick-0, emulator-only. Track B PRIMARY.

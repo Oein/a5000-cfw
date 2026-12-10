@@ -500,11 +500,21 @@ int main(int argc, char **argv) {
                 uintptr_t base = ((uintptr_t)aisym5 & ~(uintptr_t)1) - 0x7029e8;
                 volatile unsigned int *gate = (volatile unsigned int *)(base + 0xF13D84);
                 *gate = 0;  /* Diadem: pump dispatches queued events (does not delete) */
-                void *evtmgr = *(void **)(base + 0xF13B1C);  /* g_pEvtMgr */
-                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p evctor=%p empush=%p (Diadem forced)\n",
-                        (void*)base, evtmgr, (void*)evctor, (void*)empush);
-                if ((uintptr_t)evtmgr < 0x10000) {   /* guard: invalid/uninit pointer -> report, do not crash */
-                    fprintf(stderr, "  [pushev] g_pEvtMgr=%p looks invalid (<0x10000); NOT pushing (appFw not up, or wrong offset). Retrying read after +3s...\n", evtmgr);
+                void *evtmgr = *(void **)(base + 0xF13B1C);  /* g_pEvtMgr (EventManager) */
+                /* §7.49.47: the broadcast path (0xefdddc) was dead — that viewManagerIf/utilmgr singleton is NULL in
+                 * the re-host (appFw init is incomplete, §7.28). Go back to EventManager::push(g_pEvtMgr,ev,true),
+                 * which iter-4 PROVED delivers to the scenario. The miss was the event CLASS: the classifier is
+                 * FUN_0071405c(ev)=*(uint8*)(ev+9), and Event::Event(id,b2,b3) stores b2 at +8 and b3 at +9 — so my
+                 * Event(id,8,0) made every event CLASS-0, and push's class-0 branch only enqueues (no dispatch/wake),
+                 * leaving them for an appFw pump thread that does not loop in the re-host. Construct them CLASS-1
+                 * (Event(id,8,1) -> ev+9==1): push's class-1 branch, with bool=true, calls the dispatch vtable
+                 * (**(code**)(g_pEvtMgr+4))() IMMEDIATELY (exactly as stock does), delivering synchronously without
+                 * the pump thread. Keep the utilmgr read only as a sanity log. */
+                void *utilmgr = *(void **)(base + 0xefdddc);   /* expected NULL in re-host; logged for the record */
+                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p utilmgr=%p(expect nil) evctor=%p empush=%p (Diadem forced, CLASS-1)\n",
+                        (void*)base, evtmgr, utilmgr, (void*)evctor, (void*)empush);
+                if ((uintptr_t)evtmgr < 0x10000) {   /* guard: EventManager not up -> retry once, do not crash */
+                    fprintf(stderr, "  [pushev] g_pEvtMgr=%p invalid (<0x10000); EventManager not up. Retry read +3s...\n", evtmgr);
                     sleep(3);
                     evtmgr = *(void **)(base + 0xF13B1C);
                     fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
@@ -516,13 +526,13 @@ int main(int argc, char **argv) {
                     for (i = 0; i < 3; i++) {
                         unsigned char evbuf[64];
                         memset(evbuf, 0, sizeof evbuf);
-                        evctor(evbuf, ids[i], 8, 0);
-                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx), true) [%s]\n", evtmgr, ids[i], nm[i]);
-                        empush(evtmgr, evbuf, 1);
-                        sleep(1);
+                        evctor(evbuf, ids[i], 8, 1);   /* ev+9 = 1 => CLASS-1 => immediate dispatch */
+                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx,class=1), true) [%s]\n", evtmgr, ids[i], nm[i]);
+                        empush(evtmgr, evbuf, 1);   /* class-1 + bool=true -> dispatch vtable[g_pEvtMgr+4]() now */
+                        usleep(400000);
                     }
                     sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
-                } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — appFw/EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
+                } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
             } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p empush=%p\n", aisym5, (void*)evctor, (void*)empush);
         }
 #endif
