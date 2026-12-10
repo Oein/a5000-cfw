@@ -678,6 +678,51 @@ static void sg_stream(u32 *sg, u32 npages,
         }
     }
 }
+
+/* === on-device observability (boot/0014 §9, GAP G) ===
+ * On real hardware the QEMU acceptance oracle (xp 0x2ff00 / the model counters)
+ * does not exist, so the operator otherwise has NO way to confirm the guard is
+ * live and not overflowing without rmmod'ing it (which tears down the shadow and
+ * ends the protection). The heartbeat reports the guard's own counters to the
+ * kernel log (read on-device with telnet `dmesg`) WITHOUT unloading it:
+ *   - a one-shot *** OVERFLOW *** alert the instant the shadow table fills
+ *     (= writes now fail-closed, the one on-device "stop now" signal), and
+ *   - a periodic "HB live" summary (same field layout as the rmmod summary).
+ * This is pure observation: it only reads volatile counters and printk()s (safe
+ * from the hook's process/softirq context) and never mutates guard state, so it
+ * cannot change the oracle-delta-0 contract. Gated so the verified production
+ * SHADOW .ko stays byte-identical (built as the separate `hb` target). */
+#ifdef A5K_GUARD_HEARTBEAT
+#ifndef A5K_HB_EVERY
+#define A5K_HB_EVERY 128u          /* periodic summary every N sunk page-writes */
+#endif
+static u32 g_hb_ovf_said;          /* one-shot latch for the overflow alert */
+static void hb_report(const char *tag)
+{
+    printk("a5k_nandguard: HB %s (%u pages shadowed, %u overflow), "
+           "w=%u/%u r=%u/%u e=%u/%u served=%u orig=%u\n",
+           tag, g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
+           g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
+}
+static void hb_overflow(void)      /* call right after g_overflow is set */
+{
+    if (!g_hb_ovf_said) {
+        g_hb_ovf_said = 1;
+        printk("a5k_nandguard: *** OVERFLOW *** shadow table full (%u slots) -> "
+               "writes FAIL-CLOSED (dropped=%u). STOP experiment; rmmod/reboot to recover.\n",
+               (u32)SH_N, g_tr[12]);
+    }
+}
+static void hb_tick(void)          /* call per write-entry */
+{
+    u32 n = g_tr[0] + g_tr[1];
+    if (n == 1u || (A5K_HB_EVERY && (n % A5K_HB_EVERY) == 0u)) hb_report("live");
+}
+#else
+#define hb_overflow() do {} while (0)
+#define hb_tick()     do {} while (0)
+#endif
+
 static void cb_capture(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
 {
     u32 s = sh_find(((c->pblk) << 6) | (c->page0 + pi), 1);
@@ -687,7 +732,7 @@ static void cb_capture(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
         sdb_mark(s);                        /* GAP E: queue for SD write-back */
 #endif
     }
-    else { g_overflow = 1; g_tr[12]++; }   /* GAP D: fail-closed, not silent drop */
+    else { g_overflow = 1; g_tr[12]++; hb_overflow(); }   /* GAP D: fail-closed, not silent drop */
 }
 static void cb_serve(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
 {
@@ -711,7 +756,7 @@ static void oob_capture(u32 pblk, u32 page0, u32 npages, u8 *extra)
             sdb_mark(s);                     /* GAP E: queue for SD write-back */
 #endif
         }
-        else { g_overflow = 1; g_tr[12]++; }   /* GAP D: OOB loss is also fail-closed */
+        else { g_overflow = 1; g_tr[12]++; hb_overflow(); }   /* GAP D: OOB loss is also fail-closed */
     }
 }
 static void oob_serve(u32 pblk, u32 page0, u32 npages, u8 *extra)
@@ -779,6 +824,7 @@ int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
     page0 = ppage[1];                       /* PPAGE.page */
     pblk  = ((u32 *)(ulong)ppage[0])[2];    /* PPAGE.blk -> PBLK.pblk */
     do_write(pblk, page0, npages, sg, extra);
+    hb_tick();
     if (g_overflow) return A5K_FTL_WRFAIL;                   /* GAP D: fail-closed (g_tr[12]=drop count) */
     if (out) *out = npages;
     return 0;
@@ -794,6 +840,7 @@ int sh_w_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra, u32 *out2)
     pblks = (u32 *)(ulong)ginfo[2];          /* pblks[] */
     pblk  = pblks[0];
     do_write(pblk, page0, npages, sg, extra);
+    hb_tick();
     if (g_overflow) return A5K_FTL_WRFAIL;                   /* GAP D: fail-closed (g_tr[12]=drop count) */
     if (out)  *out  = npages;
     if (out2) *out2 = 0;                      /* no failed block */

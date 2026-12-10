@@ -1,0 +1,63 @@
+# emuNAND — NAND write-guard (brick-safety substrate)
+
+The emuNAND guard makes internal-NAND experiments **brick-safe**: it hooks the
+FTL physical leaves so every write/erase lands in a RAM page-shadow instead of
+flash. The real NAND returns byte-identical on cold boot (reboot = full
+recovery). This is the CLAUDE.md §1 "zero brick risk" foundation for anything
+that touches `/setting`, `/android/data`, `/log`, etc. on a real device.
+
+Design + gap analysis: `docs/RE/boot/0007`–`0009`, `0013`, `0014`.
+Status: hot write/read/erase path **live-verified on the emulator** (oracle
+delta 0); GAPs A/B/C/D/F/G closed, GAP E (SD durability) validated to the
+emulator's limit (physical write-back is device-gated). None is a brick risk.
+
+## Build (docker `a5k-cross`)
+
+```sh
+cd packages/custom-binary-app
+docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand <target>
+```
+
+| target | output | what it is |
+|---|---|---|
+| `shadow` | `a5k_nandguard_shadow.ko` | **production guard** (FTL page-shadow). Verified, md5 `8068055a…` — keep byte-identical. |
+| `hb`     | `a5k_nandguard_hb.ko` | shadow **+ on-device heartbeat/overflow observability** (GAP G). Use this on real hardware to get a go/no-go without the emulator oracle. `make hb A5K_HB_EVERY=16` lowers the summary cadence. |
+| `sdback` | `a5k_nandguard_sdback.ko` | shadow **+ GAP E SD write-back** (within-boot durability; bio binding proven in emulator). |
+| `shtest` | host `test_shadow` | x86 unit tests of the shadow/serialize/restore logic (S1–S10b). No QEMU. |
+| `vdisk` / (default) | `vdisk_fat` / `loop_attach` | FAT raw-file → LBA extent resolver + loop attach (SD backing helpers). |
+
+`shtest` runs on the host (`cc`), not in the cross image:
+`cd emunand && cc -O1 -g -Wall -Wno-unused-function -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST -o build/test_shadow test_shadow.c && ./build/test_shadow`
+
+## Use (load → verify → experiment → recover)
+
+The guard is a headerless, kallsyms-resolved module (no symbol versioning) that
+patches the live `nand.ko`/`lld.ko`/`mumin` FTL leaves under `stop_machine` and
+restores them on `rmmod`. It needs root; delivery/transport is the usual
+route-b chain (RAM tmpfs `/android/a5k/`, never flash).
+
+1. **Load.** `insmod a5k_nandguard_hb.ko`
+2. **Go/no-go (this is the real-device oracle substitute, GAP G):**
+   `dmesg | grep a5k_nandguard`
+   - **GO** requires `SHADOW active, 15 leaves hooked`. **Fewer than 15 = an
+     unhooked NAND path — do NOT run the experiment.**
+3. **Experiment.** Do the NAND-touching work. The guard prints, live:
+   - `HB live (N pages shadowed, 0 overflow), w=../.. e=../.. ...` — the guard is
+     capturing writes; `overflow` must stay `0`.
+   - `*** OVERFLOW *** ... writes FAIL-CLOSED` — **STOP**: the shadow table is
+     full, further writes are refused (safe, but lost). Recover before continuing.
+4. **Recover.** `rmmod a5k_nandguard_hb` (prints the final summary and restores
+   the original leaves), **or** power-cycle. Either returns NAND to stock.
+
+> The shadow is **not** reboot-surviving by design (a cold FTL rescan re-keys the
+> physical `(pblk,page)` map): that is the brick-safety property, not a bug —
+> reboot always recovers stock. Persistent CoW belongs to the later
+> replacement-transition phase, not to the safety guard.
+
+## Emulator validation
+
+The guard is validated with the `sony-a5000` QEMU machine using the acceptance
+oracle `xp/6x 0x2ff00` (the model's physical write/erase/mark/extra counters):
+a guarded `/setting` write must leave all counters at **delta 0**. See
+`docs/RE/boot/0014` §9 (E1 runs) for the recorded passes and
+`packages/emulator/run.sh` (`A5K_SHELL`, `A5K_SD`) for the harness.

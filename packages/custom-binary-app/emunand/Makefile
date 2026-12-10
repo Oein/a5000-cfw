@@ -66,6 +66,22 @@ build/a5k_nandguard_sdback.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-readelf -s $@ | grep UND
 	file $@
 
+# SHADOW guard + on-device heartbeat/overflow observability (boot/0014 §9 GAP G).
+# Separate output name; the production SHADOW .ko above stays byte-identical.
+# Override the cadence with e.g. `make hb A5K_HB_EVERY=16`.
+A5K_HB_EVERY ?=
+hb: build/a5k_nandguard_hb.ko
+build/a5k_nandguard_hb.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT \
+	  $(if $(A5K_HB_EVERY),-DA5K_HB_EVERY=$(A5K_HB_EVERY)u,) \
+	  -Wall -c a5k_nandguard.c -o build/a5k_nandguard_hb.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_hb.o build/a5k_nandguard_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+	file $@
+
 # Host unit test for the SHADOW core logic (runs on x86-64, no QEMU).
 shtest: build/test_shadow
 	./build/test_shadow
