@@ -4059,3 +4059,27 @@ bring-up cannot run in the re-host due to incomplete relocation/init (this casca
 im.elf, where libObj is fully loaded and initialized) remains the PRIMARY practical path for the custom UI. brick-0,
 emulator-only throughout; all PUSHEV_TEST bootstrap/gotfix/fault-catcher code is experiment-only, never in a
 production build path. Black-box autonomous avenues for rung-② are now exhausted.
+
+#### 7.49.67 Capstone: §7.49.54-66 confirms §7.43's architectural wall at the model-layer level, and it is an inherent tension of the re-host premise — not a bug to patch. CFW render already works on-device via Track B (2026-12-10)
+
+§7.43 already established the architectural conclusion: the render wall IS the engine-live-view/object-graph wall —
+with the engine PARKED (the GATE_SKIP path the re-host uses), EE_START/the live-view session never completes, so the
+view stays blank. §7.49.54-66 refined this to the exact mechanism on the model side: the ModelConfig/scenario/object-
+graph layer is never initialized (ModelConfig singleton NULL), its init chain is initializeModelConfig →
+FUN_003122e0 → FUN_00330dfc → realize, and forcing that chain from engine_host hits a relocation/init CASCADE because
+those code paths were never exercised before the re-host froze the parked engine.
+
+The deep point: this is NOT a patchable bug — it is an inherent tension of the rung-② premise. The re-host PARKS the
+engine to drive rendering itself (im.elf-free); but the object graph the render needs is built BY the engine running.
+Park the engine → no object graph → blank. Un-park it → the engine runs → that is no longer im.elf-free (it is the
+live engine, i.e. Track B's regime). So "im.elf-free render" and "has the engine's object graph" cannot both hold
+under the park-the-engine re-host. Resolving rung-② therefore requires REBUILDING the object graph independently of
+the full engine — a reimplementation, which is exactly the replacement-transition core (CLAUDE.md §4), a future phase.
+
+Crucially, the CFW's custom-UI live-view render is NOT blocked in practice: Track B (packages/custom-binary-app,
+a5kinproc.so injected into the live im.elf) renders the custom shooting OSD on the panel with continuous ch53
+scanout, verified on the real device (STATUS.md "Behavior"). The ch53=0x00000000 / MEDIA_CONFIG -1020 symptoms are
+specific to the im.elf-free rung-② emulator experiments, not Track B on device. rung-② is the longer-term im.elf-free
+goal; Track B is the working PRIMARY path, with one open view-specific item (MENU/funcMode-23, fix implemented,
+runtime-verification pending — display/0005 §6). rung-② static RE + black-box emulator avenues are fully exhausted
+and documented end to end; the next move on rung-② is the replacement-transition reconstruction (future phase).
