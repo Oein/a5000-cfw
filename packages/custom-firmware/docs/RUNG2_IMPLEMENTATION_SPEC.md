@@ -3962,3 +3962,28 @@ outcomes: (a) slot populates + DIRECT WALK creates objects = rung-② object gra
 -init/realize faults = the log localizes which of the 14 sub-inits needs more state (maps the next missing piece);
 (c) g_pEvtMgr is the wrong UtilityManager = regist corrupts g_pEvtMgr+0x14 or the scenario is unreachable. brick-0,
 emulator-only. Track B PRIMARY. Result in the next entry.
+
+#### 7.49.60 BOOTSTRAP result: initializeModelConfig() called from engine_host HANGS (does not return) — step1 never completes. The read path (getModelConfig) does not hang, only the init/write path, which indicates the appFw thread is itself blocked mid-ModelConfig-init holding a static-init/heap lock. Empirical confirmation that the model layer is entangled with the incomplete appFw bring-up and cannot be driven from the re-host (2026-12-10)
+
+iter12/13: with per-step fflush, the last flushed line is `[boot] step1: ModelConfig NULL -> calling
+initializeModelConfig()`; `step1 OK` never prints, yet the harness `ALIVE:` probe shows engine_host still present.
+So `initializeModelConfig` (base+0x312260, exported) **hangs** rather than returns or cleanly crashes (iter12's wild
+external-abort was the unflushed tail of the same event). Reading the ModelConfig singleton (`*(0xf100c0)`) never
+hung — only the init path does.
+
+Most consistent explanation: the appFw thread (spawned by Application_System_Init) **started** ModelConfig init and
+is **blocked part-way** (which is exactly why `*(0xf100c0)` is still NULL), holding the C++ function-static guard
+(`__cxa_guard_acquire`) and/or the heap lock that `operator_new(8)` needs. engine_host's own call to
+initializeModelConfig then waits on that same guard/lock forever. (A clean missing-dependency would crash, not hang;
+a hang with the process alive points to a lock held by another, stuck thread.)
+
+This is the empirical, construction-side confirmation of §7.49.57-58: the model/object-graph layer is not merely
+"not yet called" — the appFw thread that owns its bring-up is itself stalled in the re-host, so the init cannot be
+completed either by waiting or by calling it from engine_host. Unblocking it means finding what the appFw thread is
+waiting on during ModelConfig init — which is the same incomplete appFw bring-up (§7.28/7.30) seen from inside. That
+is the replacement-transition-core reconstruction (CLAUDE.md §4), explicitly a future phase; it needs a runtime
+thread-state inspection (where is the appFw thread blocked?) that a driven-emulator/device session provides, not a
+static pass. rung-② static RE and the from-engine_host construction attempts are now both exhausted and documented
+end to end. Track B (a5kinproc.so into a live im.elf, which performs this bring-up natively) remains the PRIMARY
+practical path. brick-0, emulator-only throughout; the PUSHEV_TEST bootstrap block is experiment-only (never in a
+production build path).

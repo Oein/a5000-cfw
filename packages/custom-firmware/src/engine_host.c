@@ -554,19 +554,20 @@ int main(int argc, char **argv) {
                         init_mc_fn init_mc = (init_mc_fn)(base + 0x312260 + 1);   /* initializeModelConfig (Thumb) */
                         bringup_fn bringup = (bringup_fn)(base + 0x3122e0 + 1);   /* FUN_003122e0 (Thumb) */
                         if ((uintptr_t)modelcfg < 0x10000) {
-                            fprintf(stderr, "  [boot] ModelConfig NULL -> initializeModelConfig()...\n");
+                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> calling initializeModelConfig()\n"); fflush(stderr);
                             init_mc();
                             modelcfg = *(void **)(base + 0xf100c0);
-                            fprintf(stderr, "  [boot] after initializeModelConfig: ModelConfig=%p\n", modelcfg);
+                            fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
                         }
                         if ((uintptr_t)modelcfg >= 0x10000) {
                             void *um = *(void **)(base + 0xF13B1C);   /* g_pEvtMgr = candidate UtilityManager */
                             *(void **)((char*)modelcfg + 4) = um;     /* wire framework ctx (§7.49.58) */
-                            fprintf(stderr, "  [boot] wired ModelConfig+4=g_pEvtMgr=%p; FUN_003122e0(mc)...\n", um);
+                            fprintf(stderr, "  [boot] step2 OK: wired ModelConfig+4=g_pEvtMgr=%p\n", um); fflush(stderr);
+                            fprintf(stderr, "  [boot] step3: calling FUN_003122e0(mc)\n"); fflush(stderr);
                             bringup(modelcfg);
-                            fprintf(stderr, "  [boot] FUN_003122e0 returned OK; scn-ctrl slot *(0xefd56c)=%p (non-nil => graph up)\n",
-                                    *(void **)(base + 0xefd56c));
-                        } else fprintf(stderr, "  [boot] ModelConfig still NULL -> initializeModelConfig ineffective; abort bootstrap\n");
+                            fprintf(stderr, "  [boot] step3 OK: FUN_003122e0 returned; scn-ctrl slot *(0xefd56c)=%p (non-nil => graph up)\n",
+                                    *(void **)(base + 0xefd56c)); fflush(stderr);
+                        } else { fprintf(stderr, "  [boot] step1 FAILED: ModelConfig still NULL; abort bootstrap\n"); fflush(stderr); }
                     }
                     void *scn = *(void **)(base + 0xefd56c);                /* scenario singleton (*DAT_003325d8) */
                     fprintf(stderr, "  [dwalk] scn=%p objmgr_tick=%p stage=%p\n", scn, (void*)objmgr_tick, (void*)stage);
