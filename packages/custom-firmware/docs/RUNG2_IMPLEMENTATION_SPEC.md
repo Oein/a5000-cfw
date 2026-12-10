@@ -3243,3 +3243,40 @@ counts and connection pointers). Remaining to turn it into an engine_host replay
 object/pin identities via the IdGenerator name↔id table (static, libObj), and (2) read the connection pointers in
 the display/renderer ObjMsg to fix the exact pin wiring. Both are now bounded with the data in hand. The capture is
 reproducible (harness in §7.49.28/30). Raw dumps saved to the scratch log. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.32 Decoded the recipe-id encoding: id = 0x12000000 + node_id·0x1000 + pin_id — the 24 still-rec ops are (node, pin) pairs; node→object-type mapping is the last correlation step (2026-12-10)
+
+Decompiled the key builder FUN_00311fd8(cat, p2, p3): `if ((p3 & 0xfffff000)==0) id = cat + p2*0x1000 + p3`. The
+enqueue helper FUN_0032ea4e calls it as FUN_00311fd8(0x12000000, nodeArg, pinArg). So every recipe id decodes as
+**id = 0x12000000 + node_id·0x1000 + pin_id** (pin_id < 0x1000). Decoding the §7.49.31 recipe:
+```
+ node/pin   node/pin   node/pin   node/pin
+ 005/006    006/002    008/009    00a/041
+ 00b/002    00c/002    00f/002    00f/05d
+ 010/102    02b/004    031/005    05a/002
+ 05b/006    05c/002    067/002    07b/006
+ 09a/004    0d2/003    0d4/02f    0d9/004
+ 0dc/003    0ed/002    0f5/00a    0fd/005
+```
+24 operations over 24 distinct node_ids (node 0x00f appears twice, pins 0x002 and 0x05d). The node_id is the
+scenario's internal object-node identifier; pin_id is the pin/sub-field (mostly small 0x002–0x009, with a few
+larger: 0x041, 0x05d, 0x102, 0x02f, 0x00a). This is the full structured recipe — the scenario walks these 24
+(node,pin) requests to build + wire the still-rec object graph.
+
+Last correlation step to a replay: map node_id → object-type (which of ObjCamera/ObjRenderer/ObjStillRecorder/
+ObjDisplay, plus the intermediate nodes) and pin_id → the connect endpoint. Routes: (a) correlate node_ids with the
+4 leaf-factory create order/args already captured (§7.49.28/31); (b) one more capture dumping the objmgr_tick item
+at +0x10 (the object) alongside its node_id; (c) the scenario node table in libObj. With the recipe + encoding now
+in hand, this is a bounded correlation, not open-ended RE. The §7.49.23/27 missing artifact is recovered and
+decoded; what remains is naming its nodes and replaying them via MWF::ObjIf in engine_host. brick-0, emulator-only.
+Track B PRIMARY.
+
+---
+**§7.49 ARC — STOCK-CAPTURE PHASE SUMMARY (2026-12-10).** The §7.49.27 method pivot (recover the data-driven object
+graph by RUNTIME CAPTURE on stock im.elf, since static RE and engine_host runtime both cannot) delivered: a working
+capture harness (§7.49.28: stock boot + a5ktrace libobj=1 + pc=0x4003df40 bootstrap + fnwords/fnr1w/fnr2w dumps),
+runtime validation of the static SM map (FUN_00332d34), the live-view object LIST (ObjCamera/ObjRenderer/
+ObjStillRecorder/ObjDisplay), the full 24-op object-graph RECIPE with its id encoding decoded (§7.49.31-32), and the
+create ObjMsg structures. The still-rec object graph — the one artifact that blocked the im.elf-free live-view — is
+now recovered and structured. Remaining to render: node→object naming + pin wiring (bounded, data in hand) → an
+engine_host MWF::ObjIf replay. UI/menu-layer render already achieved im.elf-free (§7.45). Track B PRIMARY.
