@@ -58,3 +58,5 @@ classification = inferred from export namespaces. Behavior = decompiled where st
 - Engine blobs (sabin, non-ELF): [../imaging/0005](<../imaging/0005. engine-firmware-blobs-sabin.md>)
 - Control plane (SDCom): [../sdcom/](../sdcom/README.md) · DMM carve-out: [../memory/0003]
 - Ghidra capability: memory [[avcam-ghidra-capability]], skill re-tools
+
+> **Coverage closure (2026-12-10):** a full-binary scan of nflasha15 (246 ELFs) confirms the remaining un-reported binaries are low-value stock/debug/diagnostic utilities, triaged (readelf/strings) not deep-RE'd: `athtestcmd` (Atheros wifi test, nl80211/tcmd), `libefence.so` (Electric-Fence malloc debug), `uuidgen`, `mpr_viewLog.elf`/`ujlog.elf` (diagnostic logging), `commonFunctionLinkTest.so` (link-test stub), `libutil_date.so` (date util), `libpro00.so` (command stub); `NsBkSet.elf`/`SetPort.elf` are tiny Backup-propId setters (menu-equivalent 0x107 path, low-risk per CLAUDE.md §1). No hidden camera/engine/flash target — the static-RE binary frontier is covered.
