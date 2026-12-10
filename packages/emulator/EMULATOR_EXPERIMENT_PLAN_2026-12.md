@@ -276,6 +276,19 @@ reproducible launch pad the campaign depends on).
   (§1.10) which is boot-mode-independent.
 
 ### 2.3 Step A — verify the deterministic sole-owner boot
+
+> ✅ **DONE 2026-12-10. RESULT: deterministic sole-owner boot CONFIRMED.** On a
+> clean `a5000_clean.nand` copy, a normal boot = 229 procs / `im.elf` pid 147;
+> after `echo -n 0 > /setting/mode/dmode; sync` + HMP `system_reset`, the reboot
+> yields **nproc=70 with `im.elf`/`bootin`/`scalaralauncher` all ABSENT**. This
+> reproduces the §7.4(b) finding (the earlier `§7.1` nondeterminism was the
+> degraded FAT, not the mechanism) and re-establishes the rung-② launch pad. NB:
+> the guest ash has no `printf` applet — use `echo -n 0` to plant dmode. Step B
+> (full engine_host `--go` bring-up) needs an ARM `engine_host` binary (only
+> `engine_host_media`/`engine_host_pushev` variants are built) and is the
+> open-ended rung-② render-wall (TODO §7.49.67/83 = in-person replacement-
+> transition, not autonomous); Exp 1 §8.9 already showed the engine's own OSD
+> buffer is empty-paint, so the wall is the view-paint stage, not the launch pad.
 ```bash
 cp -v state/a5000_clean.nand /tmp/claude-0/s/866548953807/scratchpad/go.nand
 export A5K_NAND=/tmp/claude-0/s/866548953807/scratchpad/go.nand
