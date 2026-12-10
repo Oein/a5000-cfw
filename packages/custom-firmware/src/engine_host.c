@@ -472,6 +472,57 @@ int main(int argc, char **argv) {
             } else fprintf(stderr, "  [reqexec] requestModelExecute symbol unresolved\n");
         }
 #endif
+#ifdef PUSHEV_TEST
+        {   /* SPEC §7.49.27-41: EVENT REPLAY. The object-create scenario (utility 0x80) is created+registered and
+             * the delivery path works (FUN_003a0cc8 broadcast + scn_sm fire, §7.49.35), but the orchestration
+             * never posts the create->connect->start LIFECYCLE events (§7.49.39), so object-create (and ch53) never
+             * run. Inject that lifecycle directly: read the global event manager g_pEvtMgr (libObj+0xF13B1C, the
+             * broadcast front, §7.49.40/41), construct each lifecycle Event (Event::Event(id,size,flag) @0x7042d5)
+             * and deliver it via AbstractUtilityManager::pushEvent (@0x702849). Event id <-> case: case N == id
+             * N+0x16060005 (§7.49.39) => 0x16060006 create (case1 -> objmgr_tick FUN_003099b0), 0x16060008 connect
+             * (case3), 0x1606000a start (case5). Diadem forced (dword_F13D84=0) so the pump dispatches (§7.49.16),
+             * not deletes. First-attempt caveats (to read against the trace): pushEvent's `this` may be g_pEvtMgr or
+             * hold the utilmgr at an offset; create (case1) no-ops unless the scenario sub-state *(scn+8)==1 and its
+             * pending list (+0x6c) is staged by the two 0x17001001 setup events engine_host does receive (§7.49.36).
+             * brick-0: wrong `this` only crashes this emulator boot. */
+            void *aisym5 = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
+            typedef void (*evtctor_fn)(void *self, unsigned long id, unsigned char sz, unsigned char fl);
+            typedef void (*pushev_fn)(void *self, void *evt);
+            evtctor_fn evctor = (evtctor_fn)resolve_sym("/usr/lib/libObj.so", "_ZN5EventC1Emhh");
+            pushev_fn  pushev = (pushev_fn) resolve_sym("/usr/lib/libObj.so", "_ZN22AbstractUtilityManager9pushEventEP5Event");
+            if (aisym5 && evctor && pushev) {
+                sleep(3);  /* let the appFw + scenario come up and the 0x17001001 setup events land */
+                /* resolve_sym returns the Thumb-bit-set address (odd); MASK it before offsetting, else
+                 * base is off-by-1 and base+OFF reads are misaligned (g_pEvtMgr came back 0xbb4 garbage). */
+                uintptr_t base = ((uintptr_t)aisym5 & ~(uintptr_t)1) - 0x7029e8;
+                volatile unsigned int *gate = (volatile unsigned int *)(base + 0xF13D84);
+                *gate = 0;  /* Diadem: pump dispatches queued events (does not delete) */
+                void *evtmgr = *(void **)(base + 0xF13B1C);  /* g_pEvtMgr */
+                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p evctor=%p pushev=%p (Diadem forced)\n",
+                        (void*)base, evtmgr, (void*)evctor, (void*)pushev);
+                if ((uintptr_t)evtmgr < 0x10000) {   /* guard: invalid/uninit pointer -> report, do not crash */
+                    fprintf(stderr, "  [pushev] g_pEvtMgr=%p looks invalid (<0x10000); NOT pushing (appFw not up, or wrong offset). Retrying read after +3s...\n", evtmgr);
+                    sleep(3);
+                    evtmgr = *(void **)(base + 0xF13B1C);
+                    fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
+                }
+                if ((uintptr_t)evtmgr >= 0x10000) {
+                    unsigned long ids[3] = {0x16060006UL, 0x16060008UL, 0x1606000aUL};
+                    const char *nm[3] = {"create(case1)","connect(case3)","start(case5)"};
+                    int i;
+                    for (i = 0; i < 3; i++) {
+                        unsigned char evbuf[64];
+                        memset(evbuf, 0, sizeof evbuf);
+                        evctor(evbuf, ids[i], 8, 0);
+                        fprintf(stderr, "  [pushev] pushEvent(g_pEvtMgr, Event(%#lx)) [%s]\n", ids[i], nm[i]);
+                        pushev(evtmgr, evbuf);
+                        sleep(1);
+                    }
+                    sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
+                } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — appFw/EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
+            } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p pushev=%p\n", aisym5, (void*)evctor, (void*)pushev);
+        }
+#endif
 #elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the

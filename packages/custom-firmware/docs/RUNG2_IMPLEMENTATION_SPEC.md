@@ -3533,3 +3533,27 @@ until ch53 is programmed — tuning the event order, sub-state, and ParamList pa
 is a substantial, iteration-heavy, uncertain implementation effort (each sole-owner boot ~2 min, ~50% exception-
 monitor retry) ending in real-device validation that is out of autonomous scope. No open RE remains on the libObj
 side. brick-0, emulator-only. Track B PRIMARY (runs this natively).
+
+#### 7.49.42 EVENT REPLAY implementation STARTED — engine_host PUSHEV_TEST block (read g_pEvtMgr, construct + pushEvent the create→connect→start lifecycle); first boot-test found + fixed a Thumb-bit off-by-1 in the global read (g_pEvtMgr came back 0xbb4 garbage → page fault) (2026-12-10)
+
+Began the option-① implementation (§7.49.40/41): added `#ifdef PUSHEV_TEST` to engine_host.c (nested in APPFW_INIT,
+built `-DLAUNCHER_Q=0x94016A -DSELF_GATE -DAPPFW_INIT -DPUSHEV_TEST`, a5k-cross glibc ARM, 12782 B). It resolves
+`Event::Event`(_ZN5EventC1Emhh) + `AbstractUtilityManager::pushEvent`(_ZN22AbstractUtilityManager9pushEventEP5Event),
+reads g_pEvtMgr at base+0xF13B1C, forces the Diadem gate, then constructs and pushes the three lifecycle events
+0x16060006/0x16060008/0x1606000a (create/connect/start, §7.49.39).
+
+First boot-test (sole-owner, clean-enough boots pB/pC reached the block): it CRASHED at the first pushEvent —
+```
+  [pushev] base=0x445f001 g_pEvtMgr=0xbb4 evctor=0x4b632d5 pushev=0x4b61849 (Diadem forced)
+  [pushev] pushEvent(g_pEvtMgr, Event(0x16060006)) [create(case1)]
+  page translation fault (0x017) at 0x00000bb8        (= 0xbb4 + 4)
+```
+Root cause: `resolve_sym` returns the Thumb-bit-set (odd) function address, so `base = (uintptr_t)aisym - 0x7029e8`
+was ODD (0x445f001), making every `base+OFF` read MISALIGNED; the misaligned read of g_pEvtMgr returned 0xbb4
+garbage, which pushEvent dereferenced ([this+4]) → fault at 0xbb8. (The pre-existing UIVIEW/REQEXEC gate *writes* at
+the same odd base happened to survive because zeroing a misaligned dword still clears the gate; a misaligned pointer
+*read* does not.) Fix: mask the Thumb bit — `base = ((uintptr_t)aisym & ~1u) - 0x7029e8` — plus a guard that skips
+the push (and re-reads after +3 s) if g_pEvtMgr < 0x10000, so a not-yet-initialised EventManager reports instead of
+crashing. Rebuilt; second boot-test running. This is live implementation progress: the first real defect in the
+replay path is found and fixed; next the corrected read shows whether g_pEvtMgr is a valid push target and whether
+the lifecycle reaches object-create. brick-0, emulator-only (a wrong `this` only faults the boot). Track B PRIMARY.
