@@ -487,10 +487,13 @@ int main(int argc, char **argv) {
              * brick-0: wrong `this` only crashes this emulator boot. */
             void *aisym5 = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
             typedef void (*evtctor_fn)(void *self, unsigned long id, unsigned char sz, unsigned char fl);
-            typedef void (*pushev_fn)(void *self, void *evt);
+            /* §7.49.43 fix: pushEvent(utilmgr,ev) is just EventManager::push(*(utilmgr+4),ev,true). g_pEvtMgr IS the
+             * EventManager, so call EventManager::push(g_pEvtMgr, ev, true) DIRECTLY (my earlier pushEvent(g_pEvtMgr)
+             * mis-read *(g_pEvtMgr+4) as the EventManager and delivered nowhere). */
+            typedef void (*empush_fn)(void *evtmgr, void *evt, int broadcast);
             evtctor_fn evctor = (evtctor_fn)resolve_sym("/usr/lib/libObj.so", "_ZN5EventC1Emhh");
-            pushev_fn  pushev = (pushev_fn) resolve_sym("/usr/lib/libObj.so", "_ZN22AbstractUtilityManager9pushEventEP5Event");
-            if (aisym5 && evctor && pushev) {
+            empush_fn  empush = (empush_fn) resolve_sym("/usr/lib/libObj.so", "_ZN12EventManager4pushEP5Eventb");
+            if (aisym5 && evctor && empush) {
                 sleep(3);  /* let the appFw + scenario come up and the 0x17001001 setup events land */
                 /* resolve_sym returns the Thumb-bit-set address (odd); MASK it before offsetting, else
                  * base is off-by-1 and base+OFF reads are misaligned (g_pEvtMgr came back 0xbb4 garbage). */
@@ -498,8 +501,8 @@ int main(int argc, char **argv) {
                 volatile unsigned int *gate = (volatile unsigned int *)(base + 0xF13D84);
                 *gate = 0;  /* Diadem: pump dispatches queued events (does not delete) */
                 void *evtmgr = *(void **)(base + 0xF13B1C);  /* g_pEvtMgr */
-                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p evctor=%p pushev=%p (Diadem forced)\n",
-                        (void*)base, evtmgr, (void*)evctor, (void*)pushev);
+                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p evctor=%p empush=%p (Diadem forced)\n",
+                        (void*)base, evtmgr, (void*)evctor, (void*)empush);
                 if ((uintptr_t)evtmgr < 0x10000) {   /* guard: invalid/uninit pointer -> report, do not crash */
                     fprintf(stderr, "  [pushev] g_pEvtMgr=%p looks invalid (<0x10000); NOT pushing (appFw not up, or wrong offset). Retrying read after +3s...\n", evtmgr);
                     sleep(3);
@@ -514,13 +517,13 @@ int main(int argc, char **argv) {
                         unsigned char evbuf[64];
                         memset(evbuf, 0, sizeof evbuf);
                         evctor(evbuf, ids[i], 8, 0);
-                        fprintf(stderr, "  [pushev] pushEvent(g_pEvtMgr, Event(%#lx)) [%s]\n", ids[i], nm[i]);
-                        pushev(evtmgr, evbuf);
+                        fprintf(stderr, "  [pushev] EventManager::push(g_pEvtMgr=%p, Event(%#lx), true) [%s]\n", evtmgr, ids[i], nm[i]);
+                        empush(evtmgr, evbuf, 1);
                         sleep(1);
                     }
                     sleep(3);  /* let the scenario walk pending list -> objmgr_tick -> Obj*_Create -> ch53 */
                 } else fprintf(stderr, "  [pushev] g_pEvtMgr still invalid (%p) after retry — appFw/EventManager not up, or offset 0xF13B1C wrong\n", evtmgr);
-            } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p pushev=%p\n", aisym5, (void*)evctor, (void*)pushev);
+            } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p empush=%p\n", aisym5, (void*)evctor, (void*)empush);
         }
 #endif
 #elif defined(FIRSTVIEW_KEY)

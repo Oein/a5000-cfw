@@ -3585,3 +3585,29 @@ read it by instrumenting UtilityManager::regist(this,…) at runtime (the scenar
 natural 0x17001001 setup (gate the push on a readiness signal, not a fixed sleep). This is the expected iterate-on-
 runtime pattern: each boot-test exposes and fixes one concrete defect. brick-0, emulator-only, pristine NAND
 preserved. Track B PRIMARY.
+
+#### 7.49.44 Decompiled the push chain: pushEvent(utilmgr,ev) == EventManager::push(*(utilmgr+4), ev, true); g_pEvtMgr IS the EventManager, so the correct primitive is EventManager::push(g_pEvtMgr, ev, true) @0x704131 — iteration-2's pushEvent(g_pEvtMgr) mis-read *(g_pEvtMgr+4). Fixed; boot-test running (2026-12-10)
+
+Decompiled the real exported chain (by symbol, not address, to avoid the Thumb mis-landing):
+```
+viewManagerIf::requestModelExecute(name,m,plist):
+    this = **(global)          // the AbstractUtilityManager, via a double-deref of a pc-relative global
+    id   = IdGenerator::Get(name)
+    ev   = AbstractUtilityManager::createRequestModelExecuteEvent(this, id, m, plist)
+    ...  Event::addParameter(ev, 6); push ev
+AbstractUtilityManager::pushEvent(this, ev):
+    EventManager::push(*(EventManager**)(this + 4), ev, true);   // utilmgr->m_evtmgr at +4
+AbstractUtilityManager::createRequestModelExecuteEvent(this, id, m, plist):
+    ev = new; Event::Event(ev, DAT, 2, 0); [setParamList]; addParameter(id@7); addParameter(m@8); return ev
+```
+The decisive line is pushEvent's body: it does NOT itself walk the utility list — it forwards to
+**EventManager::push(utilmgr->field_4, ev, true)**, i.e. the EventManager lives at utilmgr+4 and is the real queue.
+So iteration 2's failure (§7.49.43) is fully explained: I passed g_pEvtMgr (the EventManager, 0xbb420) as pushEvent's
+`this`, so pushEvent computed *(0xbb420+4) as "the EventManager" — a wrong object — and pushed nowhere (non-faulting
+because that word happened to be benign). Since g_pEvtMgr already IS the EventManager, the correct primitive is to
+call **EventManager::push(g_pEvtMgr, ev, true)** directly (symbol `_ZN12EventManager4pushEP5Eventb` @0x704131),
+exactly what pushEvent's forward resolves to. engine_host PUSHEV_TEST updated to resolve EventManager::push and call
+`empush(g_pEvtMgr, evbuf, 1)` per lifecycle event; rebuilt (12782 B). Boot-test running to see whether the queued
+events are drained by the pump and reach the scenario (scn_sm>0) and drive object-create (objcreate_helper/objmgr_tick
+>0). Still open if negative: the pump must drain the EventManager queue (appFw thread + Diadem, §7.49.16) and the
+scenario sub-state/pending list must be staged (§7.49.39). brick-0, emulator-only. Track B PRIMARY.
