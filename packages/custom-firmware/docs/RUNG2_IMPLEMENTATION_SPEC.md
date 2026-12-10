@@ -2762,3 +2762,33 @@ event was pushed. `engine_host_reqx` (`-DREQEXEC_TEST="model/STILL_REC"`, after 
 host-side launch of the object-create SM, NOT a re-implementation. Model name from the `ModelStillRecToInstance`
 factory string. Test checks whether objmgr_tick/FUN_003325dc/ObjRenderer/SequencePinConnect/ch53 then advance.
 This is the concrete rung-② live-view launch trigger if it works. brick-0, emulator-only.
+
+#### 7.49.15 DRIVE attempt negative: viewManagerIf::requestModelExecute("model/STILL_REC") is called but the scenario SM still does not tick (object-create path all 0) — the host-side kick alone is insufficient; points to event-routing to utility 0x80 or wrong model identity (2026-12-10)
+
+`engine_host_reqx` on a clean EXC=0 boot: `[reqexec] viewManagerIf::requestModelExecute("model/STILL_REC", 0,
+NULL)` ran (confirmed in eh.log), but the object-create probes are ALL zero — `objcreate_tick` (FUN_003325dc),
+`objmgr_tick` (FUN_003099b0), `h_332474`, `objrenderer_create` (ObjRenderer_Create 0x1b4ee4), `seqpinconnect`
+(SequencePinConnect 0x215948), `objstillrec_create` (ObjStillRecorder_Create 0x825d18) — ch53 stays 0, and the
+`[WRPPR_MEDIA_CONFIG] -1020` client errors persist unchanged.
+
+**So pushing a RequestModelExecute event from the host via requestModelExecute does NOT kick the scenario SM.**
+The host-side kick alone is insufficient. Candidate causes, in order of likelihood:
+1. **Model identity**: "model/STILL_REC" may not be the model whose scenario (ModelConfig's, created in §7.49.13)
+   owns the object-create SM — `IdGenerator::Get("model/STILL_REC")` may resolve to a model that was not among
+   the 6 realized, so the event routes to nothing. The scenario controller is ModelConfig's, so the correct
+   execute target may be the config/root model, not STILL_REC.
+2. **Event routing**: the pushed Event (EventManager::push → appFw pump) may not be DISPATCHED to UtilityManager
+   utility 0x80 in the re-host. The host appFw pump does process openView's event (models realized), but the
+   RequestModelExecute event may travel a different queue that engine_host's main OSAL loop drains-without-
+   dispatching (the long-standing candidate-2 "drain-only loop" concern) — i.e. the host event-pump topology is
+   incomplete for this event class.
+3. Timing/context: requestModelExecute may need to run on the appFw thread or after a specific precondition.
+
+**Honest status.** The rung-② live-view terminus is now: the object-create scenario SM (ModelConfig's, utility
+0x80) is created but never ticked, and a direct host-side requestModelExecute kick does not start it — so the
+remaining work is the engine/appFw EVENT-ROUTING that normally delivers the activation event to the scenario
+utility (the EE_START/SequenceManager orchestration, §7.48/§7.49.12), not a single missing API call. This is the
+substantial replacement-transition core; Track B (im.elf-hosted) remains PRIMARY because im.elf provides exactly
+this event routing. The REQEXEC_TEST path is kept in engine_host (compile-flagged) as a documented attempt.
+Possible bounded follow-ups: enumerate the 6 realized model names (to execute the correct one), and trace whether
+the pushed RequestModelExecute event is dispatched at all (candidate-2 loop check). brick-0, emulator-only.
