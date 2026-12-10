@@ -3327,3 +3327,29 @@ orchestration (the EE_START/SequenceManager + engine event sources) in the re-ho
 core (CLAUDE.md §4) — which is a substantial implementation phase, not a bounded kick. The object-graph recipe
 (§7.49.31-32) is recovered as the reference for what that orchestration must produce. Track B (im.elf-hosted) stays
 PRIMARY precisely because it runs this orchestration natively. brick-0, emulator-only, static+runtime-validated.
+
+#### 7.49.35 ★ REFINEMENT (corrects an earlier assumption): engine_host's scenario IS created+registered and DOES receive events — FUN_003a0cc8 broadcast fires 3× and scn_sm (FUN_00332d34) fires 3× — but only 3 events vs stock's 218, none reaching object-create. The delivery path WORKS; the event STREAM is truncated (2026-12-10)
+
+Diagnostic run of engine_host_stlrec (clean EXC=0 boot wB, libObj base 0x044c2000, libobj=2):
+```
+1 scn_ctor        FUN_00330ca8  scenario created + UtilityManager::regist(0x80) ran
+3 util_broadcast  FUN_003a0cc8  the event-broadcast-to-utilities fires (3×)
+3 scn_sm          FUN_00332d34  the scenario's event handler fires (3×) — NOT zero
+0 objcreate_helper FUN_003325dc  object-create never reached
+0 objmgr_tick     FUN_003099b0   "
+```
+This CORRECTS the earlier mental model ("scenario silent / never dispatched"): in engine_host the scenario IS
+created, registered as utility 0x80, and genuinely RECEIVES 3 events through the exact stock delivery path
+(FUN_003a0cc8 → vtable[2] FUN_00332d34). The delivery machinery is intact in the re-host. What differs from stock
+is the VOLUME/CONTENT of the event stream: stock drives the scenario with 218 dispatches over live-view bring-up
+(§7.49.31); engine_host delivers only 3, and none of them is the object-create-triggering event (case 1 / the EE
+sequence step), so the scenario never advances to object-create.
+
+So the blocker is sharper than "no events": the scenario receives a few (probably generic init/mode) events but the
+~215-event live-view bring-up SEQUENCE — produced by the EE_START/SequenceManager + engine event sources — is never
+generated in the re-host. Positive consequence: because the delivery path demonstrably works (a posted event DOES
+reach FUN_00332d34), driving object-create reduces to generating/posting the correct event sequence, not fixing
+delivery. Next diagnostic (bounded): dump the 3 engine_host scn_sm event ids (r1→event id field) and compare to
+stock's first scn_sm events (§7.49.31 showed id field e.g. 0x17001001) — if engine_host's stream starts like stock
+then stops, the halt point is identifiable; if the 3 are unrelated, the live-view sequence never starts at all.
+brick-0, emulator-only. Track B PRIMARY.
