@@ -442,6 +442,26 @@ int main(int argc, char **argv) {
             } else fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
         }
 #endif
+#ifdef REQEXEC_TEST
+        {   /* SPEC §7.49.14: §7.49.12/13 proved the object-create scenario SM is CREATED (by ModelConfig::realize,
+             * registered UtilityManager utility 0x80, initial state 0xa) but never TICKED — openView drove
+             * requestModel (REALIZE) only, not the model EXECUTE that kicks the scenario. viewManagerIf::
+             * requestModelExecute(name,m,plist) is a self-contained exported API (resolves the UtilityManager
+             * singleton itself, builds a RequestModelExecute Event, pushes it via EventManager::push) — the
+             * host-side kick. If the scenario SM then advances 0xa->0xb, FUN_003325dc runs -> objmgr_tick ->
+             * ObjCamera/ObjRenderer create -> SequencePinConnect -> ch53. Model name default "model/STILL_REC"
+             * (ModelStillRecToInstance exists); m=0, ParamList=NULL (requestModelExecute handles plist==0). */
+            typedef void (*rmx_fn)(const char *name, unsigned long m, void *plist);
+            rmx_fn rmx = (rmx_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf19requestModelExecuteEPKcmP9ParamList");
+            if (rmx) {
+                const char *mn = REQEXEC_TEST;   /* e.g. "model/STILL_REC" */
+                sleep(2);
+                fprintf(stderr, "  [reqexec] viewManagerIf::requestModelExecute(\"%s\", 0, NULL) — kick scenario SM (state 0xa->object-create)\n", mn);
+                rmx(mn, 0, (void *)0);
+                sleep(4);  /* let the kicked scenario run object-create + SequencePinConnect */
+            } else fprintf(stderr, "  [reqexec] requestModelExecute symbol unresolved\n");
+        }
+#endif
 #elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the

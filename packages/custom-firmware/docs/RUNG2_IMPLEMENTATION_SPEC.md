@@ -2743,3 +2743,22 @@ to the re-host, or the host appFw pump does not route it there).
 utility 0x80 from engine_host after openView — a host-side kick of the scenario SM, testing whether it then
 advances to object-create → ObjRenderer → SequencePinConnect → ch53 WITHOUT needing the full engine EE_START
 handshake. If it works, that is the rung-② live-view launch trigger. brick-0, emulator-only.
+
+#### 7.49.14 ★★★ DRIVE attempt wired: viewManagerIf::requestModelExecute is a self-contained host-callable API to KICK the scenario SM — openView drove requestModel (REALIZE) only, not the model EXECUTE (2026-12-10)
+
+Found the exact host-callable kick. The UtilityManager event API (near the appFw thread 0x712xxx):
+`AbstractUtilityManager::pushEvent(Event*)` @0x712848 (= EventManager::push), and
+`createRequestModelExecuteEvent(uid, m, ParamList*)` @0x712888. The view-facing wrapper is exported and
+self-contained: **`viewManagerIf::requestModelExecute(const char* name, unsigned long m, ParamList*)` @0x3a48e0**
+— it resolves the AbstractUtilityManager singleton itself, does `IdGenerator::Get(name)`, builds the
+RequestModelExecute Event (type 2; params 0x6/0x7/0x8), and pushes it. So it is callable from engine_host exactly
+like `viewManagerIf::openView` (resolve_sym + call), no object/this needed.
+
+**The gap hypothesis this tests:** the view flow has TWO steps — `requestModel` (REALIZE, which openView drove →
+6 models realized, §7.49.3) and **`requestModelExecute` (EXECUTE → kicks the scenario SM)**. The re-host drove
+only the first; the scenario controller is created (§7.49.13) but never ticked because no RequestModelExecute
+event was pushed. `engine_host_reqx` (`-DREQEXEC_TEST="model/STILL_REC"`, after openView) calls
+`viewManagerIf::requestModelExecute("model/STILL_REC", 0, NULL)` to push that event and kick the scenario — a
+host-side launch of the object-create SM, NOT a re-implementation. Model name from the `ModelStillRecToInstance`
+factory string. Test checks whether objmgr_tick/FUN_003325dc/ObjRenderer/SequencePinConnect/ch53 then advance.
+This is the concrete rung-② live-view launch trigger if it works. brick-0, emulator-only.
