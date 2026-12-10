@@ -45,7 +45,12 @@ route-b chain (RAM tmpfs `/android/a5k/`, never flash).
    - `HB live (N pages shadowed, 0 overflow), w=../.. e=../.. ...` — the guard is
      capturing writes; `overflow` must stay `0`.
    - `*** OVERFLOW *** ... writes FAIL-CLOSED` — **STOP**: the shadow table is
-     full, further writes are refused (safe, but lost). Recover before continuing.
+     full, further writes are refused. This is NAND-safe (zero flash writes,
+     oracle delta 0 confirmed), but note the current fail-closed return
+     (`A5K_FTL_WRFAIL=1`) makes the FTL retry/spin, so the *writing process can
+     hang* and the console can flood — **power-cycle to recover** (reboot restores
+     stock NAND). Sizing the shadow (`SH_N`) to the experiment avoids overflow;
+     the clean-`-EIO` status-code refinement is a tracked item (boot/0014 §9 step 9).
 4. **Recover.** `rmmod a5k_nandguard_hb` (prints the final summary and restores
    the original leaves), **or** power-cycle. Either returns NAND to stock.
 
