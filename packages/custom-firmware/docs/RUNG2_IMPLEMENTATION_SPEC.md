@@ -2929,3 +2929,35 @@ enqueue helper from the host" as a shortcut (it would hit the sub-state-0 error 
 correct driver is the EE_START/SequenceManager activation that sets the scenario running — the replacement-
 transition orchestration core. No new host-side shortcut remains; the live-view terminus stands, now characterized
 down to the scenario's dual-state (main+sub) activation precondition. brick-0, emulator-only, static-only.
+
+#### 7.49.21 ★★★ COMPLETE activation characterization (libObj side): the scenario is a UtilityManager-dispatched event SM (vtable[2]=FUN_00332d34) keyed on Event::getId; object-create = Event id 0x16060006 (case 1) to utility 0x80; the emitter is dynamic/external → libMWF/libBizFw SequenceManager (the precise next surface) (2026-12-10)
+
+The scenario's real event handler is its vtable[2] @0xb46920 → **FUN_00332d34**, a `(int, Event*)` method that does
+`switch(Event::getId(evt) + DAT_00332f00)` with `DAT_00332f00 = 0xe9f9fffb`, i.e. `case N ⇔ Event::getId ==
+N + 0x16060005`. Case→action map:
+- case 0 (id 0x16060005): → state 0xc, process build list (FUN_0030994a/FUN_0030987e per item)
+- **case 1 (id 0x16060006): the OBJECT-CREATE driver** — if sub-state `*(scn+8)==1`, set `*(scn+0x10)=0xb`, then
+  walk the pending list `+0x6c` calling `FUN_003099b0` (objmgr_tick) for each item → creates ObjCamera/ObjRenderer/…
+  (if sub-state==2 → FUN_00331db4 + FUN_00332474 teardown path)
+- case 2 (id 0x16060007): → state 0xe ; case 3 (id 0x16060008): → state 0xc
+- FUN_003325dc (previously mis-labelled "state-0xb handler") is a helper that sets `*(scn+8)=1,*(scn+0xc)=1` and,
+  for param_3==0, drives the same list-walk; it is reached from within this SM, not independently.
+
+Two facts fix the terminus precisely:
+1. **No hardcoded 0x16060006 immediate exists in libObj** — the activation event ids are built dynamically
+   (base 0x16060005 + offset, via IdGenerator / an event-group base), so the EMITTER is not a libObj constant.
+2. **FUN_00332d34 has no direct xref** — it is reached ONLY through vtable[2] as dispatched by UtilityManager when
+   an event is delivered to utility 0x80.
+
+Therefore the object-create activation is unambiguously: *something external constructs Event 0x16060006 and
+pushes it to utility 0x80, UtilityManager dispatches it to FUN_00332d34 case 1, and object-create runs.* That
+"something external" is not in libObj → it is the **libMWF SequenceManager / libBizFw AbstractSequenceFactory**
+EE_START orchestration identified statically in §7.48. The entire libObj-side mechanism is now mapped end to end
+(runtime-verified creation §7.49.19 + exact event-id SM here); the remaining unknown is strictly the external
+emitter.
+
+**Precise next surface (new investigation, not a host shortcut):** analyze libMWF (SequenceManager) / libBizFw to
+find where the step events (base 0x16060005, object-create = +1 = 0x16060006) are constructed and pushed, and what
+command starts that sequence (EE_START). That is the activation to reproduce for an im.elf-free live-view, and it
+is the replacement-transition orchestration core (CLAUDE.md §4). Track B (im.elf-hosted) remains PRIMARY: im.elf
+runs this SequenceManager natively, so it emits 0x16060006 without reconstruction. brick-0, emulator-only, static.
