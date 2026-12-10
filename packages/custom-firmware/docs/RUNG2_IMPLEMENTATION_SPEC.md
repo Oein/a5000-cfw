@@ -3638,3 +3638,29 @@ vtable `(**(void(**)())(evtmgr+4))()` or the pump entry directly; (b) push the e
 queue/class the natural 0x17001001 uses); (c) call the scenario handler FUN_00332d34(scn,ev) directly once the
 scenario pointer is recovered, bypassing the queue. Progress is monotonic: iter1 fixed the crash, iter2→3 fixed the
 primitive and achieved first delivery; iter4 targets the queue/pump-wake. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.46 EVENT REPLAY iteration 4 — PROOF the injected event reaches the scenario: pushed 0x1606000a arrived at scn_sm (id captured at r1+4). But only the last of 3 pushes was delivered (pump drained once); next = bypass the queue and call the broadcast FUN_003a0cc8(utilmgr,ev) directly, utilmgr = *(base+0xefdddc) (2026-12-10)
+
+Iter-4 (sE, clean boot, push=3): with fnr1w capturing the scn_sm event id, the one scn_sm hit was **id 0x1606000a**
+— i.e. one of MY three pushed lifecycle events (start/case5) actually reached the scenario handler FUN_00332d34.
+This PROVES EventManager::push(g_pEvtMgr,…) delivers into the scenario end-to-end. But only 0x1606000a (the last
+push) arrived; 0x16060006 (create) and 0x16060008 (connect) did not, and appfw_pump fired once — the async pump
+drained a single time and caught only what was queued at that instant (and the create/connect events may be in a
+different class/queue, §7.49.45). object-create stayed 0 because start (case5) is a no-op with nothing created.
+
+To deliver all three deterministically IN ORDER, bypass the queue+pump+class entirely and call the broadcast
+synchronously. From §7.49.34 the broadcast is FUN_003a0cc8(utilmgr, event) → every utility's vtable[2]
+(scenario = FUN_00332d34). Recovered the utilmgr pointer by disassembling viewManagerIf::requestModelExecute:
+```
+  ldr r3,[lit=0xadb60a]; add r3,pc(0x3a48ee); ldr r2,[lit=0x5b5c]; ldr r3,[r3,r2]; ldr r8,[r3,#0]
+  => this(utilmgr) = **(0xadb60a + 0x3a48ee + 0x5b5c) = **0xe85a54 ; *0xe85a54 = 0xefdddc
+  => utilmgr = *(void**)(base + 0xefdddc)      (0xefdddc is the appfw/viewManagerIf singleton slot,
+                                                adjacent to DAT_00efddd8/dde0 noted for the ViewManager)
+```
+Iteration-5 plan (coded next): base = (Application_System_Init & ~1) - 0x7029e8; utilmgr = *(void**)(base+0xefdddc);
+broadcast = (void(*)(void*,void*))(base + 0x3a0cc8 + 1 /*Thumb*/); for id in {0x16060006,0x16060008,0x1606000a}:
+construct Event(id), broadcast(utilmgr, &ev). Sanity-log *(utilmgr+4) which must equal g_pEvtMgr (§7.49.44). This
+delivers each lifecycle event synchronously, in order, to the scenario — no pump/queue timing. Expect scn_sm×3 and,
+if the pending list is staged (sub-state gating, §7.49.39), objcreate_helper/objmgr_tick > 0 = render path fires.
+Monotonic progress: iter1 crash → iter2/3 primitive+first delivery → iter4 proved scenario reach → iter5 orders the
+full lifecycle. brick-0, emulator-only. Track B PRIMARY.
