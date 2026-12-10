@@ -3611,3 +3611,30 @@ exactly what pushEvent's forward resolves to. engine_host PUSHEV_TEST updated to
 events are drained by the pump and reach the scenario (scn_sm>0) and drive object-create (objcreate_helper/objmgr_tick
 >0). Still open if negative: the pump must drain the EventManager queue (appFw thread + Diadem, §7.49.16) and the
 scenario sub-state/pending list must be staged (§7.49.39). brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.45 EVENT REPLAY iteration 3 — EventManager::push(g_pEvtMgr,...) now delivers (no crash; scn_sm/util_broadcast rose 0→1) but object-create still 0; decompiling push reveals event-CLASS gating: class-0 events enqueue WITHOUT waking the pump (the bool dispatch only fires for class-1) (2026-12-10)
+
+Iter-3 boot-test (rD, clean boot, push block reached, EXC-free at the push): the three EventManager::push(g_pEvtMgr,
+Event(0x16060006/8/a), true) calls ran without faulting, and the probes moved: scn_sm 0→1 and util_broadcast 0→1
+(vs iter-2's all-zero), object-create still 0. So the corrected primitive (§7.49.44) does reach the delivery path,
+but only one broadcast resulted from three pushes.
+
+Decompiled EventManager::push(this,ev,bool):
+```
+  cls = FUN_0071405c(ev)            // classify the event
+  if (cls == 1) { lock; vtbl[this+8](...); enqueue(*(this+4), ev); count; unlock;
+                  if (bool) vtbl[this+4]();  }   // <-- the bool triggers a DISPATCH/wake vtable call
+  else if (cls == 0) { lock; enqueue(*this, ev); unlock; }   // <-- different queue, bool IGNORED, no wake
+```
+So the `bool` only wakes the pump for CLASS-1 events; a class-0 event is just enqueued and waits for the pump's own
+cycle. If the topology events 0x1606xxxx are class-0, my push enqueues them but never signals the pump, so they sit
+until (or unless) the appFw pump next drains that queue — consistent with only 1 broadcast observed and object-create
+never running. (The single scn_sm/broadcast may even be a natural event, not mine.)
+
+Next diagnostic (iteration 4): capture the event id reaching scn_sm (a5ktrace fnr1w, id at r1+4) to prove whether
+0x16060006/8/a actually reach the scenario; and determine the class of these events (FUN_0071405c) + whether the
+appFw pump is still looping after the push. Candidate fixes if class-0/no-wake: (a) after pushing, call the pump-wake
+vtable `(**(void(**)())(evtmgr+4))()` or the pump entry directly; (b) push the events the pump WILL drain (match the
+queue/class the natural 0x17001001 uses); (c) call the scenario handler FUN_00332d34(scn,ev) directly once the
+scenario pointer is recovered, bypassing the queue. Progress is monotonic: iter1 fixed the crash, iter2→3 fixed the
+primitive and achieved first delivery; iter4 targets the queue/pump-wake. brick-0, emulator-only. Track B PRIMARY.
