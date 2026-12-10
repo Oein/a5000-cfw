@@ -3786,3 +3786,21 @@ fire, the object graph is being built im.elf-free and ch53 scanout is the only r
 next refinements are: confirm state-0xa timing from the trace, try routing the key through the ParamList (+0xc)
 instead of +0x14, or interleave the state-advancing events (0x17001001) the stock stream carries before the
 topology burst. brick-0, emulator-only. Track B PRIMARY.
+
+#### 7.49.52 iter9: ALL 24 topology ops delivered to the scenario, in order, after state 0xa, byte-identical to stock — yet object-create still gated. Delivery is fully solved; the remaining wall is the scenario's internal sub-state gating of the pending-list walk (2026-12-10)
+
+iter9 (zA, EXC=0, push_log=33): the full 24-op replay landed perfectly. scn_sm fired 25x: n=1 = natural state-0xa
+(0x17000004), then n=2..25 = my 24 Event(0x1606000b) with keys 0x12005006, 0x12006002 ... 0x120fd005 at +0x14, IN
+ORDER and AFTER state 0xa (timing fixed by sleep 15). Each raw dump is structurally identical to stock's topology
+event. So EVENT REPLAY delivery is completely solved: the scenario receives the exact stock topology stream.
+
+BUT objcreate_helper (FUN_003325dc) / objmgr_tick (FUN_003099b0) still = 0. The scenario handler FUN_00332d34
+receives all 24 case-6 (0x1606000b) events but never walks its pending list (+0x6c) to create objects. So the wall
+is no longer delivery — it is the scenario's internal gating: case6 (topology, FUN_0032ecb0) either no-ops in the
+re-host's sub-state, or the object-create walk needs a trigger I'm not sending (a case1 0x16060006 after the burst,
+or a state 0xa->0xb transition event). Reconciling the earlier notes: §7.49.21 put the pending-list walk in case1
+(gated by *(scn+8)==1), while the stock capture (§7.49.35) saw the topology burst as 0x1606000b (case6) — so case6
+likely BUILDS the pending list and case1 (or a state advance) TRIGGERS the walk. Next: static RE (safe now, no
+boot-test running) of FUN_0032ecb0 (case6) and FUN_003325dc + its caller to find the exact sub-state gate / trigger.
+Note: running heavy Ghidra concurrently with a boot-test starves the emulator CPU and fails the boot (§7.49.48/49A),
+so this RE runs only while no boot campaign is active. brick-0, emulator-only. Track B PRIMARY.
