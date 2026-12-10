@@ -2,7 +2,7 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-11-19
+Last updated: 2026-12-10
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).
@@ -11,7 +11,7 @@ Last updated: 2026-11-19
 - The shooting OSD is ours (Path A full-rate). App-launcher actions show a device-seal toast (to prevent dropping to stock).
 
 ## Current issues (real device 2026-11-19)
-- ⛔ **Pressing MENU does not show our menu on the panel** (funcMode=23 state). Input reaches the app and `pushScreen(menu)` works → **suspected on the display side**: the MENU/DISP/playback views seem to submit the OSD through a path other than our hook (`vdf_if_port_send_update`), so our detour-swap has no effect. RE in progress (`docs/RE/display/0005` planned).
+- ⛔ **Pressing MENU does not show our menu on the panel** (funcMode=23 state). Root cause fully RE'd in `docs/RE/display/0005`: funcMode 23 submits OSD via **path B** (FbContainer, phys carried as a BMP handle at record `+28`) while our detour-swap only rewrites path A's phys at `+20`, so the stock widget FB keeps ch53. The recommended fixes — **① consume DISP to block entry to 23** and **② set `mgr+100` (present-disable) while our menu is up** — are **implemented** (`display_rigel.cpp` `stockShooting_consumeDisp`/`stockShooting_end`). 2026-12-10 static audit (`0005 §6`) found the remaining risk: **`funcModeTick()` unconditionally hands a funcMode-23 to stock**, undoing ② if a MENU/DISP keypress *leaks* and spuriously drives stock into 23 while our menu is pushed. So the fix holds only if MENU consumption is perfectly reliable — **awaiting a runtime ch53-record + funcMode dump on device/emulator** (checklist in `0005 §6`) to confirm and, if leaks are real, add a `funcModeTick` our-menu-up guard. No blind code change (device-validated path).
 - Responsiveness: present uses an uncached `/dev/mem` mapping, so ~8MB/s (24~33ms). A **cached mapping** (`GRM_bitmapWriteLockBits`) is the real fix, being verified (`docs/RE/display/0006` planned). Per-row dirty present is a complement (reducing the scan).
 - OSD shown outside shooting modes (funcMode gating not applied), monitor brightness not applied (AM_LOCAL bug) — `docs/AI_DOCS/0002.TODO.md`.
 
