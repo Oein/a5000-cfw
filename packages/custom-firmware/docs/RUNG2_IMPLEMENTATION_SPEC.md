@@ -2961,3 +2961,37 @@ find where the step events (base 0x16060005, object-create = +1 = 0x16060006) ar
 command starts that sequence (EE_START). That is the activation to reproduce for an im.elf-free live-view, and it
 is the replacement-transition orchestration core (CLAUDE.md §4). Track B (im.elf-hosted) remains PRIMARY: im.elf
 runs this SequenceManager natively, so it emits 0x16060006 without reconstruction. brick-0, emulator-only, static.
+
+#### 7.49.22 Next-surface reconnaissance (libMWF/libBizFw): located the orchestration-layer entry points — MWF::ObjIf exported object primitives (CreateObject/ConnectPin/StartObject) + libBizFw SequenceManager; event ids confirmed dynamic (no constant). A potential DIRECT object-graph DRIVE that bypasses the scenario SM. (2026-12-10)
+
+Began the §7.49.21 next surface. Scanned libMWF.so and libBizFw.so.
+
+**libMWF `MWF::ObjIf`** — a clean, exported, NAME-based object-graph API (the primitives the scenario SM ultimately
+drives):
+- `MWF::ObjIf::CreateObject(const char *name, ObjMsg *, ErrCd *)` @libMWF 0x38c7c (`_ZN3MWF5ObjIf12CreateObjectEPKcPNS_6ObjMsgEPNS_5ErrCdE`)
+- `MWF::ObjIf::ConnectPin(void *, ObjMsg *, void *, ObjStatusViewer *)` @0x381d4
+- `MWF::ObjIf::GetPin(void *, ObjMsg *, ErrCd *)` @0x3811c
+- `MWF::ObjIf::StartObject(void *)` @0x37e54 ; `IssueCommandSync/Async` @0x38340/0x3840c
+- `MWF::ObjIf::Init` @0x37cc4 ; `SetEventSender` @0x37dd4 ; `DestroyObject` @0x3873c ; `OpenLib/InitLib` @0x3897c/0x38a70
+- (Mcmd console wrappers ObjIf_Mcmd::CreateObject/ConnectPin/StartObject also present — proof these are driven by name.)
+
+**libBizFw SequenceManager** — the sequence orchestrator: `SequenceManager` ctor @0x3999c, `CreateAndAddSequence`
+@0x39a10, `GetSequenceBySeqId` @0x3a930, `DelayCreateSequence` @0x3b224, `AddCmdFactoryToSequenceManager` @0x3bc40,
+`ObjActiveBaseAvbbc::WaitSequenceEnd(int)` @0x3c164, `ObjectASyncCommandReceiver::RegistSeqMng/RegistSequenceFactory`,
+`SequenceBase::RegistExecCmdFactory/RegistGlobalAccessor`.
+
+**Event ids are dynamic:** neither lib contains the immediate/data word 0x16060005..0x1606000c, confirming the
+scenario SM's activation event ids (§7.49.21) are IdGenerator-assigned at runtime, not static constants — so the
+emitter must be found by call-graph, not constant search.
+
+**Strategic opening.** MWF::ObjIf exposes CreateObject/ConnectPin/StartObject as exported, name-keyed,
+host-callable APIs. This suggests a candidate path that does NOT require reproducing the SequenceManager at all:
+drive the object graph DIRECTLY from engine_host — CreateObject("ObjCamera"/"ObjRenderer"/…), GetPin, ConnectPin,
+StartObject — the same primitives the scenario SM would have issued. This is distinct from every host-side DRIVE
+eliminated in §7.49.15-20 (those targeted the view/model/scenario layer; this targets the object layer beneath it).
+It is NOT yet validated: it needs the correct object names, the ObjMsg construction, and the pin topology/order
+(recall §7.46/7.48: SequencePinConnect guards on pins that earlier sequence steps populate). Next bounded steps:
+(1) decompile MWF::ObjIf::CreateObject + ConnectPin to learn the ObjMsg layout and required args; (2) recover the
+object names + pin-connect order the still-rec sequence uses (from libBizFw sequence tables or the ViewStlRec
+model). If tractable, a direct-ObjIf engine_host DRIVE could create the live-view object graph without the
+SequenceManager — a genuinely new, in-scope avenue. Still brick-0, emulator-only; Track B remains PRIMARY.
