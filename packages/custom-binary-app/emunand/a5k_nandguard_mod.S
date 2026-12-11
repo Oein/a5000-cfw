@@ -22,7 +22,14 @@ __this_module:
     .space (0xbc - 72), 0
     .word init_module
     .space (0x124 - 0xc0), 0
+#ifdef A5K_NO_UNLOAD
+    /* DEVICE build: exit == NULL with init set => sys_delete_module returns EBUSY and
+     * lsmod shows [permanent]. rmmod on a live camera is brick-class (boot/0016 s3.1):
+     * the only exit after `SHADOW active` is a power-cycle. */
+    .word 0
+#else
     .word cleanup_module
+#endif
     .space (316 - 0x128), 0
 
     .section .note.GNU-stack, "", %progbits

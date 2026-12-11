@@ -711,7 +711,7 @@ static void hb_overflow(void)      /* call right after g_overflow is set */
     if (!g_hb_ovf_said) {
         g_hb_ovf_said = 1;
         printk("a5k_nandguard: *** OVERFLOW *** shadow table full (%u slots) -> "
-               "writes FAIL-CLOSED (dropped=%u). STOP experiment; rmmod/reboot to recover.\n",
+               "writes FAIL-CLOSED (dropped=%u). STOP experiment; POWER-CYCLE to recover (never rmmod on a device).\n",
                (u32)SH_N, g_tr[12]);
     }
 }
@@ -1281,6 +1281,7 @@ int init_module(void)
     return 0;
 }
 
+#ifndef A5K_NO_UNLOAD   /* device build has NO teardown code at all (boot/0016 s3.1) */
 void cleanup_module(void)
 {
     k_stop_machine(unpatch_cb, 0, 0);     /* hooks off first: no concurrent sdb_mark */
@@ -1297,6 +1298,7 @@ void cleanup_module(void)
            g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
 }
+#endif /* !A5K_NO_UNLOAD */
 #endif /* !A5K_SHADOW_HOSTTEST */
 
 #else   /* PROBE build */

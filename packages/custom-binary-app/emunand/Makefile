@@ -104,12 +104,16 @@ dev: build/a5k_nandguard_dev.ko
 build/a5k_nandguard_dev.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
 	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
-	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT $(DEVX) \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT -DA5K_NO_UNLOAD $(DEVX) \
 	  $(if $(A5K_HB_EVERY),-DA5K_HB_EVERY=$(A5K_HB_EVERY)u,) \
 	  -Wall -c a5k_nandguard.c -o build/a5k_nandguard_dev.o
-	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
-	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_dev.o build/a5k_nandguard_mod.o -o $@
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -DA5K_NO_UNLOAD -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod_perm.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_dev.o build/a5k_nandguard_mod_perm.o -o $@
 	arm-linux-gnueabi-readelf -s $@ | grep UND
+	@# build-time assertion: the device module must have NO exit pointer and NO teardown symbol
+	@if arm-linux-gnueabi-readelf -r $@ | grep -q cleanup_module; then echo "FATAL: dev build is removable"; rm -f $@; exit 1; fi
+	@if arm-linux-gnueabi-nm $@ | grep -q cleanup_module; then echo "FATAL: dev build has teardown code"; rm -f $@; exit 1; fi
+	@echo "dev: non-removable OK (no cleanup_module reloc/symbol)"
 	file $@
 devbad:
 	$(MAKE) -B dev DEVX=-DA5K_STRICT_SELFTEST_BAD

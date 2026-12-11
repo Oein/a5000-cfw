@@ -3,8 +3,8 @@
 > **Real-device status (2026-12-11, `docs/RE/boot/0016`): NOT READY — do not load on a camera yet.**
 > `rmmod` on a live camera is **brick-class** (diverged FTL handed back to physical NAND): on hardware the
 > only exit after `SHADOW active` is a **power-cycle**. Step 4 below ("rmmod") is **emulator-only**.
-> Sustained write churn currently crashes the kernel through the compressed-partition read path
-> (NAND stays intact). The only target intended for hardware is `dev` (STRICT, all-or-nothing).
+> The RAM shadow overflows after ~4 MB of writes; fail-closed then crashes the stock FTL
+> (NAND stays intact). The `dev` build is non-removable. The only target intended for hardware is `dev` (STRICT, all-or-nothing).
 
 The emuNAND guard makes internal-NAND experiments **brick-safe**: it hooks the
 FTL physical leaves so every write/erase lands in a RAM page-shadow instead of
