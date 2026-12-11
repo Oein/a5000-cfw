@@ -285,7 +285,7 @@ void *worker(void *) {
 
     uicore::Options opt;
     memset(&opt, 0, sizeof opt);
-    opt.shotPath   = "/setting/a5k/ui_shot.ppm";
+    opt.shotPath   = "/android/a5k/ui_shot.ppm";   // RAM tmpfs (debug screenshot; never the internal NAND)
     opt.allowWrite = false;
     opt.frameMs    = env_int("A5K_UI_FRAME_MS", 66);   // ~15 fps
     opt.runSeconds = env_int("A5K_UI_SECS", 0);        // 0 = until reboot

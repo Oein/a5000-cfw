@@ -64,25 +64,28 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 using namespace uicore;
 
 namespace {
 
 // ---- probe log ---------------------------------------------------------------
-// DEFAULT = the RAM tmpfs /android/a5k/rprobe.log (no flash wear). The rate line alone is
-// ~1 line/s, and on the real device the old default (/setting/rprobe.log, NAND rw-FAT) had
-// grown to 1.1 MB of continuous persistent-flash appends (found 2026-12-11) -- against the
-// "no flash writes on device" rule. The crash-surviving persistent copy is now OPT-IN:
-// `touch /android/a5k/rprobe_persist` (or env A5K_RPROBE_PERSIST=1) before injecting.
+// DEFAULT = the RAM tmpfs /android/a5k/rprobe.log (no flash wear). NEVER /setting: that is the
+// camera's internal NAND settings partition (Backup.bin lives there) and our diagnostics have no
+// business on it -- the old default had grown /setting/rprobe.log to 1.1 MB of fsync'd appends on
+// the real device (found + deleted 2026-12-11). A crash-surviving copy is OPT-IN and goes to the
+// removable SD CARD: `touch /android/a5k/rprobe_persist` (or env A5K_RPROBE_PERSIST=1) before
+// injecting -> /android/mnt/sdcard/A5K/rprobe.log.
 void plog(const char *fmt, ...) {
     static int persist = -1;
     if (persist < 0) {
         const char *e = getenv("A5K_RPROBE_PERSIST");
         persist = ((e && *e && *e != '0') || ::access("/android/a5k/rprobe_persist", F_OK) == 0) ? 1 : 0;
+        if (persist) ::mkdir("/android/mnt/sdcard/A5K", 0777);
     }
     int fd = -1;
-    if (persist) fd = ::open("/setting/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (persist) fd = ::open("/android/mnt/sdcard/A5K/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) fd = ::open("/android/a5k/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
     char buf[512];
