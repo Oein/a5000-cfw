@@ -696,6 +696,7 @@ static void sg_stream(u32 *sg, u32 npages,
  * SHADOW .ko stays byte-identical (built as the separate `hb` target). */
 #ifdef A5K_GUARD_SDSTORE
 static u32 g_sds_wr, g_sds_rd, g_sds_ioerr;   /* bios written / read / failed */
+static u32 g_lovl_w, g_lovl_r, g_lovl_err;     /* logical-overlay requests */
 #endif
 #ifdef A5K_GUARD_HEARTBEAT
 #ifndef A5K_HB_EVERY
@@ -709,7 +710,7 @@ static void hb_report(const char *tag)
            tag, g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
-    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr);
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err);
 #endif
 }
 static void hb_overflow(void)      /* call right after g_overflow is set */
@@ -804,6 +805,9 @@ static rdfn make_stub(ulong orig)
 }
 
 #define A5K_FTL_WRFAIL (-0x20001)   /* see the GAP D note below */
+struct hk { const char *name; void *fn; u32 *addr; u32 save[2]; int on; };
+static struct hk g_hk[20];
+static int g_nhk;
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
 /* ===================================================================
  * SDSTORE — the emuNAND proper: page data on the SD card, index in RAM
@@ -842,8 +846,8 @@ static rdfn make_stub(ulong orig)
 #ifndef SDS_SD_DEV
 #define SDS_SD_DEV    ((250u << 20) | 10u)         /* MKDEV(250,10) = mmca10 */
 #endif
-struct sds_cfg { char marker[8]; u32 base_lba; u32 dev; };
-static volatile struct sds_cfg g_sds_cfg = { {'A','5','K','C','F','G','0','1'}, SDS_BASE_LBA, SDS_SD_DEV };
+struct sds_cfg { char marker[8]; u32 base_lba; u32 dev; u32 lovl_lba; u32 lovl_start; u32 lovl_nsect; };
+static volatile struct sds_cfg g_sds_cfg = { {'A','5','K','C','F','G','0','1'}, SDS_BASE_LBA, SDS_SD_DEV, 0, 0, 0 };
 static const char SDS_MAGIC[12] = { 'A','5','K','E','M','U','N','A','N','D','0','1' };
 
 static u32   g_have[NROWS / 32];
@@ -983,6 +987,99 @@ static void sds_erase(u32 pblk)
     for (i = 0; i < PPB; i++) clr_have((pblk << 6) | i);
     set_erased(pblk);
     sds_unlock();
+}
+
+
+/* === LOGICAL OVERLAY (boot/0018 "D2"): a reboot-surviving writable partition =================
+ * The physical store above is only coherent within one boot (the FTL map is rebuilt by the
+ * bootloader). What CAN survive is the partition's LOGICAL content: sector numbers of a
+ * partition are fixed. muminblk_request(q, req, out) is wrapped (the original always runs,
+ * so the FTL completes normally and its physical writes land in the store above):
+ *   WRITE into the covered range: the sectors are also written to an image on the card.
+ *   READ  of the covered range:   the data returned is replaced by the image's.
+ * The image is a full copy of the partition, made by userland BEFORE this module loads and
+ * while the partition is unmounted (dd + a5kstore lovl); the module only checks its header.
+ *   image header (1 sector at cfg.lovl_lba): "A5KLOVL01\0\0\0" u32 lovl_lba, u32 start,
+ *   u32 nsect; data from cfg.lovl_lba + 8.
+ * req[0]=write flag, req[2]=first sector, req[4]=count, req[5]=sg (stride 16: length @8,
+ * bus address of the buffer @0xc, left there by the original's map; VA = bus - 0x40000000).
+ * cfg.lovl_lba == 0: overlay off; the wrapper then only logs the first requests (tap). */
+static int (*g_mbr_orig)(int, int *, int *);
+static u32 g_lovl_on, g_lovl_data, g_lovl_start, g_lovl_nsect;
+static u32 g_lovl_tap;
+#define LOVL_BUS2VA 0x40000000u   /* sg dma_address is the bus address; lowmem VA = bus - 0x40000000 (as in sg_stream) */
+#define LOVL_CHUNK 256u                                  /* sectors per card bio batch (128 KB) */
+static int lovl_xfer(int *req, int is_write)
+{
+    u32 sector = (u32)req[2], count = (u32)req[4], done = 0, seg_off = 0;
+    u8 *sg = (u8 *)(ulong)req[5]; int r = 0;
+    sds_lock();
+    while (done < count && r == 0) {
+        u32 n = count - done, i, cur = sector + done;
+        u8 *b = g_sds_bounce;
+        if (n > LOVL_CHUNK) n = LOVL_CHUNK;
+        if (cur < g_lovl_start || cur + n > g_lovl_start + g_lovl_nsect) {      /* not (fully) ours */
+            if (cur >= g_lovl_start && cur < g_lovl_start + g_lovl_nsect) n = g_lovl_start + g_lovl_nsect - cur;
+            else if (cur < g_lovl_start && cur + n > g_lovl_start) n = g_lovl_start - cur, b = 0;
+            else b = 0;
+        }
+        if (b && !is_write && sds_io(g_lovl_data + (cur - g_lovl_start), n, 0, 0) != 0) { r = -5; break; }
+        for (i = 0; i < n * 512u; ) {                    /* walk the sg list for these n sectors */
+            u8 *va = (u8 *)(ulong)(*(u32 *)(sg + 0xc) - LOVL_BUS2VA) + seg_off;
+            u32 len = *(u32 *)(sg + 8) - seg_off, take = n * 512u - i;
+            if (!len) { r = -5; break; }
+            if (take > len) take = len;
+            if (b) { if (is_write) mcpy(b + i, va, take); else mcpy(va, b + i, take); }
+            i += take; seg_off += take;
+            if (seg_off == *(u32 *)(sg + 8)) { sg += 0x10; seg_off = 0; }
+        }
+        if (r == 0 && b && is_write && sds_io(g_lovl_data + (cur - g_lovl_start), n, 0, 1) != 0) r = -5;
+        done += n;
+    }
+    sds_unlock();
+    return r;
+}
+int lovl_hook(int q, int *req, int *out);
+int lovl_hook(int q, int *req, int *out)
+{
+    int ret = g_mbr_orig(q, req, out);
+    u32 sector = (u32)req[2], count = (u32)req[4];
+    if (!g_lovl_on) {
+        if (g_lovl_tap < 48) { u8 *sg = (u8 *)(ulong)req[5]; g_lovl_tap++;
+            printk("a5k_nandguard: TAP %s sect %u n %u ret %d out %d sg0 va %08x len %u\n", req[0] ? "W" : "R",
+                   sector, count, ret, out ? *out : -1, *(u32 *)(sg + 0xc), *(u32 *)(sg + 8)); }
+        return ret;
+    }
+    if (ret != 0 || !count || sector + count <= g_lovl_start || sector >= g_lovl_start + g_lovl_nsect) return ret;
+    if (req[0]) g_lovl_w++; else g_lovl_r++;
+    if (lovl_xfer(req, req[0] != 0) != 0) {
+        if (!g_lovl_err++) printk("a5k_nandguard: *** LOGICAL OVERLAY I/O FAILED (sect %u n %u) *** request failed; POWER-CYCLE.\n", sector, count);
+        return -5;
+    }
+    return ret;
+}
+/* 0 = hook prepared (overlay on or tap-only); <0 = refuse to load */
+static int lovl_init(void)
+{
+    ulong a = kallsyms_lookup_name("muminblk_request"); u32 *p = (u32 *)(a & ~1UL); u8 *h = g_sds_bounce; u32 i;
+    static const char M[12] = { 'A','5','K','L','O','V','L','0','1',0,0,0 };
+    if (!a || p[0] != 0xe1a0c00du || (p[1] & 0xffff0000u) != 0xe92d0000u) {
+        printk("a5k_nandguard: LOVL muminblk_request %08lx prologue unexpected -- not loading\n", a); return -22; }
+    g_mbr_orig = (void *)make_stub(a);
+    if (!g_mbr_orig) return -12;
+    g_hk[g_nhk].name = "muminblk_request"; g_hk[g_nhk].fn = (void *)lovl_hook; g_hk[g_nhk].addr = p; g_hk[g_nhk].on = 0; g_nhk++;
+    g_lovl_on = 0;
+    if (!g_sds_cfg.lovl_lba) { printk("a5k_nandguard: LOVL off (tap only)\n"); return 0; }
+    if (sds_io(g_sds_cfg.lovl_lba, 1, 0, 0) != 0) return -5;
+    for (i = 0; i < 12; i++) if (h[i] != (u8)M[i]) { printk("a5k_nandguard: LOVL no image header at lba %u -- not loading\n", g_sds_cfg.lovl_lba); return -19; }
+    if ((h[12] | h[13] << 8 | h[14] << 16 | (u32)h[15] << 24) != g_sds_cfg.lovl_lba ||
+        (h[16] | h[17] << 8 | h[18] << 16 | (u32)h[19] << 24) != g_sds_cfg.lovl_start ||
+        (h[20] | h[21] << 8 | h[22] << 16 | (u32)h[23] << 24) != g_sds_cfg.lovl_nsect || !g_sds_cfg.lovl_nsect) {
+        printk("a5k_nandguard: LOVL image header mismatch -- not loading\n"); return -19; }
+    g_lovl_data = g_sds_cfg.lovl_lba + 8; g_lovl_start = g_sds_cfg.lovl_start; g_lovl_nsect = g_sds_cfg.lovl_nsect;
+    g_lovl_on = 1;
+    printk("a5k_nandguard: LOVL on: sectors %u..%u -> card lba %u\n", g_lovl_start, g_lovl_start + g_lovl_nsect - 1, g_lovl_data);
+    return 0;
 }
 /* Open the card and PROVE the extent. 0 = ready; <0 = nothing touched, do not load. */
 static int sds_init(void)
@@ -1172,9 +1269,6 @@ int sh_e_grp(u32 *grp, u32 *out)
  * ever shows real data flowing through a sunk leaf -- a shadowed read of
  * those pages would then miss -- that leaf must be upgraded to a full
  * shadow handler like the main write path.) */
-struct hk { const char *name; void *fn; u32 *addr; u32 save[2]; int on; };
-static struct hk g_hk[16];
-static int g_nhk;
 
 static int patch_cb(void *u)
 {
@@ -1495,6 +1589,9 @@ int init_module(void)
         return -22;
     }
     printk("a5k_nandguard: STRICT identity OK: %d/%d leaves match stock lld.ko\n", g_nhk, STRICT_N);
+#ifdef A5K_GUARD_SDSTORE
+    { int lr = lovl_init(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); return lr; } }
+#endif
 #else
     g_nhk = 0;
     add_hook("mumin_devif_write_pages_in_pblk",      (void *)sh_w_pblk);

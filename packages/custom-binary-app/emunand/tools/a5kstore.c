@@ -174,17 +174,29 @@ static int cmd_hdr(const char *file, uint32_t lba, uint64_t off, uint32_t run_se
     printf("header written: lba=%u sectors=%u file_offset=%llu\n", lba, run_sect, (unsigned long long)off);
     return 0;
 }
-static int cmd_patch(const char *ko, uint32_t lba, int flags)
+static int cmd_patch(const char *ko, uint32_t lba, int nl, uint32_t ll, uint32_t ls, uint32_t ln)
 {
     static uint8_t b[1 << 20]; ssize_t n, i; int hits = 0, at = -1;
     if ((fd = open(ko, O_RDWR)) < 0) { perror(ko); return 1; }
     n = read(fd, b, sizeof b);
-    for (i = 0; i + 20 <= n; i++) if (!memcmp(b + i, "A5KCFG01", 8)) { hits++; at = (int)i; }
+    for (i = 0; i + 28 <= n; i++) if (!memcmp(b + i, "A5KCFG01", 8)) { hits++; at = (int)i; }
     if (hits != 1) { fprintf(stderr, "config marker found %d times (need exactly 1)\n", hits); return 1; }
     put32(b + at + 8, lba);
-    if (flags >= 0) put32(b + at + 16, (uint32_t)flags);          /* bit0 = resume the previous session */
-    if (lseek(fd, at + 8, SEEK_SET) < 0 || write(fd, b + at + 8, 12) != 12) { perror("write"); return 1; }
-    printf("patched %s: base_lba=%u flags=%u\n", ko, lba, le32(b + at + 16));
+    if (nl) { put32(b + at + 16, ll); put32(b + at + 20, ls); put32(b + at + 24, ln); }   /* logical overlay */
+    if (lseek(fd, at + 8, SEEK_SET) < 0 || write(fd, b + at + 8, 20) != 20) { perror("write"); return 1; }
+    printf("patched %s: base_lba=%u lovl_lba=%u start=%u nsect=%u\n", ko, lba, le32(b + at + 16), le32(b + at + 20), le32(b + at + 24));
+    return 0;
+}
+/* header of a logical-overlay partition image: data follows 8 sectors after it */
+static int cmd_lovl(const char *file, uint32_t lba, uint64_t off, uint32_t start, uint32_t nsect)
+{
+    uint8_t h[512]; off64_t sz;
+    if ((fd = open(file, O_RDWR)) < 0) { perror(file); return 1; }
+    sz = lseek64(fd, 0, SEEK_END);
+    if (off % 512 || (off64_t)(off + ((uint64_t)nsect + 8) * 512) > sz) { fprintf(stderr, "image does not fit the file\n"); return 1; }
+    memset(h, 0, sizeof h); memcpy(h, "A5KLOVL01", 9); put32(h + 12, lba); put32(h + 16, start); put32(h + 20, nsect);
+    if (lseek64(fd, (off64_t)off, SEEK_SET) != (off64_t)off || write(fd, h, 512) != 512 || fsync(fd)) { perror("write"); return 1; }
+    printf("lovl header written: lba=%u start=%u nsect=%u file_offset=%llu\n", lba, start, nsect, (unsigned long long)off);
     return 0;
 }
 int main(int c, char **v)
@@ -194,8 +206,11 @@ int main(int c, char **v)
     if (c == 3 && !strcmp(v[1], "free"))  return cmd_free(v[2]);
     if ((c == 4 || c == 6) && !strcmp(v[1], "hdr"))
         return cmd_hdr(v[2], (uint32_t)strtoul(v[3], 0, 0), c == 6 ? strtoull(v[4], 0, 0) : 0, c == 6 ? (uint32_t)strtoul(v[5], 0, 0) : 0);
-    if ((c == 4 || c == 5) && !strcmp(v[1], "patch"))
-        return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), c == 5 ? (int)strtoul(v[4], 0, 0) : -1);
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [flags: 1=resume]\n");
+    if (c == 4 && !strcmp(v[1], "patch")) return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 0, 0, 0, 0);
+    if (c == 7 && !strcmp(v[1], "patch"))
+        return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 1, (uint32_t)strtoul(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
+    if (c == 7 && !strcmp(v[1], "lovl"))
+        return cmd_lovl(v[2], (uint32_t)strtoul(v[3], 0, 0), strtoull(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
+    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect>\n");
     return 64;
 }
