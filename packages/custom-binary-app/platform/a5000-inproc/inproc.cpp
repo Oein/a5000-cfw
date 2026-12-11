@@ -76,15 +76,15 @@ int env_int(const char *name, int def) {
 // Resolve the baked-asset directory WITHOUT relying on env. The manual ptrace-inject
 // path (the real-device deploy) does not propagate env into im.elf, so A5K_UI_ASSETS
 // is typically unset there; without a default the UI silently falls back to the built-in
-// 5x7 font. Probe A5K_UI_ASSETS first, then the two fixed on-device locations (the flash
-// /setting/a5k dir the autostart uses, and the RAM tmpfs the inject path can push to),
+// 5x7 font. Probe A5K_UI_ASSETS first, then the two fixed on-device locations (the SD card
+// A5K/ dir, and the RAM tmpfs the inject path can push to) -- never the internal NAND /setting,
 // using icons.bin as the marker. Returns a static path or 0 (then uicore uses the 5x7
 // fallback, which is now X0.75 pre-squeezed so it still fits the panel).
 const char *resolve_assets_dir() {
     static const char *cands[] = {
         0,                          // [0] replaced by env below
-        "/setting/a5k/assets",
-        "/android/a5k/assets",
+        "/android/mnt/sdcard/A5K/assets",   // removable SD card (persistent home for our files)
+        "/android/a5k/assets",              // RAM tmpfs (pushed per session)
     };
     cands[0] = getenv("A5K_UI_ASSETS");
     for (unsigned i = 0; i < sizeof cands / sizeof cands[0]; i++) {
@@ -266,7 +266,7 @@ void *worker(void *) {
     plat.clock   = a5000::createClock();
     plat.log     = log;
     plat.storage = 0;
-    plat.keymapStore = a5000::createKeymapStore("/setting/a5k/keymap.conf");   // persistent Custom Key map (brick-0)
+    plat.keymapStore = a5000::createKeymapStore("/android/mnt/sdcard/A5K/keymap.conf");   // persistent Custom Key map: SD card, never the internal NAND
     plat.bindings = a5000::bindings(&plat.bindingCount);
     // Stock-shooting passthrough is OPT-IN (env A5K_STOCK_SHOOTING or /android/a5k/stock_shooting):
     // default = OUR UI draws both the shooting OSD and the menu (user: "osd도 우리껄 써"), made

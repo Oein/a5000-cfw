@@ -28,23 +28,23 @@ static u32 fnv1a(const u8 *p, u32 n) {
 }
 
 // ---- file source ----------------------------------------------------------
-static bool fileOpen(void *ctx, const char *name, AssetBlob *out) {
-    const FileAssetDir *d = (const FileAssetDir *)ctx;
-    char path[320];
-    if (snprintf(path, sizeof path, "%s/%s", d->dir, name) >= (int)sizeof path) return false;
-#if defined(UICORE_ASSETS_MMAP)
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 0x7fffffff) { close(fd); return false; }
-    void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (m == MAP_FAILED) return false;
-    out->data = (const u8 *)m;
-    out->size = (u32)st.st_size;
-    out->handle = m;
-    return true;
-#else
+// 8.3 alias for media that only accepts DOS short names (the a5000 SD card is reached through the
+// FuFsys FUSE layer, which rejects long names): drop a leading "font_" -> "F", drop underscores,
+// upper-case. font_ui_12.bin -> FUI12.BIN, font_osd_15.bin -> FOSD15.BIN, icons.bin -> ICONS.BIN.
+static void shortAlias(const char *name, char *out, size_t cap) {
+    size_t o = 0;
+    if (strncmp(name, "font_", 5) == 0) { if (o + 1 < cap) out[o++] = 'F'; name += 5; }
+    for (; *name && o + 1 < cap; ++name) {
+        char ch = *name;
+        if (ch == '_') continue;
+        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+        out[o++] = ch;
+    }
+    out[o] = 0;
+}
+
+// Read a whole file into malloc'd memory (handle = the buffer).
+static bool readWhole(const char *path, AssetBlob *out) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     long n = -1;
@@ -55,18 +55,45 @@ static bool fileOpen(void *ctx, const char *name, AssetBlob *out) {
     size_t got = fread(buf, 1, (size_t)n, f);
     fclose(f);
     if (got != (size_t)n) { free(buf); return false; }
-    out->data = buf;
-    out->size = (u32)n;
-    out->handle = buf;
+    out->data = buf; out->size = (u32)n; out->handle = buf; out->mapped = false;
     return true;
+}
+
+static bool openPath(const char *path, bool removable, AssetBlob *out) {
+#if defined(UICORE_ASSETS_MMAP)
+    // Removable media must NOT be mmap'd: pulling the card would turn the next page fault into a
+    // SIGBUS inside the host process (im.elf). Copy it into RAM instead.
+    if (removable) return readWhole(path, out);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 0x7fffffff) { close(fd); return false; }
+    void *m = mmap(0, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return false;
+    out->data = (const u8 *)m; out->size = (u32)st.st_size; out->handle = m; out->mapped = true;
+    return true;
+#else
+    (void)removable;
+    return readWhole(path, out);
 #endif
+}
+
+static bool fileOpen(void *ctx, const char *name, AssetBlob *out) {
+    const FileAssetDir *d = (const FileAssetDir *)ctx;
+    bool removable = strstr(d->dir, "/sdcard") != 0;
+    char path[320];
+    if (snprintf(path, sizeof path, "%s/%s", d->dir, name) < (int)sizeof path && openPath(path, removable, out)) return true;
+    char alias[64]; shortAlias(name, alias, sizeof alias);
+    if (snprintf(path, sizeof path, "%s/%s", d->dir, alias) >= (int)sizeof path) return false;
+    return openPath(path, removable, out);
 }
 
 static void fileClose(void *ctx, AssetBlob *b) {
     (void)ctx;
     if (!b->handle) return;
 #if defined(UICORE_ASSETS_MMAP)
-    munmap(b->handle, b->size);
+    if (b->mapped) munmap(b->handle, b->size); else free(b->handle);
 #else
     free(b->handle);
 #endif

@@ -18,6 +18,7 @@ struct AssetBlob {
     const u8 *data;
     u32       size;
     void     *handle;   // owned by the source (malloc'd buffer / mapping)
+    bool      mapped;   // true: handle is an mmap (munmap); false: malloc'd (free)
 };
 
 struct AssetSource {

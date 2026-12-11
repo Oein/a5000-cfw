@@ -43,7 +43,7 @@ int main(int argc, char **argv) {
     const char *ctlPath = "/a5k/a5kctl.sock";     // chroot-relative (NATIVE_DEPLOY §3)
     const char *logPath = "/a5k/a5kui.log";
     const char *prefs   = "/a5k/a5kui.prefs";
-    const char *keymapConf = "/setting/a5k/keymap.conf";   // persistent (rw FAT, reboot-recoverable)
+    const char *keymapConf = "/android/mnt/sdcard/A5K/keymap.conf";   // persistent on the SD card (never the internal NAND)
     Options opt; opt.shotPath = "/a5k/a5kui.ppm"; opt.allowWrite = false; opt.frameMs = 200; opt.runSeconds = 0;
 
     for (int i = 1; i < argc; i++) {
