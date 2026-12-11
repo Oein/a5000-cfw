@@ -15,7 +15,13 @@ CC      := arm-linux-gnueabi-gcc
 ARCH    := -march=armv7-a -mthumb -mfpu=vfpv3-d16 -mfloat-abi=softfp
 CXXFLAGS := $(ARCH) -Os -Wall -fPIC -fno-exceptions -fno-rtti -fno-stack-protector \
             -U_FORTIFY_SOURCE -DUICORE_ASSETS_MMAP \
-            -I$(UICORE)/include -I.
+            -I$(UICORE)/include -I. -MMD -MP
+# -MMD -MP: emit header dependency files (.d) next to each object and include them below.
+# Without this a header-only change (e.g. the Canvas layout in uicore/canvas.h) left the
+# objects that include it STALE: on 2026-11-19 canvas.o/gfx.o kept the pre-per-row-dirty Canvas
+# while app.o/display_rigel.o used the new one, so present() saw every row as clean and the
+# panel only updated on the 16th-present safety sweep (the real-device "render cadence" bug,
+# docs/RE/display/0005 §8.10).
 # Debug build: make DEBUG=1 -> -DA5K_DEBUG (in-app dbgcmd/dbgout channel), separate output dir.
 ifeq ($(DEBUG),1)
 CXXFLAGS += -DA5K_DEBUG
@@ -77,6 +83,8 @@ $(OBJDIR)/reuse/sys_a5000.o: $(NATIVE)/platform/a5000/sys_a5000.cpp
 $(TARGETSO): $(UICORE_OBJS) $(LOCAL_OBJS) $(CLOCAL_OBJS) $(REUSE_OBJS)
 	@mkdir -p $(OUT)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+-include $(shell find $(OBJDIR) -name '*.d' 2>/dev/null)
 
 clean:
 	rm -rf build build-debug

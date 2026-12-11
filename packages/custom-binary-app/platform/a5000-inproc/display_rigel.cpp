@@ -69,11 +69,20 @@ using namespace uicore;
 
 namespace {
 
-// ---- persistent probe log (survives a crash+reboot, unlike the tmpfs ui.log) --
-// Writes to /setting/rprobe.log (NAND rw-FAT, persistent) with fsync per line.
-// Used ONLY by the RE probe path; emulator disposable NAND, no brick risk.
+// ---- probe log ---------------------------------------------------------------
+// DEFAULT = the RAM tmpfs /android/a5k/rprobe.log (no flash wear). The rate line alone is
+// ~1 line/s, and on the real device the old default (/setting/rprobe.log, NAND rw-FAT) had
+// grown to 1.1 MB of continuous persistent-flash appends (found 2026-12-11) -- against the
+// "no flash writes on device" rule. The crash-surviving persistent copy is now OPT-IN:
+// `touch /android/a5k/rprobe_persist` (or env A5K_RPROBE_PERSIST=1) before injecting.
 void plog(const char *fmt, ...) {
-    int fd = ::open("/setting/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    static int persist = -1;
+    if (persist < 0) {
+        const char *e = getenv("A5K_RPROBE_PERSIST");
+        persist = ((e && *e && *e != '0') || ::access("/android/a5k/rprobe_persist", F_OK) == 0) ? 1 : 0;
+    }
+    int fd = -1;
+    if (persist) fd = ::open("/setting/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) fd = ::open("/android/a5k/rprobe.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
     char buf[512];
