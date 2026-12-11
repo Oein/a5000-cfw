@@ -174,16 +174,17 @@ static int cmd_hdr(const char *file, uint32_t lba, uint64_t off, uint32_t run_se
     printf("header written: lba=%u sectors=%u file_offset=%llu\n", lba, run_sect, (unsigned long long)off);
     return 0;
 }
-static int cmd_patch(const char *ko, uint32_t lba)
+static int cmd_patch(const char *ko, uint32_t lba, int flags)
 {
     static uint8_t b[1 << 20]; ssize_t n, i; int hits = 0, at = -1;
     if ((fd = open(ko, O_RDWR)) < 0) { perror(ko); return 1; }
     n = read(fd, b, sizeof b);
-    for (i = 0; i + 16 <= n; i++) if (!memcmp(b + i, "A5KCFG01", 8)) { hits++; at = (int)i; }
+    for (i = 0; i + 20 <= n; i++) if (!memcmp(b + i, "A5KCFG01", 8)) { hits++; at = (int)i; }
     if (hits != 1) { fprintf(stderr, "config marker found %d times (need exactly 1)\n", hits); return 1; }
     put32(b + at + 8, lba);
-    if (lseek(fd, at + 8, SEEK_SET) < 0 || write(fd, b + at + 8, 4) != 4) { perror("write"); return 1; }
-    printf("patched %s: base_lba=%u\n", ko, lba);
+    if (flags >= 0) put32(b + at + 16, (uint32_t)flags);          /* bit0 = resume the previous session */
+    if (lseek(fd, at + 8, SEEK_SET) < 0 || write(fd, b + at + 8, 12) != 12) { perror("write"); return 1; }
+    printf("patched %s: base_lba=%u flags=%u\n", ko, lba, le32(b + at + 16));
     return 0;
 }
 int main(int c, char **v)
@@ -193,7 +194,8 @@ int main(int c, char **v)
     if (c == 3 && !strcmp(v[1], "free"))  return cmd_free(v[2]);
     if ((c == 4 || c == 6) && !strcmp(v[1], "hdr"))
         return cmd_hdr(v[2], (uint32_t)strtoul(v[3], 0, 0), c == 6 ? strtoull(v[4], 0, 0) : 0, c == 6 ? (uint32_t)strtoul(v[5], 0, 0) : 0);
-    if (c == 4 && !strcmp(v[1], "patch")) return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0));
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba>\n");
+    if ((c == 4 || c == 5) && !strcmp(v[1], "patch"))
+        return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), c == 5 ? (int)strtoul(v[4], 0, 0) : -1);
+    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [flags: 1=resume]\n");
     return 64;
 }
