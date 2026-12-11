@@ -118,3 +118,19 @@ build/a5k_nandguard_dev.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 devbad:
 	$(MAKE) -B dev DEVX=-DA5K_STRICT_SELFTEST_BAD
 	mv build/a5k_nandguard_dev.ko build/a5k_nandguard_devbad.ko
+
+# emuNAND proper: SD-card page store (direct-mapped, cannot overflow) + STRICT + non-removable.
+# docs/RE/boot/0017. SDS_BASE_LBA is the default extent LBA; the deploy tool patches the
+# "A5KCFG01" config word in a copy of the .ko with the real LBA of the store file.
+emunand: build/a5k_emunand.ko
+build/a5k_emunand.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT -DA5K_NO_UNLOAD -DA5K_GUARD_SDSTORE \
+	  $(if $(A5K_HB_EVERY),-DA5K_HB_EVERY=$(A5K_HB_EVERY)u,) \
+	  -Wall -c a5k_nandguard.c -o build/a5k_emunand.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -DA5K_NO_UNLOAD -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod_perm.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_emunand.o build/a5k_nandguard_mod_perm.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+	@if arm-linux-gnueabi-nm $@ | grep -q cleanup_module; then echo "FATAL: emunand build has teardown code"; rm -f $@; exit 1; fi
+	@echo "emunand: non-removable OK"

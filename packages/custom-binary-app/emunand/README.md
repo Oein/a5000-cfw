@@ -26,11 +26,25 @@ docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand <target>
 
 | target | output | what it is |
 |---|---|---|
-| `shadow` | `a5k_nandguard_shadow.ko` | **production guard** (FTL page-shadow). Verified, md5 `c57f1c80…` (re-baselined from `8068055a…` by the 2026-12-11 fail-closed `-EIO` fix; boot/0014 §9 step 9). |
+| `shadow` | `a5k_nandguard_shadow.ko` | **production guard** (FTL page-shadow). Verified, md5 `b60fd5bb…` (re-baselined from `c57f1c80…` by the SD-store change, which only reorders statements in init for this target; earlier `8068055a…` → `c57f1c80…` by the 2026-12-11 fail-closed `-EIO` fix; boot/0014 §9 step 9). |
 | `hb`     | `a5k_nandguard_hb.ko` | shadow **+ on-device heartbeat/overflow observability** (GAP G). Use this on real hardware to get a go/no-go without the emulator oracle. `make hb A5K_HB_EVERY=16` lowers the summary cadence. |
+| `dev`    | `a5k_nandguard_dev.ko` | shadow + heartbeat + **STRICT** (all-or-nothing identity check of the 16 leaves) + **non-removable** (`[permanent]`, no `cleanup_module`). RAM shadow, so it still overflows after ~4 MB of writes (boot/0016 §5). |
+| `emunand` | `a5k_emunand.ko` | `dev` **+ SD-card store** (`A5K_GUARD_SDSTORE`): every guarded page goes to a contiguous 576 MiB extent on the SD card instead of RAM, so a session is not capacity-limited. No card / no `A5KEMUNAND01` header ⇒ `insmod` fails before anything is patched ⇒ stock. boot/0017. |
+| `devbad` | `a5k_nandguard_devbad.ko` | negative test of STRICT (one deliberately wrong identity word; must refuse to load). |
 | `sdback` | `a5k_nandguard_sdback.ko` | shadow **+ GAP E SD write-back** (within-boot durability; bio binding proven in emulator). |
 | `shtest` | host `test_shadow` | x86 unit tests of the shadow/serialize/restore logic (S1–S10b). No QEMU. |
 | `vdisk` / (default) | `vdisk_fat` / `loop_attach` | FAT raw-file → LBA extent resolver + loop attach (SD backing helpers). |
+
+### SD store helper (`tools/a5kstore.c`)
+Static ARM tool that prepares/locates the store extent (boot/0017 §3):
+`arm-linux-gnueabi-gcc -D_LARGEFILE64_SOURCE -O2 -Wall -static -march=armv7-a -o build/a5kstore tools/a5kstore.c`
+
+| command | effect |
+|---|---|
+| `find <part-dev> <path>` | read-only exFAT walk; prints the file's first LBA, size, and `contiguous=`/`ok=` (needs 1179656 sectors) |
+| `dump <dev> <lba> <nbytes>` | raw read to stdout (verification) |
+| `hdr <file> <abs-lba>` | writes the `A5KEMUNAND01` header through the existing file (never creates it) |
+| `patch <ko> <abs-lba>` | writes the extent's absolute LBA into the module's `A5KCFG01` config word |
 
 `shtest` runs on the host (`cc`), not in the cross image:
 `cd emunand && cc -O1 -g -Wall -Wno-unused-function -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST -o build/test_shadow test_shadow.c && ./build/test_shadow`

@@ -694,6 +694,9 @@ static void sg_stream(u32 *sg, u32 npages,
  * from the hook's process/softirq context) and never mutates guard state, so it
  * cannot change the oracle-delta-0 contract. Gated so the verified production
  * SHADOW .ko stays byte-identical (built as the separate `hb` target). */
+#ifdef A5K_GUARD_SDSTORE
+static u32 g_sds_wr, g_sds_rd, g_sds_ioerr;   /* bios written / read / failed */
+#endif
 #ifdef A5K_GUARD_HEARTBEAT
 #ifndef A5K_HB_EVERY
 #define A5K_HB_EVERY 128u          /* periodic summary every N sunk page-writes */
@@ -705,6 +708,9 @@ static void hb_report(const char *tag)
            "w=%u/%u r=%u/%u e=%u/%u served=%u orig=%u\n",
            tag, g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr);
+#endif
 }
 static void hb_overflow(void)      /* call right after g_overflow is set */
 {
@@ -797,11 +803,243 @@ static rdfn make_stub(ulong orig)
     return (rdfn)st;
 }
 
+#define A5K_FTL_WRFAIL (-0x20001)   /* see the GAP D note below */
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+/* ===================================================================
+ * SDSTORE — the emuNAND proper: page data on the SD card, index in RAM
+ * (docs/RE/boot/0017). Replaces the 2048-slot RAM hash, which overflows after
+ * ~4 MB of writes (boot/0016 s5), with a DIRECT-MAPPED store that covers the
+ * whole NAND and therefore cannot overflow:
+ *   row = (pblk<<6)|page, 0..NROWS-1          (2048 blocks x 64 pages)
+ *   record(row) = SDS_REC_SECT sectors at  base_lba + SDS_HDR_SECT + row*SDS_REC_SECT
+ *                 [0..4096) page data, [4096..4104) OOB, rest 0
+ *   RAM: g_have[] bitmap (16 KB) = "this row lives on the card"; g_erased[] as before.
+ * Pages of one block are adjacent rows => adjacent LBAs => ONE bio per leaf call.
+ *
+ * Session model: VOLATILE. g_have[] starts empty at every insmod, so stale records
+ * from an earlier session are simply never referenced (the FTL's RAM map is rebuilt
+ * from the physical NAND at each cold boot, so an old shadow would be incoherent
+ * with it -- 0009 s6). Power-cycle = stock NAND, as with the RAM shadow.
+ *
+ * The extent is located by a patchable config word (g_sds_cfg, marker "A5KCFG01";
+ * the deploy tool writes the LBA of the preallocated contiguous store file into the
+ * .ko copy before insmod) and PROVEN by an on-card header at that LBA: magic +
+ * its own LBA + length. No card / no header / too short => init fails BEFORE any
+ * patching => stock behaviour (operator requirement: no SD card = stock boot).
+ *
+ * Concurrency: the camera's own card I/O (im.elf: block ioctl / char ioctl) and our
+ * bios all serialize on the per-slot mutex inside mmc_drv.ko (boot/0017 s2). Our
+ * handlers now sleep in I/O, so they take the same lock the stock leaves take
+ * (boss_lld_udm_mutex) around every use of the shared bounce buffer/bitmap. */
+#define NROWS         (NBLK * PPB)                 /* 131072 */
+#define SDS_REC_SECT  9u                           /* 4608 B per record */
+#define SDS_REC_SZ    (SDS_REC_SECT * 512u)
+#define SDS_HDR_SECT  8u
+#define SDS_NEED_SECT (SDS_HDR_SECT + NROWS * SDS_REC_SECT)   /* 1,179,656 = 576 MiB */
+#ifndef SDS_BASE_LBA
+#define SDS_BASE_LBA  2048u
+#endif
+#ifndef SDS_SD_DEV
+#define SDS_SD_DEV    ((250u << 20) | 10u)         /* MKDEV(250,10) = mmca10 */
+#endif
+struct sds_cfg { char marker[8]; u32 base_lba; u32 dev; };
+static volatile struct sds_cfg g_sds_cfg = { {'A','5','K','C','F','G','0','1'}, SDS_BASE_LBA, SDS_SD_DEV };
+static const char SDS_MAGIC[12] = { 'A','5','K','E','M','U','N','A','N','D','0','1' };
+
+static u32   g_have[NROWS / 32];
+static u8   *g_sds_bounce;                         /* PPB * SDS_REC_SZ, vmalloc */
+static void *g_sds_bdev;
+static u32   g_sds_base;
+static volatile int g_sds_done, g_sds_err;
+static void *(*ks_blkdev_get)(u32 dev, int mode, void *holder);
+static void *(*ks_bio_alloc)(u32 gfp, int nvec);
+static int   (*ks_bio_add_page)(void *bio, void *page, u32 len, u32 off);
+static void  (*ks_submit_bio)(int rw, void *bio);
+static void  (*ks_bio_put)(void *bio);
+static void *(*ks_vmalloc_to_page)(const void *addr);
+static void  (*ks_msleep)(u32 ms);
+static int   (*ks_lld_mutex)(int lock);
+
+static int  have(u32 row)     { return (g_have[row >> 5] >> (row & 31)) & 1; }
+static void set_have(u32 row) { if (!have(row)) { g_have[row >> 5] |= 1u << (row & 31); g_sh_count++; } }
+static void clr_have(u32 row) { if (have(row))  { g_have[row >> 5] &= ~(1u << (row & 31)); g_sh_count--; } }
+static void sds_lock(void)    { ks_lld_mutex(1); }
+static void sds_unlock(void)  { ks_lld_mutex(0); }
+static void sds_endio(void *bio, int err) { (void)bio; g_sds_err = err; g_sds_done = 1; }
+
+/* synchronous I/O of nsect sectors at absolute card LBA, to/from g_sds_bounce+boff
+ * (boff page-aligned). Splits into as many bios as the queue limits require.
+ * Process context only. Returns 0, or -1 with g_overflow latched (fail closed). */
+static int sds_io(u32 lba, u32 nsect, u32 boff, int is_write)
+{
+    u32 left = nsect * 512u;
+    if (g_overflow || !g_sds_bdev) return -1;
+    while (left) {
+        void *bio = ks_bio_alloc(0x10 /* GFP_NOIO: may wait, never recurses into FS/NAND */, 128);
+        u32 put = 0; int i;
+        if (!bio) goto fail;
+        *(u32  *)((u8 *)bio + 0x00) = lba;  *(u32 *)((u8 *)bio + 0x04) = 0;   /* bi_sector */
+        *(void **)((u8 *)bio + 0x0c) = g_sds_bdev;                           /* bi_bdev   */
+        *(u32  *)((u8 *)bio + 0x10) |= 1;                                    /* UPTODATE  */
+        *(void **)((u8 *)bio + 0x3c) = (void *)sds_endio;                    /* bi_end_io */
+        *(void **)((u8 *)bio + 0x40) = 0;
+        while (put < left) {
+            u32 len = left - put; void *pg;
+            if (len > 0x1000) len = 0x1000;
+            pg = ks_vmalloc_to_page(g_sds_bounce + boff + put);
+            if (!pg || ks_bio_add_page(bio, pg, len, 0) < (int)len) break;   /* queue limit: submit what fits */
+            put += len;
+        }
+        if (!put) { ks_bio_put(bio); goto fail; }
+        g_sds_done = 0; g_sds_err = 0;
+        ks_submit_bio(is_write ? 1 : 0, bio);
+        for (i = 0; i < 30000 && !g_sds_done; i++) ks_msleep(1);
+        if (!g_sds_done) goto fail;            /* bio still in flight: leak it, never touch the card again */
+        ks_bio_put(bio);
+        if (g_sds_err) goto fail;
+        if (is_write) g_sds_wr++; else g_sds_rd++;
+        lba += put >> 9; boff += put; left -= put;
+    }
+    return 0;
+fail:
+    g_sds_ioerr++;
+    if (!g_overflow) {
+        g_overflow = 1;
+        printk("a5k_nandguard: *** SD STORE I/O FAILED (lba %u, %s, err %d) *** -> NAND writes FAIL-CLOSED. "
+               "POWER-CYCLE to recover.\n", lba, is_write ? "write" : "read", g_sds_err);
+    }
+    return -1;
+}
+static u32 sds_lba(u32 row) { return g_sds_base + SDS_HDR_SECT + row * SDS_REC_SECT; }
+
+static void cb_sds_in(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
+{ (void)c; mcpy(g_sds_bounce + pi * SDS_REC_SZ + within, p, len); }
+static void cb_sds_out(struct sgw *c, u32 pi, u32 within, u8 *p, u32 len)
+{
+    u32 row = (c->pblk << 6) | (c->page0 + pi);
+    if (have(row)) mcpy(p, g_sds_bounce + pi * SDS_REC_SZ + within, len);
+    else if (blk_erased(c->pblk)) mset(p, 0xFF, len);
+    /* else: not ours -> leave the flash bytes the original leaf put there */
+}
+static int sds_range_ok(u32 pblk, u32 page0, u32 npages)
+{ return pblk < NBLK && page0 < PPB && npages >= 1 && npages <= PPB - page0; }
+
+static void sds_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u8 *extra)
+{
+    struct sgw c; u32 i, row0 = (pblk << 6) | page0;
+    c.pblk = pblk; c.page0 = page0; c.npages = npages;
+    if (!sds_range_ok(pblk, page0, npages)) {
+        if (!g_overflow) printk("a5k_nandguard: *** write geometry out of range (pblk %u page %u n %u) *** FAIL-CLOSED\n", pblk, page0, npages);
+        g_overflow = 1; g_tr[12]++; return;
+    }
+    sds_lock();
+    for (i = 0; i < npages; i++) {
+        u8 *r = g_sds_bounce + i * SDS_REC_SZ;
+        mset(r, 0xFF, PAGE_SZ + OOB_SZ); mset(r + PAGE_SZ + OOB_SZ, 0, SDS_REC_SZ - PAGE_SZ - OOB_SZ);
+        if (extra) mcpy(r + PAGE_SZ, extra + i * OOB_SZ, OOB_SZ);
+    }
+    sg_stream(sg, npages, cb_sds_in, &c);
+    if (sds_io(sds_lba(row0), npages * SDS_REC_SECT, 0, 1) == 0)
+        for (i = 0; i < npages; i++) set_have(row0 + i);
+    else g_tr[12]++;
+    sds_unlock();
+}
+static int sds_read(u32 pblk, u32 page0, u32 npages, u32 *out, u32 *sg, u8 *extra, rdfn orig, u32 *raw)
+{
+    struct sgw c; u32 i, row0 = (pblk << 6) | page0, nh = 0, nserv = 0, first = 0, last = 0; int r = 0;
+    c.pblk = pblk; c.page0 = page0; c.npages = npages;
+    if (!sds_range_ok(pblk, page0, npages)) return orig ? orig(raw, npages, out, sg, (u32 *)extra) : A5K_FTL_WRFAIL;
+    sds_lock();
+    for (i = 0; i < npages; i++) {
+        if (have(row0 + i)) { if (!nh) first = i; last = i; nh++; nserv++; }
+        else if (blk_erased(pblk)) nserv++;
+    }
+    if (nserv != npages) {                 /* some pages are still the flash's: read them first */
+        sds_unlock();
+        g_tr[11]++;
+        if (!orig) return A5K_FTL_WRFAIL;
+        r = orig(raw, npages, out, sg, (u32 *)extra);
+        if (!nserv) return r;
+        sds_lock();
+    } else g_tr[10]++;
+    if (nh && sds_io(sds_lba(row0 + first), (last - first + 1) * SDS_REC_SECT, first * SDS_REC_SZ, 0) != 0) {
+        sds_unlock();
+        return A5K_FTL_WRFAIL;             /* cannot serve a page we own: hard error, never stale data */
+    }
+    sg_stream(sg, npages, cb_sds_out, &c);
+    if (extra) for (i = 0; i < npages; i++) {
+        if (have(row0 + i)) mcpy(extra + i * OOB_SZ, g_sds_bounce + i * SDS_REC_SZ + PAGE_SZ, OOB_SZ);
+        else if (blk_erased(pblk)) mset(extra + i * OOB_SZ, 0xFF, OOB_SZ);
+    }
+    sds_unlock();
+    if (nserv == npages) { if (out) *out = npages; return 0; }
+    return r;
+}
+static void sds_erase(u32 pblk)
+{
+    u32 i;
+    if (pblk >= NBLK) { g_overflow = 1; g_tr[12]++; return; }
+    sds_lock();
+    for (i = 0; i < PPB; i++) clr_have((pblk << 6) | i);
+    set_erased(pblk);
+    sds_unlock();
+}
+/* Open the card and PROVE the extent. 0 = ready; <0 = nothing touched, do not load. */
+static int sds_init(void)
+{
+    void *bd; u8 *h; u32 i, hb, hl;
+    ks_blkdev_get      = (void *)kallsyms_lookup_name("blkdev_get_by_dev");
+    ks_bio_alloc       = (void *)kallsyms_lookup_name("bio_alloc");
+    ks_bio_add_page    = (void *)kallsyms_lookup_name("bio_add_page");
+    ks_submit_bio      = (void *)kallsyms_lookup_name("submit_bio");
+    ks_bio_put         = (void *)kallsyms_lookup_name("bio_put");
+    ks_vmalloc_to_page = (void *)kallsyms_lookup_name("vmalloc_to_page");
+    ks_msleep          = (void *)kallsyms_lookup_name("msleep");
+    ks_lld_mutex       = (void *)kallsyms_lookup_name("boss_lld_udm_mutex");
+    if (!ks_blkdev_get || !ks_bio_alloc || !ks_bio_add_page || !ks_submit_bio || !ks_bio_put ||
+        !ks_vmalloc_to_page || !ks_msleep || !ks_lld_mutex) {
+        printk("a5k_nandguard: SDSTORE helper resolve failed\n"); return -2;
+    }
+    g_sds_bounce = (u8 *)k_vmalloc(PPB * SDS_REC_SZ);
+    if (!g_sds_bounce) { printk("a5k_nandguard: SDSTORE bounce alloc failed\n"); return -12; }
+    g_sds_base = g_sds_cfg.base_lba;
+    bd = ks_blkdev_get(g_sds_cfg.dev, 3 /* FMODE_READ|FMODE_WRITE */, 0);
+    if ((ulong)bd >= (ulong)-4095) {
+        printk("a5k_nandguard: SDSTORE no SD card (blkdev_get %x -> %ld) -- not loading, stock behaviour\n",
+               g_sds_cfg.dev, (long)bd);
+        k_vfree(g_sds_bounce); return -19;
+    }
+    g_sds_bdev = bd;
+    for (i = 0; i < NROWS / 32; i++) g_have[i] = 0;
+    h = g_sds_bounce;
+    if (sds_io(g_sds_base, SDS_HDR_SECT, 0, 0) != 0) goto bad;
+    for (i = 0; i < 12; i++) if (h[i] != (u8)SDS_MAGIC[i]) goto nohdr;
+    hb = h[12] | (h[13] << 8) | (h[14] << 16) | ((u32)h[15] << 24);
+    hl = h[16] | (h[17] << 8) | (h[18] << 16) | ((u32)h[19] << 24);
+    if (hb != g_sds_base || hl < SDS_NEED_SECT) {
+        printk("a5k_nandguard: SDSTORE header mismatch (hdr lba %u len %u; cfg lba %u need %u)\n",
+               hb, hl, g_sds_base, (u32)SDS_NEED_SECT);
+        goto bad;
+    }
+    printk("a5k_nandguard: SDSTORE ready: dev %x lba %u len %u sectors (%u rows x %u B)\n",
+           g_sds_cfg.dev, g_sds_base, hl, (u32)NROWS, (u32)SDS_REC_SZ);
+    return 0;
+nohdr:
+    printk("a5k_nandguard: SDSTORE no A5KEMUNAND01 header at lba %u -- not loading, stock behaviour\n", g_sds_base);
+bad:
+    g_sds_bdev = 0; g_overflow = 0;         /* extent unproven: never write there */
+    return -19;
+}
+#endif /* A5K_GUARD_SDSTORE */
+
 /* === write hooks === */
 static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
 {
     struct sgw c; c.pblk = pblk; c.page0 = page0; c.npages = npages;
     g_tr[6] = pblk; g_tr[7] = page0; g_tr[8] = npages;
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+    (void)c; sds_write(pblk, page0, npages, sg, (u8 *)extra); g_tr[9] = g_sh_count; return;
+#endif
     sg_stream(sg, npages, cb_capture, &c);
     oob_capture(pblk, page0, npages, (u8 *)extra);
     /* GAP C (boot/0014 §5): do NOT clear the whole-block erased flag here. A
@@ -824,7 +1062,9 @@ static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
  * would trigger the infinite retire/retry on a permanently-full shadow (= hang
  * too). -0x20001 is the one value that yields a clean, terminal -EIO with no retry
  * and no block retirement. (-0x10005 direct is an equivalent alternative.) */
+#ifndef A5K_FTL_WRFAIL
 #define A5K_FTL_WRFAIL (-0x20001)
+#endif
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra);
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
 {
@@ -862,6 +1102,9 @@ static int do_read(u32 pblk, u32 page0, u32 npages, u32 *out, u32 *sg,
 {
     struct sgw c; c.pblk = pblk; c.page0 = page0; c.npages = npages;
     g_tr[6] = pblk; g_tr[7] = page0; g_tr[8] = npages;
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+    (void)c; return sds_read(pblk, page0, npages, out, sg, (u8 *)extra, orig, raw);
+#endif
     if (all_shadowed(pblk, page0, npages)) {
         g_tr[10]++;
         sg_stream(sg, npages, cb_serve, &c);
@@ -899,6 +1142,9 @@ int sh_r_grp(u32 *pg, u32 npages, u32 *out, u32 *sg, u32 *extra)
 static void do_erase(u32 pblk)
 {
     u32 i;
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+    (void)i; sds_erase(pblk); g_tr[6] = pblk; return;
+#endif
     for (i = 0; i < PPB; i++) sh_del((pblk << 6) | i);  /* invalidate page data */
     set_erased(pblk);                                   /* reads now 0xFF */
     g_tr[6] = pblk;
@@ -1214,17 +1460,25 @@ int init_module(void)
                k_vmalloc, k_vfree, k_stop_machine, k_module_alloc);
         return -2;
     }
+#ifdef A5K_GUARD_SDSTORE
+    g_sh_count = g_sh_full = g_overflow = 0;
+    { int sr = sds_init(); if (sr != 0) return sr; }   /* no card / no proven extent => stock */
+    g_slot = (struct sh_slot *)k_vmalloc(16); g_data = (u8 *)k_vmalloc(16);   /* unused placeholders */
+#else
     g_slot = (struct sh_slot *)k_vmalloc(SH_N * sizeof(struct sh_slot));
     g_data = (u8 *)k_vmalloc((ulong)SH_N * ENT_SZ);
+#endif
     if (!g_slot || !g_data) {
         printk("a5k_nandguard: shadow alloc failed\n");
         if (g_slot) k_vfree(g_slot);
         if (g_data) k_vfree(g_data);
         return -12;
     }
+#ifndef A5K_GUARD_SDSTORE
     for (i = 0; i < SH_N; i++) g_slot[i].state = ST_EMPTY;
-    for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
     g_sh_count = g_sh_full = g_overflow = 0;
+#endif
+    for (i = 0; i < NBLK / 32; i++) g_erased[i] = 0;
     for (i = 0; i < 16; i++) g_tr[i] = 0;
 
     /* original read-leaf trampolines (for partial-shadow reads) */
