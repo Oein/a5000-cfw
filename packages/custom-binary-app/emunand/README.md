@@ -20,7 +20,7 @@ docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand <target>
 
 | target | output | what it is |
 |---|---|---|
-| `shadow` | `a5k_nandguard_shadow.ko` | **production guard** (FTL page-shadow). Verified, md5 `8068055a…` — keep byte-identical. |
+| `shadow` | `a5k_nandguard_shadow.ko` | **production guard** (FTL page-shadow). Verified, md5 `c57f1c80…` (re-baselined from `8068055a…` by the 2026-12-11 fail-closed `-EIO` fix; boot/0014 §9 step 9). |
 | `hb`     | `a5k_nandguard_hb.ko` | shadow **+ on-device heartbeat/overflow observability** (GAP G). Use this on real hardware to get a go/no-go without the emulator oracle. `make hb A5K_HB_EVERY=16` lowers the summary cadence. |
 | `sdback` | `a5k_nandguard_sdback.ko` | shadow **+ GAP E SD write-back** (within-boot durability; bio binding proven in emulator). |
 | `shtest` | host `test_shadow` | x86 unit tests of the shadow/serialize/restore logic (S1–S10b). No QEMU. |
@@ -46,11 +46,12 @@ route-b chain (RAM tmpfs `/android/a5k/`, never flash).
      capturing writes; `overflow` must stay `0`.
    - `*** OVERFLOW *** ... writes FAIL-CLOSED` — **STOP**: the shadow table is
      full, further writes are refused. This is NAND-safe (zero flash writes,
-     oracle delta 0 confirmed), but note the current fail-closed return
-     (`A5K_FTL_WRFAIL=1`) makes the FTL retry/spin, so the *writing process can
-     hang* and the console can flood — **power-cycle to recover** (reboot restores
-     stock NAND). Sizing the shadow (`SH_N`) to the experiment avoids overflow;
-     the clean-`-EIO` status-code refinement is a tracked item (boot/0014 §9 step 9).
+     oracle delta 0 confirmed). Fail-closed returns `-EIO` to the writer (fixed
+     2026-12-11, `A5K_FTL_WRFAIL=-0x20001`; the old `1` made the FTL hang) so the
+     operation *fails* rather than *hangs* — recover by freeing the condition or
+     `rmmod`/reboot (reboot restores stock NAND). Size the shadow (`SH_N`) to the
+     experiment to avoid overflow; at production `SH_N=2048` it needs ~8.4 MB of
+     distinct pages in one session.
 4. **Recover.** `rmmod a5k_nandguard_hb` (prints the final summary and restores
    the original leaves), **or** power-cycle. Either returns NAND to stock.
 

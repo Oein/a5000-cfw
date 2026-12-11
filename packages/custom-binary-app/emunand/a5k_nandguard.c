@@ -812,12 +812,19 @@ static void do_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u32 *extra)
      * shadow slot = written, else erased-flag = 0xFF, else flash overlay. */
     g_tr[9] = g_sh_count;
 }
-/* GAP D (boot/0014 §9.3): non-zero = write failed. 0 is the only success code
- * the FTL expects; any non-zero makes it treat the program as failed (retry on
- * another block / retire the block, whose retire leaf we now sink, GAP A) rather
- * than believing bytes landed that are nowhere. Exact FTL status enum TBC on the
- * emulator E1 re-run; non-zero is the fail-closed contract. */
-#define A5K_FTL_WRFAIL 1
+/* GAP D fail-closed code (boot/0014 §9 step 9, resolved by RE of nand.ko/lld.ko).
+ * The FTL routes the write-leaf return value as: 0=success; -0x20007=program-fail
+ * -> retire-and-RETRY the block in a loop (mumin_ebm_write_ltus / FUN_00018114);
+ * -0x20001=FATAL write fault -> FUN_0001f980 @0x1f980 remaps it to the terminal
+ * -0x10005, SKIPS retirement (set_ppeb) and the retry loop, and it propagates
+ * mumin_ext_write_scts -> muminblk_request -> block layer -> write()=-EIO.
+ * So fail-closed MUST be -0x20001: a positive value like 1 is outside the FTL's
+ * negative-errno domain and is NOT seen as a hard error at completion -> the
+ * request never terminates -> write() HANGS (observed on the emulator); -0x20007
+ * would trigger the infinite retire/retry on a permanently-full shadow (= hang
+ * too). -0x20001 is the one value that yields a clean, terminal -EIO with no retry
+ * and no block retirement. (-0x10005 direct is an equivalent alternative.) */
+#define A5K_FTL_WRFAIL (-0x20001)
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra);
 int sh_w_pblk(u32 *ppage, u32 npages, u32 *out, u32 *sg, u32 *extra)
 {
