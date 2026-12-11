@@ -95,3 +95,22 @@ vdisk: build/vdisk_fat
 build/vdisk_fat: vdisk_fat.c | build
 	$(CC) $(CFLAGS) -std=gnu99 -o $@ vdisk_fat.c
 	file $@
+
+# DEVICE build: shadow + heartbeat + STRICT (all-or-nothing install with byte-identity against
+# the stock lld.ko, + ldec_write fail-closed tripwire). This is the ONLY target meant for a real
+# camera (docs/RE/boot/0016). `devbad` = the same with one expected word wrong (negative test:
+# insmod must refuse and patch nothing).
+dev: build/a5k_nandguard_dev.ko
+build/a5k_nandguard_dev.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT $(DEVX) \
+	  $(if $(A5K_HB_EVERY),-DA5K_HB_EVERY=$(A5K_HB_EVERY)u,) \
+	  -Wall -c a5k_nandguard.c -o build/a5k_nandguard_dev.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nandguard_dev.o build/a5k_nandguard_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+	file $@
+devbad:
+	$(MAKE) -B dev DEVX=-DA5K_STRICT_SELFTEST_BAD
+	mv build/a5k_nandguard_dev.ko build/a5k_nandguard_devbad.ko

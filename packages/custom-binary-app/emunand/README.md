@@ -1,5 +1,11 @@
 # emuNAND — NAND write-guard (brick-safety substrate)
 
+> **Real-device status (2026-12-11, `docs/RE/boot/0016`): NOT READY — do not load on a camera yet.**
+> `rmmod` on a live camera is **brick-class** (diverged FTL handed back to physical NAND): on hardware the
+> only exit after `SHADOW active` is a **power-cycle**. Step 4 below ("rmmod") is **emulator-only**.
+> Sustained write churn currently crashes the kernel through the compressed-partition read path
+> (NAND stays intact). The only target intended for hardware is `dev` (STRICT, all-or-nothing).
+
 The emuNAND guard makes internal-NAND experiments **brick-safe**: it hooks the
 FTL physical leaves so every write/erase lands in a RAM page-shadow instead of
 flash. The real NAND returns byte-identical on cold boot (reboot = full

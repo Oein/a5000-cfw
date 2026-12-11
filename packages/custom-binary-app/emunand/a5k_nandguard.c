@@ -995,6 +995,85 @@ static void add_sink(const char *name)
     printk("a5k_nandguard: sink %s @ %08lx (was %08x %08x)\n", name, a, p[0], p[1]);
 }
 
+#if defined(A5K_GUARD_STRICT) && !defined(A5K_SHADOW_HOSTTEST)
+/* --- STRICT (real-device) install: ALL-OR-NOTHING + byte-identity ---------------
+ * The lenient install above skips a leaf it cannot resolve/verify and patches the
+ * rest. On the emulator that is a diagnostic convenience; on a real camera a PARTIAL
+ * hook set is the worst state (some writes shadowed, some reaching flash => an
+ * inconsistent on-flash FTL image, with no recovery path). STRICT therefore:
+ *   1. requires EVERY leaf in the table to resolve, and its first two words to equal
+ *      the stock lld.ko bytes (firmware 1.10 kmod/lld.ko md5 eeae7b58..., symbol
+ *      offsets == the live addresses seen on the device, boot/0016) -- i.e. it proves
+ *      it is patching exactly the code that was reverse-engineered and emulated;
+ *   2. patches nothing unless all of them pass (and the helpers/stubs exist);
+ *   3. also takes mumin_devif_ldec_write (cmd 1, compressed write -- the one mutating
+ *      leaf the lenient set leaves live) as a FAIL-CLOSED tripwire: it returns the FTL
+ *      write error and counts, so no compressed write can reach flash while guarded.
+ * Build: -DA5K_GUARD_SHADOW -DA5K_GUARD_STRICT (Makefile target `dev`).
+ * -DA5K_STRICT_SELFTEST_BAD makes one expected word wrong: the negative test that the
+ * refuse path really patches nothing. */
+static volatile u32 g_ldecw;                  /* blocked compressed-write attempts */
+int sh_ldec_w(void);
+int sh_ldec_w(void)
+{
+    if (g_ldecw++ == 0)
+        printk("a5k_nandguard: *** ldec_write BLOCKED (compressed write attempted while guarded) ***\n");
+    return -0x20001;                          /* == A5K_FTL_WRFAIL: fail closed */
+}
+struct strict_leaf { const char *name; u32 w0, w1; void *fn; };   /* fn==0 -> sink */
+static const struct strict_leaf STRICT[] = {
+    { "mumin_devif_write_pages_in_pblk",           0xe1a0c00du, 0xe92dddf0u, (void *)sh_w_pblk },
+    { "mumin_devif_write_pages_in_pblkgroup",      0xe1a0c00du, 0xe92ddff0u, (void *)sh_w_grp  },
+    { "mumin_devif_read_pages_in_pblk",            0xe1a0c00du, 0xe92dddf0u, (void *)sh_r_pblk },
+    { "mumin_devif_read_pages_in_pblkgroup",       0xe1a0c00du, 0xe92ddff0u, (void *)sh_r_grp  },
+    { "mumin_devif_erase_pblk",                    0xe1a0c00du, 0xe92dd818u, (void *)sh_e_pblk },
+    { "mumin_devif_erase_pblkgroup",               0xe1a0c00du, 0xe92dd9f0u, (void *)sh_e_grp  },
+    { "mumin_devif_write_lowerpages_in_pblk",      0xe1a0c00du, 0xe92dd800u, 0 },
+    { "mumin_devif_write_lowerpages_in_pblkgroup", 0xe1a0c00du, 0xe92dd800u, 0 },
+    { "mumin_devif_write_extra_of_page",           0xe1a0c00du, 0xe92dd9f8u, 0 },
+    { "mumin_devif_write_extra_of_lowerpage",      0xe1a0c00du, 0xe92dd800u, 0 },
+    { "mumin_devif_dbg_write_raw_page",            0xe1a0c00du, 0xe92dd9f8u, 0 },
+    { "PNAND_WritePage",                           0xe1a0c00du, 0xe92dd9f8u, 0 },
+    { "PNAND_ErasePBlock",                         0xe1a0c00du, 0xe92dd830u, 0 },
+    { "mumin_devif_mark_bad_pblk",                 0xe1a0c00du, 0xe92dd878u, 0 },
+    { "mumin_devif_mark_bad_pblkgroup",            0xe1a0c00du, 0xe92dddf0u, 0 },
+#ifdef A5K_STRICT_SELFTEST_BAD
+    { "mumin_devif_ldec_write",                    0xe1a0c00du, 0xdeadbeefu, (void *)sh_ldec_w },
+#else
+    { "mumin_devif_ldec_write",                    0xe1a0c00du, 0xe92ddff0u, (void *)sh_ldec_w },
+#endif
+};
+#define STRICT_N ((int)(sizeof(STRICT) / sizeof(STRICT[0])))
+
+/* Returns 0 and fills g_hk[] with all STRICT_N leaves, or -1 having touched NOTHING. */
+static int strict_collect(void)
+{
+    int i, bad = 0;
+    if (STRICT_N > (int)(sizeof(g_hk) / sizeof(g_hk[0]))) return -1;
+    g_nhk = 0;
+    for (i = 0; i < STRICT_N; i++) {
+        ulong a = kallsyms_lookup_name(STRICT[i].name);
+        u32 *p = (u32 *)(a & ~1UL);
+        if (!a) { printk("a5k_nandguard: STRICT %s NOT FOUND\n", STRICT[i].name); bad++; continue; }
+        if (a & 1UL) { printk("a5k_nandguard: STRICT %s is Thumb (%08lx)\n", STRICT[i].name, a); bad++; continue; }
+        if (p[0] != STRICT[i].w0 || p[1] != STRICT[i].w1) {
+            printk("a5k_nandguard: STRICT %s @%08lx bytes %08x %08x != expected %08x %08x\n",
+                   STRICT[i].name, a, p[0], p[1], STRICT[i].w0, STRICT[i].w1);
+            bad++; continue;
+        }
+        g_hk[g_nhk].name = STRICT[i].name; g_hk[g_nhk].fn = STRICT[i].fn;
+        g_hk[g_nhk].addr = p; g_hk[g_nhk].on = 0; g_nhk++;
+    }
+    if (bad || g_nhk != STRICT_N) {
+        printk("a5k_nandguard: STRICT REFUSED: %d of %d leaves failed identity check -- NOTHING PATCHED\n",
+               bad, STRICT_N);
+        g_nhk = 0;
+        return -1;
+    }
+    return 0;
+}
+#endif /* A5K_GUARD_STRICT */
+
 #if defined(A5K_GUARD_SDBACK) && !defined(A5K_SHADOW_HOSTTEST)
 /* --- GAP E kernel block-I/O binding (bio) — see docs/RE/boot/0014 §7 ---
  * The sink/src of the flush/restore engine (host-tested, above) are wired here to
@@ -1154,6 +1233,15 @@ int init_module(void)
     g_orig_rd_pblk = rdp ? make_stub(rdp) : 0;
     g_orig_rd_grp  = rdg ? make_stub(rdg) : 0;
 
+#ifdef A5K_GUARD_STRICT
+    if (!g_flush || !g_orig_rd_pblk || !g_orig_rd_grp || strict_collect() != 0) {
+        printk("a5k_nandguard: STRICT abort (flush=%p stubs=%p/%p) -- stock NAND path untouched\n",
+               (void *)g_flush, (void *)g_orig_rd_pblk, (void *)g_orig_rd_grp);
+        k_vfree(g_slot); k_vfree(g_data);
+        return -22;
+    }
+    printk("a5k_nandguard: STRICT identity OK: %d/%d leaves match stock lld.ko\n", g_nhk, STRICT_N);
+#else
     g_nhk = 0;
     add_hook("mumin_devif_write_pages_in_pblk",      (void *)sh_w_pblk);
     add_hook("mumin_devif_write_pages_in_pblkgroup", (void *)sh_w_grp);
@@ -1183,6 +1271,7 @@ int init_module(void)
         k_vfree(g_slot); k_vfree(g_data);
         return -2;
     }
+#endif
     k_stop_machine(patch_cb, 0, 0);
     printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
            g_nhk, (void *)g_tr);
@@ -1200,6 +1289,9 @@ void cleanup_module(void)
 #endif
     k_vfree(g_slot);
     k_vfree(g_data);
+#ifdef A5K_GUARD_STRICT
+    printk("a5k_nandguard: ldec_write blocked %u time(s)\n", g_ldecw);
+#endif
     printk("a5k_nandguard: SHADOW restored (%u pages shadowed, %u overflow), "
            "w=%u/%u r=%u/%u e=%u/%u served=%u orig=%u\n",
            g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
