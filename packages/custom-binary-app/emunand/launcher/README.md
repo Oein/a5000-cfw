@@ -8,7 +8,9 @@ sh /android/mnt/sdcard/A5K/LAUNCH.SH
 ```
 
 Part 1 loads the SD-backed NAND guard (`a5k_emunand.ko`), enables the `/setting` logical
-overlay, re-mounts `/setting` on top of it and reloads the settings RAM image (`a5k_bkreload.ko`).
+overlay, re-mounts `/setting` on top of it, reloads the settings RAM image (`a5k_bkreload.ko`)
+and then makes the camera re-read the reloaded settings (engine resync, `a5kresync.so`,
+docs/RE/settings/0005).
 If the card payload is missing or invalid, or a step fails before the guard is loaded, the camera
 stays stock. Part 2 injects the custom UI (`a5kinproc.so`) into the running `im.elf` with
 `a5kinject` (ptrace + `dlopen` inside the process, no file outside tmpfs). Later a launcher app will start this script; in the emulator the test harness runs
@@ -23,10 +25,11 @@ it with one guest command.
 | `EMUNAND.KO` / `BKRELOAD.KO` | `build/a5k_emunand.ko` / `build/a5k_bkreload.ko`, unpatched |
 | `A5KSTORE` | static ARM `build/a5kstore` |
 | `A5KUI.SO` | Track B UI, `platform/a5000-inproc/build/a5kinproc.so` (optional: absent = emuNAND only) |
-| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (optional, together with `A5KUI.SO`) |
+| `A5KRSYNC.SO` | one-shot engine resync, `platform/a5000-inproc/build/a5kresync.so` (absent = no resync, exit 4) |
+| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO` and `A5KRSYNC.SO`) |
 | `ASSETS/` | UI font/icon atlases (`icons.bin` + `font_*.bin` under their 8.3 aliases `FUI12.BIN`, `FOSD15.BIN`, ...), read by the UI itself at start; absent = built-in 5x7 font |
 | `keymap.conf` | written by the UI when the user saves a custom key map |
-| `MD5SUMS` | `md5  NAME` lines for the five executables/modules above (LF line endings) |
+| `MD5SUMS` | `md5  NAME` lines for the executables/modules above (LF line endings) |
 | `LAUNCH.SH` | the launcher |
 | `LAUNCH.LOG` | appended by the launcher; rotated to `LAUNCH.OLD` above 64 KiB |
 
@@ -57,7 +60,22 @@ it with one guest command.
    interrupted enroll is simply redone on the next run.
 4. `insmod` the guard. If it fails, `/setting` is mounted stock again and the script exits 1.
 5. Mount `/setting` again (now served from the card image) and `insmod` the one-shot reload.
-   Success is the `a5k_bkreload: reloaded from file` kernel-log line.
+   Success is the `a5k_bkreload: reloaded from file` kernel-log line. The launcher then writes
+   the tmpfs marker `/android/a5k/bkreload.done`.
+5b. **Engine resync.** `im.elf` built its setting models from the internal NAND at boot, so after
+   the reload the camera still shows the NAND values, and the next setting change (stock menu or
+   ours) would store some of them back over the card values (docs/RE/settings/0005 §3). The
+   launcher copies `A5KRSYNC.SO` and `A5KINJ` to tmpfs, checks their md5 and injects
+   `a5kresync.so` into `im.elf` (`a5kinject ... c37cc`, as for the UI). Its constructor starts a
+   thread that waits (up to 60 s) for the shooting screen and calls the stock set-init for the
+   current mode, `CmnViewBigModelUtil::setInitForRec(view, 0, 1, 2)`: the call the stock mode
+   selector makes. It re-reads the store and writes nothing of the old engine state back (the
+   only store write is the init-state flag `0x10708B9 = 2`, the value a stock mode selection
+   leaves). The result is the line in `/android/a5k/resync.res` (`OK ...` / `NOTNOW ...` /
+   `FAIL ...`), copied into `LAUNCH.LOG` together with `resync.log`; success also writes
+   `/android/a5k/resync.done`. The launcher waits `A5K_RESYNC_WAIT` seconds (default 70). A
+   resync failure never stops the camera or part 2; it gives exit 4. The library stays mapped
+   and idle; a second launcher run in the same boot does not inject it again.
 
 6. **Custom UI.** Nothing to do if `a5kinproc` is already mapped in `im.elf`
    (`/proc/<pid>/maps`), so a second run is a no-op. If `A5KUI.SO` and `A5KINJ` are both
@@ -69,13 +87,20 @@ it with one guest command.
    and the UI writes `inproc: uicore UI running` to `/android/a5k/ui.log` within
    `A5K_UI_WAIT` seconds (default 60). The first 40 lines of `ui.log` are copied into
    `LAUNCH.LOG` (the UI's own log is RAM only). Part 2 is not tried when part 1 failed.
+   At its start the UI repeats the resync if `bkreload.done` exists but `resync.done` does not,
+   and before its first setting write it tries again; while the engine is not re-synced it
+   refuses setting writes.
 
 Exit codes: 0 = everything requested is up, or already up, or the UI payload is absent
 (emuNAND only). 1 = failed, camera stock (`/setting` mounted from physical NAND, module not
 loaded, no UI). 2 = failed **after** an irreversible step: the guard loaded (the NAND stays
 protected), or `im.elf` was lost during the inject; a power cycle returns the camera to stock.
 3 = the UI is not up (copy, md5, inject or verification failed) while `im.elf` is alive; part 1
-is unaffected (the emuNAND stays up).
+is unaffected (the emuNAND stays up). 4 = everything requested is up, but the engine was not
+re-synced after the reload (`A5KRSYNC.SO` absent, or its inject or the resync failed, and the UI
+did not manage it either): the camera shows the internal-NAND values and a setting change in the
+stock menu would store them over the card values. The card values stay intact until such a
+change. Selecting a shooting mode in the stock mode selector also re-syncs.
 
 `A5K_PARTS` selects the parts: `emunand,ui` (default), `emunand` (no UI), `ui` (UI without the
 emuNAND; `/setting` stays on the physical NAND).
@@ -95,14 +120,16 @@ overlay is the card image.
 
 Test-only knob: `A5K_FAULT=insmod` patches a wrong store LBA, so the module refuses after the
 umount. `A5K_FAULT=enroll` fails right after the enroll copy. Both exercise the stock-restore
-path.
+path. `A5K_FAULT=resync` skips step 5b (exit 4); a later run of the launcher (part 1 is then
+skipped) does the resync, so a test can capture the stale state in between.
 
 ## Emulator
 
-`mkcard.py OUT.img [--build DIR] [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--assets DIR]
-[--no-assets] [--damage emuhdr,fragment,truncate,noko,badmd5,uibad]` writes an MBR + FAT32 card
+`mkcard.py OUT.img [--build DIR] [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--resync-so FILE]
+[--no-resync] [--assets DIR] [--no-assets] [--damage emuhdr,fragment,truncate,noko,badmd5,uibad]` writes an MBR + FAT32 card
 (SDHC layout from `packages/emulator/tools/mksd.py`) with the layout above, from the repo build
-outputs (`--build` for the emuNAND files, `platform/a5000-inproc/build/a5kinproc.so`,
+outputs (`--build` for the emuNAND files, `platform/a5000-inproc/build/a5kinproc.so` and
+`a5kresync.so`,
 `packages/emulator/tools/a5kinject`, `uicore/build/assets`). `uibad` flips one byte of
 `A5KUI.SO` on the card while `MD5SUMS` keeps the good sum. `mkcard.py --damage-existing emuhdr|lovlhdr IMG` damages a card that has
 already been used. Boot it with `A5K_SD=OUT.img`. The emulated camera's own media stack mounts it

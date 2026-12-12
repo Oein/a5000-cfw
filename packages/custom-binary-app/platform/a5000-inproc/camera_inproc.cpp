@@ -19,6 +19,7 @@
 #include "uicore/catalog.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "resync.h"
 #include <unistd.h>
 #include <pthread.h>
 #include <string.h>
@@ -528,13 +529,15 @@ static const StoreExpect kStoreExpect[] = {
     { 46, 0, 0x01070144, 4, { 0x01, 0, 0, 0 } }, { 46, 1, 0x01070144, 4, { 0x00, 0, 0, 0 } },
 };
 static const unsigned kStoreExpectN = sizeof kStoreExpect / sizeof kStoreExpect[0];
-// The group whitelist. 'M' = footprint measured (all 0x107), 'S' = static scan only (Element
-// writes literal 0x107 ids only; the engine-model side could not be exercised in the emulator).
+// The group whitelist. 'M' = footprint measured (all 0x107). 'S' = STATIC EVIDENCE ONLY: the stock
+// Element's setValue references only literal 0x0107xxxx ids (2 call levels), but the write could not
+// be exercised in the emulator (no lens / refused), so the engine-model side is NOT measured.
 struct StoreGroup { short group; char how; };
 static const StoreGroup kStoreGroups[] = {
     { 0, 'M' }, { 1, 'M' }, { 2, 'M' }, { 7, 'M' }, { 9, 'M' }, { 12, 'M' }, { 20, 'M' },
     { 22, 'M' }, { 24, 'M' }, { 32, 'M' }, { 41, 'M' }, { 46, 'M' }, { 49, 'M' }, { 120, 'M' },
     { 187, 'M' }, { 208, 'M' },
+    // --- static evidence only (not measured) ---
     { 8, 'S' }, { 13, 'S' }, { 26, 'S' }, { 27, 'S' }, { 29, 'S' }, { 31, 'S' },
 };
 static bool storeWhitelisted(int group) {
@@ -1043,6 +1046,9 @@ public:
         return -1;
     }
 
+    // Whitelist-gated, read-back-checked group write for the self-tests (same path as the menu).
+    int checkedGroup(int group, int raw) { return groupSetChecked(group, raw); }
+
     // Relative exposure shift (dial in shooting mode). Native in-process path, RE-PROVEN
     // (2026-11-17, WrapperShutterSpeed::setShutterSpeed @0x224588 / WrapperAperture::
     // setAperture @0x21C7CC): requestModelExecute("@M00B", cmd, ParamList{ shiftParamId =
@@ -1068,15 +1074,6 @@ public:
         return r >= 0;
     }
 
-    // Bonus: visible + reversible engine SET via the global vtable. Returns the
-    // value actually read back, or -1 on a guarded failure (no forced pointers).
-    int setAspect(int internalVal) {
-        if (!eng_ || !eng_->ok()) return -1;
-        if (!eng_->cvpdmWrite(internalVal)) { logf("cam: setAspect(%d) write refused/guarded", internalVal); return -1; }
-        int rb = -1; eng_->cvpdmRead(&rb);
-        logf("cam: setAspect(%d) -> read-back %d", internalVal, rb);
-        return rb;
-    }
     int readAspect() { int v = -1; eng_->cvpdmRead(&v); return v; }
     // Generic CmnViewProcessDataMgr group SET + read-back (TRACKB §23). Writes the
     // internal value, waits for the pump, returns the value actually read back (or -1
@@ -1093,6 +1090,15 @@ public:
         if (!storeWhitelisted(group)) {
             logf("cam: group %d not in the measured store whitelist -> refused (no write)", group);
             return -1;
+        }
+        if (a5kinproc::resyncPending()) {   // settings/0005 §3: a write now would store the engine's boot values back
+            char why[160] = "";
+            int rs = a5kinproc::engineResync(eng_, logf, why, sizeof why);
+            if (rs != a5kinproc::RESYNC_OK) {
+                logf("cam: settings reloaded from the card, engine not re-synced (%s) -> group %d write refused", why, group);
+                return -1;
+            }
+            logf("cam: engine re-synced before the first setting write (%s)", why);
         }
         int r = eng_->cvpdmGroupWrite(group, internalVal);   // ret 0 = engine refused (inhibited); read-back tells
         int rb = -1;
@@ -1160,12 +1166,6 @@ public:
         } else if (c < 0) chkGroup_ = -1;
     }
 
-    // Write + read back; -1 if the guarded write/read refused. Only values the table proved (1 = 16:9, 2 = 4:3).
-    int setAspectChecked(int internalVal) {
-        if (!eng_ || !eng_->ok() || !eng_->cvpdmWrite(internalVal)) return -1;
-        usleep(200 * 1000);
-        int rb = -1; return eng_->cvpdmRead(&rb) ? rb : -1;
-    }
 
 private:
     static void setV(CameraState *s, int id, int v) {
@@ -1183,9 +1183,16 @@ private:
 
 namespace a5kinproc {
 
-// ---- apply-path self-test (A5K_UI_APPLYTEST=1; emulator only) -------------------------------
+static int checkedGroupWrite(CameraControl *cam, int group, int raw) {
+    return cam ? static_cast<InprocCamera *>(cam)->checkedGroup(group, raw) : -1;
+}
+
+// ---- apply-path self-test (A5K_UI_APPLYTEST=1; emulator only, throwaway NAND copy) ------------
 // Drives CameraControl::applySetting() for a representative set of table rows and logs the result
-// plus the engine read-back where one exists. Everything is reverted; nothing touches Backup/flash.
+// plus the engine read-back where one exists. NOT RAM-only: every apply runs the stock Element,
+// which STORES the setting in Backup exactly as a stock menu change does (settings/0004), and
+// several rows are not reverted. Every write goes through the whitelist-gated, read-back-checked
+// path (applySetting / checkedGroupWrite); no raw group write remains here.
 namespace {
 struct TestArgs { CameraControl *cam; Engine *eng; int probe; };
 const char *rn(int r) {
@@ -1225,17 +1232,19 @@ void *testThread(void *vp) {
         logf("applytest: apply #%d v=%d [%s] -> %s  (aspect read-back %d)", rows[i].item, rows[i].val, rows[i].what, rn(r), a2);
         nap(1500);
     }
-    if (a->probe > 0) {                                   // raw probe of an internal aspect value (never shipped as a mapping)
-        logf("applytest: ASPECT PROBE write %d", a->probe);
-        eng->cvpdmWrite(a->probe); nap(1000);
-        int rb = -1; eng->cvpdmRead(&rb);
-        logf("applytest: ASPECT PROBE read-back %d (screendump window 40s)", rb);
+    if (a->probe > 0) {                                   // aspect probe: only the a5000 menu's raws (3:2=0, 16:9=1)
+        int pv = a->probe == 1 ? 1 : 0;                   // any other value would store an aspect the menu does not offer
+        if (pv != a->probe) logf("applytest: ASPECT PROBE %d is not an a5000 menu aspect -> using %d", a->probe, pv);
+        int rb = checkedGroupWrite(cam, 1, pv);
+        logf("applytest: ASPECT PROBE %d read-back %d (screendump window 40s)", pv, rb);
         nap(40000);
-        eng->cvpdmWrite(asp); nap(1000); rb = -1; eng->cvpdmRead(&rb);
-        logf("applytest: ASPECT PROBE reverted -> %d", rb);
+        if (asp == 0 || asp == 1) { rb = checkedGroupWrite(cam, 1, asp); logf("applytest: ASPECT PROBE reverted -> %d", rb); }
     }
     // exposure MODE via requestModelExecute(model/CAMERA, 0x10, {0x12A}) + 0x12C read-back, then revert to SCN(6).
-    int r = cam->setSetting(SET_EXPOSURE_MODE, 16);       // program-auto
+    // The revert is only a revert when the test started in SCN (0x12C D 11); otherwise skip the mode part.
+    bool startScn = (d == 11);
+    int r = startScn ? cam->setSetting(SET_EXPOSURE_MODE, 16) : 0;       // program-auto
+    if (!startScn) logf("applytest: mode part skipped (start mode D=%d is not SCN; SCN revert would change the mode)", d);
     int d2 = -1; eng->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d2);
     logf("applytest: setSetting(EXPOSURE_MODE=P) -> %d, 0x12C D %d -> %d", r, d, d2);
     nap(1500);
@@ -1299,17 +1308,18 @@ void *testThread(void *vp) {
     for (unsigned i = 0; i < sizeof grows / sizeof grows[0]; i++) {
         int before = -1; bool rok = eng->cvpdmGroupRead(grows[i].ev, &before);
         int cand = (rok && before == grows[i].cand) ? (grows[i].cand ^ 1) : grows[i].cand;  // ensure a change
-        eng->cvpdmGroupWrite(grows[i].ev, cand); nap(200);
-        int after = -1; eng->cvpdmGroupRead(grows[i].ev, &after);
+        int after = checkedGroupWrite(cam, grows[i].ev, cand);
         const char *verdict = (after == cand) ? "ROUTE_OK" : (rok ? "refused/inhibited" : "no-read");
         logf("applytest: W1 round-trip %s ev%d before=%d(rd%d) write=%d read-back=%d -> %s",
              grows[i].what, grows[i].ev, before, rok ? 1 : 0, cand, after, verdict);
-        if (rok) { eng->cvpdmGroupWrite(grows[i].ev, before); nap(150); }   // revert
+        if (rok) { checkedGroupWrite(cam, grows[i].ev, before); nap(150); }   // revert (checked path)
         nap(400);
     }
-    int rr = eng->modelSet1("model/CAMERA", 0x10, 0x12A, 6);   // restore scene mode (RE_MODE_DIAL enum 6)
-    nap(3000); int d3 = -1; eng->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d3);
-    logf("applytest: revert to SCN ret=%d, 0x12C D now %d", rr, d3);
+    if (startScn) {
+        int rr = eng->modelSet1("model/CAMERA", 0x10, 0x12A, 6);   // restore scene mode (RE_MODE_DIAL enum 6)
+        nap(3000); int d3 = -1; eng->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d3);
+        logf("applytest: revert to SCN ret=%d, 0x12C D now %d", rr, d3);
+    }
     logf("applytest: DONE");
     return 0;
 }

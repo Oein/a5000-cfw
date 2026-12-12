@@ -23,6 +23,12 @@
 #   After step 4 there is no way back (the guard is permanent): later failures are logged
 #   loudly with exit 2; the NAND stays protected, a power cycle returns the camera to stock.
 #   Already loaded -> part 1 is skipped (the second run goes straight to part 2).
+#   5b. engine resync (docs/RE/settings/0005): the camera built its setting models from the
+#      NAND at boot, so right after the reload it still shows -- and on the next setting change
+#      would store back -- the NAND values. A5KRSYNC.SO (one-shot) is injected into im.elf with
+#      a5kinject; it calls the stock set-init for the current mode (what the stock mode selector
+#      does), which re-reads the reloaded store. Outcome in /android/a5k/resync.res; a failure
+#      leaves the camera running and gives exit 4 (unless something worse happened).
 #
 # Part 2, custom UI (only after part 1 is up, or when part 1 is not requested):
 #   6. already injected (a5kinproc mapped in im.elf) -> nothing to do. A5KUI.SO and A5KINJ
@@ -37,13 +43,21 @@
 #       2 = failed after an irreversible step (guard loaded, or im.elf lost during the
 #           inject); power cycle returns the camera to stock
 #       3 = UI not up (copy / md5 / inject / verify failed), im.elf alive; part 1 unaffected
+#       4 = everything requested is up, but the engine was NOT re-synced after the settings
+#           reload (A5KRSYNC.SO absent, or its inject / resync failed): the camera shows the
+#           internal-NAND values, and a setting change in the stock menu would store them over
+#           the card values. The card values are intact until then. Our UI re-tries the resync
+#           before its first setting write and refuses the write if it still fails. Selecting
+#           a shooting mode in the stock mode selector also re-syncs.
 # Env (optional): A5K_CARD (default /android/mnt/sdcard), A5K_DISK (default /dev/mmca),
 # A5K_PARTS=emunand,ui (default both; "ui" alone = UI without the emuNAND, "emunand" alone
 # = no UI), A5K_UI_WAIT (seconds to wait for the UI log line, default 60),
+# A5K_RESYNC_WAIT (seconds to wait for the resync result, default 70),
 # A5K_REENROLL=1 (re-enroll the overlay image from the camera's /setting, discarding the card's
 # /setting contents; the way out after an interrupted flush),
 # A5K_FAULT=enroll|insmod (TEST ONLY: inject a failure after the umount to exercise the
-# stock-restore path).
+# stock-restore path), A5K_FAULT=resync (TEST ONLY: skip the engine resync; a later run of the
+# launcher does it, which lets a test capture the stale state in between).
 
 B=busybox
 CARD=${A5K_CARD:-/android/mnt/sdcard}
@@ -61,6 +75,8 @@ PARTS=${A5K_PARTS:-emunand,ui}
 case ",$PARTS," in *,emunand,*) DO_EMU=1 ;; *) DO_EMU=0 ;; esac
 case ",$PARTS," in *,ui,*) DO_UI=1 ;; *) DO_UI=0 ;; esac
 UIWAIT=${A5K_UI_WAIT:-60}
+RSWAIT=${A5K_RESYNC_WAIT:-70}
+RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
 DLOPEN=c37cc                  # __libc_dlopen_mode in the firmware 1.10 libc-2.11.2 (Thumb)
 EMU=skipped                   # part 1 outcome, for the result line
 
@@ -222,13 +238,67 @@ case "$l" in *"a5k_bkreload: reloaded from file"*"baseline used"*) log "  $l" ;;
 PID2=$(imelf) || loud "im.elf vanished"
 log "emuNAND UP (enroll=$ENROLL store=$E image=$L im.elf=$PID2)"
 EMU=up
+$B rm -f "$RUN/resync.done" "$RUN/resync.res"
+echo "$l" > "$RUN/bkreload.done"          # tmpfs marker: the store was reloaded in this boot
+}
+
+# copy a card payload file to tmpfs and check it against MD5SUMS; $1=card name $2=tmpfs name
+# prints the reason and returns 1 on failure (never exits)
+stage() {
+    [ -f "$DIR/$1" ] || { echo "$REL/$1 missing on the card"; return 1; }
+    $B rm -f "$RUN/$2"; $B cp "$DIR/$1" "$RUN/$2" || { echo "copy $1 to $RUN failed"; return 1; }
+    $B chmod 755 "$RUN/$2" || { echo "chmod $RUN/$2 failed"; return 1; }
+    w=$(want_md5 "$1") || { echo "no md5 for $1 in $REL/MD5SUMS"; return 1; }
+    g=$(md5of "$RUN/$2")
+    [ "$g" = "$w" ] || { $B rm -f "$RUN/$2"; echo "$1 md5 $g != $w (MD5SUMS)"; return 1; }
+    return 0
+}
+
+# ---- 5b. engine resync (settings/0005): re-read the reloaded store into the camera's models ----
+resync() {
+    RSYNC=failed
+    if [ "$A5K_FAULT" = resync ]; then log "TEST FAULT: resync skipped"; RSYNC=skipped; return 0; fi
+    if [ ! -f "$DIR/A5KRSYNC.SO" ]; then
+        log "*** RESYNC: $REL/A5KRSYNC.SO absent -- the camera keeps the internal-NAND values until a mode is selected ***"
+        RSYNC=absent; return 0
+    fi
+    o=$(stage A5KRSYNC.SO a5kresync.so) || { log "RESYNC FAIL: $o"; return 0; }
+    o=$(stage A5KINJ a5kinject) || { log "RESYNC FAIL: $o"; return 0; }
+    PID=$(imelf) || { log "RESYNC FAIL: im.elf is not running"; return 0; }
+    if $B grep -q a5kresync "/proc/$PID/maps" 2>/dev/null; then   # dlopen would not run it again
+        r=; [ -f "$RUN/resync.res" ] && read r < "$RUN/resync.res"
+        log "RESYNC FAIL: a5kresync.so already injected in this boot (its result: ${r:-none}); power-cycle to retry"
+        return 0
+    fi
+    log "RESYNC: injecting $RUN/a5kresync.so into im.elf pid $PID"
+    "$RUN/a5kinject" $PID "$RUN/a5kresync.so" $DLOPEN > "$RUN/inject.out" 2>&1; rc=$?
+    while read x; do log "  $x"; done < "$RUN/inject.out"
+    n=; read n < "/proc/$PID/comm" 2>/dev/null
+    [ "$n" = im.elf ] || loud "im.elf pid $PID is gone after the resync inject (now: $(imelf || echo none))"
+    $B grep -q 'handle=0x0*[1-9a-f]' "$RUN/inject.out" || { log "RESYNC FAIL: a5kinject rc $rc: no dlopen handle"; return 0; }
+    i=0; r=
+    while [ $i -lt $RSWAIT ]; do
+        [ -f "$RUN/resync.res" ] && { read r < "$RUN/resync.res"; [ -n "$r" ] && break; }
+        $B sleep 1; i=$((i + 1))
+    done
+    [ -f "$RUN/resync.log" ] && while read x; do log "  resync.log: $x"; done < "$RUN/resync.log"
+    n=; read n < "/proc/$PID/comm" 2>/dev/null
+    [ "$n" = im.elf ] || loud "im.elf pid $PID died during the resync"
+    case "$r" in
+        OK*) RSYNC=ok; log "RESYNC OK: ${r#OK }" ;;
+        "")  log "RESYNC FAIL: no result in $RUN/resync.res after $RSWAIT s" ;;
+        *)   log "RESYNC FAIL: $r" ;;
+    esac
+    return 0
 }
 
 if [ $DO_EMU = 1 ]; then
     if $B grep -q "^$MOD " /proc/modules 2>/dev/null; then
         log "emuNAND: guard already loaded -- part 1 skipped"; EMU=already
+        [ -f "$RUN/bkreload.done" ] && { [ -f "$RUN/resync.done" ] && RSYNC=ok || resync; }
     else
         emunand_up
+        resync
     fi
 else
     log "emuNAND: not requested (A5K_PARTS=$PARTS)"
@@ -236,13 +306,19 @@ fi
 
 # ---- 6. custom UI: inject a5kinproc.so into im.elf -----------------------------------------
 done_ok() {
-    log "result: emuNAND $EMU, UI $1 (exit 0)"
+    # a resync the launcher could not do may still have been done by the UI (a5kinproc retries at start)
+    if [ "$RSYNC" != ok ] && [ "$RSYNC" != n/a ] && [ -f "$RUN/resync.done" ]; then RSYNC="ok (by the UI)"; fi
+    case "$RSYNC" in
+        ok*|n/a) log "result: emuNAND $EMU, resync $RSYNC, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
+    esac
+    log "*** engine NOT re-synced after the settings reload: the camera shows the internal-NAND values; do not change settings in the stock menu this session (or select a shooting mode first) ***"
+    log "result: emuNAND $EMU, resync $RSYNC, UI $1 (exit 4)"
     $B rm -rf "$RUN/launch.lock"
-    exit 0
+    exit 4
 }
 uifail() {  # UI not up; im.elf alive; part 1 untouched
     log "UI FAIL: $*"
-    log "result: emuNAND $EMU, UI NOT UP (exit 3)"
+    log "result: emuNAND $EMU, resync $RSYNC, UI NOT UP (exit 3)"
     $B rm -rf "$RUN/launch.lock"
     exit 3
 }
@@ -260,15 +336,8 @@ fi
 if [ ! -f "$DIR/A5KUI.SO" ] && [ ! -f "$DIR/A5KINJ" ]; then
     done_ok "payload absent on the card ($REL/A5KUI.SO, $REL/A5KINJ) -> emuNAND only"
 fi
-for f in A5KUI.SO:a5kinproc.so A5KINJ:a5kinject; do
-    src=${f%%:*}; dst=$RUN/${f#*:}
-    [ -f "$DIR/$src" ] || uifail "$REL/$src missing on the card"
-    $B rm -f "$dst"; $B cp "$DIR/$src" "$dst" || uifail "copy $src to $RUN failed"
-    $B chmod 755 "$dst" || uifail "chmod $dst failed"
-    w=$(want_md5 "$src") || uifail "no md5 for $src in $REL/MD5SUMS"
-    g=$(md5of "$dst")
-    [ "$g" = "$w" ] || { $B rm -f "$dst"; uifail "$src md5 $g != $w (MD5SUMS)"; }
-done
+o=$(stage A5KUI.SO a5kinproc.so) || uifail "$o"
+o=$(stage A5KINJ a5kinject) || uifail "$o"
 $B rm -f "$RUN/stop"                      # a stale teardown flag would end the UI at once
 [ -f "$RUN/ui.log" ] && $B mv -f "$RUN/ui.log" "$RUN/ui.log.old"
 log "UI: injecting $RUN/a5kinproc.so into im.elf pid $PID"

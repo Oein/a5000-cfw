@@ -20,6 +20,7 @@
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "resync.h"
 
 #include <pthread.h>
 #include <string.h>
@@ -145,6 +146,10 @@ void *worker(void *) {
     uicore::log_set(log);
     if (!eng.ok()) { uicore::logf("inproc: engine symbols NOT resolved -> abort (stock untouched)"); return 0; }
     uicore::logf("inproc: engine resolved libObj=0x%lx vu=0x%lx", eng.libObj(), eng.vu());
+    // emuNAND: if the launcher reloaded the settings store and no resync is recorded (a5kresync.so
+    // absent or failed), re-initialise the engine from the store before our UI reads or writes
+    // anything (docs/RE/settings/0005). No-op without the reload marker.
+    a5kinproc::resyncIfReloaded(&eng, uicore::logf, 20);
 
     // RE probe (file-gated; writes persistent /setting/rprobe.log). Read-only dump
     // of the stock FbContainer -> VDF OSD scanout state, for the GPU/VDF present
@@ -158,12 +163,14 @@ void *worker(void *) {
         a5kinproc::rigelVdfProbe(&eng);
     }
 
-    // Optional visible+reversible SET self-test (§18 image aspect). Off by default
-    // (it changes live engine state); enable with A5K_UI_SETTEST=1.
+    // Optional visible SET self-test (§18 image aspect). Off by default; enable with A5K_UI_SETTEST=1.
+    // NOT RAM-only: the group write runs the stock Element, which stores the aspect in Backup
+    // (settings/0004). It therefore toggles only between the a5000 menu's aspects (3:2 = 0,
+    // 16:9 = 1) -- the old 2/4 values stored aspects the a5000 menu does not offer -- and reverts.
     if (env_int("A5K_UI_SETTEST", 0)) {
         int cur = -1;
-        if (eng.cvpdmRead(&cur) && cur > 0) {
-            int nv = (cur == 2) ? 4 : 2;
+        if (eng.cvpdmRead(&cur) && (cur == 0 || cur == 1)) {
+            int nv = cur ? 0 : 1;
             uicore::logf("inproc: aspect self-test %d -> %d", cur, nv);
             eng.cvpdmWrite(nv);
             struct timespec t = { 2, 0 }; nanosleep(&t, 0);

@@ -40,6 +40,8 @@ LDLIBS  := -lpthread -lm
 
 OBJDIR  := $(OUT)/obj
 TARGETSO:= $(OUT)/a5kinproc.so
+# one-shot engine resync after the emuNAND reload (resync_main.cpp, docs/RE/settings/0005)
+RESYNCSO:= $(OUT)/a5kresync.so
 
 # uicore core (compiled here with -fPIC; the committed libuicore.a is non-PIC).
 UICORE_SRCS := \
@@ -51,7 +53,7 @@ UICORE_SRCS := \
   src/model/menu_gen.cpp src/model/apply.cpp src/model/apply_gen.cpp
 
 # this backend + reused a5000 data/sys
-LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp actions_inproc.cpp
+LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp actions_inproc.cpp resync.cpp
 CLOCAL_SRCS := nanojpeg.c            # baseline JPEG decoder (MIT, compiled as C)
 REUSE_SRCS  := $(NATIVE)/platform/a5000/keymap.cpp $(NATIVE)/platform/a5000/sys_a5000.cpp
 
@@ -61,8 +63,8 @@ CLOCAL_OBJS := $(patsubst %.c,$(OBJDIR)/local/%.o,$(CLOCAL_SRCS))
 REUSE_OBJS  := $(OBJDIR)/reuse/keymap.o $(OBJDIR)/reuse/sys_a5000.o
 
 .PHONY: all clean
-all: $(TARGETSO)
-	@echo "built $(TARGETSO)"
+all: $(TARGETSO) $(RESYNCSO)
+	@echo "built $(TARGETSO) $(RESYNCSO)"
 
 $(OBJDIR)/uicore/%.o: $(UICORE)/%.cpp
 	@mkdir -p $(dir $@)
@@ -83,6 +85,10 @@ $(OBJDIR)/reuse/sys_a5000.o: $(NATIVE)/platform/a5000/sys_a5000.cpp
 $(TARGETSO): $(UICORE_OBJS) $(LOCAL_OBJS) $(CLOCAL_OBJS) $(REUSE_OBJS)
 	@mkdir -p $(OUT)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(RESYNCSO): $(OBJDIR)/local/resync_main.o $(OBJDIR)/local/resync.o
+	@mkdir -p $(OUT)
+	$(CXX) $(ARCH) -shared -fPIC -static-libstdc++ -static-libgcc -Wl,--hash-style=sysv -Wl,-soname,a5kresync.so -o $@ $^ $(LDLIBS)
 
 -include $(shell find $(OBJDIR) -name '*.d' 2>/dev/null)
 

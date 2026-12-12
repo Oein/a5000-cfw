@@ -7,6 +7,7 @@
 // executes each line, appends results to /android/a5k/dbgout, then truncates dbgcmd.
 // Only brick-safe backends are called (SDCom 0x1003 / engine vtable set / reads).
 #include "engine.h"
+#include "resync.h"
 #include "uicore/platform.h"
 
 namespace a5kinproc {
@@ -113,6 +114,11 @@ void exec(Ctx *c, char *line) {
         if (n < 2 || !num(tok[1], &a)) { out("readopt: usage <item>"); return; }
         if (!c->cam) { out("readopt -> no camera"); return; }
         out("readopt %d -> %d", a, c->cam->readSettingOption(a));
+    } else if (!strcmp(cmd, "resync")) {            // engine resync after the reload (settings/0005)
+        if (!c->eng || !c->eng->ok()) { out("resync -> engine not ready"); return; }
+        char why[160] = "";
+        int r = engineResync(c->eng, uicore::logf, why, sizeof why);
+        out("resync -> %d (%s)", r, why);
     } else if (!strcmp(cmd, "sysaction")) {
         if (n < 2 || !num(tok[1], &a)) { out("sysaction: usage <kind> [arg]"); return; }
         if (!c->cam) { out("sysaction -> no camera"); return; }
