@@ -32,6 +32,8 @@ public:
     bool setSetting(int id, int val);       // set + verify by re-read
     // Generic apply of a menu item (conversion table, uicore/apply.h): returns an ApplyResult.
     int  applySetting(int item, int value);
+    // Live option index of a menu item from the platform (-1 = unknown). Read-only.
+    int  readOption(int item) const;
 
     void halfShutter(bool down);            // AF
     void fullShutter(bool down);            // capture (single: on press; burst: while held)

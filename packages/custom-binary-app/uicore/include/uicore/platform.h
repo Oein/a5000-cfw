@@ -90,6 +90,10 @@ public:
     // kMenuItems index, `value` the picked option index (MT_RANGE: the number). Returns an ApplyResult.
     // RAM/runtime only -- never writes Backup/flash. Default (apply.cpp) = catalog bridge only.
     virtual int  applySetting(int item, int value);
+    // Current camera value of a menu item as a picker option index (kMenuItems opts order), or -1 when
+    // the platform cannot read it. Lets the menu show a value changed elsewhere (stock menu, previous
+    // session) for items that have no catalog bridge. Read-only. Default: unknown.
+    virtual int  readSettingOption(int /*item*/) { return -1; }
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /
     // smaller aperture / higher value). EV / ISO are done by the model via setSetting.

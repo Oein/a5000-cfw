@@ -132,6 +132,11 @@ int CameraModel::applySetting(int item, int value) {
     return r;
 }
 
+int CameraModel::readOption(int item) const {
+    if (item < 0 || item >= 140 || !cam_ || !online()) return -1;
+    return cam_->readSettingOption(item);
+}
+
 void CameraModel::halfShutter(bool down) {
     if (!cam_) return;
     if (down == half_) return;                          // 516+517 both map here: dedupe

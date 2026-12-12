@@ -296,7 +296,19 @@ public:
         for (int i = 0; i < MENU_ITEMS; i++) {
             int id = bridgeId(kMenuItems[i].key);
             int v;
-            if (id == SET_NONE || !st.get(id, &v)) continue;
+            if (id == SET_NONE) {
+                // No catalog bridge: ask the platform for the live option (stock-store-backed items such
+                // as aspect, grid line, monitor brightness), so a change made elsewhere is shown.
+                if (kMenuItems[i].type == MT_RANGE) continue;
+                int o = app.model().readOption(i);
+                if (o >= 0 && o < optCount(i)) {
+                    char raw[24], lab[48];
+                    optAt(i, o, raw, lab, sizeof raw);
+                    strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
+                }
+                continue;
+            }
+            if (!st.get(id, &v)) continue;
             const SettingDef *d = catalogDef(id);
             if (!d) continue;
             if (d->kind == SK_INT || d->kind == SK_LIST) snprintf(val_[i], sizeof val_[i], "%d", v);
@@ -439,6 +451,15 @@ public:
         int r = app.model().applySetting(idx, val);
         logf("menu: apply result %d", r);
         logf("menu: set %s = %s", kMenuItems[idx].key, raw);
+        // Show what the camera actually holds now (a refused or partial apply must not leave the
+        // picked label on screen). Items the platform cannot read keep the picked label.
+        if (kMenuItems[idx].type != MT_RANGE) {
+            int o = app.model().readOption(idx);
+            if (o >= 0 && o < optCount(idx)) {
+                optAt(idx, o, raw, lab, sizeof raw);
+                strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
+            }
+        }
         modal_ = false;
         dirty_ = true;          // the item's value text changed -> force a full redraw
     }

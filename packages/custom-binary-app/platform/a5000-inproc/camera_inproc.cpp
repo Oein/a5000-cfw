@@ -21,6 +21,8 @@
 #include "engine.h"
 #include <unistd.h>
 #include <pthread.h>
+#include <string.h>
+#include <time.h>
 
 using namespace uicore;
 
@@ -37,6 +39,11 @@ namespace a5kinproc {
 }
 
 namespace {
+
+// libObj BackupManager::Bkup_Read(int propId, void *buf) @0x345A5A (dynsym
+// _ZN13BackupManager9Bkup_ReadEiPv, Thumb). Returns 0 on success. READ ONLY -- the store
+// consistency check below never writes Backup.
+static const unsigned long OFF_Bkup_Read = 0x345A5A;
 
 // model/CAMERA param 0x12C carries the engine "s_exposureMode" D value (NOT the
 // uicore A-side value). Map it to uicore SET_EXPOSURE_MODE (app/docs/
@@ -397,10 +404,29 @@ static const short kRawColorSpace[]={ 0, 1 };          // #54 [standard,expanded
 static const short kRawSoftSkin[] = { 0, 3, 2, 1 };    // #57 [off,low,middle,high] SoftSkin ev32 {Off0,High1,Mid2,Low3}
 static const short kRawWindNoise[]= { 1, 0, -1 };      // #9  [off,on,auto]   MovieWindNoiseReduction ev46 (no 'auto' raw)
 static const short kRawTracking[] = { 0, 1 };          // #55 [off,on]        ObjectTracking ev29 {Off0,On1}
-// #105 monitor brightness (settings/0001): stock SetupLCDBrightness = CVPDM group 120, raw
-// Auto0/Manual1/Sunny2/Normal3/Bright4. Our 4 options [auto,low,mid,high] -> raw {0,1,3,4}.
-// 'low'->Manual(1) is the closest fixed-level raw [device-seal]; read-back guard rejects mismatches.
-static const short kRawBrightness[] = { 0, 1, 3, 4 };
+// #105 monitor brightness (settings/0001): stock SetupLCDBrightness = CVPDM group 120. The a5000
+// Element::setValue only accepts raw 0..2 (Auto0 / Manual1 / Sunny-weather2; the Normal3/Bright4 nodes
+// of the settings tree belong to other models and fall into the Element's "invalid" branch, which posts
+// a request with no command -- never send them). Our 4 options [auto,low,mid,high]: auto->0, mid->1
+// (Manual, the stock default level), high->2 (Sunny weather); 'low' has no stock equivalent -> reject.
+static const short kRawBrightness[] = { 0, -1, 1, 2 };
+// #63 grid line: stock CustomGridLine = CVPDM group 49 (settings_tree 13=49), raw Rule-of-3rds0 /
+// Square1 / Diag+Square2 / Off3. Our options [off,rule3,square,diag].
+static const short kRawGridLine[]   = { 3, 0, 1, 2 };
+// #1 aspect: CVPDM group 1, raw 3:2=0 16:9=1 (settings_tree StlImageAspectRatio; the 4:3/1:1 raws are
+// not offered by the a5000 menu). Our options [3:2,16:9].
+static const short kRawAspect[]     = { 0, 1 };
+// #2 quality: CVPDM group 2, raw RAW0 / RAW+JPEG1 / ExtraFine2 / Fine3 / Standard4 (settings_tree
+// StlImageQuality; the a5000 menu offers RAW, RAW+J, Fine, Std -- Extra fine is another model's).
+// Our options [jpeg,raw,rawjpeg]: jpeg -> Fine (3).
+static const short kRawQuality[]    = { 3, 0, 1 };
+// #0 image size: CVPDM group 0, raw = settings_tree StillImageSize `15=` (size class per aspect).
+// MEASURED (emulator): the a5000 Element accepts only the 20M-sensor raws of the current aspect --
+// 3:2 L20M=21 M10M=22 S5.0M=23, 16:9 L17M=24 M8.4M=25 S4.2M=26 -- and refuses the others (ret 0).
+// So the raw is computed from the live aspect (imageSizeRaw); this table only marks the item as
+// option-routed. Our options [small,midium,large].
+static const short kRawImageSize[]  = { 2, 1, 0 };
+static int imageSizeBase(int aspectRaw) { return aspectRaw == 1 ? 24 : aspectRaw == 0 ? 21 : -1; }
 static const GroupApply kGroupApply[] = {
     // item, eventId, conv, semantic, note, rawByOpt, nOpt   (eventId = DISASM/settings_tree PROVEN)
     { 17, 8,   GCONV_IDENTITY,  'P', "flash-mode ev8 (SET_STROBE_MODE_CMD): A-side{off0,auto1,fill2}==raw PROVEN", 0, 0 },
@@ -410,7 +436,11 @@ static const GroupApply kGroupApply[] = {
     { 46, 26,  GCONV_IDENTITY,  'S', "picture-effect ev26 PROVEN; raw=ArtFilter enum w/ sub-variants (A-side!=raw past off)", 0, 0 },
     { 59, 208, GCONV_IDENTITY,  'S', "x-steadyshot ev208 PROVEN boolean{on1,off0}; off=0 OK, on mapping device-seal", 0, 0 },
     { 80, 208, GCONV_IDENTITY,  'S', "anti-blur ev208 PROVEN boolean{on1,off0}; off=0 OK, onetime=2 invalid->REJECTED (safe)", 0, 0 },
-    { 105, 120, GCONV_IDENTITY, 'S', "monitor-brightness ev120 (settings/0001) {auto0,low->manual1,mid->normal3,high->bright4}", kRawBrightness, 4 },
+    { 105, 120, GCONV_IDENTITY, 'P', "monitor-brightness ev120 {auto0,low=reject,mid->manual1,high->sunny2}", kRawBrightness, 4 },
+    {  63, 49,  GCONV_IDENTITY,  'P', "grid-line ev49 {off3,rule3rds0,square1,diag2} settings_tree CustomGridLine", kRawGridLine, 4 },
+    {   1, 1,   GCONV_IDENTITY,  'P', "image-aspect ev1 {3:2=0,16:9=1} settings_tree StlImageAspectRatio", kRawAspect, 2 },
+    {   2, 2,   GCONV_IDENTITY,  'P', "image-quality ev2 {jpeg->fine3,raw0,rawjpeg1} settings_tree StlImageQuality", kRawQuality, 3 },
+    {   0, 0,   GCONV_IDENTITY,  'P', "image-size ev0 {small->S2,mid->M1,large->L0} raw = aspect base (3:2 21, 16:9 24) + class", kRawImageSize, 3 },
     // --- option-index raw map (settings_tree §15 label-matched; read-back guarded) --------------
     { 20, 12,  GCONV_IDENTITY,  'P', "red-eye-reduction ev12 {on0,off1} settings_tree RedEyeReduction", kRawRedEye,    2 },
     { 37, 27,  GCONV_IDENTITY,  'P', "long-exposure-NR ev27 {off1,on0} settings_tree StillLongExposureNR", kRawLongExpNR, 2 },
@@ -432,9 +462,90 @@ static int groupConv(int conv, int aSide) {
     }
 }
 
+// ---- stock settings store (backup.ko RAM image -> /setting/Backup.bin) -------------------------
+// MEASURED (emulator, docs/RE/settings/0004): a CVPDM group write runs the stock
+// CmnViewProcessDataElementCustom*::setValue -- the very code the stock menu runs for the same
+// item (settings_tree `13=` eventId == group). That code updates the engine AND writes the
+// setting's Backup properties itself (WrapperSettingUtil::writeBackup, or the engine model's
+// backup-bound parameters), and backup's suspend saves them at power-off. So a menu change made
+// through our UI already reaches the store exactly as a stock change does; we NEVER write Backup.
+//
+// What the two tables below add (brick policy, CLAUDE.md s1):
+//   * WHITELIST (kStoreGroups): we only drive a CVPDM group whose stock Backup footprint is
+//     established as subsystem-0x107 menu properties: MEASURED in the emulator (backup.ko RAM
+//     image diff around each write), or -- where the emulator cannot exercise the Element (no
+//     lens / inhibited) -- by a STATIC scan of the Element's writeBackup/Bkup_Write literals.
+//     Any other group is refused before anything is written.
+//   * CONSISTENCY (kStoreExpect): for values whose stored bytes were measured, the store is read
+//     back (BackupManager::Bkup_Read, read-only) after a successful engine read-back and compared
+//     with what the stock code stored for that value. Checked asynchronously (a stock write can
+//     take > 4 s to reach the RAM image); a mismatch is logged and left alone (stock behaviour).
+// NOTE: most of these properties are NOT in the static "173 menu-written 0x107" list
+// (packages/data/re/backup/whitelist): that list was derived from literal Bkup_Write call
+// sites only, and misses the engine-model writes (e.g. 0x01070013 file format) and the
+// table-driven "Normal" Elements (e.g. 0x010706DB is in it, 0x01070150 is not). The measured
+// stock-menu footprint (stock MENU change -> same RAM diff, docs/RE/settings/0004) is the truth.
+struct StoreExpect { short group; short raw; unsigned propId; unsigned char len; unsigned char b[4]; };
+static const StoreExpect kStoreExpect[] = {
+    // image aspect (group 1): file aspect 0x01070012 (01 = 3:2, 02 = 16:9). The stock Element also
+    // rewrites the flexible-spot position 0x010708DC on a change; not value-determined -> not checked.
+    { 1, 0, 0x01070012, 1, { 0x01 } },
+    { 1, 1, 0x01070012, 1, { 0x02 } },
+    // image size (group 0): size class 0x01070015 (00 L, 01 M, 02 S) for both aspects' raws.
+    { 0, 21, 0x01070015, 1, { 0x00 } }, { 0, 24, 0x01070015, 1, { 0x00 } },
+    { 0, 22, 0x01070015, 1, { 0x01 } }, { 0, 25, 0x01070015, 1, { 0x01 } },
+    { 0, 23, 0x01070015, 1, { 0x02 } }, { 0, 26, 0x01070015, 1, { 0x02 } },
+    // quality (group 2): file format 0x01070013 (00 JPEG, 01 RAW, 02 RAW+J) + JPEG grade 0x01070014
+    // (01 Fine, 00 Std), mirrored by the Element into 0x01070AA9 / 0x01070AAA.
+    { 2, 0, 0x01070013, 1, { 0x01 } }, { 2, 0, 0x01070014, 1, { 0x01 } }, { 2, 0, 0x01070AA9, 1, { 0x01 } }, { 2, 0, 0x01070AAA, 1, { 0x01 } },
+    { 2, 1, 0x01070013, 1, { 0x02 } }, { 2, 1, 0x01070014, 1, { 0x01 } }, { 2, 1, 0x01070AA9, 1, { 0x02 } }, { 2, 1, 0x01070AAA, 1, { 0x01 } },
+    { 2, 3, 0x01070013, 1, { 0x00 } }, { 2, 3, 0x01070014, 1, { 0x01 } }, { 2, 3, 0x01070AA9, 1, { 0x00 } }, { 2, 3, 0x01070AAA, 1, { 0x01 } },
+    { 2, 4, 0x01070013, 1, { 0x00 } }, { 2, 4, 0x01070014, 1, { 0x00 } }, { 2, 4, 0x01070AA9, 1, { 0x00 } }, { 2, 4, 0x01070AAA, 1, { 0x00 } },
+    // grid line (group 49): 0x010706DB (00 off, 01 rule of 3rds, 02 square, 03 diag+square).
+    { 49, 3, 0x010706DB, 1, { 0x00 } }, { 49, 0, 0x010706DB, 1, { 0x01 } },
+    { 49, 1, 0x010706DB, 1, { 0x02 } }, { 49, 2, 0x010706DB, 1, { 0x03 } },
+    // monitor brightness (group 120): auto flag 0x01070091, sunny-weather flag 0x010706C8 (4 B each).
+    { 120, 0, 0x01070091, 4, { 0x01, 0, 0, 0 } },
+    { 120, 1, 0x01070091, 4, { 0x00, 0, 0, 0 } }, { 120, 1, 0x010706C8, 4, { 0x00, 0, 0, 0 } },
+    { 120, 2, 0x010706C8, 4, { 0x01, 0, 0, 0 } },
+    // red-eye reduction (group 12): 0x01070052 (01 on, 02 off).
+    { 12, 0, 0x01070052, 1, { 0x01 } }, { 12, 1, 0x01070052, 1, { 0x02 } },
+    // colour space (group 41): 0x01070150 (00 sRGB, 01 AdobeRGB).
+    { 41, 0, 0x01070150, 1, { 0x00 } }, { 41, 1, 0x01070150, 1, { 0x01 } },
+    // flash compensation (group 9): 0x01070152, measured raws only.
+    { 9, 0, 0x01070152, 1, { 0x09 } }, { 9, 3, 0x01070152, 1, { 0x06 } }, { 9, 9, 0x01070152, 1, { 0x00 } },
+    // exposure compensation (group 20): 0x010700B8 + 0x01070C7F, measured raws only.
+    { 20, 15, 0x010700B8, 1, { 0x00 } }, { 20, 15, 0x01070C7F, 1, { 0x00 } },
+    { 20, 16, 0x010700B8, 1, { 0xFF } }, { 20, 16, 0x01070C7F, 1, { 0xFF } },
+    { 20, 18, 0x010700B8, 1, { 0xFD } }, { 20, 18, 0x01070C7F, 1, { 0xFD } },
+    // DRO/auto HDR (group 24): 0x01070104 for the measured raws (off, first two DRO raws).
+    { 24, 0, 0x01070104, 1, { 0x00 } }, { 24, 1, 0x01070104, 1, { 0x01 } }, { 24, 2, 0x01070104, 1, { 0x02 } },
+    // drive mode (group 7): 0x01070103, measured raws.
+    { 7, 0, 0x01070103, 1, { 0x00 } }, { 7, 1, 0x01070103, 1, { 0x01 } }, { 7, 4, 0x01070103, 1, { 0x04 } },
+    // focus area (group 187): 0x01070002 (raw + 1), measured raws.
+    { 187, 0, 0x01070002, 1, { 0x01 } }, { 187, 1, 0x01070002, 1, { 0x02 } },
+    // movie wind noise reduction (group 46): 0x01070144 (4 B; 01 = raw 0, 00 = raw 1).
+    { 46, 0, 0x01070144, 4, { 0x01, 0, 0, 0 } }, { 46, 1, 0x01070144, 4, { 0x00, 0, 0, 0 } },
+};
+static const unsigned kStoreExpectN = sizeof kStoreExpect / sizeof kStoreExpect[0];
+// The group whitelist. 'M' = footprint measured (all 0x107), 'S' = static scan only (Element
+// writes literal 0x107 ids only; the engine-model side could not be exercised in the emulator).
+struct StoreGroup { short group; char how; };
+static const StoreGroup kStoreGroups[] = {
+    { 0, 'M' }, { 1, 'M' }, { 2, 'M' }, { 7, 'M' }, { 9, 'M' }, { 12, 'M' }, { 20, 'M' },
+    { 22, 'M' }, { 24, 'M' }, { 32, 'M' }, { 41, 'M' }, { 46, 'M' }, { 49, 'M' }, { 120, 'M' },
+    { 187, 'M' }, { 208, 'M' },
+    { 8, 'S' }, { 13, 'S' }, { 26, 'S' }, { 27, 'S' }, { 29, 'S' }, { 31, 'S' },
+};
+static bool storeWhitelisted(int group) {
+    for (unsigned i = 0; i < sizeof kStoreGroups / sizeof kStoreGroups[0]; i++)
+        if (kStoreGroups[i].group == group) return true;
+    return false;
+}
+
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -462,6 +573,7 @@ public:
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
+        storeCheckPoll();
 
         // ================= LIVE reads (real engine state) ====================
         // Each value below is read from the live engine through the stock
@@ -512,9 +624,11 @@ public:
         }
 
         // --- storage-fmt (image quality): PATH B eventId 2 (OSD-PROVEN) ------
-        // raw decode verified by stock OSD screendump (TRACKB §23.6): 0=RAW, 1=RAW+J, 2=JPEG.
+        // raw = settings_tree StlImageQuality `15=`: 0=RAW 1=RAW+J 2=ExtraFine 3=Fine 4=Standard
+        // (emulator 2026-12-12: stock menu "Fine" reads back 3; the old decode treated only 2 as JPEG,
+        // so Fine/Standard showed as unknown). Every JPEG grade -> uicore jpeg.
         if (eng_->cvpdmGroupRead(EV_IMAGEQUAL, &raw)) {
-            int sf = (raw == 0) ? 1 : (raw == 1) ? 2 : (raw == 2) ? 0 : -1;    // uicore STORAGE_FMT: jpeg0,raw1,rawjpeg2
+            int sf = (raw == 0) ? 1 : (raw == 1) ? 2 : (raw >= 2 && raw <= 4) ? 0 : -1;    // uicore STORAGE_FMT: jpeg0,raw1,rawjpeg2
             if (sf >= 0) setV(out, SET_STORAGE_FMT, sf);
         }
 
@@ -758,9 +872,11 @@ public:
             if (catalogId == SET_METERING) {                 // group 22: multi0->2, cw2->1, spot3->4
                 group = 22;
                 if (val == 0) internal = 2; else if (val == 2) internal = 1; else if (val == 3) internal = 4;
-            } else {                                         // group 2: jpeg0->2, raw1->0, rawjpeg2->1
-                group = 2;
-                if (val == 0) internal = 2; else if (val == 1) internal = 0; else if (val == 2) internal = 1;
+            } else {                                         // group 2: jpeg0->Fine3, raw1->0, rawjpeg2->1
+                group = 2;                                   // (2 = Extra fine, not an a5000 option)
+                if (val == 0) internal = 3; else if (val == 1) internal = 0; else if (val == 2) internal = 1;
+                int cur = -1;                                // jpeg: keep the current JPEG grade (Fine/Std)
+                if (val == 0 && eng_ && eng_->ok() && eng_->cvpdmGroupRead(2, &cur) && cur >= 2 && cur <= 4) return true;
             }
             if (internal < 0 || !eng_ || !eng_->ok()) return false;
             int rb = groupSetChecked(group, internal);
@@ -802,6 +918,18 @@ public:
             const GroupApply *g = groupApplyFor(item);
             if (g && g->rawByOpt && eng_ && eng_->ok()) {
                 int raw = (value >= 0 && value < g->nOpt) ? g->rawByOpt[value] : -1;
+                if (item == 0 && raw >= 0) {                  // image size: raw depends on the live aspect
+                    int asp = -1;
+                    int base = eng_->cvpdmGroupRead(1, &asp) ? imageSizeBase(asp) : -1;
+                    raw = base < 0 ? -1 : base + raw;         // rawByOpt = class L0/M1/S2
+                }
+                if (item == 2 && raw == 3) {                  // "jpeg": keep the current JPEG grade (Fine/Std)
+                    int cur = -1;
+                    if (eng_->cvpdmGroupRead(2, &cur) && cur >= 2 && cur <= 4) {
+                        logf("cam: apply %s -> already JPEG (raw%d), no write", kApply[item].key, cur);
+                        return APPLY_OK;
+                    }
+                }
                 if (raw < 0) {
                     logf("cam: apply %s -> group%d: option %d has no engine raw (reject)",
                          kApply[item].key, g->eventId, value);
@@ -901,6 +1029,20 @@ public:
         return APPLY_UNMAPPED;
     }
 
+    // Live option index of a group-routed menu item (reverse direction: a value set in the stock
+    // menu or kept from a previous session shows in our menu). Same CVPDM read the OSD uses; the
+    // raw is mapped back through the item's option table. -1 = unreadable / no matching option.
+    int readSettingOption(int item) {
+        const GroupApply *g = groupApplyFor(item);
+        if (!g || !g->rawByOpt || !eng_ || !eng_->ok()) return -1;
+        int raw = -1;
+        if (!eng_->cvpdmGroupRead(g->eventId, &raw)) return -1;
+        if (item == 2 && raw >= 2 && raw <= 4) raw = 3;          // any JPEG grade -> our "jpeg"
+        if (item == 0) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // raw -> class L0/M1/S2
+        for (int i = 0; i < g->nOpt; i++) if (g->rawByOpt[i] >= 0 && g->rawByOpt[i] == raw) return i;
+        return -1;
+    }
+
     // Relative exposure shift (dial in shooting mode). Native in-process path, RE-PROVEN
     // (2026-11-17, WrapperShutterSpeed::setShutterSpeed @0x224588 / WrapperAperture::
     // setAperture @0x21C7CC): requestModelExecute("@M00B", cmd, ParamList{ shiftParamId =
@@ -938,13 +1080,86 @@ public:
     int readAspect() { int v = -1; eng_->cvpdmRead(&v); return v; }
     // Generic CmnViewProcessDataMgr group SET + read-back (TRACKB §23). Writes the
     // internal value, waits for the pump, returns the value actually read back (or -1
-    // on a guarded failure). Reverts nothing -- the caller's apply IS the change.
+    // on a guarded failure). Reverts nothing -- the caller's apply IS the change. The write runs
+    // the stock Element::setValue, i.e. the stock menu's own code for this setting, which also
+    // stores the setting (Backup) exactly as a stock menu change does.
+    //
+    // Whitelist-gated (storeWhitelisted): a group outside kStoreGroups is refused (-1). The read-back is
+    // polled for up to ~2 s (the engine applies asynchronously; a single 200 ms read raced it and
+    // reported "rejected" for a value the engine took 2.6 s later, boot/0022 test B). On a matching
+    // read-back the stored copy is checked (storeCheckArm/Poll) -- logged only.
     int groupSetChecked(int group, int internalVal) {
         if (!eng_ || !eng_->ok()) return -1;
-        eng_->cvpdmGroupWrite(group, internalVal);   // ret 0 = engine refused (inhibited); read-back tells
-        usleep(200 * 1000);
-        int rb = -1; return eng_->cvpdmGroupRead(group, &rb) ? rb : -1;
+        if (!storeWhitelisted(group)) {
+            logf("cam: group %d not in the measured store whitelist -> refused (no write)", group);
+            return -1;
+        }
+        int r = eng_->cvpdmGroupWrite(group, internalVal);   // ret 0 = engine refused (inhibited); read-back tells
+        int rb = -1;
+        for (int i = 0; i < (r ? 20 : 3); i++) {             // refused write: short confirm only
+            usleep(100 * 1000);
+            if (eng_->cvpdmGroupRead(group, &rb) && rb == internalVal) break;
+        }
+        if (rb == internalVal) storeCheckArm(group, internalVal);
+        return rb;
     }
+
+    // Read one stored setting property (BackupManager::Bkup_Read, libObj, read-only). Only ids in
+    // kStoreExpect are ever read (all 1-byte 0x107 properties); the buffer is oversized anyway.
+    bool storeRead(unsigned propId, unsigned char out[4]) {
+        if (!eng_ || !eng_->ok() || (propId >> 16) != 0x107) return false;
+        typedef int (*bk_rd)(int, void *);
+        bk_rd rd = (bk_rd)((eng_->libObj() + OFF_Bkup_Read) | 1);
+        unsigned char buf[64];                               // kStoreExpect props are 1..4 bytes
+        memset(buf, 0, sizeof buf);
+        if (rd((int)propId, buf) != 0) return false;
+        memcpy(out, buf, 4);
+        return true;
+    }
+    bool storeRowMatches(const StoreExpect &e, unsigned char got[4]) {
+        if (!storeRead(e.propId, got)) return false;
+        return memcmp(got, e.b, e.len) == 0;
+    }
+    // Compare the store with what the stock Element wrote for (group, raw): 1 = consistent,
+    // 0 = differs (yet), -1 = no measured footprint for this value. Read-only.
+    int storeCompare(int group, int raw, const StoreExpect **bad, unsigned char got[4]) {
+        int n = 0; *bad = 0;
+        for (unsigned i = 0; i < kStoreExpectN; i++) {
+            const StoreExpect &e = kStoreExpect[i];
+            if (e.group != group || e.raw != raw) continue;
+            n++;
+            if (!*bad && !storeRowMatches(e, got)) *bad = &e;
+        }
+        return n == 0 ? -1 : *bad ? 0 : 1;
+    }
+    static unsigned long monoMs() {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (unsigned long)ts.tv_sec * 1000UL + (unsigned long)(ts.tv_nsec / 1000000);
+    }
+    // Arm the consistency check of the last successful apply; storeCheckPoll() (every state read)
+    // settles it. Asynchronous because a stock write can take > 4 s to reach the RAM image.
+    void storeCheckArm(int group, int raw) {
+        const StoreExpect *bad; unsigned char got[4];
+        int c = storeCompare(group, raw, &bad, got);
+        if (c < 0) { logf("cam: store: group %d raw %d -> no measured stored property for this value (not checked)", group, raw); chkGroup_ = -1; return; }
+        if (c > 0) { logf("cam: store: group %d raw %d -> stored properties consistent", group, raw); chkGroup_ = -1; return; }
+        chkGroup_ = group; chkRaw_ = raw; chkT0_ = monoMs();
+    }
+    void storeCheckPoll() {
+        if (chkGroup_ < 0) return;
+        const StoreExpect *bad; unsigned char got[4];
+        int c = storeCompare(chkGroup_, chkRaw_, &bad, got);
+        unsigned long dt = monoMs() - chkT0_;
+        if (c > 0) {
+            logf("cam: store: group %d raw %d -> stored properties consistent (+%lu ms)", chkGroup_, chkRaw_, dt);
+            chkGroup_ = -1;
+        } else if (c == 0 && dt > 12000) {
+            logf("cam: store: group %d raw %d MISMATCH 0x%08x = %02x%02x%02x%02x (stock stores %02x%02x%02x%02x, %d B) after %lu ms -- left as is",
+                 chkGroup_, chkRaw_, bad->propId, got[0], got[1], got[2], got[3], bad->b[0], bad->b[1], bad->b[2], bad->b[3], bad->len, dt);
+            chkGroup_ = -1;
+        } else if (c < 0) chkGroup_ = -1;
+    }
+
     // Write + read back; -1 if the guarded write/read refused. Only values the table proved (1 = 16:9, 2 = 4:3).
     int setAspectChecked(int internalVal) {
         if (!eng_ || !eng_->ok() || !eng_->cvpdmWrite(internalVal)) return -1;
@@ -959,6 +1174,8 @@ private:
     a5kinproc::Engine *eng_;
     bool connected_;
     unsigned reads_;
+    int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
+    unsigned long chkT0_;
     a5kinproc::SdcomClient sdcom_;   // lazy, offset-resolved; inert until an SDCom-only apply
 };
 
