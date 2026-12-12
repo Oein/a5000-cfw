@@ -697,6 +697,7 @@ static void sg_stream(u32 *sg, u32 npages,
 #ifdef A5K_GUARD_SDSTORE
 static u32 g_sds_wr, g_sds_rd, g_sds_ioerr;   /* bios written / read / failed */
 static u32 g_lovl_w, g_lovl_r, g_lovl_err;     /* logical-overlay requests */
+static u32 g_ioc_n, g_ioc_rej;                 /* muminblk_ioctl calls seen / logical erases rejected */
 #endif
 #ifdef A5K_GUARD_HEARTBEAT
 #ifndef A5K_HB_EVERY
@@ -710,7 +711,7 @@ static void hb_report(const char *tag)
            tag, g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
-    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err);
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej);
 #endif
 }
 static void hb_overflow(void)      /* call right after g_overflow is set */
@@ -1058,6 +1059,103 @@ int lovl_hook(int q, int *req, int *out)
     }
     return ret;
 }
+
+/* === LOGICAL-IOCTL GUARD (boot/0018 open item "lerase ioctls hitting covered ranges") ===========
+ * muminblk_ioctl(bd, ic) (nand.ko) is the /dev/nflasha 'n' ioctl dispatcher: ic[0] = cmd,
+ * ic[1] = user pointer to the cmd's argument struct; dev = **(bd + 4). Its switch (cmd 0x6e01..0x6e0d):
+ *   0x6e01 perase_safe / 0x6e03 pwrite_safe   physical, mutating -> PNAND_* leaves (sunk)
+ *   0x6e04 perase_normal / 0x6e06 pwrite_normal physical, mutating -> mumin_devif_* leaves (store)
+ *   0x6e02 pread_safe / 0x6e05 pread_normal    physical, read-only
+ *   0x6e07 get_lblkinfo, 0x6e09 get_devinfo, 0x6e0a conv2pblk,
+ *   0x6e0b get_safe_phys_blocks, 0x6e0c get_normal_phys_blocks   info only, no flash access
+ *   0x6e08 lerase       LOGICAL, mutating: arg {s32 ret; u32 lblk}
+ *   0x6e0d lerase_sct   LOGICAL, mutating: arg {s32 ret; u32 sector}, lblk = sector / dev[2]
+ *   other              -ENOTTY
+ * Both logical erases reach mumin_ext_erase_lblk() without passing muminblk_request, so the
+ * overlay image on the card would silently go stale. While the overlay is on, a lerase whose
+ * target may touch the overlaid sectors is REJECTED (-EINVAL, original never called). Every other
+ * cmd, and every cmd while the overlay is off, goes to the original untouched.
+ * The target is decoded exactly as the original does: access_ok against addr_limit, then
+ * __copy_from_user of the 8-byte struct. The lblk -> sector unit is not proven, so the check is
+ * a superset: it uses both candidate units, dev[2] (= dev[10] >> 9, the divisor lerase_sct uses)
+ * and mumin[5] >> 9 (the unit the FTL's own erase/cache-invalidate uses; mumin = dev[13]), with the
+ * largest of these and mumin[13] >> 9 as the span. Any decode failure also rejects.
+ * Not covered: a second user thread rewriting the struct between our copy and the original's
+ * (double fetch). The callers are the camera's own tools, not an adversary. */
+#define NIOC_LERASE      0x6e08u
+#define NIOC_LERASE_SCT  0x6e0du
+typedef unsigned long long u64;
+static int (*g_ioc_orig)(int, u32 *, int, int);
+static ulong (*ks_copy_from_user)(void *to, const void *from, ulong n);
+static u32 g_ioc_geo_said;
+static u32 udiv32(u32 n, u32 d)             /* no libgcc in this module: shift-subtract */
+{
+    u32 q = 0, r = 0; int i;
+    for (i = 31; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1u);
+        if (r >= d) { r -= d; q |= 1u << i; }
+    }
+    return q;
+}
+static int lovl_span_hits(u64 s0, u64 len)
+{ return len && s0 < (u64)g_lovl_start + g_lovl_nsect && s0 + len > (u64)g_lovl_start; }
+/* 1 = the erase may touch the overlay (or cannot be decoded): reject. *val = decoded field. */
+static int ioc_may_hit(u32 *dev, u32 cmd, u32 uarg, u32 *val)
+{
+    u32 kb[2], lim, ua, ub = 0, uc = 0, span, L; u32 *m;
+    lim = *(u32 *)((((ulong)kb) & ~0x1fffUL) + 8);       /* current_thread_info()->addr_limit */
+    if (lim && (uarg + 8u < uarg || uarg + 8u > lim)) return 1;   /* __range_ok (KERNEL_DS = 0 passes); the original would -EFAULT */
+    if (ks_copy_from_user(kb, (const void *)(ulong)uarg, 8) != 0) return 1;
+    *val = kb[1];
+    ua = dev[2];
+    m = (u32 *)(ulong)dev[13];
+    if (m) { ub = m[5] >> 9; uc = m[13] >> 9; }
+    if (!g_ioc_geo_said) {
+        g_ioc_geo_said = 1;
+        printk("a5k_nandguard: IOC geometry: dev[2]=%u dev[10]=%u dev[11]=%u dev[12]=%u mumin[5]>>9=%u mumin[13]>>9=%u\n",
+               ua, dev[10], dev[11], dev[12], ub, uc);
+    }
+    if (!ua) return 1;
+    L = (cmd == NIOC_LERASE) ? kb[1] : udiv32(kb[1], ua);
+    span = ua; if (ub > span) span = ub; if (uc > span) span = uc;
+    if (lovl_span_hits((u64)L * ua, span)) return 1;
+    if (ub && lovl_span_hits((u64)L * ub, span)) return 1;
+    return 0;
+}
+int lovl_ioc_hook(int bd, u32 *ic, int r2, int r3);
+int lovl_ioc_hook(int bd, u32 *ic, int r2, int r3)
+{
+    u32 *dev, cmd, val = 0;
+    g_ioc_n++;
+    if (!g_lovl_on || !ic) return g_ioc_orig(bd, ic, r2, r3);
+    cmd = ic[0];
+    if (cmd != NIOC_LERASE && cmd != NIOC_LERASE_SCT) return g_ioc_orig(bd, ic, r2, r3);
+    dev = *(u32 **)(ulong)(*(u32 *)(ulong)(bd + 4));
+    if (!dev) return g_ioc_orig(bd, ic, r2, r3);         /* the original returns -ENODEV */
+    if (!ioc_may_hit(dev, cmd, ic[1], &val)) return g_ioc_orig(bd, ic, r2, r3);
+    if (!g_ioc_rej++)
+        printk("a5k_nandguard: *** logical erase ioctl %#x (arg %u) REJECTED: target may touch overlay sectors %u..%u ***\n",
+               cmd, val, g_lovl_start, g_lovl_start + g_lovl_nsect - 1);
+    return -22;
+}
+/* Resolve, byte-check and prepare the muminblk_ioctl wrapper; appended to g_hk[] so it is part
+ * of the same all-or-nothing stop_machine install. <0 = refuse to load. */
+static int lovl_ioc_init(void)
+{
+    ulong a = kallsyms_lookup_name("muminblk_ioctl"); u32 *p = (u32 *)(a & ~1UL);
+    ks_copy_from_user = (void *)kallsyms_lookup_name("__copy_from_user");
+    if (!a || (a & 1UL) || !ks_copy_from_user || p[0] != 0xe1a0c00du || p[1] != 0xe92dd878u) {
+        printk("a5k_nandguard: LOVL muminblk_ioctl %08lx (cfu %p) prologue/resolve unexpected -- not loading\n",
+               a, (void *)ks_copy_from_user);
+        return -22;
+    }
+    if (g_nhk >= (int)(sizeof(g_hk) / sizeof(g_hk[0]))) { printk("a5k_nandguard: LOVL hook table full -- not loading\n"); return -22; }
+    g_ioc_orig = (void *)make_stub(a);
+    if (!g_ioc_orig) return -12;
+    g_hk[g_nhk].name = "muminblk_ioctl"; g_hk[g_nhk].fn = (void *)lovl_ioc_hook; g_hk[g_nhk].addr = p; g_hk[g_nhk].on = 0; g_nhk++;
+    printk("a5k_nandguard: LOVL ioctl guard prepared (muminblk_ioctl @ %08lx): logical erases into the overlay are rejected\n", a);
+    return 0;
+}
 /* 0 = hook prepared (overlay on or tap-only); <0 = refuse to load */
 static int lovl_init(void)
 {
@@ -1077,6 +1175,7 @@ static int lovl_init(void)
         (h[20] | h[21] << 8 | h[22] << 16 | (u32)h[23] << 24) != g_sds_cfg.lovl_nsect || !g_sds_cfg.lovl_nsect) {
         printk("a5k_nandguard: LOVL image header mismatch -- not loading\n"); return -19; }
     g_lovl_data = g_sds_cfg.lovl_lba + 8; g_lovl_start = g_sds_cfg.lovl_start; g_lovl_nsect = g_sds_cfg.lovl_nsect;
+    { int ir = lovl_ioc_init(); if (ir != 0) return ir; }   /* overlay on => the ioctl guard is mandatory */
     g_lovl_on = 1;
     printk("a5k_nandguard: LOVL on: sectors %u..%u -> card lba %u\n", g_lovl_start, g_lovl_start + g_lovl_nsect - 1, g_lovl_data);
     return 0;

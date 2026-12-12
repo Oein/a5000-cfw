@@ -134,3 +134,13 @@ build/a5k_emunand.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
 	arm-linux-gnueabi-readelf -s $@ | grep UND
 	@if arm-linux-gnueabi-nm $@ | grep -q cleanup_module; then echo "FATAL: emunand build has teardown code"; rm -f $@; exit 1; fi
 	@echo "emunand: non-removable OK"
+
+# One-shot Backup RAM reload (docs/RE/boot/0020). init always fails -> never stays loaded.
+bkreload: build/a5k_bkreload.ko
+build/a5k_bkreload.ko: a5k_bkreload.c a5k_bkreload_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
+	  -Wall -c a5k_bkreload.c -o build/a5k_bkreload.o
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_bkreload_mod.S -o build/a5k_bkreload_mod.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_bkreload.o build/a5k_bkreload_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
