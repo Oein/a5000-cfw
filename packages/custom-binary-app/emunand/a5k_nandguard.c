@@ -698,6 +698,7 @@ static void sg_stream(u32 *sg, u32 npages,
 static u32 g_sds_wr, g_sds_rd, g_sds_ioerr;   /* bios written / read / failed */
 static u32 g_lovl_w, g_lovl_r, g_lovl_err;     /* logical-overlay requests */
 static u32 g_ioc_n, g_ioc_rej;                 /* muminblk_ioctl calls seen / logical erases rejected */
+static u32 g_gate_susp, g_gate_res, g_gate_blk; /* SD gate: suspends / resumes seen, card I/O refused while down */
 #endif
 #ifdef A5K_GUARD_HEARTBEAT
 #ifndef A5K_HB_EVERY
@@ -711,7 +712,7 @@ static void hb_report(const char *tag)
            tag, g_sh_count, g_tr[12], g_tr[0], g_tr[1], g_tr[2], g_tr[3],
            g_tr[4], g_tr[5], g_tr[10], g_tr[11]);
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
-    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej);
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u gate s=%u r=%u blk=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res, g_gate_blk);
 #endif
 }
 static void hb_overflow(void)      /* call right after g_overflow is set */
@@ -864,6 +865,7 @@ static void  (*ks_bio_put)(void *bio);
 static void *(*ks_vmalloc_to_page)(const void *addr);
 static void  (*ks_msleep)(u32 ms);
 static int   (*ks_lld_mutex)(int lock);
+static volatile u32 g_sds_down;                    /* SD gate: 1 = the card is (about to be) powered off */
 
 static int  have(u32 row)     { return (g_have[row >> 5] >> (row & 31)) & 1; }
 static void set_have(u32 row) { if (!have(row)) { g_have[row >> 5] |= 1u << (row & 31); g_sh_count++; } }
@@ -879,6 +881,11 @@ static int sds_io(u32 lba, u32 nsect, u32 boff, int is_write)
 {
     u32 left = nsect * 512u;
     if (g_overflow || !g_sds_bdev) return -1;
+    if (g_sds_down) {                          /* SD gate down: a bio would block in mmcd_blk_request until resume */
+        g_gate_blk++; g_sds_err = -108;        /* (= deadlock inside the suspend); refuse at once, fail closed */
+        printk("a5k_nandguard: *** card I/O requested while the SD card is suspended (see SDGATE) ***\n");
+        goto fail;
+    }
     while (left) {
         void *bio = ks_bio_alloc(0x10 /* GFP_NOIO: may wait, never recurses into FS/NAND */, 128);
         u32 put = 0; int i;
@@ -1225,6 +1232,185 @@ nohdr:
 bad:
     g_sds_bdev = 0; g_overflow = 0;         /* extent unproven: never write there */
     return -19;
+}
+
+/* === SD GATE: keep the card powered until the last NAND user has suspended (docs/RE/boot/0021) ===
+ * The camera's power-off is a suspend-to-RAM. After the Linux device phase, the platform
+ * prepare hook (cxd90014_pm_prepare) calls udif_driver_suspend(), which walks Sony's UDIF driver
+ * list BACKWARDS (newest first) and calls each driver's ops->suspend; udif_driver_resume()
+ * (from cxd90014_pm_finish) walks it FORWARDS. Stock order: mmc_drv (the SD host driver; its
+ * suspend unmounts the card and powers it off via mmc_hwip_system_off) comes long before
+ * backup (whose suspend saves the settings file to /setting) and mumindrv (nand.ko). Once
+ * mmc_drv has suspended, the host's busy flag stays set until resume and every card request
+ * sleeps in mmcd_blk_request, so with this guard resident the first NAND access after it
+ * (backup's save) blocks the suspend forever.
+ * Fix, no code patched: move the mmc_drv node of the UDIF list so it sits right before the
+ * mumindrv node, and insert our own node (ops: suspend/resume only) between the two:
+ *   forward/resume : ... lld, mmc_drv, a5k_sdgate, mumindrv, b-252.., backup, ...
+ *   backward/suspend: ... backup, .., b-252.., mumindrv, a5k_sdgate, mmc_drv, lld, ...
+ * The UDIF core itself then calls mmc_drv's suspend/resume exactly once per cycle with its
+ * usual arguments and error handling, only at a different position. mmc_drv's suspend/resume
+ * path needs only gpio/clock/DMA/IRQ services (mcmn_drv's own suspend just unregisters an OSAL
+ * callback), and gpio, hwtimer, dmac stay up until after lld. On resume the card comes back
+ * before mumindrv_resume, which re-inits the FTL and may read pages that live on the card.
+ * The gate node closes the window in between: its suspend marks the card down (any card I/O
+ * from then on fails closed at once instead of deadlocking); its resume reads the store
+ * header back (this read waits for mmc_drv's deferred re-mount) and only then reopens the
+ * store; a failed read or a different card latches the fail-closed flag.
+ * udif_driver_add/suspend/resume and both driver nodes are identity-checked first; any
+ * mismatch refuses the load (stock camera) because without the reorder a power-off would hang.
+ * The list is edited under the UDIF list mutex, held from the check until the edit, which
+ * happens after the leaf hooks are live: no failure path exists after the node is linked. */
+#define UDIF_NODE_WORDS 25u                    /* udif driver node = 0x64 bytes */
+static u32   g_gate_node[UDIF_NODE_WORDS];
+static void *g_gate_ops[8];                    /* 0 init 1 exit 2 probe 3 remove 4 suspend 5 resume 6 shutdown */
+static u32  *g_udif_base, *g_udif_mmc, *g_udif_nand;
+static int   g_gate_held;
+static void (*ks_mutex_lock)(void *);
+static void (*ks_mutex_unlock)(void *);
+#define UDIF_HEAD(b)  ((u32 *)((u8 *)(b) + 0x14))   /* list_head of all UDIF drivers */
+#define UDIF_MTX(b)   ((void *)((u8 *)(b) + 0x1c))  /* mutex taken by add/del/suspend/resume */
+static int node_named(const u32 *n, const char *s)  /* node name: char[12] at +8 */
+{
+    const char *p = (const char *)n + 8; int i;
+    for (i = 0; i < 12; i++) { if (p[i] != s[i]) return 0; if (!s[i]) return 1; }
+    return 0;
+}
+static const char *node_name(const u32 *n)
+{
+    const char *p = (const char *)n + 8; int i;
+    for (i = 0; i < 12; i++) if (!p[i]) return p;
+    return "?";
+}
+int sdgate_suspend(void *dev, int ch, void *data);
+int sdgate_suspend(void *dev, int ch, void *data)
+{
+    (void)dev; (void)ch; (void)data;
+    sds_lock();                                /* no store I/O in flight past this point */
+    g_sds_down = 1;
+    sds_unlock();
+    g_gate_susp++;
+    printk("a5k_nandguard: SDGATE suspend #%u: NAND users done, card may power off now "
+           "(bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u fail-closed=%u)\n",
+           g_gate_susp, g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_overflow);
+    return 0;                                  /* never fail: a UDIF suspend error aborts the power-off */
+}
+int sdgate_resume(void *dev, int ch, void *data);
+int sdgate_resume(void *dev, int ch, void *data)
+{
+    u8 *h = g_sds_bounce; u32 i, hb = 0; int ok = 0;
+    (void)dev; (void)ch; (void)data;
+    sds_lock();
+    g_sds_down = 0;
+    if (sds_io(g_sds_base, 1, 0, 0) == 0) {    /* sleeps until mmc_drv's deferred re-mount is done */
+        ok = 1;
+        for (i = 0; i < 12; i++) if (h[i] != (u8)SDS_MAGIC[i]) ok = 0;
+        hb = h[12] | (h[13] << 8) | (h[14] << 16) | ((u32)h[15] << 24);
+        if (hb != g_sds_base) ok = 0;
+        if (!ok && !g_overflow) {
+            g_overflow = 1;
+            printk("a5k_nandguard: *** SDGATE: store header gone after resume (card changed?) *** -> NAND writes FAIL-CLOSED. "
+                   "POWER-CYCLE to recover.\n");
+        }
+    }
+    sds_unlock();
+    g_gate_res++;
+    printk("a5k_nandguard: SDGATE resume #%u: card store %s (fail-closed=%u)\n",
+           g_gate_res, ok ? "verified, reopened" : "NOT usable", g_overflow);
+    return 0;                                  /* never fail: an error here would re-suspend mmc_drv */
+}
+/* Check everything, take the UDIF list mutex. 0 = ready (mutex HELD, sdgate_commit must follow);
+ * <0 = refuse to load, nothing changed, mutex not held. */
+static int sdgate_prepare(void)
+{
+    static const u32 ADD[8] = { 0xe1a0c00du, 0xe92dd8f0u, 0xe24cb004u, 0xe59f5030u,
+                                0xe1a04000u, 0xe285601cu, 0xe2857014u, 0xe1a00006u };
+    u32 *add = (u32 *)kallsyms_lookup_name("udif_driver_add");
+    u32 *sus = (u32 *)kallsyms_lookup_name("udif_driver_suspend");
+    u32 *res = (u32 *)kallsyms_lookup_name("udif_driver_resume");
+    /* the driver nodes (udif_mmc in mmc_drv.ko, udif_nand in nand.ko) are data symbols, which module
+     * kallsyms does not carry; they are found in the list by name AND by their ops->suspend/resume,
+     * which must be exactly the (text, resolvable) mmc_suspend/mmc_resume, mumindrv_suspend/resume */
+    u32 *mmc = 0, *nand = 0;
+    ulong ms = kallsyms_lookup_name("mmc_suspend"), mr = kallsyms_lookup_name("mmc_resume");
+    ulong ns = kallsyms_lookup_name("mumindrv_suspend"), nr = kallsyms_lookup_name("mumindrv_resume");
+    u32 *b, *head, *n, **ops; u32 i, cnt = 0, imm = 0, inn = 0, nmm = 0, nnn = 0; int bad = 0;
+    ks_mutex_lock   = (void *)kallsyms_lookup_name("_mutex_lock");
+    ks_mutex_unlock = (void *)kallsyms_lookup_name("_mutex_unlock");
+    if (!add || !sus || !res || !ms || !mr || !ns || !nr || !ks_mutex_lock || !ks_mutex_unlock ||
+        (((ulong)add | (ulong)sus | (ulong)res) & 3)) {
+        printk("a5k_nandguard: SDGATE resolve failed (add %p sus %p res %p mmc_suspend %08lx mumindrv_suspend %08lx) -- not loading\n",
+               add, sus, res, ms, ns);
+        return -2;
+    }
+    for (i = 0; i < 8; i++) if (add[i] != ADD[i]) bad = 1;
+    b = (u32 *)(ulong)add[0x44 / 4];            /* udif_driver_add's literal: the UDIF list block */
+    /* udif_driver_suspend: walks head.prev -> .prev calling ops+0x10; resume: head.next -> .next, ops+0x14 */
+    if (sus[0] != 0xe1a0c00du || sus[3] != 0xe59f40e8u || sus[0xfc / 4] != (u32)(ulong)b ||
+        sus[0x110 / 4] != (u32)(ulong)UDIF_MTX(b) || sus[0x40 / 4] != 0xe5944018u || sus[0x88 / 4] != 0xe5943028u ||
+        sus[0x98 / 4] != 0xe5931010u || sus[0xc0 / 4] != 0xe5944004u) bad |= 2;
+    if (res[0] != 0xe1a0c00du || res[4] != 0xe59f40d4u || res[0xec / 4] != (u32)(ulong)b ||
+        res[0xfc / 4] != (u32)(ulong)UDIF_HEAD(b) || res[0x100 / 4] != (u32)(ulong)UDIF_MTX(b) ||
+        res[0x2c / 4] != 0xe5944014u || res[0x48 / 4] != 0xe5943028u || res[0x58 / 4] != 0xe5931014u ||
+        res[0xb0 / 4] != 0xe5944000u) bad |= 4;
+    if (bad || (ulong)b < 0x40000000UL || ((ulong)b & 3)) {
+        printk("a5k_nandguard: SDGATE UDIF core identity check failed (mask %#x) -- not loading (a power-off would hang)\n", bad);
+        return -22;
+    }
+    g_udif_base = b; head = UDIF_HEAD(b);
+    ks_mutex_lock(UDIF_MTX(b));
+    for (n = (u32 *)(ulong)head[0]; n != head; n = (u32 *)(ulong)n[0]) {   /* forward walk, integrity-checked */
+        u32 *nx = (u32 *)(ulong)n[0];
+        if (++cnt > 512 || (ulong)nx < 0x3f000000UL || ((ulong)nx & 3) || (u32 *)(ulong)nx[1] != n) { bad = 32; break; }
+        if (n == g_gate_node) { bad = 64; break; }
+        ops = (u32 **)(ulong)n[10];                                   /* node+0x28 = ops */
+        if ((ulong)ops < 0x3f000000UL || ((ulong)ops & 3)) continue;
+        if ((ulong)ops[4] == ms || (ulong)ops[5] == mr) {             /* mmc_drv's callbacks */
+            nmm++; imm = cnt; mmc = n;
+            if (!node_named(n, "mmc_drv") || (ulong)ops[4] != ms || (ulong)ops[5] != mr) bad |= 8;
+        }
+        if ((ulong)ops[4] == ns || (ulong)ops[5] == nr) {             /* nand.ko's callbacks */
+            nnn++; inn = cnt; nand = n;
+            if (!node_named(n, "mumindrv") || (ulong)ops[4] != ns || (ulong)ops[5] != nr) bad |= 16;
+        }
+    }
+    if (!bad && (nmm != 1 || nnn != 1 || inn >= imm)) bad |= 128; /* each exactly once, mumindrv older */
+    if (bad) {
+        ks_mutex_unlock(UDIF_MTX(b));
+        printk("a5k_nandguard: SDGATE list check failed (mask %#x, %u nodes, mmc_drv x%u #%u, mumindrv x%u #%u) -- not loading\n",
+               bad, cnt, nmm, imm, nnn, inn);
+        return -22;
+    }
+    for (i = 0; i < UDIF_NODE_WORDS; i++) g_gate_node[i] = 0;
+    for (i = 0; i < 8; i++) g_gate_ops[i] = 0;
+    { static const char NM[12] = { 'a','5','k','_','s','d','g','a','t','e',0,0 };
+      u8 *p = (u8 *)g_gate_node + 8;
+      for (i = 0; i < 12; i++) p[i] = (u8)NM[i];
+      p[12] = '1'; }                               /* +0x14: version string */
+    g_gate_ops[4] = (void *)sdgate_suspend;
+    g_gate_ops[5] = (void *)sdgate_resume;
+    g_gate_node[10] = (u32)(ulong)g_gate_ops;      /* +0x28 ops; devtable/ndev/data/deps all 0 */
+    g_udif_mmc = mmc; g_udif_nand = nand; g_sds_down = 0; g_gate_held = 1;
+    printk("a5k_nandguard: SDGATE prepared: %u UDIF nodes, mmc_drv #%u (newer) -> before mumindrv #%u (prev %s), ssboot node %s\n",
+           cnt, imm, inn, node_name((u32 *)(ulong)nand[1]),
+           b[0x34 / 4] ? node_name((u32 *)(ulong)b[0x34 / 4]) : "-");
+    return 0;
+}
+/* Called after the leaf hooks are live; cannot fail. Edits the list and drops the mutex. */
+static void sdgate_commit(void)
+{
+    u32 *m = g_udif_mmc, *nd = g_udif_nand, *g = g_gate_node, *p;
+    if (!g_gate_held) return;
+    p = (u32 *)(ulong)m[1];                        /* unlink mmc_drv */
+    p[0] = m[0]; ((u32 *)(ulong)m[0])[1] = (u32)(ulong)p;
+    p = (u32 *)(ulong)nd[1];                       /* p <-> mmc_drv <-> gate <-> mumindrv */
+    m[1] = (u32)(ulong)p; m[0] = (u32)(ulong)g;
+    g[1] = (u32)(ulong)m; g[0] = (u32)(ulong)nd;
+    nd[1] = (u32)(ulong)g; p[0] = (u32)(ulong)m;
+    g_gate_held = 0;
+    ks_mutex_unlock(UDIF_MTX(g_udif_base));
+    printk("a5k_nandguard: SDGATE on: resume order %s, mmc_drv, a5k_sdgate, mumindrv, %s (suspend = reverse)\n",
+           node_name(p), node_name((u32 *)(ulong)nd[0]));
 }
 #endif /* A5K_GUARD_SDSTORE */
 
@@ -1690,6 +1876,8 @@ int init_module(void)
     printk("a5k_nandguard: STRICT identity OK: %d/%d leaves match stock lld.ko\n", g_nhk, STRICT_N);
 #ifdef A5K_GUARD_SDSTORE
     { int lr = lovl_init(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); return lr; } }
+    /* last fallible step: on success the UDIF list mutex stays held until sdgate_commit() */
+    { int gr = sdgate_prepare(); if (gr != 0) { k_vfree(g_slot); k_vfree(g_data); return gr; } }
 #endif
 #else
     g_nhk = 0;
@@ -1723,6 +1911,9 @@ int init_module(void)
     }
 #endif
     k_stop_machine(patch_cb, 0, 0);
+#if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
+    sdgate_commit();       /* card suspend/resume reordered around mumindrv (docs/RE/boot/0021) */
+#endif
     printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
            g_nhk, (void *)g_tr);
 #ifdef A5K_GUARD_SDBACK
