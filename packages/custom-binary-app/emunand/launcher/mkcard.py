@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Build an emulator SD-card image carrying the emuNAND launcher payload (docs/RE/boot/0020).
+
+    mkcard.py OUT.img [--size-gib 4] [--build DIR] [--launch FILE] [--damage MODE[,MODE..]]
+    mkcard.py --damage-existing MODE IMG          (damage the payload of an existing card)
+
+Card = MBR + FAT32 (packages/emulator/tools/mksd.py layout: SDHC, 32 KiB clusters), which is
+what the emulated camera's own media stack mounts at /android/mnt/sdcard (FuFsys). The real
+camera card is exFAT and is prepared on the camera itself (see launcher/README.md); the
+launcher and `a5kstore resolve` handle both.
+
+Layout (8.3 names, upper case, short entries only):
+    A5K/EMUNAND.BIN   physical page store, contiguous, >= 1,179,656 sectors; sector 0 carries
+                      the A5KEMUNAND01 header with the file's absolute LBA (= `a5kstore hdr`)
+    A5K/SETTING.IMG   logical-overlay image, contiguous, 8 header sectors + 26624 sectors,
+                      all zero (= not enrolled; the launcher enrolls on first run)
+    A5K/EMUNAND.KO    a5k_emunand.ko   (unpatched; the launcher patches its tmpfs copy)
+    A5K/BKRELOAD.KO   a5k_bkreload.ko
+    A5K/A5KSTORE      static ARM a5kstore
+    A5K/LAUNCH.SH     the launcher
+    A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE (checked on the tmpfs copies)
+
+Damage modes (negative tests): emuhdr (zero the store header), fragment (SETTING.IMG in two
+runs), truncate (SETTING.IMG 1024 sectors short), noko (EMUNAND.KO absent), badmd5 (wrong
+EMUNAND.KO md5 in MD5SUMS). --damage-existing supports emuhdr and lovlhdr (corrupt the
+overlay header's self-LBA) on an already-used card, keeping the rest of its contents.
+"""
+import argparse, hashlib, importlib.util, os, struct, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+EMUNAND = os.path.dirname(HERE)
+REPO = os.path.abspath(os.path.join(EMUNAND, '..', '..', '..'))
+NEED_SECT = 8 + 131072 * 9            # store: header + 131072 rows x 9 sectors
+LOVL_SECT = 8 + 26624                 # overlay image: header area + /setting (nflasha2)
+DATE = ((2026 - 1980) << 9) | (12 << 5) | 12
+EOC = 0x0FFFFFFF
+
+
+def load_mksd():
+    p = os.path.join(REPO, 'packages', 'emulator', 'tools', 'mksd.py')
+    spec = importlib.util.spec_from_file_location('mksd', p)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+class Fat32:
+    def __init__(self, path):
+        self.f = open(path, 'r+b')
+        mbr = self.rd(0, 512)
+        self.part = struct.unpack_from('<I', mbr, 446 + 8)[0]
+        bs = self.rd(self.part * 512, 512)
+        assert bs[82:90] == b'FAT32   ', 'not FAT32'
+        self.sc = bs[13]; self.rsc = struct.unpack_from('<H', bs, 14)[0]; self.nfat = bs[16]
+        self.sf = struct.unpack_from('<I', bs, 36)[0]; self.root = struct.unpack_from('<I', bs, 44)[0]
+        tot = struct.unpack_from('<I', bs, 32)[0]
+        self.data = self.part + self.rsc + self.nfat * self.sf
+        self.nclus = (tot - self.rsc - self.nfat * self.sf) // self.sc
+        self.cb = self.sc * 512
+
+    def rd(self, off, n):
+        self.f.seek(off); return self.f.read(n)
+
+    def wr(self, off, b):
+        self.f.seek(off); self.f.write(b)
+
+    def lba(self, c):
+        return self.data + (c - 2) * self.sc
+
+    def get(self, c):
+        return struct.unpack('<I', self.rd((self.part + self.rsc) * 512 + c * 4, 4))[0] & 0x0FFFFFFF
+
+    def put(self, c, v):
+        for k in range(self.nfat):
+            self.wr((self.part + self.rsc + k * self.sf) * 512 + c * 4, struct.pack('<I', v))
+
+    def chain(self, clusters):
+        for i, c in enumerate(clusters):
+            self.put(c, clusters[i + 1] if i + 1 < len(clusters) else EOC)
+
+    def first_free(self, start=3):
+        c = start
+        while self.get(c):
+            c += 1
+        return c
+
+    def alloc_run(self, n, start=3):
+        c = self.first_free(start)
+        while True:
+            if all(self.get(c + i) == 0 for i in range(n)):
+                return list(range(c, c + n))
+            c = self.first_free(c + 1)
+
+    @staticmethod
+    def entry(name83, attr, clus, size):
+        e = bytearray(32)
+        e[0:11] = name83; e[11] = attr
+        struct.pack_into('<HHHHHHHI', e, 14, 0, DATE, DATE, clus >> 16, 0, DATE, clus & 0xFFFF, size)
+        return bytes(e)
+
+    def add_entry(self, dir_clus, ent):
+        c = dir_clus
+        while True:
+            base = self.lba(c) * 512
+            for i in range(0, self.cb, 32):
+                if self.rd(base + i, 1)[0] in (0x00, 0xE5):
+                    self.wr(base + i, ent); return
+            n = self.get(c)
+            if n >= 0x0FFFFFF8:
+                raise RuntimeError('directory full (no growth implemented)')
+            c = n
+
+    def finish(self):
+        for s in (self.part + 1, self.part + 7):        # FSInfo: free count / next free unknown
+            fsi = bytearray(self.rd(s * 512, 512))
+            struct.pack_into('<II', fsi, 488, 0xFFFFFFFF, 0xFFFFFFFF)
+            self.wr(s * 512, bytes(fsi))
+        self.f.flush(); os.fsync(self.f.fileno()); self.f.close()
+
+
+def n83(name):
+    b, _, e = name.partition('.')
+    assert 1 <= len(b) <= 8 and len(e) <= 3 and name == name.upper(), name
+    return (b.ljust(8) + e.ljust(3)).encode()
+
+
+def build(out, gib, bdir, launch, damage):
+    mksd = load_mksd()
+    mksd.mksd(out, gib, 'A5KCARD')
+    fs = Fat32(out)
+    d = fs.alloc_run(1)[0]; fs.chain([d])
+    fs.wr(fs.lba(d) * 512, b'\0' * fs.cb)
+    fs.wr(fs.lba(d) * 512, fs.entry(b'.          ', 0x10, d, 0) + fs.entry(b'..         ', 0x10, 0, 0))
+    fs.add_entry(fs.root, fs.entry(n83('A5K'), 0x10, d, 0))
+    report = {}
+
+    def add_file(name, size, data=None, runs=None):
+        ncl = max(1, -(-size // fs.cb))
+        if runs is None:
+            cl = fs.alloc_run(ncl)
+        else:                                            # explicit fragmentation: two runs, one free gap
+            a = fs.alloc_run(ncl // 2); gap = a[-1] + 2
+            cl = a + list(range(gap, gap + ncl - len(a)))
+        fs.chain(cl)
+        if data is not None:
+            for i, c in enumerate(cl):
+                chunk = data[i * fs.cb:(i + 1) * fs.cb]
+                if chunk:
+                    fs.wr(fs.lba(c) * 512, chunk.ljust(fs.cb, b'\0'))
+        fs.add_entry(d, fs.entry(n83(name), 0x20, cl[0], size))
+        report[name] = (fs.lba(cl[0]), size // 512, cl)
+        return fs.lba(cl[0])
+
+    # big files first, so they sit in one contiguous run each
+    emu_sect = -(-NEED_SECT * 512 // fs.cb) * fs.cb // 512
+    e_lba = add_file('EMUNAND.BIN', emu_sect * 512)
+    if 'emuhdr' not in damage:
+        fs.wr(e_lba * 512, b'A5KEMUNAND01' + struct.pack('<II', e_lba, emu_sect))
+    lovl = LOVL_SECT - (1024 if 'truncate' in damage else 0)
+    add_file('SETTING.IMG', lovl * 512, runs=2 if 'fragment' in damage else None)
+
+    files = [('EMUNAND.KO', os.path.join(bdir, 'a5k_emunand.ko')),
+             ('BKRELOAD.KO', os.path.join(bdir, 'a5k_bkreload.ko')),
+             ('A5KSTORE', os.path.join(bdir, 'a5kstore')),
+             ('LAUNCH.SH', launch)]
+    sums = []
+    for name, src in files:
+        data = open(src, 'rb').read()
+        if name != 'LAUNCH.SH':
+            md5 = hashlib.md5(data).hexdigest()
+            if name == 'EMUNAND.KO' and 'badmd5' in damage:
+                md5 = '0' * 32
+            sums.append('%s  %s\n' % (md5, name))
+        if name == 'EMUNAND.KO' and 'noko' in damage:
+            continue
+        add_file(name, len(data), data)
+    s = ''.join(sums).encode()
+    add_file('MD5SUMS', len(s), s)
+    fs.finish()
+    for k, (lba, sect, cl) in report.items():
+        runs = 1 + sum(1 for a, b in zip(cl, cl[1:]) if b != a + 1)
+        print('%-12s lba=%-8d sectors=%-8d runs=%d' % (k, lba, sect, runs))
+    print('card', out, 'damage=%s' % (','.join(sorted(damage)) or 'none'))
+
+
+def find(fs, name):
+    d = None
+    for path in (('A5K',), ('A5K', name)):
+        c = fs.root if d is None else d
+        want = n83(path[-1])
+        base = fs.lba(c) * 512
+        for i in range(0, fs.cb, 32):
+            e = fs.rd(base + i, 32)
+            if e[0:11] == want:
+                d = struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0]
+                break
+        else:
+            raise SystemExit('%s not found' % '/'.join(path))
+    return fs.lba(d)
+
+
+def damage_existing(mode, img):
+    fs = Fat32(img)
+    if mode == 'emuhdr':
+        lba = find(fs, 'EMUNAND.BIN'); fs.wr(lba * 512, b'\0' * 512)
+    elif mode == 'lovlhdr':
+        lba = find(fs, 'SETTING.IMG')
+        h = bytearray(fs.rd(lba * 512, 512))
+        assert h[:9] == b'A5KLOVL01', 'no overlay header to corrupt'
+        struct.pack_into('<I', h, 12, lba + 1); fs.wr(lba * 512, bytes(h))
+    else:
+        raise SystemExit('unknown mode ' + mode)
+    fs.f.flush(); fs.f.close()
+    print('damaged', img, mode, 'at lba', lba)
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('out', nargs='?')
+    ap.add_argument('--size-gib', type=int, default=4)
+    ap.add_argument('--build', default=os.path.join(EMUNAND, 'build'))
+    ap.add_argument('--launch', default=os.path.join(HERE, 'LAUNCH.SH'))
+    ap.add_argument('--damage', default='')
+    ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'))
+    a = ap.parse_args()
+    if a.damage_existing:
+        damage_existing(*a.damage_existing); sys.exit(0)
+    if not a.out:
+        ap.error('OUT.img required')
+    dm = set(x for x in a.damage.split(',') if x)
+    bad = dm - {'emuhdr', 'fragment', 'truncate', 'noko', 'badmd5'}
+    if bad:
+        ap.error('unknown damage mode(s): %s' % ','.join(sorted(bad)))
+    build(a.out, a.size_gib, a.build, a.launch, dm)

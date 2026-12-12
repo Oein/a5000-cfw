@@ -48,6 +48,12 @@ Static ARM tool that prepares/locates the store extent (boot/0017 §3):
 | `hdr <file> <abs-lba> [<file-offset> <run-sectors>]` | writes the `A5KEMUNAND01` header through the existing file (never creates it) |
 | `lovl <file> <abs-lba> <file-offset> <start> <nsect>` | writes the `A5KLOVL01` header of a logical-overlay partition image (boot/0019) |
 | `patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>]` | writes the extent's absolute LBA into the module's `A5KCFG01` config word |
+| `resolve <disk> <path>` | read-only: MBR → exFAT or FAT32 walk from the whole-disk node; prints `fs= lba= sectors= contiguous=` (absolute LBA). Used by the launcher at every start. |
+| `vhdr <disk> <lba> emu <sectors>` / `vhdr <disk> <lba> lovl <start> <nsect>` | verifies a store / overlay header at an LBA (exit 3 = absent, 1 = mismatch) |
+| `vimg <disk> <lba> <src> <nsect>` | byte-compares raw card sectors with a source (enroll verification, O_DIRECT) |
+| `fput <file> <offset> <src> <nbytes>` | writes into an existing file without creating or truncating it (enroll copy through the card FS) |
+
+**Launcher** (`launcher/`, boot/0020–0021): `LAUNCH.SH` on the card (`A5K/`) is the single entry point — checks everything first, then unmount → (enroll) → guard → mount → settings reload; any failure before the guard loads leaves the camera stock. `mkcard.py` builds an emulator card image. See `launcher/README.md`.
 
 `shtest` runs on the host (`cc`), not in the cross image:
 `cd emunand && cc -O1 -g -Wall -Wno-unused-function -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST -o build/test_shadow test_shadow.c && ./build/test_shadow`
