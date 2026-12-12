@@ -30,6 +30,7 @@ docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand <target>
 | `hb`     | `a5k_nandguard_hb.ko` | shadow **+ on-device heartbeat/overflow observability** (GAP G). Use this on real hardware to get a go/no-go without the emulator oracle. `make hb A5K_HB_EVERY=16` lowers the summary cadence. |
 | `dev`    | `a5k_nandguard_dev.ko` | shadow + heartbeat + **STRICT** (all-or-nothing identity check of the 16 leaves) + **non-removable** (`[permanent]`, no `cleanup_module`). RAM shadow, so it still overflows after ~4 MB of writes (boot/0016 §5). |
 | `emunand` | `a5k_emunand.ko` | `dev` **+ SD-card store** (`A5K_GUARD_SDSTORE`): every guarded page goes to a contiguous 576 MiB extent on the SD card instead of RAM, so a session is not capacity-limited. No card / no `A5KEMUNAND01` header ⇒ `insmod` fails before anything is patched ⇒ stock. boot/0017. |
+| `bkreload` | `a5k_bkreload.ko` | **one-shot settings reload** (boot/0020): after the overlay is on and `/setting` is mounted again, reloads `backup.ko`'s RAM image from `/setting/Backup.bin`. `insmod` always reports an error by design; success = kernel log `a5k_bkreload: reloaded from file`. |
 | `devbad` | `a5k_nandguard_devbad.ko` | negative test of STRICT (one deliberately wrong identity word; must refuse to load). |
 | `sdback` | `a5k_nandguard_sdback.ko` | shadow **+ GAP E SD write-back** (within-boot durability; bio binding proven in emulator). |
 | `shtest` | host `test_shadow` | x86 unit tests of the shadow/serialize/restore logic (S1–S10b). No QEMU. |
