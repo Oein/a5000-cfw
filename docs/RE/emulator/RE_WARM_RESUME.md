@@ -470,3 +470,17 @@ NAND/MUMIN hand-off auto-load + `A5K_SS_LOWMEM` override, the SS branch of `a5k_
 (`A5K_WBI_SNAPSHOT`, `A5K_SS_LOWMEM` env). Runtime device-private artifacts (never committed):
 `<wbi-snapshot>/ram.bin`, `map.tsv`, `nand_lowmem.bin`. The Backup-assert-bypass probe above was a **one-off local
 experiment, not committed** (it embeds a firmware opcode signature; the finding is kept, the hook is not).
+
+## 2026-12-12 — HOT resume regression: loader boot mode in the Backup RAM copy
+
+Symptom: after a warm off, `system_wakeup` logged "HOT resume (DDR kept)" but the guest shell never answered; `im.elf` was dead.
+
+Cause: Backup `0x0051000F` (loader boot mode) lives in the RAM copy of `Backup.bin`. The stage-1 loader writes 1 (COLD) there for its cold boot (`provision/loader.sh`), DDR keeps it across the warm off, and nothing set it to 2 (HOT) on the HOT power-on as the real bootloader does. On resume `upm` re-reads the boot factor (mode 1 → resume kind 1 instead of 4), `im.elf` passes the kind to every module's resume, and `SyncAndroid_res` then reloads and remounts `/android/data/data` although `SyncAndroid_sus` already did: `mount()` returns EBUSY and it calls `abort()`.
+
+This corrects two earlier statements: §3 item 3 ("presenting the boot mode is not required") and RE_REBOOT B.7(6) ("2 stays for a HOT resume") only held while the RAM copy still carried the 2 from the NAND file, before the loader started writing 1.
+
+Fix (`qemu-overlay/hw/arm/sony_a5000.c`, `a5k_hot_backup_bootmode()`): on the HOT branch of the boot reset the board locates the Backup RAM copy the way the loaders do (word 0 = its own PA, `BK4\0` at +0x0C), sets `0x0051000F` to 2 and adjusts the header byte-sum by the delta. Verified: two off/on cycles without SD and two with SD — uptime continues, same `im.elf` pid, tmpfs content kept.
+
+Still open: about one suspend in three crashes before the power-off line drops (abort storm; `tsk_thread_helper` in `liro.ko` unlocks a waiter object after waking its owner, whose stack frame is gone). It is independent of HOT, also happens on a stock boot, and looks like a guest SMP race exposed by emulator timing. Retry the boot when it happens. Only `system_wakeup` was tested, not the lever or S key.
+
+Harness note: HMP `sendkey down 300` as a keep-alive opens the "Scene Selection" dialog, which blocks the auto power off; send no keys while waiting for it.

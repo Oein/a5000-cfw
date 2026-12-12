@@ -1202,6 +1202,84 @@ static bool a5k_hot_resume_ok(A5KMachineState *s)
     return true;
 }
 
+/*
+ * Bootloader duty on a HOT power-on: present loader boot mode 2 (HOT) in the
+ * RAM copy of Backup.bin (prop 0x0051000F, loader-owned, attr 0x02;
+ * RE_REBOOT.md B.5, RE_USERLAND_SUBCPU.md).  The stage-1 loader writes 1
+ * (COLD) into the same RAM copy for its cold boot (loader.sh `a5kcopy
+ * -bkset 0x0051000f 01`), and DDR keeps that across the warm off.  upm's
+ * k_upm_resume re-reads the boot factor (k_upm_setup_boot_factor: mode 2 ->
+ * resume kind 4), im.elf passes the kind to every module's .res
+ * (0x920152 handler, global 0x153DC); with the stale 1 libSyncAndroid's
+ * SyncAndroid_res reloads and remounts /android/data/data although
+ * SyncAndroid_sus already did, mount() fails with EBUSY and it aborts
+ * im.elf (exception monitor on the console; RE_WARM_RESUME.md 2.2: "upm's
+ * k_upm_resume re-reads the boot factor").
+ * The image is found as the loaders find it: word 0 = its own PA, "BK4\0" /
+ * "BK2\0" at +0x0C (0x82EC0000 for the unit's file; layout in
+ * provision/a5kcopy.c).  The header checksum (+0x20, byte sum) is adjusted
+ * by the delta, as a5kcopy -bkset does.
+ */
+#define A5K_BK_LDR_BOOT_MODE    0x0051000F
+#define A5K_LDR_BOOT_MODE_HOT   2
+
+static void a5k_hot_backup_bootmode(void)
+{
+    AddressSpace *as = &address_space_memory;
+
+    for (hwaddr pa = A5K_DDR_BASE; pa < A5K_DDR_BASE + A5K_DDR_SIZE;
+         pa += 0x10000) {
+        uint8_t m[4];
+
+        if (ldl_le_phys(as, pa) != pa) {
+            continue;
+        }
+        address_space_read(as, pa + 0x0c, MEMTXATTRS_UNSPECIFIED, m, 4);
+        if (m[0] != 'B' || m[1] != 'K' || (m[2] != '4' && m[2] != '2') ||
+            m[3]) {
+            continue;
+        }
+        uint32_t ns = ldl_le_phys(as, pa + 0x10);
+        uint32_t np = ldl_le_phys(as, pa + 0x14);
+        uint32_t doff = ldl_le_phys(as, pa + 0x18);
+        uint32_t dsz = ldl_le_phys(as, pa + 0x1c);
+        uint32_t es = m[2] == '4' ? 6 : 5;
+        uint32_t sub = A5K_BK_LDR_BOOT_MODE >> 16;
+        uint32_t idx = A5K_BK_LDR_BOOT_MODE & 0xffff;
+        uint64_t ptab = 0x100 + 6ull * ns;
+        uint64_t total = (uint64_t)doff + dsz;
+
+        if (sub >= ns || ptab + (uint64_t)es * np > doff ||
+            total > 0x1000000) {
+            break;
+        }
+        hwaddr se = pa + 0x100 + 6 * sub;
+        uint32_t cnt = lduw_le_phys(as, se);
+        uint32_t first = ldl_le_phys(as, se + 2);
+        if (idx >= cnt || first + idx >= np) {
+            break;
+        }
+        uint32_t ptr = ldl_le_phys(as, pa + ptab + es * (first + idx) +
+                                   es - 4);
+        uint32_t off = ptr & 0xffffff;
+        if (ptr >> 24 != 1 || off < doff || off >= total) {
+            break;
+        }
+        uint8_t old = ldub_phys(as, pa + off);
+        if (old != A5K_LDR_BOOT_MODE_HOT) {
+            uint32_t ck = ldl_le_phys(as, pa + 0x20);
+            stb_phys(as, pa + off, A5K_LDR_BOOT_MODE_HOT);
+            stl_le_phys(as, pa + 0x20, ck - old + A5K_LDR_BOOT_MODE_HOT);
+        }
+        info_report("sony-a5000: HOT: Backup 0x%08x (loader boot mode) "
+                    "%u -> %u in the RAM copy @0x%08" HWADDR_PRIx,
+                    A5K_BK_LDR_BOOT_MODE, old, A5K_LDR_BOOT_MODE_HOT, pa);
+        return;
+    }
+    warn_report("sony-a5000: HOT: Backup RAM copy not found, loader boot "
+                "mode not presented");
+}
+
 static void a5k_power_wakeup(Notifier *n, void *data)
 {
     A5KMachineState *s = container_of(n, A5KMachineState, wakeup);
@@ -1416,6 +1494,7 @@ static void a5k_boot_reset(void *opaque)
                           MEMTXATTRS_UNSPECIFIED);
         info_report("sony-a5000: power-on, HOT resume (DDR kept) -> "
                     "0x%08x", s->hot_entry);
+        a5k_hot_backup_bootmode();
         s->off_info_valid = false;          /* micro: off data consumed */
     } else {
         a5k_handoff_restore(s);             /* factory page for this boot */
