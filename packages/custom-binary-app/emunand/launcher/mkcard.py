@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build an emulator SD-card image carrying the emuNAND launcher payload (docs/RE/boot/0020).
+"""Build an emulator SD-card image carrying the card-CFW payload: emuNAND + custom UI (docs/RE/boot/0020, 0022).
 
     mkcard.py OUT.img [--size-gib 4] [--build DIR] [--launch FILE] [--damage MODE[,MODE..]]
+                      [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--assets DIR] [--no-assets]
     mkcard.py --damage-existing MODE IMG          (damage the payload of an existing card)
 
 Card = MBR + FAT32 (packages/emulator/tools/mksd.py layout: SDHC, 32 KiB clusters), which is
@@ -18,12 +19,18 @@ Layout (8.3 names, upper case, short entries only):
     A5K/BKRELOAD.KO   a5k_bkreload.ko
     A5K/A5KSTORE      static ARM a5kstore
     A5K/LAUNCH.SH     the launcher
-    A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE (checked on the tmpfs copies)
+    A5K/A5KUI.SO      Track B custom UI, a5kinproc.so (omitted with --no-ui)
+    A5K/A5KINJ        static ARM a5kinject (ptrace dlopen injector; omitted with --no-ui)
+    A5K/ASSETS/       UI font/icon atlases (icons.bin, font_*.bin under their 8.3 aliases
+                      FUI12.BIN, FOSD15.BIN, ...; omitted with --no-assets or --no-ui)
+    A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE, A5KUI.SO, A5KINJ (checked on
+                      the tmpfs copies)
 
 Damage modes (negative tests): emuhdr (zero the store header), fragment (SETTING.IMG in two
 runs), truncate (SETTING.IMG 1024 sectors short), noko (EMUNAND.KO absent), badmd5 (wrong
-EMUNAND.KO md5 in MD5SUMS). --damage-existing supports emuhdr and lovlhdr (corrupt the
-overlay header's self-LBA) on an already-used card, keeping the rest of its contents.
+EMUNAND.KO md5 in MD5SUMS), uibad (one byte of A5KUI.SO flipped on the card, MD5SUMS keeps the
+good sum). --damage-existing supports emuhdr and lovlhdr (corrupt the overlay header's
+self-LBA) on an already-used card, keeping the rest of its contents.
 """
 import argparse, hashlib, importlib.util, os, struct, sys
 
@@ -91,9 +98,9 @@ class Fat32:
             c = self.first_free(c + 1)
 
     @staticmethod
-    def entry(name83, attr, clus, size):
+    def entry(name83, attr, clus, size, nt=0):
         e = bytearray(32)
-        e[0:11] = name83; e[11] = attr
+        e[0:11] = name83; e[11] = attr; e[12] = nt      # nt: 0x08 base / 0x10 ext shown lower case
         struct.pack_into('<HHHHHHHI', e, 14, 0, DATE, DATE, clus >> 16, 0, DATE, clus & 0xFFFF, size)
         return bytes(e)
 
@@ -123,17 +130,22 @@ def n83(name):
     return (b.ljust(8) + e.ljust(3)).encode()
 
 
-def build(out, gib, bdir, launch, damage):
+def build(out, gib, bdir, launch, damage, ui=None, assets=None):
     mksd = load_mksd()
     mksd.mksd(out, gib, 'A5KCARD')
     fs = Fat32(out)
-    d = fs.alloc_run(1)[0]; fs.chain([d])
-    fs.wr(fs.lba(d) * 512, b'\0' * fs.cb)
-    fs.wr(fs.lba(d) * 512, fs.entry(b'.          ', 0x10, d, 0) + fs.entry(b'..         ', 0x10, 0, 0))
-    fs.add_entry(fs.root, fs.entry(n83('A5K'), 0x10, d, 0))
+
+    def mkdir(parent, name, nt=0):
+        c = fs.alloc_run(1)[0]; fs.chain([c])
+        fs.wr(fs.lba(c) * 512, b'\0' * fs.cb)
+        fs.wr(fs.lba(c) * 512, fs.entry(b'.          ', 0x10, c, 0) +
+              fs.entry(b'..         ', 0x10, 0 if parent == fs.root else parent, 0))
+        fs.add_entry(parent, fs.entry(n83(name), 0x10, c, 0, nt))
+        return c
+    d = mkdir(fs.root, 'A5K')
     report = {}
 
-    def add_file(name, size, data=None, runs=None):
+    def add_file(name, size, data=None, runs=None, parent=None, nt=0):
         ncl = max(1, -(-size // fs.cb))
         if runs is None:
             cl = fs.alloc_run(ncl)
@@ -146,7 +158,7 @@ def build(out, gib, bdir, launch, damage):
                 chunk = data[i * fs.cb:(i + 1) * fs.cb]
                 if chunk:
                     fs.wr(fs.lba(c) * 512, chunk.ljust(fs.cb, b'\0'))
-        fs.add_entry(d, fs.entry(n83(name), 0x20, cl[0], size))
+        fs.add_entry(d if parent is None else parent, fs.entry(n83(name), 0x20, cl[0], size, nt))
         report[name] = (fs.lba(cl[0]), size // 512, cl)
         return fs.lba(cl[0])
 
@@ -162,6 +174,8 @@ def build(out, gib, bdir, launch, damage):
              ('BKRELOAD.KO', os.path.join(bdir, 'a5k_bkreload.ko')),
              ('A5KSTORE', os.path.join(bdir, 'a5kstore')),
              ('LAUNCH.SH', launch)]
+    if ui:
+        files += [('A5KUI.SO', ui[0]), ('A5KINJ', ui[1])]
     sums = []
     for name, src in files:
         data = open(src, 'rb').read()
@@ -172,13 +186,28 @@ def build(out, gib, bdir, launch, damage):
             sums.append('%s  %s\n' % (md5, name))
         if name == 'EMUNAND.KO' and 'noko' in damage:
             continue
+        if name == 'A5KUI.SO' and 'uibad' in damage:
+            b = bytearray(data); b[len(b) // 2] ^= 0xFF; data = bytes(b)
         add_file(name, len(data), data)
     s = ''.join(sums).encode()
     add_file('MD5SUMS', len(s), s)
+    if ui and assets:
+        ad = mkdir(d, 'ASSETS', nt=0x08)                  # shows as "assets" (the UI looks there)
+        for fn in sorted(os.listdir(assets)):
+            if not fn.endswith('.bin'):
+                continue
+            data = open(os.path.join(assets, fn), 'rb').read()
+            if fn == 'icons.bin':
+                add_file('ICONS.BIN', len(data), data, parent=ad, nt=0x18)
+            else:                                         # = uicore shortAlias(): font_ui_12.bin -> FUI12.BIN
+                alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
+                add_file(alias, len(data), data, parent=ad)
     fs.finish()
     for k, (lba, sect, cl) in report.items():
         runs = 1 + sum(1 for a, b in zip(cl, cl[1:]) if b != a + 1)
         print('%-12s lba=%-8d sectors=%-8d runs=%d' % (k, lba, sect, runs))
+    for line in sums:
+        print('md5 ' + line.rstrip())
     print('card', out, 'damage=%s' % (','.join(sorted(damage)) or 'none'))
 
 
@@ -220,6 +249,11 @@ if __name__ == '__main__':
     ap.add_argument('--build', default=os.path.join(EMUNAND, 'build'))
     ap.add_argument('--launch', default=os.path.join(HERE, 'LAUNCH.SH'))
     ap.add_argument('--damage', default='')
+    ap.add_argument('--ui-so', default=os.path.join(EMUNAND, '..', 'platform', 'a5000-inproc', 'build', 'a5kinproc.so'))
+    ap.add_argument('--ui-inject', default=os.path.join(REPO, 'packages', 'emulator', 'tools', 'a5kinject'))
+    ap.add_argument('--no-ui', action='store_true', help='no A5KUI.SO / A5KINJ / ASSETS (emuNAND only)')
+    ap.add_argument('--assets', default=os.path.join(EMUNAND, '..', 'uicore', 'build', 'assets'))
+    ap.add_argument('--no-assets', action='store_true')
     ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'))
     a = ap.parse_args()
     if a.damage_existing:
@@ -227,7 +261,9 @@ if __name__ == '__main__':
     if not a.out:
         ap.error('OUT.img required')
     dm = set(x for x in a.damage.split(',') if x)
-    bad = dm - {'emuhdr', 'fragment', 'truncate', 'noko', 'badmd5'}
+    bad = dm - {'emuhdr', 'fragment', 'truncate', 'noko', 'badmd5', 'uibad'}
     if bad:
         ap.error('unknown damage mode(s): %s' % ','.join(sorted(bad)))
-    build(a.out, a.size_gib, a.build, a.launch, dm)
+    ui = None if a.no_ui else (a.ui_so, a.ui_inject)
+    assets = None if (a.no_assets or not os.path.isdir(a.assets)) else a.assets
+    build(a.out, a.size_gib, a.build, a.launch, dm, ui, assets)

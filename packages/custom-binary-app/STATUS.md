@@ -2,7 +2,7 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-12-10
+Last updated: 2026-12-12
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).
@@ -16,6 +16,7 @@ Last updated: 2026-12-10
 - OSD shown outside shooting modes (funcMode gating not applied), monitor brightness not applied (AM_LOCAL bug) — `docs/AI_DOCS/0002.TODO.md`.
 
 ## Build/deploy
+- **Card launcher (boot/0022, emulator):** `sh /android/mnt/sdcard/A5K/LAUNCH.SH` brings up the emuNAND and then injects `A5K/A5KUI.SO` (= `a5kinproc.so`) with `A5K/A5KINJ` (= `a5kinject`), md5-checked from `A5K/MD5SUMS`; `emunand/launcher/mkcard.py` builds the card. Exit 3 = UI not up, emuNAND kept. An overlay image with the interrupted-flush marker is refused (`A5K_REENROLL=1` re-enrolls). Open: 4 of 9 guarded power-offs with emuNAND + UI hung in `liro` suspend in the emulator (cause unknown, NAND intact). Known gap: a setting changed through our menu via the CVPDM group route is applied live but not saved by the camera (lost at the next cold boot).
 - `./build.sh a5000-inproc` (docker a5k-cross) → `platform/a5000-inproc/build/a5kinproc.so`.
 - Deploy: adb staging→telnet cp→`/android/a5k/` → `a5kinject <im.elf pid> <so> c37cc`. tmpfs is lost on reboot → redeploy.
 

@@ -53,7 +53,7 @@ Static ARM tool that prepares/locates the store extent (boot/0017 §3):
 | `vimg <disk> <lba> <src> <nsect>` | byte-compares raw card sectors with a source (enroll verification, O_DIRECT) |
 | `fput <file> <offset> <src> <nbytes>` | writes into an existing file without creating or truncating it (enroll copy through the card FS) |
 
-**Launcher** (`launcher/`, boot/0020–0021): `LAUNCH.SH` on the card (`A5K/`) is the single entry point — checks everything first, then unmount → (enroll) → guard → mount → settings reload; any failure before the guard loads leaves the camera stock. `mkcard.py` builds an emulator card image. See `launcher/README.md`.
+**Launcher** (`launcher/`, boot/0020–0022): `LAUNCH.SH` on the card (`A5K/`) is the single entry point — checks everything first, then unmount → (enroll) → guard → mount → settings reload; any failure before the guard loads leaves the camera stock. It then injects the Track B custom UI (`A5K/A5KUI.SO` via `A5K/A5KINJ`, boot/0022); UI payload absent = emuNAND only, UI failure = exit 3 with the emuNAND left up. `mkcard.py` builds an emulator card image. See `launcher/README.md`.
 
 `shtest` runs on the host (`cc`), not in the cross image:
 `cd emunand && cc -O1 -g -Wall -Wno-unused-function -DA5K_GUARD_SHADOW -DA5K_SHADOW_HOSTTEST -o build/test_shadow test_shadow.c && ./build/test_shadow`
