@@ -139,6 +139,10 @@ case "$o" in *"base_lba=$PL lovl_lba=$L start=$ST nsect=$NS"*) ;; *) fail "patch
 log "checks passed; im.elf pid $PID; touching the camera now"
 
 # ---- 2. unmount /setting ------------------------------------------------------------------
+# baseline for the settings reload: the PHYSICAL Backup.bin as it is now (tmpfs copy). The
+# reload keeps every byte where the live RAM image differs from it (bootloader/boot-time state).
+$B rm -f "$RUN/bkphys.bin"
+$B cp /setting/Backup.bin "$RUN/bkphys.bin" || fail "cannot copy /setting/Backup.bin to $RUN (reload baseline)"
 $B sync
 $B umount /setting || fail "umount /setting failed (rc $?) -- nothing changed"
 UMOUNTED=1
@@ -167,7 +171,8 @@ $B dmesg | $B grep -E 'a5k_nandguard: (SDSTORE ready|LOVL on|SHADOW active)' | w
 $B mount -t vfat -o $MOPT /dev/nflasha2 /setting || loud "mount /setting over the overlay failed (rc $?)"
 $B insmod "$RUN/bkreload.ko" 2>/dev/null    # init always returns an error by design
 l=$($B dmesg | $B grep 'a5k_bkreload: ' | last)
-case "$l" in *"a5k_bkreload: reloaded from file"*) log "  $l" ;; *) loud "settings reload failed: ${l:-no a5k_bkreload line}" ;; esac
+case "$l" in *"a5k_bkreload: reloaded from file"*"baseline used"*) log "  $l" ;;
+    *"a5k_bkreload: reloaded from file"*) log "  $l"; log "*** settings reload ran WITHOUT the boot-time baseline ***" ;; *) loud "settings reload failed: ${l:-no a5k_bkreload line}" ;; esac
 PID2=$(imelf) || loud "im.elf vanished"
 log "result: UP (enroll=$ENROLL store=$E image=$L im.elf=$PID2) (exit 0)"
 $B rm -rf "$RUN/launch.lock"
