@@ -887,21 +887,25 @@ static int   (*ks_lld_mutex)(int lock);
  *   overlay : a full RAM copy of the /setting image, read at load. Reads are served from it;
  *             writes go to it and, while UP, straight through to the card (same durability as
  *             the stock sync mount); while AWAY they are only marked dirty.
- * States: UP (card handle held, I/O allowed), AWAY (no handle; RAM only), LATCHED (= g_overflow,
- * the old fail-closed state; terminal). The worker thread (a5k_sdstore) owns the transitions
+ * States: UP (card handle held, I/O allowed), AWAY (no handle; RAM only, re-acquire polled),
+ * DETACHED (terminal for the session, a CARD problem: different card, away timeout, header changed
+ * after the return flush -- the card is never touched again and the session runs on from RAM,
+ * nothing persisted; see go_detached), LATCHED (= g_overflow, the old fail-closed state, terminal:
+ * integrity doubts, or a write RAM cannot take / a read of an evicted row). The worker thread (a5k_sdstore) owns the transitions
  * except the suspend one: it watches the held disk (GENHD_FL_UP), turns any card I/O error into
  * AWAY, drops the handle at once (a handle kept across a re-attach breaks the card for everyone,
  * study rei/E5), polls blkdev_get_by_dev every 200 ms while AWAY, proves the identity of what comes
  * back (store header + self-LBA + per-session nonce written at load + overlay header) BEFORE
- * any write, then flushes the backlog. Away longer than A5K_AWAY_MS (jiffies, counted from the
- * removal, or from the wake after a suspend), a different card, or a dirty backlog that no longer
- * fits => LATCHED. LATCHED still serves reads from RAM but fails every NAND write to the FTL, which
- * the stock FTL does not survive (it unmounts itself): it trades the session for zero NAND writes. Locks: boss_lld_udm_mutex (sds_lock) guards all row state; g_olk (a sleeping flag
+ * any write, then flushes the backlog (overlay: under a flush-in-progress marker, see flush_ovl).
+ * Away longer than A5K_AWAY_MS (jiffies, counted from the first removal of an episode, or from the
+ * wake after a suspend) or a different card => DETACHED. A dirty backlog that no longer fits =>
+ * LATCHED, which still serves reads from RAM but fails every NAND write to the FTL; the stock FTL
+ * does not survive that (it unmounts itself): it trades the session for zero NAND writes. Locks: boss_lld_udm_mutex (sds_lock) guards all row state; g_olk (a sleeping flag
  * lock) guards the overlay mirror and serialises every overlay card write. Order: g_olk, then
  * sds_lock. Card I/O made without sds_lock held counts itself in g_cref so that the handle is
  * never put under an in-flight bio. */
 #ifndef A5K_AWAY_MS
-#define A5K_AWAY_MS   120000u                      /* card away longer than this => LATCHED */
+#define A5K_AWAY_MS   120000u                      /* card away longer than this => DETACHED */
 #endif
 #ifndef A5K_SETTLE_MS
 #define A5K_SETTLE_MS 3000u                        /* after a wake: im.elf re-creates the gendisk first */
@@ -920,6 +924,7 @@ static int   (*ks_lld_mutex)(int lock);
 #define MIR_SLOT      ENT_SZ                       /* 4096 data + 8 OOB */
 #define CS_UP   0u
 #define CS_AWAY 1u
+#define CS_DET  2u                                 /* DETACHED: card given up for this session, RAM only */
 #define BD_DISK       0x5c                         /* block_device.bd_disk   (generic_make_request) */
 #define GD_FLAGS      0x1bc                        /* gendisk.flags          (del_gendisk) */
 #define GENHD_FL_UP   0x10u
@@ -932,6 +937,8 @@ static unsigned int (*ks_jiffies_to_msecs)(unsigned long j);
 /* monotonic ms from jiffies (stops while suspended; the away clock restarts at the wake anyway) */
 static u32 now_ms(void) { return ks_get_jiffies_64 && ks_jiffies_to_msecs ? ks_jiffies_to_msecs((unsigned long)ks_get_jiffies_64()) : 0; }
 static const char *g_away_why = "";
+static const char *g_det_why = "";
+static u32  g_episode;                             /* 1 from going away until a return is fully verified */
 static u32  g_nonce[2];
 static u8  *g_mch[MIR_MAXCH];
 static u32  g_mnch;
@@ -1043,19 +1050,45 @@ static void cref_put(void)  { sds_lock(); g_cref--; sds_unlock(); }
 static void wkick(void)     { if (g_wtask && ks_wake) ks_wake(g_wtask); }
 
 /* UP -> AWAY: no new card I/O, wait for the in-flight one, put the handle. Process context,
- * neither lock held by the caller. Worker or sdgate_suspend only. */
+ * neither lock held by the caller. Worker or sdgate_suspend only. DETACHED stays DETACHED. */
 static void go_away(const char *why)
 {
     void *bd;
     olock(); sds_lock();
     bd = g_sds_bdev;
-    if (g_cs == CS_AWAY && !bd) { sds_unlock(); ounlock(); return; }
-    g_cs = CS_AWAY; g_sds_bdev = 0; g_away_ms = 0; g_settle_ms = 0; g_away_t0 = now_ms(); g_away_why = why; g_n_away++;
+    if (g_cs == CS_DET || (g_cs == CS_AWAY && !bd)) { sds_unlock(); ounlock(); return; }
+    g_cs = CS_AWAY; g_sds_bdev = 0; g_settle_ms = 0; g_away_why = why; g_n_away++;
+    if (!g_episode) { g_episode = 1; g_away_ms = 0; g_away_t0 = now_ms(); }   /* a card that keeps failing
+                                                       after each return still reaches the timeout */
     sds_unlock(); ounlock();
     while (g_cref) ks_msleep(1);
     if (bd) ks_blkdev_put(bd, 3);
     printk("a5k_nandguard: CARD AWAY #%u (%s): handle dropped; rows mirrored %u (dirty %u, card-only %u), overlay dirty %u\n",
            g_n_away, why, g_mnch * MIR_CH - g_mnfree, g_mndirty, g_ncardonly, g_ondirty);
+}
+
+/* -> DETACHED (terminal): a CARD problem (different card, away timeout, header changed after the
+ * return flush). The card is never touched again in this session -- no re-acquire, no flush, it
+ * keeps its last consistent state -- and the session goes on from the RAM mirrors. Nothing is
+ * persisted from here on; a power cycle returns to the stock NAND / the card's state. Only a write
+ * RAM cannot take (every slot dirty) or a read of an evicted row still latches (fail-closed).
+ * Worker context, neither lock held. */
+static void go_detached(const char *why)
+{
+    void *bd; u32 tot, k, clean = 0;
+    olock(); sds_lock();
+    if (g_cs == CS_DET || g_overflow) { sds_unlock(); ounlock(); return; }
+    bd = g_sds_bdev;
+    g_cs = CS_DET; g_sds_bdev = 0; g_det_why = why;
+    tot = g_mnch * MIR_CH;
+    for (k = 0; k < tot; k++)                          /* in-use slots that hold a clean (evictable) row */
+        if (g_mslot[g_mrow[k]] == k + 1 && !mdirty(g_mrow[k])) clean++;
+    sds_unlock(); ounlock();
+    while (g_cref) ks_msleep(1);
+    if (bd) ks_blkdev_put(bd, 3);
+    printk("a5k_nandguard: *** CARD DETACHED (%s): card given up for this session, changes are NOT being saved; "
+           "power-cycle to re-attach. RAM capacity left: %u free rows (+%u clean rows evictable, %u card-only rows "
+           "already unreadable); then fail-closed ***\n", why, g_mnfree, clean, g_ncardonly);
 }
 
 /* --- row mirror (sds_lock held) --- */
@@ -1149,7 +1182,7 @@ static void sds_write(u32 pblk, u32 page0, u32 npages, u32 *sg, u8 *extra)
             for (i = 0; i < npages; i++) set_have(row0 + i);
             g_ncardonly += npages;
         } else { g_card_err = 1; latch("card write failed while the RAM mirror was full"); g_tr[12]++; }
-    } else { latch("RAM mirror full while the card is away"); g_tr[12]++; }
+    } else { latch(g_cs == CS_DET ? "RAM mirror full while the card is detached" : "RAM mirror full while the card is away"); g_tr[12]++; }
     sds_unlock();
 }
 static int sds_read(u32 pblk, u32 page0, u32 npages, u32 *out, u32 *sg, u8 *extra, rdfn orig, u32 *raw)
@@ -1174,7 +1207,7 @@ static int sds_read(u32 pblk, u32 page0, u32 npages, u32 *out, u32 *sg, u8 *extr
     } else g_tr[10]++;
     if (ncard) {                           /* evicted rows: only the card has them */
         if (g_cs != CS_UP || !g_sds_bdev || g_card_err) {
-            latch("an evicted row was read while the card is away");
+            latch(g_cs == CS_DET ? "an evicted row was read while the card is detached" : "an evicted row was read while the card is away");
             sds_unlock(); return A5K_FTL_WRFAIL;
         }
         if (cio(0, g_sds_bdev, sds_lba(row0 + first), (last - first + 1) * SDS_REC_SECT,
@@ -1227,6 +1260,10 @@ static void sds_erase(u32 pblk)
 static int (*g_mbr_orig)(int, int *, int *);
 static u32 g_lovl_on, g_lovl_data, g_lovl_start, g_lovl_nsect;
 static u32 g_lovl_tap;
+#define OHDR_MARK 0x20                             /* overlay header: flush-in-progress marker offset */
+static u8   g_ohdr[512];                           /* overlay header sector as read at load */
+static u8  *g_ohbuf;                               /* vmalloc bounce for header writes */
+static u32  g_omark, g_omarks;                     /* flush marker on the card now / times set */
 #define LOVL_BUS2VA 0x40000000u   /* sg dma_address is the bus address; lowmem VA = bus - 0x40000000 (as in sg_stream) */
 /* Serve / capture the covered part of a request from / into the RAM mirror of the image.
  * Writes go through to the card while UP (g_olk held across the bio, so overlay card writes are
@@ -1401,6 +1438,10 @@ static int lovl_init(void)
         (h[20] | h[21] << 8 | h[22] << 16 | (u32)h[23] << 24) != g_sds_cfg.lovl_nsect || !g_sds_cfg.lovl_nsect) {
         printk("a5k_nandguard: LOVL image header mismatch -- not loading\n"); return -19; }
     g_lovl_data = g_sds_cfg.lovl_lba + 8; g_lovl_start = g_sds_cfg.lovl_start; g_lovl_nsect = g_sds_cfg.lovl_nsect;
+    for (i = 0; i < 512; i++) g_ohdr[i] = h[i];       /* clearing the flush marker restores exactly this */
+    if (h[OHDR_MARK] == 'A' && h[OHDR_MARK + 1] == '5' && h[OHDR_MARK + 3] == 'F' && h[OHDR_MARK + 4] == 'L')
+        printk("a5k_nandguard: LOVL *** overlay header carries a flush-in-progress marker from an earlier session "
+               "(image may be torn; the launcher should fsck/re-enroll) -- kept as found ***\n");
     { int ir = lovl_ioc_init(); if (ir != 0) return ir; }   /* overlay on => the ioctl guard is mandatory */
     g_lovl_on = 1;
     printk("a5k_nandguard: LOVL on: sectors %u..%u -> card lba %u\n", g_lovl_start, g_lovl_start + g_lovl_nsect - 1, g_lovl_data);
@@ -1512,6 +1553,24 @@ static int flush_rows(void)
     return 1;
 }
 /* copy dirty overlay sectors to the card (runs of up to 256). 1 = did work. */
+/* Overlay backlog flush with a "flush in progress" marker in the overlay header sector
+ * (offset OHDR_MARK: "A5KFLUSH", u32 dirty sectors at start, u32 nonce[0]). The backlog is written
+ * in ascending sector order, not in the order the filesystem wrote it, so a power cut mid-flush can
+ * leave a torn FAT: the marker is written (and completed) BEFORE the first backlog sector and
+ * cleared only after the last one completed. A launcher that finds the marker must treat the image
+ * as possibly torn (fsck or re-enroll). Write-through while UP needs no marker (in order, like the
+ * stock sync mount). g_olk held by the caller. 0 = ok. */
+static int ohdr_write(int who, void *bd, int mark, u32 tmo)
+{
+    u32 i;
+    for (i = 0; i < 512; i++) g_ohbuf[i] = g_ohdr[i];
+    if (mark) {
+        static const char FM[8] = { 'A','5','K','F','L','U','S','H' };
+        for (i = 0; i < 8; i++) g_ohbuf[OHDR_MARK + i] = (u8)FM[i];
+        for (i = 0; i < 4; i++) { g_ohbuf[OHDR_MARK + 8 + i] = (u8)(g_ondirty >> (i * 8)); g_ohbuf[OHDR_MARK + 12 + i] = (u8)(g_nonce[0] >> (i * 8)); }
+    }
+    return cio(who, bd, g_sds_cfg.lovl_lba, 1, g_ohbuf, 1, tmo);
+}
 static int flush_ovl(int who, u32 tmo)
 {
     u32 s, n, did = 0; void *bd;
@@ -1521,10 +1580,19 @@ static int flush_ovl(int who, u32 tmo)
         if (!(g_odirty[s >> 5] >> (s & 31) & 1)) { if (!g_odirty[s >> 5]) s |= 31; continue; }
         for (n = 1; n < 256 && s + n < g_lovl_nsect && odirty(s + n); n++) ;
         if (!(bd = cref_get())) break;
+        if (!g_omark) {
+            if (ohdr_write(who, bd, 1, tmo) != 0) { cref_put(); g_card_err = 1; break; }
+            g_omark = 1; g_omarks++;
+        }
         if (cio(who, bd, g_lovl_data + s, n, g_om + s * 512u, 1, tmo) != 0) { cref_put(); g_card_err = 1; break; }
         cref_put();
         while (n--) clr_odirty(s++);
         s--; did++;
+    }
+    if (g_omark && !g_ondirty && (bd = cref_get()) != 0) {   /* backlog complete: clear the marker */
+        if (ohdr_write(who, bd, 0, tmo) == 0) g_omark = 0; else g_card_err = 1;
+        cref_put();
+        did++;
     }
     ounlock();
     return did != 0;
@@ -1553,7 +1621,7 @@ static void try_return(void)
     if (r < 0) { ks_blkdev_put(bd, 3); return; }       /* not readable yet: retry */
     if (r == 0) {
         ks_blkdev_put(bd, 3);                          /* nothing was written to it */
-        latch("a different card (or a different session's store) was inserted");
+        go_detached("a different card (or another session's store) was inserted");
         return;
     }
     sds_lock();
@@ -1574,22 +1642,23 @@ int sds_worker(void *arg)
             ks_msleep(1000); continue;
         }
         if (g_susp) { ks_msleep(50); continue; }
+        if (g_cs == CS_DET) { ks_msleep(1000); continue; }   /* DETACHED: never touch the card again */
         if (g_cs == CS_UP) {
-            if (g_card_err || !disk_alive(g_sds_bdev)) { go_away(g_card_err ? "card I/O error" : "card detached"); continue; }
+            if (g_card_err || !disk_alive(g_sds_bdev)) { go_away(g_card_err ? "card I/O error" : "card disk deleted"); continue; }
             mir_grow();
             if (flush_ovl(1, TMO_WORKER) | flush_rows()) nap = 1;
             else if (g_back_verify && !g_mndirty && !g_ondirty && !g_card_err) {
                 void *bd = cref_get(); int r = bd ? card_is_ours(bd, g_wbounce) : -1;
                 if (bd) cref_put();
-                if (r == 1) { g_back_verify = 0; printk("a5k_nandguard: CARD BACK #%u: backlog flushed, headers read back OK (wr %u)\n", g_n_back, g_sds_wr); }
-                else if (r == 0) latch("store header changed after the return flush");
+                if (r == 1) { g_back_verify = 0; g_episode = 0; printk("a5k_nandguard: CARD BACK #%u: backlog flushed, headers read back OK (wr %u)\n", g_n_back, g_sds_wr); }
+                else if (r == 0) go_detached("store header changed after the return flush");
                 else g_card_err = 1;
             }
         } else {                                       /* AWAY */
             if (ks_jiffies_to_msecs) g_away_ms = now_ms() - g_away_t0;   /* real time */
             else g_away_ms += nap;                     /* fallback: loop count (runs slow) */
             if (g_away_ms >= g_settle_ms) try_return();
-            if (g_cs == CS_AWAY && g_away_ms > A5K_AWAY_MS) latch("card away longer than the timeout");
+            if (g_cs == CS_AWAY && g_away_ms > A5K_AWAY_MS) go_detached("card away longer than the timeout");
         }
         ks_msleep(nap);
     }
@@ -1618,6 +1687,8 @@ static int away_init(void)
     }
     g_wbounce = (u8 *)k_vmalloc(PPB * SDS_REC_SZ);
     if (!g_wbounce) return -12;
+    g_ohbuf = (u8 *)k_vmalloc(4096);
+    if (!g_ohbuf) return -12;
     for (i = 0; i < MIR_INIT; i++) {
         u8 *p = (u8 *)k_vmalloc(MIR_CH * MIR_SLOT); u32 k;
         if (!p) return -12;
@@ -1653,8 +1724,9 @@ static int away_init(void)
 }
 static void hb_sd(void)
 {
-    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u gate s=%u r=%u | card %s away=%u back=%u mirror %u/%u dirty=%u conly=%u evict=%u odirty=%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res,
-           g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : "AWAY", g_n_away, g_n_back, g_mnch * MIR_CH - g_mnfree, g_mnch * MIR_CH, g_mndirty, g_ncardonly, g_mevict, g_ondirty);
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u gate s=%u r=%u | card %s%s%s%s away=%u back=%u mirror %u/%u free=%u dirty=%u conly=%u evict=%u odirty=%u omark=%u/%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res,
+           g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : g_cs == CS_DET ? "DETACHED" : "AWAY",
+           g_cs == CS_DET ? " (" : "", g_cs == CS_DET ? g_det_why : "", g_cs == CS_DET ? ")" : "", g_n_away, g_n_back, g_mnch * MIR_CH - g_mnfree, g_mnch * MIR_CH, g_mnfree, g_mndirty, g_ncardonly, g_mevict, g_ondirty, g_omark, g_omarks);
 }
 /* after the hooks are live: the card is UP, start the worker */
 static void away_start(void)
@@ -1675,8 +1747,9 @@ static void sds_release(void)
     if (g_om) k_vfree(g_om);
     if (g_odirty) k_vfree(g_odirty);
     if (g_wbounce) k_vfree(g_wbounce);
+    if (g_ohbuf) k_vfree(g_ohbuf);
     if (g_sds_bounce) k_vfree(g_sds_bounce);
-    g_om = 0; g_odirty = 0; g_wbounce = 0; g_sds_bounce = 0;
+    g_om = 0; g_odirty = 0; g_wbounce = 0; g_sds_bounce = 0; g_ohbuf = 0;
 }
 
 /* === SD GATE: keep the card powered until the last NAND user has suspended (docs/RE/boot/0021) ===
@@ -1732,13 +1805,14 @@ int sdgate_suspend(void *dev, int ch, void *data)
 {
     int k;
     (void)dev; (void)ch; (void)data;
-    /* the card is still powered (mmc_drv suspends right after us): persist the overlay backlog */
+    /* the card is still powered (mmc_drv suspends right after us): persist the overlay backlog.
+     * DETACHED: nothing to do (no handle, the card is not touched again); go_away() keeps the state. */
     for (k = 0; k < 64 && g_ondirty && g_cs == CS_UP && !g_card_err && !g_overflow; k++) flush_ovl(3, TMO_LEAF);
     sds_lock(); g_susp = 1; sds_unlock();          /* the worker stops re-acquiring from here on */
     go_away("warm power-off");                     /* waits for the worker's in-flight bio, puts the handle */
     g_gate_susp++;
-    printk("a5k_nandguard: SDGATE suspend #%u: NAND users done, card handle dropped (bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u, rows dirty %u kept in RAM, overlay dirty %u, latched=%u)\n",
-           g_gate_susp, g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_mndirty, g_ondirty, g_overflow);
+    printk("a5k_nandguard: SDGATE suspend #%u (%s): NAND users done, card handle dropped (bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u, rows dirty %u kept in RAM, overlay dirty %u, latched=%u)\n",
+           g_gate_susp, g_cs == CS_DET ? "DETACHED" : "AWAY", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_mndirty, g_ondirty, g_overflow);
     return 0;                                      /* never fail: a UDIF suspend error aborts the power-off */
 }
 int sdgate_resume(void *dev, int ch, void *data);
@@ -1746,11 +1820,15 @@ int sdgate_resume(void *dev, int ch, void *data)
 {
     (void)dev; (void)ch; (void)data;
     /* no card I/O here: after the wake im.elf deletes and re-creates the SD gendisk; the worker
-     * waits A5K_SETTLE_MS, then re-acquires and proves the card. The away clock restarts now. */
+     * waits A5K_SETTLE_MS, then re-acquires and proves the card. The away clock restarts now.
+     * DETACHED stays DETACHED (terminal for the session): the worker never re-acquires. */
     sds_lock(); g_away_ms = 0; g_away_t0 = now_ms(); g_settle_ms = A5K_SETTLE_MS; g_susp = 0; sds_unlock();
     g_gate_res++;
-    printk("a5k_nandguard: SDGATE resume #%u: card stays AWAY until re-acquired and proven (settle %u ms, timeout %u ms)\n",
-           g_gate_res, A5K_SETTLE_MS, A5K_AWAY_MS);
+    if (g_cs == CS_DET)
+        printk("a5k_nandguard: SDGATE resume #%u: card stays DETACHED (%s), session continues from RAM\n", g_gate_res, g_det_why);
+    else
+        printk("a5k_nandguard: SDGATE resume #%u: card stays AWAY until re-acquired and proven (settle %u ms, timeout %u ms)\n",
+               g_gate_res, A5K_SETTLE_MS, A5K_AWAY_MS);
     return 0;                                      /* never fail: an error here would re-suspend mmc_drv */
 }
 /* Check everything, take the UDIF list mutex. 0 = ready (mutex HELD, sdgate_commit must follow);
