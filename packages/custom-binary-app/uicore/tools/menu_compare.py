@@ -8,6 +8,9 @@ the Track A goldens (test/golden/menu__*.png, 853x480).
 Per scenario: native_<name>.png (640x480 as the panel), cmp_<name>.png = [golden | native(stretched to
 853) | abs-diff x3], and a one-line score (mean abs diff per channel, % of pixels differing > 40).
 Needs Pillow + numpy (see tools/README.md). Native shots are stretched 640 -> 853 only for comparison.
+Since docs/RE/menu/0012 the menu CONTENT is the stock a5000 inventory (6 categories, 101 items), so the
+Track A goldens are a layout/style reference only: rows and values differ by design; the scores track
+the chrome (rail, columns, picker card), not the text.
 """
 import argparse, os, subprocess, sys, tempfile, time
 import numpy as np
@@ -24,11 +27,10 @@ SCEN = [
     ("cascade__cat_application", "menu__cascade__cat_application", [MENU] + rep(DOWN, 3)),
     ("cascade__cat_playback", "menu__cascade__cat_playback", [MENU] + rep(DOWN, 4)),
     ("cascade__cat_setup",   "menu__cascade__cat_setup",   [MENU] + rep(DOWN, 5)),
-    ("cascade__cat_mymenu",  "menu__cascade__cat_mymenu",  [MENU] + rep(DOWN, 6)),
     ("cascade__group_focus", "menu__cascade__group_focus", [MENU, RIGHT]),
     ("cascade__item_focus",  "menu__cascade__item_focus",  [MENU, RIGHT, RIGHT]),
     ("cascade__expo_group",  "menu__cascade__expo_group",  [MENU, RIGHT] + rep(DOWN, 5)),
-    ("picker_enum",          "menu__picker_enum",          [MENU, RIGHT, RIGHT, OK]),
+    ("picker_enum",          "menu__picker_enum",          [MENU, RIGHT, RIGHT, DOWN, DOWN, DOWN, OK]),
     ("picker_range",         "menu__picker_range",         [MENU, RIGHT] + rep(DOWN, 5) + [RIGHT, OK]),
     ("item_exp_bool",        "menu__item_exp_bool",        [MENU, RIGHT] + rep(DOWN, 5) + [RIGHT] + rep(DOWN, 6)),
     ("item_bool",            "menu__item_bool",            [MENU, RIGHT] + rep(DOWN, 5) + [RIGHT] + rep(DOWN, 9)),

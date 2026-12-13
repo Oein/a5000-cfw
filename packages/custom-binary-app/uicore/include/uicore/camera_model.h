@@ -11,6 +11,8 @@ class CameraModel {
 public:
     CameraModel();
     void attach(CameraControl *cam, Clock *clock);
+    // Platform system action (SYS_*; platform.h). SA_UNSUPPORTED when offline.
+    int systemAction(int kind, const char *arg);
     void attachNfc(Nfc *n) { nfc_ = n; }       // CameraState.nfcState follows the NFC backend
     void attachWifi(Wifi *w) { wifi_ = w; }   // OSD Wi-Fi icon follows the Wi-Fi backend while it is active
 
@@ -34,6 +36,8 @@ public:
     int  applySetting(int item, int value);
     // Live option index of a menu item from the platform (-1 = unknown). Read-only.
     int  readOption(int item) const;
+    // Stock availability of a menu item (opt < 0) or one of its options (ItemAvail, platform.h).
+    int  itemAvail(int item, int opt) const;
 
     void halfShutter(bool down);            // AF
     void fullShutter(bool down);            // capture (single: on press; burst: while held)

@@ -9,6 +9,7 @@
 #include "engine.h"
 #include "resync.h"
 #include "uicore/platform.h"
+#include "uicore/menu_gen.h"
 
 namespace a5kinproc {
 #ifdef A5K_DEBUG
@@ -69,9 +70,9 @@ const char *srName(int r) {
 }
 
 void exec(Ctx *c, char *line) {
-    char *tok[6]; int n = 0;
+    char *tok[40]; int n = 0;
     char *sp = 0;
-    for (char *t = strtok_r(line, " \t\r\n", &sp); t && n < 6; t = strtok_r(0, " \t\r\n", &sp)) tok[n++] = t;
+    for (char *t = strtok_r(line, " \t\r\n", &sp); t && n < 40; t = strtok_r(0, " \t\r\n", &sp)) tok[n++] = t;
     if (n == 0 || tok[0][0] == '#') return;
     const char *cmd = tok[0];
     int a = 0, b = 0;
@@ -79,7 +80,7 @@ void exec(Ctx *c, char *line) {
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
             "getgroup <group> | apply <item> <opt> | readopt <item> | "
-            "sysaction <kind> [arg] | help");
+            "sysaction <kind> [arg] | avail <group> [v...] | menu <item|key> | find <key> | help");
     } else if (!strcmp(cmd, "setparam")) {
         if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("setparam: usage <id> <val>"); return; }
         if (!c->sdc) { out("setparam %d %d -> no SdcomClient", a, b); return; }
@@ -123,6 +124,34 @@ void exec(Ctx *c, char *line) {
     } else if (!strcmp(cmd, "st")) {                // view/store state line (settings/0006)
         char st[300]; resyncStateLine(c->eng, st, sizeof st);
         out("st: %s", st);
+    } else if (!strcmp(cmd, "avail")) {             // raw stock availability queries (menu/0012 s2)
+        if (n < 2 || !num(tok[1], &a)) { out("avail: usage <group> [v...]"); return; }
+        if (!c->eng || !c->eng->ok()) { out("avail -> engine not ready"); return; }
+        bool k1, k2, k3;
+        int dis = c->eng->cvpdmCall(Engine::CVPDM_DIS, a, 0, &k1);
+        int gr  = c->eng->cvpdmCall(Engine::CVPDM_GREY, a, 0, &k2);
+        int ci  = c->eng->cvpdmCall(Engine::CVPDM_CURINV, a, 0, &k3);
+        int cur = -1; bool rd = c->eng->cvpdmGroupRead(a, &cur);
+        char buf[300]; int o = snprintf(buf, sizeof buf, "avail %d: cur %d%s dis %d grey %d curinv %d (ok %d%d%d) |", a, cur,
+                                         rd ? "" : "(x)", dis, gr, ci, k1, k2, k3);
+        for (int i = 2; i < n && o < (int)sizeof buf - 24; i++) {
+            if (!num(tok[i], &b)) continue;
+            int vd = c->eng->cvpdmCall(Engine::CVPDM_VDIS, a, b), vg = c->eng->cvpdmCall(Engine::CVPDM_VGREY, a, b);
+            int vi = c->eng->cvpdmCall(Engine::CVPDM_VINV, a, b);
+            o += snprintf(buf + o, sizeof buf - o, " %d:%d%d%d", b, vd, vg, vi);
+        }
+        out("%s", buf);
+    } else if (!strcmp(cmd, "menu") || !strcmp(cmd, "find")) {   // a menu row as our UI sees it
+        if (n < 2) { out("menu: usage <item|key>"); return; }
+        if (!num(tok[1], &a)) a = uicore::menuItemIndex(tok[1]);
+        if (a < 0 || a >= uicore::MENU_ITEMS || !c->cam) { out("menu %s -> no such row", tok[1]); return; }
+        const uicore::MenuItem &mi = uicore::kMenuItems[a];
+        if (!strcmp(cmd, "find")) { out("find %s -> item %d S%02d group %d", mi.key, a, mi.stock, mi.group); return; }
+        char buf[300]; int o = snprintf(buf, sizeof buf, "menu %d S%02d %s g%d route%d: opt %d avail %d |", a, mi.stock,
+                                         mi.key, mi.group, mi.route, c->cam->readSettingOption(a), c->cam->itemAvail(a, -1));
+        for (int i = 0; i < mi.nOpts && o < (int)sizeof buf - 16; i++)
+            o += snprintf(buf + o, sizeof buf - o, " %d=%d", mi.opts[i].eng, c->cam->itemAvail(a, i));
+        out("%s", buf);
     } else if (!strcmp(cmd, "sysaction")) {
         if (n < 2 || !num(tok[1], &a)) { out("sysaction: usage <kind> [arg]"); return; }
         if (!c->cam) { out("sysaction -> no camera"); return; }

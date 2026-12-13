@@ -3,15 +3,17 @@
 // The three columns are always visible and the hierarchy stacks to the right, exactly like Track A's
 // MainMenu (the golden: test/golden/menu__cascade__*.png, 853x480 app pixels). Layout is done in the
 // 853-wide LOGICAL space and squeezed X*0.75 to the 640x480 panel (LX()); fonts are pre-squeezed.
-//   - Inventory: kMenuCats/kMenuGroups/kMenuItems (menu_gen.cpp, generated from the Track A catalog:
-//     7 categories / 21 groups / 140 items -- feature parity, nothing dropped).
+//   - Inventory: kMenuCats/kMenuGroups/kMenuItems (menu_gen.cpp, generated from tools/a5000_menu.py):
+//     every stock ILCE-5000 menu item, with the stock option set (docs/RE/menu/0012).
 //   - Navigation (abstract actions only): UP/DOWN move inside the focused column, RIGHT/CONFIRM go
 //     deeper (CONFIRM on an item opens its value picker), LEFT goes back a column, BACK = LEFT (closes
 //     at the rail), MENU closes. Item scrolling flows across groups/categories and skips disabled rows.
 //   - Value picker (ENUM/BOOL/RANGE/PREF): UP/DOWN select, CONFIRM commits, LEFT/BACK/MENU cancels.
-//   - Values: a local value store seeded with the host-sim fake defaults, bridged to the CameraModel
-//     for the settings the SettingsCatalog knows (EV, ISO, drive, focus, metering, WB, storage, AEL).
-//     Everything else is menu-local until the real apply tracks (SDCom/Bkup) land.
+//   - Values: every ENUM row shows the engine's current value (CameraModel::readOption) and greys rows /
+//     options exactly where the stock menu does (CameraModel::itemAvail). A commit is the stock Element's
+//     setValue (CameraModel::applySetting); the row then shows what the engine read back.
+//   - Hand-off rows (MT_ACTION): the stock item's own screen runs (stock execProc / openView); our menu
+//     steps back and resumes, re-read, when the stock screen closes.
 // No platform headers: only uicore canvas/gfx/model.
 #include "uicore/screen.h"
 #include "uicore/app.h"
@@ -239,29 +241,24 @@ void drawChevron(Canvas &c, float cx, float cy, float h, float w, Color col) {  
 }
 
 // ------------------------------------------------------------------ menu value model
-struct SettingBridge { const char *key; int id; };
-const SettingBridge kBridge[] = {
-    { "exposure-compensation", SET_EV },   { "iso-sensitivity", SET_ISO },     { "drive-mode", SET_DRIVE },
-    { "focus-mode", SET_FOCUS_MODE },      { "af-mode", SET_AF_MODE },         { "focus-area-type", SET_FOCUS_AREA },
-    { "metering-mode", SET_METERING },     { "whitebalance", SET_WB },         { "storage-fmt", SET_STORAGE_FMT },
-    { "ae-lock", SET_AE_LOCK },
-};
-int bridgeId(const char *key) {
-    for (unsigned i = 0; i < sizeof kBridge / sizeof kBridge[0]; i++) if (!strcmp(kBridge[i].key, key)) return kBridge[i].id;
-    return SET_NONE;
+// Hand-off description of an MT_ACTION row (menu_actions.h): the stock item's own screen.
+bool handoffOf(const MenuItem &it, MenuActionDesc *d) {
+    static char argBuf[MENU_ITEMS][8];
+    memset(d, 0, sizeof *d);
+    if (it.type != MT_ACTION) return false;
+    d->kind = MAK_OPEN_VIEW; d->title = it.label;
+    switch (it.route) {
+        case MR_STOCK_ITEM: {
+            int i = (int)(&it - kMenuItems);
+            snprintf(argBuf[i], sizeof argBuf[i], "%d", it.group);
+            d->sysAction = SYS_STOCK_ITEM; d->arg = argBuf[i]; d->group = it.group;
+            return true;
+        }
+        case MR_VIEW: d->sysAction = SYS_OPEN_VIEW; d->arg = it.arg; d->group = -1; return true;
+        case MR_APP:  d->kind = MAK_APP_LAUNCH; d->sysAction = SYS_LAUNCH_APP; d->arg = 0; d->group = -1; return true;
+    }
+    return false;
 }
-
-// The stock "custom-key" catalog item opens our full Custom Key settings screen (all shooting keys),
-// not a one-shot PREF picker -- matched by key, like the nfc/wifi rows below.
-bool keyConfigRow(const MenuItem &it) { return !strcmp(it.key, "custom-key"); }
-
-// TEXT items (device name, Wi-Fi SSID/PW) open the text-input widget (ui/widgets/text_input); they are
-// live even where the generated inventory marks the Wi-Fi rows disabled.
-bool wifiRow(const MenuItem &it) { int p; bool a; return wifiMenuEntry(it.key, it.label, &p, &a) || nfcMenuEntry(it.key, it.label); }
-// App-launch / action rows (menu_actions): wired to the stock native path, so live even where the
-// generated inventory marks them MF_DISABLED (= "not available" placeholder), exactly like wifiRow.
-bool actionRow(const MenuItem &it) { MenuActionDesc d; return menuActionEntry(it.key, it.label, &d); }
-bool disabled(const MenuItem &it) { return (it.flags & MF_DISABLED) != 0 && !findTextField(it.key, it.label) && !wifiRow(it) && !actionRow(it); }
 
 // Track A valueLabel fallback: pretty(raw)
 void prettyOf(const char *raw, char *out, int n) {
@@ -273,10 +270,13 @@ void prettyOf(const char *raw, char *out, int n) {
 
 class MenuScreen : public Screen {
 public:
-    MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), valSel_(0), n_(0), synced_(false),
+    MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), dirty_(true),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
-        for (int i = 0; i < MENU_ITEMS; i++) { strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0; }
+        for (int i = 0; i < MENU_ITEMS; i++) {
+            strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
+            avail_[i] = AV_UNKNOWN;
+        }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
     }
     const char *title() const { return "MENU"; }
@@ -289,44 +289,30 @@ public:
     int nItems(int cat, int g) const { return grp(cat, g).count; }
     int curItem() const { return itemIdx(cat_, group_, item_); }
 
-    // Pull catalog-backed values from the camera model (raw string = HAL value name / decimal).
+    // Pull every row's live value and stock availability from the camera model.
     void syncFromModel(App &app) {
-        const CameraState &st = app.model().state();
         if (!app.model().online()) return;
         for (int i = 0; i < MENU_ITEMS; i++) {
-            int id = bridgeId(kMenuItems[i].key);
-            int v;
-            if (id == SET_NONE) {
-                // No catalog bridge: ask the platform for the live option (stock-store-backed items such
-                // as aspect, grid line, monitor brightness), so a change made elsewhere is shown.
-                if (kMenuItems[i].type == MT_RANGE) continue;
-                int o = app.model().readOption(i);
-                if (o >= 0 && o < optCount(i)) {
-                    char raw[24], lab[48];
-                    optAt(i, o, raw, lab, sizeof raw);
-                    strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
-                }
-                continue;
+            avail_[i] = app.model().itemAvail(i, -1);
+            if (kMenuItems[i].type != MT_ENUM) continue;
+            int o = app.model().readOption(i);
+            if (o >= 0 && o < optCount(i)) {
+                char raw[24], lab[48];
+                optAt(i, o, raw, lab, sizeof raw);
+                strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
             }
-            if (!st.get(id, &v)) continue;
-            const SettingDef *d = catalogDef(id);
-            if (!d) continue;
-            if (d->kind == SK_INT || d->kind == SK_LIST) snprintf(val_[i], sizeof val_[i], "%d", v);
-            else { const char *l = catalogLabel(id, v); if (l) { strncpy(val_[i], l, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0; } }
         }
+    }
+    // A row the user cannot open here: the stock menu greys or hides it in the current state.
+    bool disabled(int idx) const {
+        const MenuItem &it = kMenuItems[idx];
+        if (it.flags & MF_DISABLED) return true;
+        return avail_[idx] == AV_GREYED || avail_[idx] == AV_HIDDEN;
     }
 
     void valueText(int idx, char *out, int n) const {
         const MenuItem &it = kMenuItems[idx];
-        if (const TextFieldDef *tf = findTextField(it.key, it.label)) { textFieldSummary(*tf, out, n); return; }
-        if (keyConfigRow(it)) { snprintf(out, n, "\xe2\x96\xb6"); return; }   // opens the Custom Key screen
-        if (actionRow(it)) { snprintf(out, n, "\xe2\x96\xb6"); return; }       // app-launch / stock action
-        if (disabled(it)) { snprintf(out, n, "\xe2\x80\x94"); return; }
-        if (it.type == MT_ACTION) {
-            if (!strncmp(it.key, "quick-slot-", 11)) snprintf(out, n, "%s", it.def);   // slot target label (picker = follow-up)
-            else snprintf(out, n, "\xe2\x96\xb6");
-            return;
-        }
+        if (it.type == MT_ACTION) { snprintf(out, n, "\xe2\x96\xb6"); return; }   // stock screen hand-off
         if (it.type == MT_INFO) { snprintf(out, n, "%s", it.def[0] ? it.def : "--"); return; }
         if (it.type == MT_TODO) { snprintf(out, n, "\xe2\x80\x94"); return; }
         if (it.type == MT_EXP) {
@@ -353,7 +339,7 @@ public:
     }
     bool openable(int idx) const {
         const MenuItem &it = kMenuItems[idx];
-        if (disabled(it)) return false;
+        if (disabled(idx)) return false;
         if (it.type == MT_INFO || it.type == MT_ACTION || it.type == MT_TODO) return false;
         if (it.type == MT_EXP && !(it.flags & MF_EXP_ON)) return false;   // gated: no modal, no apply
         return optCount(idx) > 0;
@@ -399,49 +385,58 @@ public:
                 if (group_ > 0) { group_--; item_ = nItems(cat_, group_) - 1; }
                 else { cat_ = (cat_ - 1 + MENU_CATS) % MENU_CATS; group_ = nGroups(cat_) - 1; item_ = nItems(cat_, group_) - 1; }
             } else item_ = next;
-            if (disabled(kMenuItems[curItem()]) && guard < 512) move(d, guard + 1);   // skip rows the app cannot do
+            if (disabled(curItem()) && guard < 512) move(d, guard + 1);   // skip rows the stock menu greys
         }
     }
 
     void deeper(App &app) {
         if (focus_ < 2) {
             focus_++;
-            if (focus_ == 2 && disabled(kMenuItems[curItem()])) move(1);
+            if (focus_ == 2 && disabled(curItem())) move(1);
             return;
         }
         int idx = curItem();
         const MenuItem &it = kMenuItems[idx];
-        if (disabled(it)) return;
-        if (const TextFieldDef *tf = findTextField(it.key, it.label)) { openTextField(app, *tf); return; }
-        if (keyConfigRow(it)) { app.pushScreen(createKeyConfigScreen()); return; }   // 사용자 키 설정
-        if (nfcMenuEntry(it.key, it.label)) { app.pushScreen(createNfcScreen()); return; }
-        { int wp; bool wa; if (wifiMenuEntry(it.key, it.label, &wp, &wa)) { app.pushScreen(createWifiScreen(wp | (wa ? WP_AUTOSTART : 0))); return; } }
-        { MenuActionDesc d; if (menuActionEntry(it.key, it.label, &d)) { startAction(app, d); return; } }
-        if (it.type == MT_ACTION) {
-            if (strncmp(it.key, "quick-slot-", 11)) { logf("menu: action %s (apply = follow-up track)", it.key); app.popScreen(); }
-            return;
-        }
+        if (disabled(idx)) return;
+        { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
         if (!openable(idx)) return;
         n_ = optCount(idx);
         valSel_ = 0;
         char raw[24], lab[48];
+        for (int i = 0; i < n_ && i < MAX_OPTS; i++) optAv_[i] = app.model().itemAvail(idx, i);
         for (int i = 0; i < n_; i++) { optAt(idx, i, raw, lab, sizeof raw); if (!strcmp(raw, val_[idx])) { valSel_ = i; break; } }
         modal_ = true;
     }
 
     void pickerAction(Action a, App &app) {
         switch (a) {
-            case ACT_NAV_UP:   valSel_ = (valSel_ - 1 + n_) % n_; break;
-            case ACT_NAV_DOWN: valSel_ = (valSel_ + 1) % n_; break;
-            case ACT_CONFIRM: commit(app); break;
+            case ACT_NAV_UP:   pickMove(-1); break;
+            case ACT_NAV_DOWN: pickMove(+1); break;
+            case ACT_CONFIRM: if (!optOff(valSel_)) commit(app); break;
             case ACT_NAV_LEFT: case ACT_BACK: case ACT_MENU: modal_ = false; break;
             default: break;
         }
     }
 
+    // Options the stock menu greys or does not offer in the current state are skipped / refused.
+    bool optOff(int i) const { return i >= 0 && i < MAX_OPTS && (optAv_[i] == AV_GREYED || optAv_[i] == AV_HIDDEN); }
+    void pickMove(int d) {
+        for (int k = 0; k < n_; k++) { valSel_ = (valSel_ + d + n_) % n_; if (!optOff(valSel_)) return; }
+    }
+
     void commit(App &app) {
         int idx = curItem();
         char raw[24], lab[48];
+        {   // emuNAND card session (boot/0028): USB Connection other than MTP is refused while it runs
+            const MenuItem &mi = kMenuItems[idx];
+            int eng = (mi.type == MT_ENUM && valSel_ < mi.nOpts) ? mi.opts[valSel_].eng : -1;
+            if (const char *no = menuCardBlock(mi.group, eng, app.model().state().cardSession)) {
+                snprintf(toast_, sizeof toast_, "%s", no);
+                actDesc_.title = mi.label; actModal_ = AMK_TOAST; modal_ = false; dirty_ = true;
+                logf("menu: %s = %d refused: card session (%s)", mi.key, eng, no);
+                return;
+            }
+        }
         optAt(idx, valSel_, raw, lab, sizeof raw);
         strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
         // Every picker commit goes through the generic apply path (conversion table). Catalog-backed
@@ -461,6 +456,7 @@ public:
             }
         }
         modal_ = false;
+        synced_ = false;        // a change can move other rows (stock interlocks) -> re-read everything
         dirty_ = true;          // the item's value text changed -> force a full redraw
     }
 
@@ -490,8 +486,13 @@ public:
             dirty_ = true;
             return;
         }
-        // safe action: dispatch immediately, show the result toast
-        runMenuAction(app, actDesc_, toast_, sizeof toast_);
+        // stock-screen hand-off: dispatch now. The stock screen takes the panel and the keys; when it
+        // closes our menu resumes here and re-reads every value (the stock screen may change anything).
+        int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
+        if (r == SA_DONE && (d.kind == MAK_OPEN_VIEW || d.kind == MAK_APP_LAUNCH)) {
+            handoff_ = true; synced_ = false; dirty_ = true;
+            return;
+        }
         actModal_ = AMK_TOAST;
         dirty_ = true;
     }
@@ -537,6 +538,7 @@ public:
             if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_) dirty_ = true;
             cardSess_ = cs.cardSession; cardSync_ = cs.settingsSyncPending;
         }
+        if (handoff_) { handoff_ = false; dirty_ = true; }    // first frame back from a stock screen
         if (!synced_) { syncFromModel(app); synced_ = true; dirty_ = true; }
         clampSel();
         int startI, endI, nI;
@@ -601,7 +603,7 @@ public:
         fillL(c, k.cx0, y, LOGICAL_W, y + ROW_PITCH, kBg);
         int idx = itemIdx(cat_, group_, i);
         const MenuItem &it = kMenuItems[idx];
-        bool sel = i == item_, dis = disabled(it);
+        bool sel = i == item_, dis = disabled(idx);
         if (sel && !dis) fillL(c, k.cx0, y, LOGICAL_W, y + ROW_PITCH, focus_ == 2 ? kSel : kSelDim);
         char vb[64]; valueText(idx, vb, sizeof vb);
         Color lc = dis ? kDisabled : ((sel || focus_ < 2) ? kWhite : kDim);
@@ -723,7 +725,7 @@ public:
         for (int i = start; i < end; i++, y += ROW_PITCH) {
             int idx = itemIdx(cat_, group_, i);
             const MenuItem &it = kMenuItems[idx];
-            bool sel = i == item_, dis = disabled(it);
+            bool sel = i == item_, dis = disabled(idx);
             if (sel && !dis) fillL(c, k.cx0, y, LOGICAL_W, y + ROW_PITCH, focus_ == 2 ? kSel : kSelDim);
             char vb[64]; valueText(idx, vb, sizeof vb);
             Color lc = dis ? kDisabled : ((sel || focus_ < 2) ? kWhite : kDim);
@@ -760,16 +762,16 @@ public:
             int ry = y + ((i - start) * 97) / 2;
             bool sel = i == valSel_;
             char raw[24], lab[48]; optAt(idx, i, raw, lab, sizeof raw);
-            bool isCur = !strcmp(raw, cur);
-            if (sel) fillL(c, 191, ry, 660, ry + 50, kSel);
-            Color rc = sel ? kWhite : (isCur ? kAccent : kDim);
+            bool isCur = !strcmp(raw, cur), off = optOff(i);
+            if (sel) fillL(c, 191, ry, 660, ry + 50, off ? kSelDim : kSel);
+            Color rc = off ? kDisabled : sel ? kWhite : (isCur ? kAccent : kDim);
             {
                 Shape rs; memset(&rs, 0, sizeof rs);
                 rs.a = 220.0f; rs.b = (float)(ry + 24);
                 if (isCur) { rs.kind = SH_DISC; rs.c = 5.5f; } else { rs.kind = SH_RING; rs.c = 5.0f; rs.d = 1.6f; }
                 rasterShapes(c, &rs, 1, 212, ry + 14, 230, ry + 34, 0, 0, 0, 255, rc);
             }
-            textL(c, g, GF_UI_27, 249, ry + 34, lab, sel ? kWhite : kDim);
+            textL(c, g, GF_UI_27, 249, ry + 34, lab, off ? kDisabled : sel ? kWhite : kDim);
         }
         y += (rows * 97) / 2;
         if (down) { drawMore(c, g, x0, x1, y, false); y += MORE_H; }
@@ -832,7 +834,11 @@ private:
     bool modal_;
     int  valSel_, n_;
     bool synced_;
+    bool handoff_;                                     // a stock screen was opened from this menu
     char val_[MENU_ITEMS][24];
+    int  avail_[MENU_ITEMS];                           // stock availability of each row (ItemAvail)
+    enum { MAX_OPTS = 48 };
+    int  optAv_[MAX_OPTS];                             // availability of the open picker's options
     int  pFocus_, pCat_, pGroup_, pItem_, pStartI_;   // previous-draw state (dirty-region)
     bool dirty_;                                       // force a full redraw next draw()
     // app-launch / action overlay (menu_actions)

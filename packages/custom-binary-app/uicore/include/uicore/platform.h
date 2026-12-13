@@ -60,15 +60,20 @@ public:
 // native path (openView reuse / requestModelExecute / Android ABT world hand-off). Brick-0
 // CONTRACT: RAM/mount only -- an executor MUST NEVER write Backup.bin / flash / NAND.
 enum SysAction {
-    SYS_OPEN_VIEW = 0,   // openView("view/<arg>") reuse: arg = stock view id ("FORMAT","SELECT_FOLDER",...)
+    SYS_OPEN_VIEW = 0,   // openView(arg) reuse: arg = full stock view id ("view/SETTING_RESET", ...)
     SYS_MODEL_EXEC,      // requestModelExecute toggle (airplane): arg = stock model name
-    SYS_LAUNCH_APP       // Android world hand-off + launch: arg = "pkg/.Class" (0 = Sony launcher)
+    SYS_LAUNCH_APP,      // Android world hand-off + launch: arg = "pkg/.Class" (0 = Sony launcher)
+    SYS_STOCK_ITEM       // run a stock menu item exactly as the stock menu does when it is pressed
+                         // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
+                         // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
     SA_DEVICE_SEAL =  1, // path staged, but the on-device hand-off (ABT seq / openView offset) is unverified
     SA_UNSUPPORTED = -1  // no route on this platform
 };
+
+enum ItemAvail { AV_UNKNOWN = -1, AV_OK = 0, AV_GREYED = 1, AV_HIDDEN = 2 };
 
 class CameraControl {
 public:
@@ -94,6 +99,10 @@ public:
     // the platform cannot read it. Lets the menu show a value changed elsewhere (stock menu, previous
     // session) for items that have no catalog bridge. Read-only. Default: unknown.
     virtual int  readSettingOption(int /*item*/) { return -1; }
+    // Stock availability of a menu item (opt < 0) or of one of its options (opt = option index):
+    // AV_OK, AV_GREYED (shown, not selectable: the stock menu greys it in the current mode),
+    // AV_HIDDEN (the stock menu does not offer it at all here), or AV_UNKNOWN. Read-only.
+    virtual int  itemAvail(int /*item*/, int /*opt*/) { return AV_UNKNOWN; }
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /
     // smaller aperture / higher value). EV / ISO are done by the model via setSetting.

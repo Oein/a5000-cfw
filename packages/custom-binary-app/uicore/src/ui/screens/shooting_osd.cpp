@@ -6,6 +6,7 @@
 // Also: REC / movie time, self-timer countdown, zoom + MF-distance bars, AE-lock tag,
 // focus frame (white busy / green ok / orange fail), shutter blackout flash, DISP toggle.
 // Consumes only abstract actions (platform keymap decides which button is which).
+#include "uicore/menu_gen.h"
 #include "uicore/screen.h"
 #include "uicore/app.h"
 #include "uicore/canvas.h"
@@ -372,10 +373,26 @@ public:
                 else if (modalSel_ / GRID_COLS < (n - 1) / GRID_COLS) modalSel_ = n - 1;  // clamp onto short last row
                 break;
             }
-            case ACT_CONFIRM: m.setSetting(SET_EXPOSURE_MODE, kModeOrder[modalSel_]); modal_ = MOD_NONE; break;
+            case ACT_CONFIRM: {
+                // A platform with a direct mode write takes it. The a5000 has none that stores like stock
+                // (menu/0012 s3): the stock Shooting Mode item takes over -- its own mode screen, all 18
+                // modes -- instead of a pick that silently does nothing or half-stores.
+                int v = kModeOrder[modalSel_];
+                if (!m.setSetting(SET_EXPOSURE_MODE, v)) stockItem(m, "shoot-mode");
+                modal_ = MOD_NONE; break;
+            }
             case ACT_MENU: case ACT_BACK: modal_ = MOD_NONE; break;
             default: break;
         }
+    }
+
+    // Run the stock menu item behind one of our menu rows (its own screen; the platform hands the panel
+    // and keys to the stock camera and takes them back when that screen closes).
+    static void stockItem(CameraModel &m, const char *key) {
+        int mi = menuItemIndex(key);
+        if (mi < 0 || kMenuItems[mi].group < 0) return;
+        char g[8]; snprintf(g, sizeof g, "%d", kMenuItems[mi].group);
+        m.systemAction(SYS_STOCK_ITEM, g);
     }
 
     // DrivePicker: LEFT/RIGHT switch column (right blocked while bracket), UP/DOWN/dial move in the active
@@ -387,8 +404,13 @@ public:
             case ACT_NAV_UP: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: driveMove(-1); break;
             case ACT_NAV_DOWN: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW:  driveMove(+1); break;
             case ACT_CONFIRM: {
-                m.setSetting(SET_DRIVE, kDriveOrder[dSel_]);
-                m.setSetting(SET_SELF_TIMER, bracketSel() ? 0 : kTimerOrder[tSel_]);
+                // Single / Cont. / Spd Priority Cont. are plain Drive Mode values (group 7, stock-identical).
+                // Self-timer 2/10 s and the brackets carry a sub-value (delay, step) that only the stock
+                // Drive Mode screen sets (menu/0012 s3): hand those to the stock item, the same screen the
+                // stock Left key opens, rather than store a drive mode with a wrong or stale sub-value.
+                bool needStock = bracketSel() || kTimerOrder[tSel_] != 0;
+                if (!needStock) m.setSetting(SET_DRIVE, kDriveOrder[dSel_]);
+                else stockItem(m, "drive");
                 modal_ = MOD_NONE; break;
             }
             case ACT_MENU: case ACT_BACK: modal_ = MOD_NONE; break;

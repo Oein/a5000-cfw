@@ -17,6 +17,8 @@
 #include "uicore/platform.h"
 #include "uicore/camera_state.h"
 #include "uicore/catalog.h"
+#include "uicore/menu_gen.h"
+#include "uicore/apply.h"
 #include "uicore/log.h"
 #include "engine.h"
 #include "resync.h"
@@ -69,10 +71,6 @@ static int modeDtoUicore(int d) {
     }
 }
 
-// uicore SET_EXPOSURE_MODE value -> engine enum of model/CAMERA 0x12A (RE_MODE_DIAL.md table: 1=P 2=A 3=S 4=M).
-static int modeUicoreToEnum(int v) {
-    switch (v) { case 16: return 1; case 18: return 2; case 17: return 3; case 19: return 4; default: return -1; }
-}
 
 // ---- live-read decode tables (re/scalar/osd_model_params.md, cross-checked by
 //      the runtime group/param dump emulator/tools/mdlscan_so.c, 2026-11-16) ------
@@ -138,13 +136,15 @@ static int wrapFocusArea(int raw) {
 // uicore entry so it folds to multi, and the expand/semi variants (raw 4-6) fold to
 // flex-spot. wrapper->label is LIKELY (no device to pin wide-vs-multi); returns -1 to
 // leave SET_FOCUS_AREA unset (no fabrication) on an unknown/invalid raw. [?]
+// menu/0012: CORRECTED to the stock menu values of group 187 (settings tree AfAreaContrastdetectAF
+// field 15, MEASURED in menu/0011: stock Zone -> 6, stock Center -> 1): Wide 0, Center 1, Flexible
+// Spot 3, Zone 6. (The old table assumed 0/1/2/3 = Wide/Zone/Center/Flex and wrote Center as 2.)
 static int focusAreaRawToUi(int raw) {
     switch (raw) {
-        case 0:  return 11;   // Wide       -> wide   [?] (could be uicore multi=0)
-        case 1:  return 0;    // Zone       -> multi  [?] (no uicore "zone")
-        case 2:  return 1;    // Center     -> center
-        case 3:  return 3;    // Flex Spot  -> flex-spot
-        case 4: case 5: case 6: return 3;  // expand/semi variants -> flex-spot [?]
+        case 0:  return 11;   // Wide          -> wide
+        case 6:  return 0;    // Zone          -> multi (uicore has no "zone"; the OSD shows the zone glyph for multi)
+        case 1:  return 1;    // Center        -> center
+        case 3:  return 3;    // Flexible Spot -> flex-spot
         default: return -1;   // unknown/invalid -> leave unset, log raw
     }
 }
@@ -155,7 +155,7 @@ static int focusAreaRawToUi(int raw) {
 //   singleton read slot the OSD already reads (EV_FOCUSAREA), so a round-trip is emulator-provable
 //   even though the wide-vs-multi label is [?]. [V emulator group-route] / semantic [?].
 static int focusAreaUiToRaw(int ui) {
-    switch (ui) { case 11: return 0; case 0: return 1; case 1: return 2; case 3: return 3;
+    switch (ui) { case 11: return 0; case 0: return 6; case 1: return 1; case 3: return 3;
                   default: return -1; }   // spot/local/unknown -> no route (honest)
 }
 
@@ -332,149 +332,17 @@ static int isoWrapperToResId(int wrap) {
     return kIsoResId[i];
 }
 
-// Catalog ids with a proven in-process SET executor in InprocCamera::setSetting (W1 engine
-// route). applySetting routes these to setSetting even when the apply table marks the item
-// AM_SDCOM, so the stock MENU reaches the engine (in-guest SDCom is blocked).
-static bool inprocSetRoute(int catalogId) {
-    switch (catalogId) {
-        case SET_EXPOSURE_MODE: case SET_FOCUS_MODE: case SET_AF_MODE:
-        case SET_METERING: case SET_STORAGE_FMT: case SET_DRIVE: case SET_EV:
-        case SET_WB:          // route A: requestModelExecute cmd18 {0x136} (device-seal apply)
-        case SET_FOCUS_AREA:  // route B: CmnViewProcessDataMgr group 187 (emulator round-trip)
-            return true;
-        default: return false;
-    }
-}
-
-// ---- generalized W1 group-route apply for the 140 MENU items --------------------------
-// settings_readwrite_full.md §3: every "general" setting with a Wrapper reaches the engine
-// through the SAME CmnViewProcessDataMgr singleton the OSD quick-bar already drives (route B,
-// vtable[14] setParameter(eventId, raw) / read-back vtable[3]), eventId per setting. The apply
-// TABLE (apply_gen.cpp) only carries inprocVals for aspect/storage/metering/face (items 1/2/29/
-// 56); the rest are AM_SDCOM. In-guest SDCom is blocked (ret -5), so WITHOUT a route these menu
-// items silently no-op on device. This table bridges the remaining route-B settings straight to
-// the group path, read-back guarded, so the MENU reaches the engine. RAM-only, reversible.
-//
-// VALUE SEMANTICS honesty: for WB/focus-area/etc. with a decompile-PROVEN raw<->A-side decode we
-// invert it (semantic PROVEN). For settings with NO documented A-side<->raw table (dro/hdr/flash/
-// picture-effect/steadyshot), we pass the resolved A-side value straight through as the provisional
-// engine raw: the group WRITE+read-back then proves the ROUTE round-trips (emulator), but the
-// A-side->raw mapping stays [device-seal] until a real-device toggle-dump pins it (the project's
-// documented enum-verification step). A wrong provisional map that the engine refuses read-backs
-// as a mismatch -> APPLY_REJECTED, never a fake OK.
-enum { GCONV_IDENTITY = 0, GCONV_WB = 1, GCONV_FOCUSAREA = 2 };
-struct GroupApply {
-    int item;        // kApply index (MENU item)
-    int eventId;     // CmnViewProcessDataMgr group / Wrapper eventId (settings_readwrite_full.md §3)
-    int conv;        // GCONV_*: A-side (ApplyCmd.sdcomValue) -> engine group raw (conv path only)
-    char semantic;   // 'P' = raw<->A-side decode PROVEN (invertible), 'S' = provisional [device-seal]
-    const char *note;
-    // OPTION-INDEX raw map (2026-11-19): when rawByOpt != 0 the engine raw is taken DIRECTLY
-    // from the menu option index (applySetting's `value`), rawByOpt[value], bypassing the SDCom
-    // A-side value entirely. The per-option raws come from re/settings/settings_tree.txt field
-    // 15 (the engine internal value) for the node whose field 13 (eventId) == this eventId; the
-    // node was matched to our catalog item by exact label (scratchpad propose.py). A -1 entry =
-    // our option has no engine equivalent -> APPLY_REJECTED (never a wrong write). This gives the
-    // previously-dead AM_UNMAPPED settings AND the SDCom-only settings a read-back-guarded
-    // in-process route that needs no SDCom connection and round-trips on the emulator.
-    const short *rawByOpt;   // 0 = use conv path (legacy rows)
-    short nOpt;              // length of rawByOpt
-};
-// RE 2026-11-18 (re/scalar/settings_readwrite_full.md sec.2.1, arm-none-eabi-objdump of the stock
-// viewUnified2.so Wrapper getters/setters): every eventId below is now DISASSEMBLY-PROVEN (the
-// WrapperXxx getter loads `movs r1,#eventId` before mgr->vtable[3]; settings_tree.txt `13=` field
-// matches it 1:1). The raw<->wrapper conversion helpers were disassembled too; the remaining open
-// link is A-side(SDCom catalog value) <-> engine group raw:
-//   * FLASH (ev8): engine raw == settings_tree FlashMode `15=` {off0,auto1,fill2,slow3,rear5,wl6};
-//     uicore kS17 A-side {0=off,1=auto,2=fill} (settings_sdcom_map.tsv) == raw {0,1,2} EXACTLY, so
-//     GCONV_IDENTITY is CONFIRMED for the 3 wired options -> semantic 'P'.
-//   * STEADYSHOT (ev208): engine raw is a BOOLEAN {on=1,off=0} (setStillSteadyShot conv sub_224D84
-//     proven: wrapper1->raw1, wrapper2->raw0; raw1=ON,raw0=OFF). uicore A-side is anti-blur
-//     {off0,keep1,onetime2}; only off=0->raw0 aligns, the "on" cases do NOT map cleanly, so this
-//     stays device-seal ('S'). The read-back guard makes a wrong on-value a safe APPLY_REJECTED.
-//   * DRO/HDR (ev24, SHARED): engine raw is a COMBINED range {off0, DRO 1-6, AutoHDR 7-13}
-//     (settings_tree DRO_Auto_HDR). uicore splits it into dro-mode {off0,on1,auto2} and hdr-mode
-//     {off0,on1,auto2} on the SAME group -> identity is wrong past off (hdr "on"=1 would set DRO 1,
-//     not Auto-HDR 7). Device-seal ('S'); engine encoding now documented for the eventual level map.
-//   * PICTURE-EFFECT (ev26): engine raw = ArtFilter enum with per-effect sub-variants (toy/part-color
-//     etc.), so the 14 flat A-side effects (kS46) do NOT equal raw past off -> device-seal ('S').
-// OPTION-INDEX -> engine raw (settings_tree field 15) for items matched to a stock node by exact
-// label (2026-11-19). Index == our menu option index; -1 = no engine equivalent (-> REJECTED).
-static const short kRawRedEye[]   = { 0, 1 };          // #20 [on,off]        RedEyeReduction ev12
-static const short kRawLongExpNR[]= { 1, 0 };          // #37 [off,on]        StillLongExposureNR ev27
-static const short kRawColorSpace[]={ 0, 1 };          // #54 [standard,expanded] StillColorSpace ev41 {sRGB0,AdobeRGB1}
-static const short kRawSoftSkin[] = { 0, 3, 2, 1 };    // #57 [off,low,middle,high] SoftSkin ev32 {Off0,High1,Mid2,Low3}
-static const short kRawWindNoise[]= { 1, 0, -1 };      // #9  [off,on,auto]   MovieWindNoiseReduction ev46 (no 'auto' raw)
-static const short kRawTracking[] = { 0, 1 };          // #55 [off,on]        ObjectTracking ev29 {Off0,On1}
-// #105 monitor brightness (settings/0001): stock SetupLCDBrightness = CVPDM group 120. The a5000
-// Element::setValue only accepts raw 0..2 (Auto0 / Manual1 / Sunny-weather2; the Normal3/Bright4 nodes
-// of the settings tree belong to other models and fall into the Element's "invalid" branch, which posts
-// a request with no command -- never send them). Our 4 options [auto,low,mid,high]: auto->0, mid->1
-// (Manual, the stock default level), high->2 (Sunny weather); 'low' has no stock equivalent -> reject.
-static const short kRawBrightness[] = { 0, -1, 1, 2 };
-// #63 grid line: stock CustomGridLine = CVPDM group 49 (settings_tree 13=49), raw Rule-of-3rds0 /
-// Square1 / Diag+Square2 / Off3. Our options [off,rule3,square,diag].
-static const short kRawGridLine[]   = { 3, 0, 1, 2 };
-// #1 aspect: CVPDM group 1, raw 3:2=0 16:9=1 (settings_tree StlImageAspectRatio; the 4:3/1:1 raws are
-// not offered by the a5000 menu). Our options [3:2,16:9].
-static const short kRawAspect[]     = { 0, 1 };
-// #2 quality: CVPDM group 2, raw RAW0 / RAW+JPEG1 / ExtraFine2 / Fine3 / Standard4 (settings_tree
-// StlImageQuality; the a5000 menu offers RAW, RAW+J, Fine, Std -- Extra fine is another model's).
-// Our options [jpeg,raw,rawjpeg]: jpeg -> Fine (3).
-static const short kRawQuality[]    = { 3, 0, 1 };
-// #0 image size: CVPDM group 0, raw = settings_tree StillImageSize `15=` (size class per aspect).
-// MEASURED (emulator): the a5000 Element accepts only the 20M-sensor raws of the current aspect --
-// 3:2 L20M=21 M10M=22 S5.0M=23, 16:9 L17M=24 M8.4M=25 S4.2M=26 -- and refuses the others (ret 0).
-// So the raw is computed from the live aspect (imageSizeRaw); this table only marks the item as
-// option-routed. Our options [small,midium,large].
-static const short kRawImageSize[]  = { 2, 1, 0 };
-// #3 JPEG quality: the JPEG grade of the stock "Quality" item (CVPDM group 2, raw Fine 3 / Standard 4).
-// Our options [fine,standard]. Written only while the file format is JPEG: the a5000 menu offers RAW,
-// RAW+JPEG, Fine and Standard -- RAW+JPEG always uses Fine and RAW has no JPEG -- so a grade change in
-// RAW or RAW+JPEG has no stock equivalent and is refused (settings/0006 s8).
-static const short kRawJpegQuality[] = { 3, 4 };
-// #17 flash mode: CVPDM group 8, raw == settings_tree FlashMode {off0,auto1,fill2} (= the A-side values,
-// see above). Option-routed so the row READS the engine (settings/0006 s8); the write is unchanged.
-static const short kRawFlash[]       = { 0, 1, 2 };
-// #56 face detection: CVPDM group 31 {off0,on1} (TRACKB s23 grpscan2 round-trip in P). Option-routed for
-// the read; the write is the same raw the IK_GROUP route sent.
-static const short kRawFace[]        = { 0, 1 };
+// ---- menu rows -> engine (docs/RE/menu/0012) ------------------------------------------------
+// Every ENUM row of the menu (menu_gen.cpp, generated from uicore/tools/a5000_menu.py) is one stock
+// item: its CmnViewProcessDataMgr group and, per option, the engine value the stock menu gives that
+// group. Applying writes it through the group (= the stock Element's setValue, the code the stock
+// menu runs for the item) and reads it back. The only row whose value needs the live state is the
+// image size: the engine raw is the size class plus the base of the current aspect (MEASURED in the
+// emulator: the a5000 Element accepts only the 20M-sensor raws of the current aspect --
+// 3:2 L20M=21 M10M=22 S5.0M=23, 16:9 L17M=24 M8.4M=25 S4.2M=26 -- and refuses the others).
 static int imageSizeBase(int aspectRaw) { return aspectRaw == 1 ? 24 : aspectRaw == 0 ? 21 : -1; }
-static const GroupApply kGroupApply[] = {
-    // item, eventId, conv, semantic, note, rawByOpt, nOpt   (eventId = DISASM/settings_tree PROVEN)
-    { 17, 8,   GCONV_IDENTITY,  'P', "flash-mode ev8 (SET_STROBE_MODE_CMD): {off0,auto1,fill2} settings_tree FlashMode", kRawFlash, 3 },
-    { 56, 31,  GCONV_IDENTITY,  'P', "face-detection ev31 {off0,on1} (TRACKB s23)", kRawFace, 2 },
-    { 19, 9,   GCONV_IDENTITY,  'S', "flash-compensation ev9 (SET_STROBE_EV_SHIFT_CMD, signed int; raw==EV int [?])", 0, 0 },
-    { 30, 24,  GCONV_IDENTITY,  'S', "dro-mode ev24 PROVEN; raw=combined{off0,DRO1-6,AutoHDR7-13} (A-side!=raw past off)", 0, 0 },
-    { 32, 24,  GCONV_IDENTITY,  'S', "hdr-mode ev24 PROVEN; shares grp24 combined range -> on/auto need level sub-map", 0, 0 },
-    { 46, 26,  GCONV_IDENTITY,  'S', "picture-effect ev26 PROVEN; raw=ArtFilter enum w/ sub-variants (A-side!=raw past off)", 0, 0 },
-    { 59, 208, GCONV_IDENTITY,  'S', "x-steadyshot ev208 PROVEN boolean{on1,off0}; off=0 OK, on mapping device-seal", 0, 0 },
-    { 80, 208, GCONV_IDENTITY,  'S', "anti-blur ev208 PROVEN boolean{on1,off0}; off=0 OK, onetime=2 invalid->REJECTED (safe)", 0, 0 },
-    { 105, 120, GCONV_IDENTITY, 'P', "monitor-brightness ev120 {auto0,low=reject,mid->manual1,high->sunny2}", kRawBrightness, 4 },
-    {  63, 49,  GCONV_IDENTITY,  'P', "grid-line ev49 {off3,rule3rds0,square1,diag2} settings_tree CustomGridLine", kRawGridLine, 4 },
-    {   1, 1,   GCONV_IDENTITY,  'P', "image-aspect ev1 {3:2=0,16:9=1} settings_tree StlImageAspectRatio", kRawAspect, 2 },
-    {   2, 2,   GCONV_IDENTITY,  'P', "image-quality ev2 {jpeg->fine3,raw0,rawjpeg1} settings_tree StlImageQuality", kRawQuality, 3 },
-    {   0, 0,   GCONV_IDENTITY,  'P', "image-size ev0 {small->S2,mid->M1,large->L0} raw = aspect base (3:2 21, 16:9 24) + class", kRawImageSize, 3 },
-    {   3, 2,   GCONV_IDENTITY,  'P', "jpeg-quality ev2 {fine3,standard4}, JPEG format only (settings_tree StlImageQuality)", kRawJpegQuality, 2 },
-    // --- option-index raw map (settings_tree §15 label-matched; read-back guarded) --------------
-    { 20, 12,  GCONV_IDENTITY,  'P', "red-eye-reduction ev12 {on0,off1} settings_tree RedEyeReduction", kRawRedEye,    2 },
-    { 37, 27,  GCONV_IDENTITY,  'P', "long-exposure-NR ev27 {off1,on0} settings_tree StillLongExposureNR", kRawLongExpNR, 2 },
-    { 54, 41,  GCONV_IDENTITY,  'P', "color-space ev41 {standard=sRGB0,expanded=AdobeRGB1} settings_tree StillColorSpace", kRawColorSpace, 2 },
-    { 57, 32,  GCONV_IDENTITY,  'P', "soft-skin ev32 {off0,low3,middle2,high1} settings_tree SoftSkin (non-positional)", kRawSoftSkin, 4 },
-    {  9, 46,  GCONV_IDENTITY,  'P', "wind-noise ev46 {off1,on0,auto=reject} settings_tree MovieWindNoiseReduction", kRawWindNoise, 3 },
-    { 55, 29,  GCONV_IDENTITY,  'S', "tracking-focus(Lock-on AF) ev29 {off0,on1} settings_tree ObjectTracking (ev30 alt)", kRawTracking, 2 },
-};
-static const GroupApply *groupApplyFor(int item) {
-    for (unsigned i = 0; i < sizeof kGroupApply / sizeof kGroupApply[0]; i++)
-        if (kGroupApply[i].item == item) return &kGroupApply[i];
-    return 0;
-}
-static int groupConv(int conv, int aSide) {
-    switch (conv) {
-        case GCONV_WB:        return wbUiToRaw(aSide);
-        case GCONV_FOCUSAREA: return focusAreaUiToRaw(aSide);
-        default:              return aSide;   // GCONV_IDENTITY: provisional A-side==raw [device-seal]
-    }
+static bool isKey(int item, const char *key) {
+    return item >= 0 && item < MENU_ITEMS && !strcmp(kMenuItems[item].key, key);
 }
 
 // ---- stock settings store (backup.ko RAM image -> /setting/Backup.bin) -------------------------
@@ -540,7 +408,48 @@ static const StoreExpect kStoreExpect[] = {
     // focus area (group 187): 0x01070002 (raw + 1), measured raws.
     { 187, 0, 0x01070002, 1, { 0x01 } }, { 187, 1, 0x01070002, 1, { 0x02 } },
     // movie wind noise reduction (group 46): 0x01070144 (4 B; 01 = raw 0, 00 = raw 1).
-    { 46, 0, 0x01070144, 4, { 0x01, 0, 0, 0 } }, { 46, 1, 0x01070144, 4, { 0x00, 0, 0, 0 } },
+    { 46, 0, 0x01070144, 4, { 0x01, 0, 0, 0 } }, { 46, 1, 0x01070144, 4, { 0x00, 0, 0, 0 } },    // menu/0012: the stock menu footprints MEASURED in docs/RE/menu/0011 s5 (stock change -> backup.ko RAM
+    // image diff), one value per item; value-independent side writes are not listed.
+    { 5, 0, 0x01070087, 1, { 0x03 } },
+    { 6, 0, 0x010700A1, 1, { 0x05 } },
+    { 8, 3, 0x01070156, 1, { 0x03 } },
+    { 9, 8, 0x01070152, 1, { 0x01 } },
+    { 16, 1, 0x0107005C, 1, { 0x01 } },
+    { 21, 10, 0x010700C1, 1, { 0x0F } },
+    { 21, 11, 0x010700C1, 1, { 0x10 } },
+    { 22, 1, 0x01070058, 1, { 0x03 } },
+    { 22, 4, 0x01070058, 1, { 0x04 } },
+    { 23, 9, 0x01070019, 1, { 0x0A } },
+    { 23, 10, 0x01070019, 1, { 0x12 } },
+    { 23, 11, 0x01070019, 1, { 0x0E } },
+    { 24, 7, 0x01070104, 1, { 0x02 } },
+    { 24, 7, 0x01070105, 1, { 0x01 } },
+    { 28, 2, 0x01070107, 1, { 0x01 } },
+    { 31, 0, 0x0107000C, 1, { 0x01 } },
+    { 42, 1, 0x01070A5D, 1, { 0x00 } },
+    { 43, 1, 0x01070789, 1, { 0x00 } },
+    { 51, 0, 0x01070007, 1, { 0x03 } },
+    { 54, 3, 0x0107035F, 1, { 0x00 } },
+    { 55, 1, 0x01070360, 1, { 0x02 } },
+    { 56, 1, 0x01070788, 1, { 0x01 } },
+    { 65, 0, 0x01070870, 1, { 0x01 } },
+    { 68, 0, 0x01070A57, 1, { 0x02 } },
+    { 108, 1, 0x010709A7, 1, { 0x01 } },
+    { 124, 1, 0x01070026, 1, { 0x03 } },
+    { 129, 0, 0x01070790, 1, { 0x00 } },
+    { 136, 2, 0x010700B1, 1, { 0x03 } },
+    { 137, 1, 0x01070046, 1, { 0x00 } },
+    { 138, 1, 0x0107001F, 1, { 0x02 } },
+    { 139, 1, 0x0107001E, 1, { 0x02 } },
+    { 146, 1, 0x01070020, 1, { 0x01 } },
+    { 151, 1, 0x01070021, 1, { 0x01 } },
+    { 159, 1, 0x010709E0, 1, { 0x00 } },
+    { 167, 1, 0x0107085F, 1, { 0x05 } },
+    { 176, 1, 0x010708BC, 1, { 0x01 } },
+    { 187, 6, 0x01070002, 1, { 0x0B } },
+    { 194, 8, 0x010701B9, 1, { 0x07 } },
+    { 215, 1, 0x01070C75, 1, { 0x01 } },
+    { 132, 0, 0x01070030, 2, { 0x08, 0x07 } },        // power save 30 min: 0x0708 s (1800)
 };
 static const unsigned kStoreExpectN = sizeof kStoreExpect / sizeof kStoreExpect[0];
 // The group whitelist. 'M' = footprint measured (all 0x107). 'S' = STATIC EVIDENCE ONLY: the stock
@@ -551,8 +460,17 @@ static const StoreGroup kStoreGroups[] = {
     { 0, 'M' }, { 1, 'M' }, { 2, 'M' }, { 7, 'M' }, { 9, 'M' }, { 12, 'M' }, { 20, 'M' },
     { 22, 'M' }, { 24, 'M' }, { 32, 'M' }, { 41, 'M' }, { 46, 'M' }, { 49, 'M' }, { 120, 'M' },
     { 187, 'M' }, { 208, 'M' },
+    // menu/0012: groups whose stock footprint was MEASURED in docs/RE/menu/0011 s5 (all subsystem 0x107,
+    // or -- airplane 181 -- no stored property at all). 8 (flash mode) moved here from static evidence;
+    // 26 (picture effect) left the list: its Element stores more than the stock screen does, the row is a
+    // stock hand-off now.
+    { 5, 'M' }, { 6, 'M' }, { 8, 'M' }, { 16, 'M' }, { 21, 'M' }, { 23, 'M' }, { 28, 'M' },
+    { 31, 'M' }, { 42, 'M' }, { 43, 'M' }, { 51, 'M' }, { 54, 'M' }, { 55, 'M' }, { 56, 'M' }, { 65, 'M' },
+    { 68, 'M' }, { 108, 'M' }, { 124, 'M' }, { 129, 'M' }, { 132, 'M' }, { 136, 'M' }, { 137, 'M' },
+    { 138, 'M' }, { 139, 'M' }, { 146, 'M' }, { 151, 'M' }, { 159, 'M' }, { 167, 'M' }, { 176, 'M' },
+    { 181, 'M' }, { 194, 'M' }, { 215, 'M' },
     // --- static evidence only (not measured) ---
-    { 8, 'S' }, { 13, 'S' }, { 26, 'S' }, { 27, 'S' }, { 29, 'S' }, { 31, 'S' },
+    { 13, 'S' }, { 27, 'S' }, { 29, 'S' },
 };
 static bool storeWhitelisted(int group) {
     for (unsigned i = 0; i < sizeof kStoreGroups / sizeof kStoreGroups[0]; i++)
@@ -685,7 +603,7 @@ public:
         // instead the sane F-number range F1.0..F63.9 (100..6399, x100) is the gate. apValid
         // is still read and logged for the eventual valid-paramId RE. Out of range -> placeholder.
         if (apOk && apVal >= 100 && apVal < 6400) out->apertureX100 = apVal;   // LIVE (sane-range gated)
-        else out->apertureX100 = 560;                                         // placeholder F5.6 [?]
+        else out->apertureX100 = 0;           // unknown -> the OSD leaves it blank (no fake F-number, menu/0012)
 
         // --- shutter: PATH A sel 53 / 0x1B8 num + 0x1B9 den, guarded by 0x27F -
         // Decode-PROVEN (WrapperShutterSpeed 0x2243E8 + formatter 0x194BCC): display
@@ -711,7 +629,7 @@ public:
                 out->shutterNum = 1;
                 out->shutterDen = (ssDen + ssNum / 2) / ssNum;
             } else { out->shutterNum = ssNum; out->shutterDen = ssDen; }   // slow: ratio
-        } else { out->shutterNum = 1; out->shutterDen = 160; }   // placeholder 1/160 [?]
+        } else { out->shutterNum = 0; out->shutterDen = 0; }     // unknown -> blank (no fake value, menu/0012)
 
         // --- white balance: PATH A sel 19 / 0x138 (LIVE; raw==menu value PROVEN) --
         // wbRawToUi: 0x138 raw -> uicore kVals_WB A-side (settings_tree cross-checked).
@@ -746,8 +664,16 @@ public:
         // table (OSD showed ISO icon with no number). Now mapped via isoWrapperToNumber
         // (shooting_osd_full.md §1 ladder). wrapper 15/79 = AUTO -> 0. An unknown wrapper
         // (isoNum 0 but not AUTO) still falls back to AUTO rather than a wrong number.
-        if (!isoOk || isoWrap == 79 || isoWrap == 15) setV(out, SET_ISO, 0);   // AUTO
-        else setV(out, SET_ISO, isoNum > 0 ? isoNum : 0);                      // numbered ISO integer (0->AUTO fallback)
+        // menu/0012: the ISO readout is the stock ISO SETTING, CmnViewProcessDataMgr group 21 (the stock
+        // menu's own value: AUTO 1, ISO 100 = 6 ... 16000 = 28 in 1/3 steps, Multi Frame NR 34). The 0x1F4
+        // ladder above was off by three thirds (raw 15 decoded as 500 while the camera was at 250,
+        // menu/0011) and is kept for the log only. AUTO / Multi Frame NR -> 0 (= "ISO AUTO").
+        int isoG = -1;
+        if (eng_->cvpdmGroupRead(21, &isoG) && isoG >= 6 && isoG <= 28) {
+            static const int kIsoSet[23] = { 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600,
+                                             2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000 };
+            setV(out, SET_ISO, kIsoSet[isoG - 6]);
+        } else setV(out, SET_ISO, 0);
 
         // --- battery %: model/POWER 2-STEP read (NOT model/CAMERA) -------------
         // RE-PROVEN (ACT_IconBattery sub_27D934 @viewUnified2 0x27D934): the fine percent is
@@ -759,7 +685,7 @@ public:
         if (eng_->readModelParam("model/POWER", 0, 0x105, &batLvl))     // step 1: sel-0 0x105 input value
             batOk = eng_->readModelParamIn("model/POWER", 1, 0x107, batLvl, 0x10C, &batP);  // step 2
         if (batOk && batP >= 0 && batP <= 100) out->batteryPct = batP;  // LIVE
-        else out->batteryPct = 85;                                      // representative placeholder [?]
+        else out->batteryPct = -1;                                      // unknown -> no battery readout (menu/0012)
 
         // --- shots remaining: model/MEDIA sel 0 paramId 0x103 (NOT model/CAMERA) ----
         // RE-PROVEN path (shooting_osd_full.md §3; sub_17158C @0x17158C / sub_171E48):
@@ -807,10 +733,9 @@ public:
         return true;
     }
 
-    // SET (catalog): the exposure MODE through the stock enqueue path
-    // requestModelExecute("model/CAMERA", 0x10, {0x12A = enum}) (RE_MODE_DIAL.md: the selector's real
-    // engine apply; Backup writes are NOT done here). Accepted only when read-back (0x12C = engine D value)
-    // shows the new mode. Everything else has no in-process route -> false (honest).
+    // SET (catalog, the OSD quick bar / dial): every route below is the stock menu item's own
+    // CmnViewProcessDataMgr group (Element setValue: the value the stock menu stores, menu/0012), accepted
+    // only when the group read-back shows it. A setting with no group route returns false (honest).
     bool setSetting(int catalogId, int val) {
         // Group-mapped catalog settings also reachable through the OSD quick bar
         // (shooting_osd.cpp kQbSlots) drive the CmnViewProcessDataMgr group route, not SDCom.
@@ -872,28 +797,29 @@ public:
             logf("cam: set focus-area val%d -> group187 raw%d read-back %d", val, raw, rb);
             return rb == raw;
         }
-        // WHITE BALANCE: route A (requestModelExecute cmd18 {0x136=mode}, settings_readwrite_full.md
-        // §3 PROVEN cmd). wbUiToRaw inverts the PROVEN read decode. Enqueue via the same in-proc
-        // path exposure-mode uses (modelSet1), then poll the PATH-A read (sel19 0x138) for the raw
-        // to confirm the async apply. [device-seal]: the emulator (no AE/lens) may not reflect the
-        // WB apply, in which case this read-back stays unchanged and returns false (honest) rather
-        // than a fake OK. On the real device the read-back seals it. cmd 18 = 0x12.
+        // WHITE BALANCE: the stock WB item, CmnViewProcessDataMgr group 23 (menu/0012; its values equal the
+        // 0x138 raw the OSD decodes: AWB 0 ... Underwater 10, C.Temp 11, Custom 13). The old route A
+        // (requestModelExecute cmd18) never reached the engine in the emulator.
         if (catalogId == SET_WB) {
             if (!eng_ || !eng_->ok()) return false;
             int raw = wbUiToRaw(val);
+            if (raw == 12) raw = 13;                         // custom: the a5000 menu's Custom = 13
             if (raw < 0) { logf("cam: set WB val%d -> no engine raw (reject)", val); return false; }
-            int r = eng_->modelSet1("model/CAMERA", 18, 0x136, raw);
-            logf("cam: set WB val%d -> model/CAMERA cmd18 {0x136=%d} ret=%d", val, raw, r);
-            if (r < 0) return false;
-            for (int i = 0; i < 20; i++) {
-                usleep(100 * 1000);
-                int rb = -1;
-                if (eng_->readModelParam("model/CAMERA", SEL_WB, 0x138, &rb) && rb == raw) {
-                    logf("cam: WB read-back ok raw=%d", rb); return true;
-                }
-            }
-            logf("cam: WB read-back did not reflect (engine did not apply / device-seal)");
-            return false;
+            int rb = groupSetChecked(23, raw);
+            logf("cam: set WB val%d -> group23 raw%d read-back %d", val, raw, rb);
+            return rb == raw;
+        }
+        // ISO: the stock ISO item, group 21 (AUTO 1, 100 = 6 ... 16000 = 28). val = ISO integer, 0 = AUTO.
+        if (catalogId == SET_ISO) {
+            if (!eng_ || !eng_->ok()) return false;
+            static const int kIso[23] = { 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600,
+                                          2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800, 16000 };
+            int raw = val == 0 ? 1 : -1;
+            for (int i = 0; i < 23 && raw < 0; i++) if (kIso[i] == val) raw = 6 + i;
+            if (raw < 0) { logf("cam: set ISO %d -> not an a5000 ISO (reject)", val); return false; }
+            int rb = groupSetChecked(21, raw);
+            logf("cam: set ISO %d -> group21 raw%d read-back %d", val, raw, rb);
+            return rb == raw;
         }
         if (catalogId == SET_METERING || catalogId == SET_STORAGE_FMT) {
             int group, internal = -1;
@@ -912,177 +838,84 @@ public:
             return rb == internal;
         }
         if (catalogId != SET_EXPOSURE_MODE) return false;
-        int eng = modeUicoreToEnum(val);
-        if (eng < 0 || !eng_ || !eng_->ok()) return false;
-        int r = eng_->modelSet1("model/CAMERA", 0x10, 0x12A, eng);
-        logf("cam: mode set model/CAMERA cmd 0x10 {0x12A=%d} ret=%d", eng, r);
-        if (r < 0) return false;
-        for (int i = 0; i < 20; i++) {                       // pump applies asynchronously
-            usleep(100 * 1000);
-            int d = -1;
-            if (eng_->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d) && modeDtoUicore(d) == val) {
-                logf("cam: mode read-back ok D=%d", d); return true;
-            }
-        }
-        logf("cam: mode read-back did not change (engine did not apply)");
+        // Shooting mode: NO in-process write (menu/0012 s3, MEASURED). The group-193 Element's setValue
+        // (Still P/A/S/M ids 14..17) stores 0x01070009 and asks the engine, but the engine stays in the old
+        // mode and 0x010708BF (written by the stock mode screen) is not touched -- a half write. The stock
+        // a5000 changes the mode only in view/MODE_DIAL_GUIDE (what group 193's execProc opens), so the
+        // caller hands off to that stock item instead (shooting_osd.cpp, menu row S01).
+        logf("cam: mode set ui%d -> no in-process route (stock Shooting Mode screen only)", val);
         return false;
     }
 
-    // Generic apply for the 140 menu items (conversion table, uicore/apply.h). RAM/runtime only.
-    // In-process routes that exist: image aspect (§18 vtable, guarded, read-back verified).
-    // SDCom-mapped items cannot be executed in-process (SDCom 0x1002/0x1003 is blocked in-guest, ret -5):
-    // reported as APPLY_NO_ROUTE rather than faked.  Backup ids are recorded, never written.
+    // Menu commit (docs/RE/menu/0012): an ENUM row's option -> the engine value of the item's group,
+    // written through the stock Element (whitelist-gated, read back). APPLY_OK only on a matching
+    // read-back; a value the engine refuses in the current state is APPLY_REJECTED (the stock menu
+    // greys the same value there). Hand-off rows are not values (systemAction runs them).
     int applySetting(int item, int value) {
-        ApplyCmd c;
-        if (!applyResolve(item, value, &c)) return APPLY_UNMAPPED;
-        // ---- option-index group-route (settings_tree label-matched) -------------------
-        // Consulted FIRST so it also catches items the apply TABLE marks AM_UNMAPPED (which the
-        // method switch below would short-circuit) and AM_SDCOM items we can drive in-process.
-        // raw is read straight from the menu option index via the curated settings_tree §15 map
-        // (eventId = field 13). Write through the CmnViewProcessDataMgr group + read-back guard:
-        // APPLY_OK only on a matching read-back, so a wrong/absent raw (-1) is a safe REJECT, never
-        // a fake OK or a wrong write. No SDCom needed; round-trips on the emulator. RAM-only.
-        {
-            const GroupApply *g = groupApplyFor(item);
-            if (g && g->rawByOpt && eng_ && eng_->ok()) {
-                int raw = (value >= 0 && value < g->nOpt) ? g->rawByOpt[value] : -1;
-                if (item == 0 && raw >= 0) {                  // image size: raw depends on the live aspect
-                    int asp = -1;
-                    int base = eng_->cvpdmGroupRead(1, &asp) ? imageSizeBase(asp) : -1;
-                    raw = base < 0 ? -1 : base + raw;         // rawByOpt = class L0/M1/S2
-                }
-                if (item == 3 && raw >= 0) {                  // JPEG grade: JPEG format only (stock parity)
-                    int cur = -1;
-                    if (!eng_->cvpdmGroupRead(2, &cur)) return APPLY_REJECTED;
-                    if (cur < 2 || cur > 4) {
-                        logf("cam: apply %s -> refused: the file format is %s (raw%d); the a5000 offers a JPEG grade only for JPEG (RAW+JPEG is always Fine)",
-                             kApply[item].key, cur == 0 ? "RAW" : cur == 1 ? "RAW+JPEG" : "?", cur);
-                        return APPLY_REJECTED;
-                    }
-                    if (cur == raw) { logf("cam: apply %s -> already raw%d, no write", kApply[item].key, cur); return APPLY_OK; }
-                }
-                if (item == 2 && raw == 3) {                  // "jpeg": keep the current JPEG grade (Fine/Std)
-                    int cur = -1;
-                    if (eng_->cvpdmGroupRead(2, &cur) && cur >= 2 && cur <= 4) {
-                        logf("cam: apply %s -> already JPEG (raw%d), no write", kApply[item].key, cur);
-                        return APPLY_OK;
-                    }
-                }
-                if (raw < 0) {
-                    logf("cam: apply %s -> group%d: option %d has no engine raw (reject)",
-                         kApply[item].key, g->eventId, value);
-                    return APPLY_REJECTED;
-                }
-                int rb = groupSetChecked(g->eventId, raw);
-                logf("cam: apply %s -> W1 group%d opt%d raw%d read-back %d [%s %s]",
-                     kApply[item].key, g->eventId, value, raw, rb,
-                     g->semantic == 'P' ? "semantic-PROVEN" : "semantic-device-seal", g->note);
-                return rb == raw ? APPLY_OK : APPLY_REJECTED;
-            }
+        if (item < 0 || item >= MENU_ITEMS) return APPLY_UNMAPPED;
+        const MenuItem &mi = kMenuItems[item];
+        if (mi.type != MT_ENUM || mi.route != MR_GROUP) return APPLY_LOCAL;
+        if (value < 0 || value >= mi.nOpts || mi.group < 0) return APPLY_UNMAPPED;
+        if (!eng_ || !eng_->ok()) return APPLY_NO_ROUTE;
+        int raw = mi.opts[value].eng;
+        if (isKey(item, "image-size")) {                  // size class -> raw of the live aspect
+            int asp = -1;
+            int base = eng_->cvpdmGroupRead(1, &asp) ? imageSizeBase(asp) : -1;
+            if (base < 0) { logf("cam: apply %s -> aspect unreadable (%d), refused", mi.key, asp); return APPLY_REJECTED; }
+            raw = base + raw;
         }
-        switch (c.method) {
-            case AM_LOCAL: case AM_ACTION: return APPLY_LOCAL;
-            case AM_BACKUP:   logf("cam: apply %s -> backup 0x%08x recorded only", kApply[item].key, c.backupProp); return APPLY_RECORDED;
-            case AM_UNMAPPED: return APPLY_UNMAPPED;
+        // The stock menu never lets a greyed item or option be picked (menu/0011: SteadyShot with the
+        // kit lens is greyed in stock, yet a direct Element setValue still stored Off). Refuse here too,
+        // so every caller (menu, quick bar, debug channel) gets the stock behaviour.
+        int av = itemAvail(item, -1), avo = itemAvail(item, value);
+        if (av == AV_GREYED || av == AV_HIDDEN || avo == AV_GREYED || avo == AV_HIDDEN) {
+            logf("cam: apply S%02d %s opt%d -> greyed in stock (item %d opt %d), refused", mi.stock, mi.key, value, av, avo);
+            return APPLY_REJECTED;
         }
-        // In-process engine route via the global CmnViewProcessDataMgr singleton
-        // (TRACKB §18/§23). IK_ASPECT = group 1; IK_GROUP = c.inprocGroup. Write the
-        // internal value (vtable[14]) then read it back (vtable[3]); APPLY_OK only on a
-        // matching read-back. A write the engine refuses in the current shooting mode
-        // (ret 0 -> read-back unchanged) is APPLY_REJECTED, which is stock parity (the
-        // stock menu greys the same items out via WrapperXxx::isInhOn), not a fake OK.
-        if ((c.routes & AR_INPROC) && c.inprocOk &&
-            (c.inprocKind == IK_ASPECT || c.inprocKind == IK_GROUP)) {
-            int group = (c.inprocKind == IK_ASPECT) ? 1 : c.inprocGroup;
-            int rb = groupSetChecked(group, c.inprocValue);
-            logf("cam: apply %s inproc group %d = %d -> read-back %d", kApply[item].key, group, c.inprocValue, rb);
-            return rb == c.inprocValue ? APPLY_OK : APPLY_REJECTED;
-        }
-        // ---- In-process catalog executor bridge (the user's MENU-apply bug fix) -------
-        // Several catalog settings have a PROVEN in-process engine SET route via setSetting
-        // (W1, settings_readwrite_full.md §1): focus-mode/af-mode -> CmnViewProcessDataMgr
-        // group 13, drive -> group 7, exposure-comp -> group 20, metering -> 22, storage -> 2,
-        // exposure-mode -> requestModelExecute cmd 0x10. The stock MENU drives these through
-        // exactly this path. Our apply table, however, marks focus/af/drive/exp-comp as
-        // AM_SDCOM (only SDCom A-side data was auto-generated for them), so WITHOUT this bridge
-        // a MENU focus change resolved to AR_SDCOM, found no in-guest SDCom (blocked, ret -5),
-        // and returned NO_ROUTE -- the engine never saw it. THIS is why "changing focus AF/MF
-        // in the MENU did not apply" on device, even though the quick-bar setSetting worked.
-        // For these catalog ids the SDCom A-side value == the uicore catalog value == what
-        // setSetting expects (verified: focus kS21{0,6,10}, af kS22{1,2}, drive kS10{0,1,2,3},
-        // EV int), so route c.catalogValue to setSetting, which writes the engine + read-back
-        // guards. (AM_INPROC IK_GROUP items above keep their path; this only catches catalog
-        // settings whose TABLE route is SDCom but that we can drive in-process.)
-        if (c.sdcomOk && inprocSetRoute(c.catalogId)) {
-            bool ok = setSetting(c.catalogId, c.catalogValue);
-            logf("cam: apply %s -> in-proc setSetting(cat %d = %d) [W1, SDCom table route bypassed] = %s",
-                 kApply[item].key, c.catalogId, c.catalogValue, ok ? "OK" : "REJECTED");
-            return ok ? APPLY_OK : APPLY_REJECTED;
-        }
-        // ---- generalized W1 group-route bridge (kGroupApply) --------------------------
-        // Remaining route-B settings (flash/dro/hdr/picture-effect/steadyshot...) whose apply
-        // TABLE route is SDCom but that reach the engine in-process via the CmnViewProcessDataMgr
-        // group path (settings_readwrite_full.md §3). Convert the resolved A-side value to the
-        // engine group raw (PROVEN inverse where documented, else provisional [device-seal]),
-        // write + read-back guard. Round-trip proves the ROUTE in the emulator; the A-side->raw
-        // semantic for 'S' rows is device-sealed. RAM-only, reversible, brick-safe (no Backup).
-        const GroupApply *ga = groupApplyFor(item);
-        if (ga && c.sdcomOk && eng_ && eng_->ok()) {
-            int raw = groupConv(ga->conv, c.sdcomValue);
-            if (raw == APPLY_UNMAPPED_VAL || raw < 0) {
-                logf("cam: apply %s -> group%d: A-side %d has no engine raw (reject)",
-                     kApply[item].key, ga->eventId, c.sdcomValue);
-                return APPLY_REJECTED;
-            }
-            int rb = groupSetChecked(ga->eventId, raw);
-            logf("cam: apply %s -> W1 group%d raw%d read-back %d [%s %s]",
-                 kApply[item].key, ga->eventId, raw, rb,
-                 ga->semantic == 'P' ? "semantic-PROVEN" : "semantic-device-seal", ga->note);
-            return rb == raw ? APPLY_OK : APPLY_REJECTED;
-        }
-        // ---- SDCom-only (W2) in-process executor --------------------------------------
-        // Last resort for the settings with NO in-process engine route above (peaking/zebra/
-        // AF-assist etc. and any SDCom-table item not bridged to W1). Build 0x1003
-        // CameraSetParameters { 52=0, sdcomParam=sdcomValue } via libsdcom resolved PURELY BY
-        // OFFSET (engine.h SdcomClient -- 0 undefined dynamic symbols, LD_PRELOAD-safe). The
-        // send is honest: SR_OK only if the daemon acked; SR_REJECT -> REJECTED; and when SDCom
-        // is blocked in-guest (emulator/stock screen, connect ret -5) or libsdcom is not mapped,
-        // NO_ROUTE -- never faked. SD_DRYRUN assembles + logs the message but does not send.
-        if (c.sdcomOk && c.sdcomMsg == a5kinproc::SD_MSG_SETPARAMS) {
-            int sr = sdcom_.setParam(c.sdcomParam, c.sdcomValue);
-            logf("cam: apply %s -> SDCom 0x%x param %d = %d: sr=%d%s",
-                 kApply[item].key, c.sdcomMsg, c.sdcomParam, c.sdcomValue, sr,
-                 sdcom_.dryrun() ? " (SD_DRYRUN)" : "");
-            switch (sr) {
-                case a5kinproc::SR_OK:     return APPLY_OK;
-                case a5kinproc::SR_REJECT: return APPLY_REJECTED;
-                default:                   return APPLY_NO_ROUTE;   // NOCONN / NOLIB / DRYRUN
-            }
-        }
-        if (c.sdcomOk) {
-            logf("cam: apply %s -> SDCom msg 0x%x param %d = %d: no in-process executor (non-0x1003 msg)",
-                 kApply[item].key, c.sdcomMsg, c.sdcomParam, c.sdcomValue);
-            return APPLY_NO_ROUTE;
-        }
-        return APPLY_UNMAPPED;
+        int rb = groupSetChecked(mi.group, raw);
+        logf("cam: apply S%02d %s opt%d (%s) -> group %d raw %d read-back %d", mi.stock, mi.key, value,
+             mi.opts[value].label, mi.group, raw, rb);
+        return rb == raw ? APPLY_OK : APPLY_REJECTED;
     }
 
-    // Live option index of a group-routed menu item (reverse direction: a value set in the stock
-    // menu or kept from a previous session shows in our menu). Same CVPDM read the OSD uses; the
-    // raw is mapped back through the item's option table. -1 = unreadable / no matching option.
+    // Live option index of an ENUM row (reverse direction: a value set in the stock menu or kept from
+    // a previous session shows in our menu). -1 = unreadable / a value with no option on this model.
     int readSettingOption(int item) {
-        const GroupApply *g = groupApplyFor(item);
-        if (!g || !g->rawByOpt || !eng_ || !eng_->ok()) return -1;
+        if (item < 0 || item >= MENU_ITEMS) return -1;
+        const MenuItem &mi = kMenuItems[item];
+        if (mi.type != MT_ENUM || mi.group < 0 || !eng_ || !eng_->ok()) return -1;
         int raw = -1;
-        if (!eng_->cvpdmGroupRead(g->eventId, &raw)) return -1;
-        if (item == 2 && raw >= 2 && raw <= 4) raw = 3;          // any JPEG grade -> our "jpeg"
-        if (item == 3) {                                         // JPEG grade: Fine 3 / Std 4; RAW+JPEG = Fine;
-            if (raw == 1) raw = 3;                               // RAW: no JPEG -> not shown as a grade (-1)
-            else if (raw != 3 && raw != 4) return -1;
-        }
-        if (item == 0) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // raw -> class L0/M1/S2
-        for (int i = 0; i < g->nOpt; i++) if (g->rawByOpt[i] >= 0 && g->rawByOpt[i] == raw) return i;
+        if (!eng_->cvpdmGroupRead(mi.group, &raw)) return -1;
+        if (isKey(item, "image-size")) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // -> class
+        for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
         return -1;
+    }
+
+    // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
+    // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide
+    // or grey them. Read-only. Rows without a group (view hand-offs) are always available.
+    int itemAvail(int item, int opt) {
+        if (item < 0 || item >= MENU_ITEMS || !eng_ || !eng_->ok()) return AV_UNKNOWN;
+        const MenuItem &mi = kMenuItems[item];
+        if (mi.group < 0) return AV_OK;
+        bool ok1 = false, ok2 = false;
+        if (opt < 0) {
+            int dis = eng_->cvpdmCall(a5kinproc::Engine::CVPDM_DIS, mi.group, 0, &ok1);
+            int gr  = eng_->cvpdmCall(a5kinproc::Engine::CVPDM_GREY, mi.group, 0, &ok2);
+            if (!ok1 && !ok2) return AV_UNKNOWN;
+            return dis ? AV_HIDDEN : gr ? AV_GREYED : AV_OK;
+        }
+        if (mi.type != MT_ENUM || opt >= mi.nOpts) return AV_UNKNOWN;
+        int v = mi.opts[opt].eng;
+        if (isKey(item, "image-size")) {
+            int asp = -1;
+            if (!eng_->cvpdmGroupRead(1, &asp) || imageSizeBase(asp) < 0) return AV_UNKNOWN;
+            v += imageSizeBase(asp);
+        }
+        int dis = eng_->cvpdmCall(a5kinproc::Engine::CVPDM_VDIS, mi.group, v, &ok1);
+        int gr  = eng_->cvpdmCall(a5kinproc::Engine::CVPDM_VGREY, mi.group, v, &ok2);
+        if (!ok1 && !ok2) return AV_UNKNOWN;
+        return dis ? AV_HIDDEN : gr ? AV_GREYED : AV_OK;
     }
 
     // Whitelist-gated, read-back-checked group write for the self-tests (same path as the menu).
@@ -1121,10 +954,14 @@ public:
     // stores the setting (Backup) exactly as a stock menu change does.
     //
     // Whitelist-gated (storeWhitelisted): a group outside kStoreGroups is refused (-1). The read-back is
-    // polled for up to ~2 s (the engine applies asynchronously; a single 200 ms read raced it and
-    // reported "rejected" for a value the engine took 2.6 s later, boot/0022 test B). On a matching
+    // polled (the engine applies asynchronously; a single 200 ms read raced it and
+    // reported "rejected" for a value the engine took 2.6 s later, boot/0022 test B; menu/0011 saw face
+    // detection and picture effect land after > 2 s, so the poll now runs up to 5 s). On a matching
     // read-back the stored copy is checked (storeCheckArm/Poll) -- logged only.
-    int groupSetChecked(int group, int internalVal) {
+    // readVal: the value the group's getValue reports after the write, for an Element whose write and
+    // read domains differ; -1 = same as internalVal.
+    int groupSetChecked(int group, int internalVal, int readVal = -1) {
+        if (readVal < 0) readVal = internalVal;
         if (!eng_ || !eng_->ok()) return -1;
         if (!storeWhitelisted(group)) {
             logf("cam: group %d not in the measured store whitelist -> refused (no write)", group);
@@ -1141,11 +978,11 @@ public:
         }
         int r = eng_->cvpdmGroupWrite(group, internalVal);   // ret 0 = engine refused (inhibited); read-back tells
         int rb = -1;
-        for (int i = 0; i < (r ? 20 : 3); i++) {             // refused write: short confirm only
+        for (int i = 0; i < (r ? 50 : 3); i++) {             // refused write: short confirm only
             usleep(100 * 1000);
-            if (eng_->cvpdmGroupRead(group, &rb) && rb == internalVal) break;
+            if (eng_->cvpdmGroupRead(group, &rb) && rb == readVal) break;
         }
-        if (rb == internalVal) storeCheckArm(group, internalVal);
+        if (rb == readVal) storeCheckArm(group, readVal);
         return rb;
     }
 
@@ -1253,23 +1090,15 @@ void *testThread(void *vp) {
     nap(2000);
     eng->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d); eng->cvpdmRead(&asp);
     logf("applytest: BEFORE mode D=%d aspect=%d", d, asp);
-    struct Row { int item, val; const char *what; } rows[] = {
-        { 1, 1, "image-aspect 16:9 (inproc group 1, table value 1)" },
-        { 1, 0, "image-aspect 3:2 (inproc, 3:2 internal unmapped)" },
-        { 2, 1, "storage-fmt RAW (inproc group 2 -> internal 0)" },
-        { 2, 2, "storage-fmt RAW+JPEG (inproc group 2 -> internal 1)" },
-        { 2, 0, "storage-fmt JPEG (inproc group 2 -> internal 2)" },
-        { 27, 3, "exposure-compensation +3 (SDCom route only)" },
-        { 28, 5, "iso 250 (SDCom route only)" },
-        { 24, 0, "flex-spot size (unmapped)" },
-        { 11, 2, "self-timer (app-local pref)" },
-        { 107, 1, "beep (backup propId recorded)" },
-        { 111, 0, "format (gated action)" },
+    // Menu rows by key (docs/RE/menu/0012): option index -> the stock group value, read back.
+    struct Row { const char *key; int opt; } rows[] = {
+        { "image-aspect", 1 }, { "image-aspect", 0 }, { "quality", 1 }, { "quality", 2 },
+        { "exposure-comp", 16 }, { "exposure-comp", 15 }, { "iso", 1 }, { "metering", 1 }, { "metering", 0 },
     };
     for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; i++) {
-        int r = cam->applySetting(rows[i].item, rows[i].val);
-        int a2 = -1; eng->cvpdmRead(&a2);
-        logf("applytest: apply #%d v=%d [%s] -> %s  (aspect read-back %d)", rows[i].item, rows[i].val, rows[i].what, rn(r), a2);
+        int item = menuItemIndex(rows[i].key);
+        int r = cam->applySetting(item, rows[i].opt);
+        logf("applytest: apply %s opt %d -> %s (read %d)", rows[i].key, rows[i].opt, rn(r), cam->readSettingOption(item));
         nap(1500);
     }
     if (a->probe > 0) {                                   // aspect probe: only the a5000 menu's raws (3:2=0, 16:9=1)
@@ -1288,50 +1117,6 @@ void *testThread(void *vp) {
     int d2 = -1; eng->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &d2);
     logf("applytest: setSetting(EXPOSURE_MODE=P) -> %d, 0x12C D %d -> %d", r, d, d2);
     nap(1500);
-    // Settings inhibited in Scene mode but settable in P (metering, face) -- apply
-    // via the inproc group route now that the camera is in P, with read-back.
-    struct PRow { int item, val; const char *what; } prows[] = {
-        { 29, 2, "metering center-weighted (inproc group 22 -> internal 1)" },
-        { 29, 0, "metering multi (inproc group 22 -> internal 2)" },
-        { 56, 1, "face-detection auto (inproc group 31 -> internal 1)" },
-        { 56, 0, "face-detection off (inproc group 31 -> internal 0)" },
-        // MENU-apply bridge fix: these items are AM_SDCOM in the table but now reach the
-        // engine in-process. APPLY_OK below == the group read-back matched (setSetting guard),
-        // i.e. the MENU change really hit the engine -- the user's AF/MF bug, proven fixed.
-        { 21, 1, "MENU focus-mode MANUAL (bridge -> in-proc group 13)" },
-        { 22, 1, "MENU af-mode AF-S (bridge -> in-proc group 13)" },
-        { 21, 0, "MENU focus-mode AUTO (bridge -> in-proc group 13)" },
-        { 10, 1, "MENU drive BURST (bridge -> in-proc group 7)" },
-        { 10, 0, "MENU drive SINGLE (bridge -> in-proc group 7)" },
-        // Generalized W1 route (part-of-everything-works). catalog-bridge settings:
-        { 23, 5, "MENU focus-area WIDE (bridge -> in-proc group 187) [V route]" },
-        { 23, 0, "MENU focus-area MULTI (bridge -> in-proc group 187) [V route]" },
-        { 38, 0, "MENU white-balance AUTO (bridge -> route A cmd18 {0x136}) [device-seal]" },
-        { 38, 3, "MENU white-balance DAYLIGHT (bridge -> route A cmd18) [device-seal]" },
-        // kGroupApply route-B settings (semantic device-seal, route round-trip verifiable):
-        { 17, 1, "MENU flash-mode (W1 group 8) [device-seal]" },
-        { 30, 1, "MENU dro-mode (W1 group 24) [device-seal]" },
-        { 46, 1, "MENU picture-effect (W1 group 26) [device-seal]" },
-        { 59, 0, "MENU steadyshot (W1 group 208) [device-seal]" },
-        // option-index raw map (settings_tree §15 label-matched) -- previously dead/SDCom-only,
-        // now in-process + read-back guarded. OK == the menu change really hit the engine.
-        { 20, 1, "MENU red-eye OFF (W1 grp12 opt1->raw1)" },
-        { 20, 0, "MENU red-eye ON  (W1 grp12 opt0->raw0)" },
-        { 37, 1, "MENU long-exp-NR ON (W1 grp27 opt1->raw0)" },
-        { 54, 1, "MENU color-space EXPANDED/AdobeRGB (W1 grp41 opt1->raw1)" },
-        { 54, 0, "MENU color-space STANDARD/sRGB (W1 grp41 opt0->raw0)" },
-        { 57, 3, "MENU soft-skin HIGH (W1 grp32 opt3->raw1, non-positional)" },
-        { 57, 0, "MENU soft-skin OFF (W1 grp32 opt0->raw0)" },
-        { 55, 1, "MENU tracking-focus ON (W1 grp29 opt1->raw1)" },
-        { 55, 0, "MENU tracking-focus OFF (W1 grp29 opt0->raw0)" },
-        {  9, 2, "MENU wind-noise AUTO -> expect REJECTED (no engine raw, opt2->-1)" },
-        {  9, 1, "MENU wind-noise ON (W1 grp46 opt1->raw0)" },
-    };
-    for (unsigned i = 0; i < sizeof prows / sizeof prows[0]; i++) {
-        int pr = cam->applySetting(prows[i].item, prows[i].val);
-        logf("applytest: [P] apply #%d v=%d [%s] -> %s", prows[i].item, prows[i].val, prows[i].what, rn(pr));
-        nap(1200);
-    }
     // ---- W1 group-route ROUND-TRIP probe (mechanism proof, semantic-independent) ----------
     // For each generalized route-B eventId (settings_readwrite_full.md §3), read current, write a
     // candidate raw, read it back (== route proven), then REVERT to the original. This proves the

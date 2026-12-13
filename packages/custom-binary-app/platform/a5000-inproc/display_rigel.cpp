@@ -172,8 +172,9 @@ struct HandToStock {
     long               startMs;     // begin() time (for the fail-safe timeout)
     int                passthrough; // 1 = INDEFINITE stock-shooting passthrough (no view-close/timeout resume)
     int                autoStock;   // 1 = funcMode gate handed us to stock (stock funcMode 21/23 or non-native); auto-resumes
+    int                preFm;       // stock funcMode at begin() (-1 unknown)
 };
-HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0 };
+HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0, -1 };
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
 // funcMode-23 auto-exit (display/0005 §8.8): the engine, kept available to funcModeTick even on the
 // clean detour-swap baseline (where g_hts.eng stays null). Set once in VdfDisplay::init(). Read-only use.
@@ -1299,12 +1300,13 @@ void handToStock_begin(Engine *eng) {
     g_hts.curViewAddr = eng->libObj() + OFF_g_currentView;
     g_hts.preOpen     = *(volatile unsigned *)g_hts.curViewAddr;
     g_hts.sawChange   = 0;
+    g_hts.preFm       = eng->currentFuncEventMode();
     g_hts.startMs     = hts_mono_ms();
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend now step back
     presentDisable(false);               // stock must composite its own view
     handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
-    uicore::logf("hts: BEGIN preOpenView=0x%08x (suspend present + release input)", g_hts.preOpen);
+    uicore::logf("hts: BEGIN preOpenView=0x%08x funcMode=%d (suspend present + release input)", g_hts.preOpen, g_hts.preFm);
     plog("hts: BEGIN preOpenView=0x%08x", g_hts.preOpen);
 }
 
@@ -1316,19 +1318,51 @@ void handToStock_poll() {
     if (!g_hts.active) return;
     if (g_hts.passthrough) return;      // indefinite stock-shooting: only stockShooting_end() resumes
     if (g_hts.autoStock) return;        // funcMode gate: only funcModeTick() resumes
-    long age = hts_mono_ms() - g_hts.startMs;
+    long now = hts_mono_ms();
+    long age = now - g_hts.startMs;
     unsigned cur = g_hts.curViewAddr ? *(volatile unsigned *)g_hts.curViewAddr : g_hts.preOpen;
-    if (cur != g_hts.preOpen) g_hts.sawChange = 1;           // stock view actually came up
-    bool reverted = g_hts.sawChange && (cur == g_hts.preOpen);
-    bool timedout = age >= HTS_TIMEOUT_MS;
-    if (reverted || timedout) {
+    // menu/0012 s2 (MEASURED): the stock item views (Version, Date/Time, Format, Setting Reset, DISP
+    // Button, Drive Mode, ...) never move the ViewManager current-view global -- it stayed 0x00131b58
+    // through all of them, so the old change-then-revert rule only ever resumed on the 60 s timeout and
+    // the stock shooting screen / tile menu was left on the panel. What does move is the stock funcMode:
+    // 23 (or a non-native view) while the stock view is up, back to a shooting mode once it closes.
+    // Some stock items run in a funcMode of their own instead of 23 (Focus Magnifier = 24, measured), so
+    // "came up" is any funcMode change from the one at begin(), and "closed" is leaving the funcMode the
+    // item ran in for a non-view one (a mode change may land in another shooting funcMode).
+    int  m = g_funcMode;
+    bool stockView = funcModeIsStockView(m) || (g_hts.eng && g_hts.eng->ok() && !g_hts.eng->viewIsNative());
+    static int viewFm = -1;
+    if (!g_hts.sawChange && (cur != g_hts.preOpen || stockView || (m >= 0 && g_hts.preFm >= 0 && m != g_hts.preFm))) {
+        g_hts.sawChange = 1;                                         // the stock view actually came up
+        viewFm = m;
+    }
+    static long backSince = 0;
+    bool back = g_hts.sawChange && !stockView && cur == g_hts.preOpen && m >= 0 && m != viewFm;
+    if (!back) backSince = 0; else if (!backSince) backSince = now;
+    bool reverted = back && now - backSince >= 400;                 // debounce view-to-view transitions
+    bool nothing  = !g_hts.sawChange && age >= 4000;                // the item opened no screen
+    // Fail-safe: only when the funcMode is unreadable. While a stock view is up the panel + keys are with
+    // the stock camera, which is the safe state; a fixed timeout would yank a slow user's Date/Time screen.
+    bool timedout = age >= HTS_TIMEOUT_MS && m < 0;
+    if (reverted || nothing || timedout) {
         g_hts.active = 0;
+        backSince = 0;
         __sync_synchronize();
         presentDisable(true);            // our UI is back: keep the stock widget present off
-        uicore::logf("hts: RESUME (%s) curView=0x%08x age=%ldms -> restore present + input",
-                     reverted ? "view-closed" : "timeout", cur, age);
-        plog("hts: RESUME (%s) curView=0x%08x age=%ldms", reverted ? "view-closed" : "timeout", cur, age);
+        const char *why = reverted ? "view-closed" : nothing ? "nothing-opened" : "timeout";
+        uicore::logf("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms -> restore present + input", why, cur, m, age);
+        plog("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms", why, cur, m, age);
     }
+}
+
+// Cancel a hand-off that opened nothing (the stock item ran no screen): our UI takes the panel back
+// at once, exactly like the view-closed resume in handToStock_poll().
+void handToStock_cancel() {
+    if (!g_hts.active || g_hts.passthrough || g_hts.autoStock) return;
+    g_hts.active = 0;
+    __sync_synchronize();
+    presentDisable(true);
+    uicore::logf("hts: CANCEL (nothing opened) -> restore present + input");
 }
 
 // Force resume (teardown / fail-safe). Safe to call when inactive.

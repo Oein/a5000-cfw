@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 namespace a5kinproc {
 
@@ -21,6 +22,7 @@ using uicore::logf;
 using uicore::SYS_OPEN_VIEW;
 using uicore::SYS_MODEL_EXEC;
 using uicore::SYS_LAUNCH_APP;
+using uicore::SYS_STOCK_ITEM;
 using uicore::SA_DONE;
 using uicore::SA_DEVICE_SEAL;
 using uicore::SA_UNSUPPORTED;
@@ -28,6 +30,7 @@ using uicore::SA_UNSUPPORTED;
 // HAND-TO-STOCK (display_rigel.cpp): step our route-b overlay back + release input so
 // an opened stock view is visible and interactive; it auto-resumes when the view closes.
 void handToStock_begin(Engine *eng);
+void handToStock_cancel();
 
 // Launch an Android PMCA app (OM Tweak etc.) through the chroot ActivityManager CLI. `am` runs in
 // RAM and writes nothing to flash (brick-0). component = "pkg/.Class"; 0 = fall through to the Sony
@@ -121,10 +124,31 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             return SA_DEVICE_SEAL;
         }
         case SYS_OPEN_VIEW: {
+            // arg = full stock view id ("view/SETUP_CUSTOM_FUNCTION"); a bare id gets the prefix (bare
+            // names open nothing, menu/0011 s6).
+            if (!arg || !*arg) return SA_UNSUPPORTED;
+            char id[64];
+            if (strncmp(arg, "view/", 5)) snprintf(id, sizeof id, "view/%s", arg);
+            else snprintf(id, sizeof id, "%s", arg);
             if (eng) handToStock_begin(eng);        // step our overlay back + release input so the view shows
-            int r = eng ? eng->openStockView(arg) : 1;
-            logf("action: open-view %s -> %s", arg ? arg : "?", r == 0 ? "dispatched" : "device-seal");
+            int r = eng ? eng->openStockView(id) : 1;
+            logf("action: open-view %s -> %s", id, r == 0 ? "dispatched" : "device-seal");
+            if (r != 0 && eng) handToStock_cancel();
             return r == 0 ? SA_DONE : SA_DEVICE_SEAL;
+        }
+        case SYS_STOCK_ITEM: {
+            // The stock item itself: CmnViewProcessDataMgr::execProc(group) -- what the stock menu runs
+            // when the item is pressed (its Element opens the item's own view with its boot element, or
+            // runs the item's own handler: e.g. FaceRegistration, Introduction, ApplicationList).
+            // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
+            int g = arg ? atoi(arg) : -1;
+            if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
+            handToStock_begin(eng);
+            bool called = false;
+            int r = eng->cvpdmCall(Engine::CVPDM_EXEC, g, 0, &called);
+            logf("action: stock item group %d execProc -> %d%s", g, r, called ? "" : " (not called)");
+            if (!called || r == 0) { handToStock_cancel(); return called ? SA_DEVICE_SEAL : SA_UNSUPPORTED; }
+            return SA_DONE;
         }
         default:
             return SA_UNSUPPORTED;

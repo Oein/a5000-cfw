@@ -108,6 +108,10 @@ void CameraModel::sendPending(long now) {
     }
 }
 
+int CameraModel::systemAction(int kind, const char *arg) {
+    return cam_ ? cam_->systemAction(kind, arg) : SA_UNSUPPORTED;
+}
+
 bool CameraModel::setSetting(int id, int val) {
     if (!cam_) return false;
     bool ok = cam_->setSetting(id, val);
@@ -125,15 +129,20 @@ static const char *applyResultName(int r) {
 }
 
 int CameraModel::applySetting(int item, int value) {
-    if (item < 0 || item >= 140) return APPLY_UNMAPPED;
+    if (item < 0 || item >= MENU_ITEMS) return APPLY_UNMAPPED;
     int r = cam_ ? cam_->applySetting(item, value) : (int)APPLY_NO_ROUTE;
     logf("model: apply #%d %s value=%d [%s] -> %s", item, kApply[item].key, value, applyMethodName(kApply[item].method), applyResultName(r));
     if (r == APPLY_OK) refresh();
     return r;
 }
 
+int CameraModel::itemAvail(int item, int opt) const {
+    if (item < 0 || item >= MENU_ITEMS || !cam_ || !online()) return AV_UNKNOWN;
+    return cam_->itemAvail(item, opt);
+}
+
 int CameraModel::readOption(int item) const {
-    if (item < 0 || item >= 140 || !cam_ || !online()) return -1;
+    if (item < 0 || item >= MENU_ITEMS || !cam_ || !online()) return -1;
     return cam_->readSettingOption(item);
 }
 

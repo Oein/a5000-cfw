@@ -296,16 +296,19 @@ public:
     // trusted by modelSet1/modelExec0) -- brick-0 (nothing writes Backup/flash/NAND).
     // NOTE: route-b must still tear down its Rigel overlay so the opened stock view is visible; that is
     // handled by the caller/display layer, not here.
+    // ABI CORRECTION (menu/0012 s2): the symbol is _ZN13viewManagerIf8openViewEPKci, a STATIC member
+    // openView(const char *viewId, int bootElement) -- the decompiler's `this` is the view id. The stock
+    // menu calls it as openView(Element.targetViewId, Element.bootElement or 0)
+    // (CmnViewProcessDataElementNormal::execProcToView). The old call passed (viewId, viewId, arg), i.e.
+    // the string POINTER as the boot element, which is why view/FORMAT opened its "card unusable"
+    // variant. Ids need the "view/" prefix (bare names open nothing).
     static const unsigned long OFF_openView = 0x394A1C;  // libObj viewManagerIf::openView (cite above)
-    int openStockView(const char *viewId, int arg = 0) {
+    int openStockView(const char *viewId, int bootElement = 0) {
         if (!ok_ || !viewId) return 1;
         if (OFF_openView == 0) return 1;            // unresolved -> device-seal, no blind call
-        typedef int (*ov_fn)(const void *, const char *, int);
+        typedef int (*ov_fn)(const char *, int);
         ov_fn ov = (ov_fn)((libObj_ + OFF_openView) | 1);
-        // Pass viewId as the fallback caller name (ignored when a live current view exists). The call
-        // enqueues the open-view event; we report dispatched (0) regardless of its own ret, matching the
-        // contract (0 = dispatched, 1 = device-seal) used by actions_inproc.cpp.
-        ov((const void *)viewId, viewId, arg);
+        ov(viewId, bootElement);                    // enqueues the open-view event (0 = dispatched)
         return 0;
     }
 
@@ -392,6 +395,29 @@ public:
         if (!inVu(m & ~1UL)) return 0;
         typedef int (*wr)(void *, int, int);
         return ((wr)m)(obj, group, val);
+    }
+    // Other CmnViewProcessDataMgr virtuals (menu/0012 s2, slots resolved from the vtable relocations
+    // of cmn_view_processDataMgr.so, _ZTV21CmnViewProcessDataMgr):
+    //   8 isGrayedOut(g)  9 isValueGrayedOut(g,v)  10 isDisable(g)  11 isValueDisable(g,v)
+    //   12 isCurrentValueInvalid(g)  13 isValueInvalid(g,v)  17 execProc(g)
+    // Each forwards to the item's Element -- the same calls the stock menu makes to grey a row or an
+    // option, and (execProc) to run an item that opens its own view (Format, Setting Reset, Date/Time,
+    // Wi-Fi functions, ...). The query slots only read; execProc is what the stock menu runs when the
+    // item is pressed (enqueues an open-view event, or the item's own stock handler).
+    enum { CVPDM_GREY = 8, CVPDM_VGREY = 9, CVPDM_DIS = 10, CVPDM_VDIS = 11,
+           CVPDM_CURINV = 12, CVPDM_VINV = 13, CVPDM_EXEC = 17 };
+    int cvpdmCall(int slot, int group, int val = 0, bool *ok = 0) {
+        if (ok) *ok = false;
+        if (!ok_ || !cvpdmConstructed() || group < 0 || group > 0xE3) return 0;
+        void **obj = (void **)(vu_ + OFF_CVPDM_obj);
+        unsigned long vt = (unsigned long)*obj;
+        if (!inVu(vt)) return 0;
+        unsigned long m = *(unsigned long *)(vt + 4UL * slot);
+        if (!inVu(m & ~1UL)) return 0;
+        typedef int (*f2)(void *, int, int);
+        int r = ((f2)m)(obj, group, val);    // 1-arg slots ignore the extra register argument
+        if (ok) *ok = true;
+        return r;
     }
     // aspect = group 1 (back-compat wrappers; §18).
     bool cvpdmRead(int *out)  { return cvpdmGroupRead(1, out); }
