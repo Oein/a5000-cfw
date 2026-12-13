@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""a5k_usbx.py - host side of the a5kusbx custom USB command channel (protocol 2).
+"""a5k_usbx.py - host side of the a5kusbx custom USB command channel (protocol 3).
 
 The camera side is packages/custom-binary-app/usb/a5kusbx.so, an ext-cmd plug-in injected into
 im.elf that owns ext-cmd number 0xA5. The camera stays in its stock USB mode (MTP/PTP); this
@@ -7,7 +7,10 @@ script talks to it with two Sony vendor PTP operations (the same ones Sony-PMCA-
   0x9280 SonyDiExtCmd_write [cmd]  + data phase host->camera  (our request)
   0x9281 SonyDiExtCmd_read  [cmd]  + data phase camera->host  (our response)
 and retries while the camera answers 0x2019 DeviceBusy (response not posted yet).
-Protocol: packages/custom-binary-app/usb/README.md. RE: docs/RE/usb/0001, docs/RE/usb/0002.
+Protocol 3 flow control: a request the camera cannot finish within its 2 s budget is answered
+-115 (pending); this script then fetches the result with op 9 RESULT. -16 (busy: an earlier
+request still runs) is retried. -11 on CHALLENGE / AUTH means "slow down" after a failed AUTH.
+Protocol: packages/custom-binary-app/usb/README.md. RE: docs/RE/usb/0001, 0002, 0003.
 
 Authentication: read/exec/status/launch need the shared secret that is in A5K/USBX.KEY on the
 card (--key FILE, or env A5K_USBX_KEY=FILE). The script asks for a challenge (16 random bytes)
@@ -43,7 +46,8 @@ import time
 
 EXT_CMD = 0xA5
 MAGIC = 0x584B3541          # 'A5KX'
-OP_PING, OP_READ, OP_EXEC, OP_INFO, OP_CHALLENGE, OP_AUTH, OP_STATUS, OP_LAUNCH = 1, 2, 3, 4, 5, 6, 7, 8
+OP_PING, OP_READ, OP_EXEC, OP_INFO, OP_CHALLENGE, OP_AUTH, OP_STATUS, OP_LAUNCH, OP_RESULT = 1, 2, 3, 4, 5, 6, 7, 8, 9
+ST_PENDING, ST_BUSY, ST_SLOWDOWN = -115, -16, -11
 AUTH_TAG = b'a5kusbx-auth-v2'
 PTP_RC_OK, PTP_RC_BUSY = 0x2001, 0x2019
 SONY_VID = 0x054C
@@ -259,7 +263,9 @@ def ext_command(ptp, payload, tries=200):
             break
         time.sleep(0.05)
     if rc != PTP_RC_OK:
-        raise SystemExit('0x9280 SonyDiExtCmd_write [0x%x] -> 0x%04x (is a5kusbx.so loaded and attached?)' % (EXT_CMD, rc))
+        hint = (' -- not attached on this plug: plug-in not loaded / stopped, or the camera did not take'
+                ' the number this time (rare, usb/0003): unplug and plug again') if rc == 0x2006 else ''
+        raise SystemExit('0x9280 SonyDiExtCmd_write [0x%x] -> 0x%04x%s' % (EXT_CMD, rc, hint))
     for _ in range(tries):
         rc, data = ptp.read(0x9281, [EXT_CMD])
         if rc != PTP_RC_BUSY:
@@ -272,18 +278,30 @@ def ext_command(ptp, payload, tries=200):
 
 seq = 0
 
-def a5kx(ptp, op, body=b''):
+def _round_trip(ptp, op, body, expect=None):
     global seq
     seq += 1
-    t0 = time.time()
     resp = ext_command(ptp, struct.pack('<IHHII', MAGIC, op, 0, seq, len(body)) + body)
-    dt = time.time() - t0
     if len(resp) < 16:
         raise SystemExit('short response (%d bytes)' % len(resp))
     magic, rop, status, rseq, ln = struct.unpack_from('<IHhII', resp)
-    if magic != MAGIC or rseq != seq:
+    if magic != MAGIC or rseq not in (seq, expect):   # RESULT answers with the original seq
         raise SystemExit('bad response header magic=%08x seq=%d' % (magic, rseq))
-    return status, resp[16:16 + ln], dt
+    return seq, status, resp[16:16 + ln]
+
+
+def a5kx(ptp, op, body=b'', wait=60):
+    """one request; returns (status, payload, seconds). Handles busy (-16) and pending (-115)."""
+    t0 = time.time()
+    for _ in range(100):                       # -16: an earlier request still runs on the camera
+        my, status, data = _round_trip(ptp, op, body)
+        if status != ST_BUSY:
+            break
+        time.sleep(0.2)
+    while status == ST_PENDING and time.time() - t0 < wait:   # fetch the late result
+        time.sleep(0.2)
+        _, status, data = _round_trip(ptp, OP_RESULT, struct.pack('<I', my), expect=my)
+    return status, data, time.time() - t0
 
 
 def load_key(path):
@@ -294,7 +312,11 @@ def load_key(path):
 
 
 def authenticate(ptp, key):
-    st, nonce, _ = a5kx(ptp, OP_CHALLENGE)
+    for _ in range(20):                        # -11: a failed AUTH a moment ago, slow down
+        st, nonce, _ = a5kx(ptp, OP_CHALLENGE)
+        if st != ST_SLOWDOWN:
+            break
+        time.sleep(0.5)
     if st or len(nonce) != 16:
         raise SystemExit('CHALLENGE refused (status %d): %s' % (st, nonce.decode(errors='replace')))
     mac = hmac.new(key, AUTH_TAG + nonce, hashlib.sha256).digest()

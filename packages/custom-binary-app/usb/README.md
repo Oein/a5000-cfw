@@ -8,6 +8,7 @@ exist (stock behaviour).
 
 - RE of the plug-in interface: `docs/RE/usb/0001. custom-usb-protocol-registration.md`
 - Hardening, emuNAND interplay, USB modes during a guarded session: `docs/RE/usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md`
+- The protocol-2 hang (deadlock with the PTP transport thread), its fix, soak results: `docs/RE/usb/0003. usb-channel-hang-root-cause.md`
 - Host tool: `packages/tools/scripts/a5k_usbx.py`
 
 ## Build
@@ -30,9 +31,12 @@ The launcher (`emunand/launcher/LAUNCH.SH`) injects it as part `usbx` (default p
 `emunand,ui,usbx`; `A5K_PARTS=usbx` loads only the channel on a stock camera; the boot2emuNAND app
 offers that as "[down] load only the USB channel"). Absent file = part skipped.
 
-Tmpfs files (`/android/a5k/`): `usbx.log` (log), `usbx.online` (exists during a USB session),
-`usbx.exec` (create it to allow EXEC; off by default), `usbx.stop` (watcher goes idle),
-`usbx_launch.armed` / `usbx.shooting` / `usbx_launch.out` (LAUNCH).
+Tmpfs files (`/android/a5k/`): `usbx.log` (log; moved to `usbx.log.old` at 256 KiB, so at most
+~512 KiB of RAM), `usbx.online` (exists during a USB session), `usbx.exec` (create it to allow EXEC;
+off by default), `usbx.stop` (watcher goes idle: no attach from the next plug on; the number then
+does not exist, `0x2006`), `usbx.dump` (create it: a thread / lock dump goes to the log, file
+removed), `usbx.dumpregs` (with it, dumps also signal every `im.elf` thread for pc / lr / a stack
+scan; diagnostics only), `usbx_launch.armed` / `usbx.shooting` / `usbx_launch.out` (LAUNCH).
 
 ## Use (host)
 
@@ -51,7 +55,7 @@ a5k_usbx.py --key usbx.key exec 'cat /proc/meminfo'          # only with /androi
 a5k_usbx.py --socket 127.0.0.1:PORT ...                      # emulator virtual cable
 ```
 
-## Protocol 2
+## Protocol 3
 
 Transport: PTP vendor ops `0x9280` (SonyDiExtCmd_write, param = 0xA5, data host->camera) and
 `0x9281` (SonyDiExtCmd_read, param = 0xA5, data camera->host; `0x2019 DeviceBusy` until the response
@@ -62,19 +66,65 @@ is posted). Mass-storage transport (SCSI CDB `0x7A`) exists too but is not a sup
 request : u32 'A5KX' (0x584B3541), u16 op, u16 flags (0), u32 seq, u32 len, payload[len]
 response: u32 'A5KX',              u16 op, s16 status,   u32 seq, u32 len, payload[len]
 ```
-One request, one response; at most 64 KiB - 16 per payload. Status 0 = ok, negative errno otherwise.
+One request, one response. Request at most 8 KiB (incl. the header), response at most 64 KiB - 16 of
+payload. Status 0 = ok, negative errno otherwise. Protocol 3 = protocol 2 + flow control (below);
+the request / response format and the ops 1-8 are unchanged.
 
 | op | name | auth | request payload | response payload |
 |---|---|---|---|---|
-| 1 | PING | open | any bytes | `a5kusbx proto=2 key=present\|absent auth=0\|1 attach=N start=N echo=` + the bytes |
-| 4 | INFO | open | - | attach / session counters |
+| 1 | PING | open | any bytes | `a5kusbx proto=3 key=present\|absent auth=0\|1 attach=N start=N echo=` + the bytes |
+| 4 | INFO | open | - | attach / session counters, `late=` / `busy=` / `watchdog=` counters |
 | 5 | CHALLENGE | open | - | 16 random bytes (`/dev/urandom`); single use, valid 60 s. `-2` no key file, `-1` locked |
 | 6 | AUTH | open | 32 bytes `HMAC-SHA256(key, "a5kusbx-auth-v2" \|\| challenge)` | text; status 0 = authenticated, `-13` = wrong |
 | 2 | READ | yes | u32 offset, u32 max, path `\0` | file bytes; `-13` path not on the allow-list |
-| 3 | EXEC | yes | shell command | stdout+stderr (8 s cap); `-1` when `/android/a5k/usbx.exec` is absent |
+| 3 | EXEC | yes | shell command | stdout+stderr; killed after 8 s (`-62`, output so far); `-1` when `/android/a5k/usbx.exec` is absent |
 | 7 | STATUS | yes | - | text: uptime, MemFree, guard loaded / last heartbeat card state / NOHOT, markers, injected .so's, UI log, launcher result + last FAIL, app start, MD5SUMS |
 | 8 | LAUNCH | yes | parts (`[a-z,]*`, empty = launcher default) | text; arms a launcher run that starts after the unplug, once the shooting screen is in front (below). `-16` busy, `-2` no launcher, `-22` bad parts |
+| 9 | RESULT | open | u32 seq of a request answered `-115` | that request's response, with its own op / seq header (single fetch); `-115` still running; `-2` nothing stored (fetched already, another request was sent since, or a new USB session) |
 
+### Flow control and timeouts (protocol 3)
+
+| status | meaning | host action |
+|---|---|---|
+| `-115` (EINPROGRESS) | the request was not finished within **2 s** (`BUDGET_MS`); it keeps running on the camera | poll op 9 RESULT with its seq (`a5k_usbx.py` does it, up to 60 s) |
+| `-16` (EBUSY) | an earlier request (answered `-115`) still runs; nothing was done | retry later (`a5k_usbx.py` retries every 0.2 s) |
+| `-11` (EAGAIN) on CHALLENGE / AUTH | a failed AUTH a moment ago: refused for 0.5 s x failures | wait and retry |
+| `-5` (EIO) | the watchdog fired: a request ran for more than **30 s** (`WATCHDOG_MS`); the log holds a thread dump | the channel refuses everything until that request returns; reboot the camera if it never does |
+
+Why: the receive callback runs in the PTP transport's own thread ("PtpExtCmd"), and every response
+must be posted from there (usb/0003: posting from another thread deadlocks the transport, and the
+camera then neither answers USB, nor auto-powers-off, nor obeys the power lever). The callback hands
+the request to the plug-in's worker thread and waits at most 2 s for it, so the transport thread is
+never held longer than that. Other bounds: a response not read by the host within 10 s is dropped
+by the transport (`XFER_CMP tx` with an error status) and the plug-in goes back to receiving; EXEC
+children are killed after 8 s; nothing in the plug-in waits without a time limit on a lock that
+Sony's code holds.
+
+### Cable unplug
+
+An unplug at any point is a normal event. The transport cancels the armed receive or the pending
+response (stock log lines `usbg_ext_cmn.c(290): [E]` and `usbg_ext_data.c(151): [E]`, harmless) and
+the ext-cmd service is destroyed. The plug-in sees the service go away (50 ms poll) and then: ends
+the authentication, drops a stored RESULT (a request still running finishes, but its result
+cannot be fetched in a later session), removes `usbx.online`, and attaches again on the next plug. Nothing of ours
+holds a USB resource across the unplug. A LAUNCH armed before the unplug is not affected (it waits
+for exactly this).
+
+Attach timing: the service exists only during a USB session; the plug-in must attach after the PTP
+transport has registered (its queue `0xE38273` has a receiver) and before the transport is activated
+(`START_EVT`). The watcher waits for the transport, attaches within 1.5 s of the session start or
+not at all for that plug (a late attach is inactive anyway), and logs when the attach reached no
+transport (`0x2006` for this plug). The plug-in being injected while a cable is in: the channel
+works from the next plug.
+
+### Power management
+
+The plug-in changes no power-management state (no APO inhibit, no wake lock, nothing in Backup).
+Auto power-off and the power lever are stock: the camera does not auto-power-off while a cable is
+in (stock), and does after the unplug (usb/0003: measured with and without the plug-in, after
+the soak). What used to break them was the protocol-2 deadlock: the PTP transport thread never
+returned, so the USB session could not be torn down, which blocked both the stock auto power-off and
+the lever's power-off sequence (usb/0003).
 Authentication is per USB session: it ends when the ext-cmd service goes away (cable out). Five
 failed AUTHs lock CHALLENGE until the cable is re-plugged; each failure also delays the answer
 (0.5 s x failures). The key is read from the card at each CHALLENGE / AUTH and is never sent; the
@@ -105,3 +155,21 @@ stock screen (`stock screen: funcMode N (shooting|playback|menu|...)`).
 - The channel is only as safe as the USB mode: use MTP (0002).
 - Re-injecting the same file name in one boot does not run the constructor again (glibc keyed on
   the soname; `docs/RE/display/0005`); build another `NAME=` for a second copy.
+- One request at a time. A request longer than 2 s (EXEC, a large READ on a slow card) is answered
+  `-115` and fetched with RESULT; the host must not assume the response arrives with the request.
+- A handler that never returns (none is known to) cannot be killed: the watchdog only disables the
+  channel and logs. The stock ext-cmd service has no detach for a plug-in like this one, so the
+  number stays attached until the cable is unplugged; the plug-in does not attach again while
+  disabled.
+- The plug-in never holds the USB transport thread for more than ~2 s per request (twice in the
+  soaks the whole of `im.elf` stalled for 12-16 s, our threads included; the transfer then
+  completed), and stock ext-cmd numbers keep working beside it (usb/0003).
+- The power lever and auto power-off were measured after unplugs, not with a cable in. USB after a
+  HOT resume was not working in the emulator in the two tries with the plug-in loaded; no stock
+  control could be taken (usb/0003 §6).
+- Rarely (1 of 133 plugs in the usb/0003 soaks, emulator) the camera's PTP transport does not take the number although
+  the attach succeeded: the first receive is refused and the host gets `0x2006` for 0xA5 on that
+  plug (stock numbers unaffected; `usbx.log`: `START_EVT: the transport refused the receive`;
+  INFO `not-taken=`). Unplug and plug again. Cause in the stock attach / transport registration
+  path, not isolated (usb/0003).
+- Emulator-measured. The real camera has not run protocol 3 [dev].

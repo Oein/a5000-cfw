@@ -13,7 +13,8 @@
  * RE: docs/RE/usb/0001 (registration), docs/RE/usb/0002 (hardening, emuNAND interplay).
  *
  * Plug-in protocol with ExtCmdSvc (all OSAL sync messages, 84 bytes = 21 words, sender queue id in
- * the word before the payload):
+ * the word before the payload; an OSAL sync message runs the receiver's callback in the SENDER's
+ * thread, docs/RE/usb/0003 s2):
  *   us  -> svc  0x20000001 ATTACH     [2]=our queue [4]=cmd(u16) [5]=in-buffer size [6]=out size
  *                                     reply [1]=0 ok, [3]=handle
  *   svc -> us   0x30000001 START_EVT  (transport activated) -> we arm a receive
@@ -26,13 +27,26 @@
  *
  * Timing: the svc exists only during a USB session. ATTACH must land after the transport has
  * registered and before it is activated (START_EVT); a late attach stays inactive until the next
- * plug. The watcher polls every 50 ms (the window measured 130-185 ms in the emulator).
+ * plug. The watcher polls every 50 ms (the window measured 130-185 ms in the emulator), waits for
+ * the PTP transport's queue (0xE38273) and checks after ATTACH that the transport took our number.
  *
- * Payload inside the ext-cmd buffers ("A5KX", protocol 2, packages/custom-binary-app/usb/README.md):
+ * Threading rule (docs/RE/usb/0003, the cause of the usb/0002 wedge): every REQ_XFER is sent from
+ * inside a callback of the transport thread ("PtpExtCmd"), never from a thread of ours. The
+ * transport reports a completion while holding its service semaphore; ExtCmdSvc holds our plug-in
+ * lock while it waits for that semaphore. A REQ_XFER from our own thread takes the two in the
+ * opposite order and deadlocks the transport thread (and with it USB teardown, auto power-off
+ * and the power lever). So the receive callback hands the request to our worker and waits for it
+ * at most BUDGET_MS; it posts the response itself. A request that needs longer is answered
+ * -115 (EINPROGRESS, "pending"); the host fetches the result later with op 9 RESULT. A worker that is
+ * still busy makes new requests answer -16 at once; one that exceeds WATCHDOG_MS is logged with a
+ * thread dump and the channel answers -5 until it returns (the stock ext-cmd service has no
+ * detach for a non-IMDB plug-in, so "detached" = refuse everything and do not attach again).
+ *
+ * Payload inside the ext-cmd buffers ("A5KX", protocol 3, packages/custom-binary-app/usb/README.md):
  *   request : u32 magic 'A5KX', u16 op, u16 flags, u32 seq, u32 len, len bytes
  *   response: u32 magic 'A5KX', u16 op, s16 status, u32 seq, u32 len, len bytes
  *   open ops (no authentication):
- *     1 PING       echo + "a5kusbx proto=2 key=present|absent auth=0|1"
+ *     1 PING       echo + "a5kusbx proto=3 key=present|absent auth=0|1"
  *     4 INFO       attach/session counters
  *     5 CHALLENGE  16-byte random nonce (single use, 60 s)
  *     6 AUTH       32-byte HMAC-SHA256(key, "a5kusbx-auth-v2" || nonce) -> authenticated for the
@@ -42,14 +56,22 @@
  *     3 EXEC       cmd\0 -- additionally only when /android/a5k/usbx.exec exists (off by default)
  *     7 STATUS     text: guard / card state, launcher result, payload versions, memory
  *     8 LAUNCH     [parts\0] -- run the card launcher after the cable is unplugged (see do_launch)
+ *   open, flow control (protocol 3):
+ *     9 RESULT     u32 seq of a request answered -115: returns that request's response (its own
+ *                  op/seq header) once ready; -115 while still running, -2 when nothing is stored
+ *                  (fetched already, another request sent since, or a later USB session)
  *   The key is A5K/USBX.KEY on the card (16..64 bytes), read at every CHALLENGE and never sent.
  *   No key file -> every authenticated op is refused. 5 failed AUTHs end authentication for the
- *   rest of the USB session.
+ *   rest of the USB session; after a failed AUTH the next CHALLENGE / AUTH is refused -11 for
+ *   0.5 s x failures (no sleeping in a handler).
  *
- * Logs: /android/a5k/usbx.log (tmpfs). /android/a5k/usbx.online exists while a USB session is up
+ * Logs: /android/a5k/usbx.log (tmpfs, rotated to usbx.log.old at 256 KiB). /android/a5k/usbx.dump:
+ * create it to get a thread / lock dump in the log (usbx.dumpregs: also stack scans by a signal
+ * to every im.elf thread -- diagnostics only). /android/a5k/usbx.online exists while a USB session is up
  * (the LAUNCH wrapper waits for it to go away). Build: see Makefile (docker image a5k-cross).
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -63,15 +85,22 @@
 #include <string.h>
 #include <sys/klog.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #define A5KX_CMD        0xA5u          /* our ext-cmd number (stock uses 0..6 and 0x23) */
 #define A5KX_MAGIC      0x584B3541u    /* "A5KX" little endian */
-#define A5KX_PROTO      2
+#define A5KX_PROTO      3
 #define EXTCMDSVC_Q     0xE18246u      /* libInfraExtCmdSvc sync queue (ExtCmdSvc ctor) */
-#define BUF_SIZE        0x10000u       /* in/out buffer; MSC transport caps one transfer at 64 KiB */
+#define PTPEXT_Q        0xE38273u      /* libInfraPtpExtCmd ext-cmd side queue (Service ctor, this+96) */
+#define IN_SIZE         0x2000u        /* request buffer (host -> camera); requests are small */
+#define OUT_SIZE        0x10000u       /* response buffer; MSC transport caps one transfer at 64 KiB */
+#define BUDGET_MS       2000u          /* longest the transport thread waits for our worker */
+#define WATCHDOG_MS     30000u         /* a handler running longer: dump + refuse everything */
+#define ATTACH_WINDOW_MS 1500u         /* attach only this soon after the session came up */
 #define OUR_DOMAIN      0x5A           /* OSAL domain of our dynamic queue id */
 #define COOKIE          0x41354B58u
 
@@ -90,6 +119,7 @@
 #define OP_AUTH 6
 #define OP_STATUS 7
 #define OP_LAUNCH 8
+#define OP_RESULT 9
 
 #define RUN       "/android/a5k"
 #define CARD      "/android/mnt/sdcard"
@@ -167,13 +197,28 @@ static unsigned g_q;                 /* our queue id */
 static void *g_rec;
 static volatile int g_attached;      /* 1 while ExtCmdSvc knows our cmd */
 static volatile uint32_t g_handle;
-static unsigned char *g_in, *g_out;
+/* buffers: g_in = armed receive (written by the transport), g_req = the worker's copy of the
+   request, g_out = the worker's response, g_alt = responses the transport thread builds itself,
+   g_late = a response that missed BUDGET_MS (op 9 RESULT); allocated on first use */
+static unsigned char *g_in, *g_req, *g_out, *g_alt, *g_late;
 static volatile unsigned g_nattach, g_nstart, g_nreq, g_nfinal, g_nsess;
 
+/* the job hand-off between the transport thread's callback and our worker (all under g_mu) */
+enum { J_IDLE, J_QUEUED, J_RUNNING, J_DONE };
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static volatile int g_pending;       /* a received request waits for the worker */
-static volatile unsigned g_rxlen;
+static pthread_cond_t g_cv_job = PTHREAD_COND_INITIALIZER;   /* -> worker */
+static pthread_cond_t g_cv_done;                              /* -> callback (CLOCK_MONOTONIC) */
+static int g_job;                    /* J_* */
+static int g_job_late;               /* the callback stopped waiting: keep the result in g_late */
+static unsigned g_job_len, g_job_sess, g_resp_len;
+static uint32_t g_job_seq;
+static uint64_t g_job_t0;            /* ms, when the worker took it */
+static unsigned g_late_len, g_late_sess;
+static uint32_t g_late_seq;
+static int g_late_ok;
+static unsigned g_nnotaken;          /* plugs on which the transport refused our first receive */
+static volatile int g_disabled;      /* the watchdog fired: refuse everything until the worker returns */
+static volatile unsigned g_nlate, g_nbusy, g_nwd;
 
 /* authentication state: per USB session, touched by the worker thread only (the watcher resets it
    through g_auth_reset, read by the worker before every request) */
@@ -182,15 +227,18 @@ static volatile int g_auth_reset;
 static unsigned char g_nonce[16];
 static int g_nonce_ok;
 static time_t g_nonce_t;
+static uint64_t g_auth_block;        /* ms: CHALLENGE / AUTH refused (-11) until then */
 
 static void ulog(const char *fmt, ...)
 {
-    char b[400];
+    char b[720];
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     int n = snprintf(b, sizeof b, "%5ld.%03ld ", (long)ts.tv_sec, ts.tv_nsec / 1000000L);
     va_list ap; va_start(ap, fmt); n += vsnprintf(b + n, sizeof b - n - 1, fmt, ap); va_end(ap);
     if (n > (int)sizeof b - 2) n = sizeof b - 2;
     b[n++] = '\n';
+    struct stat st;                           /* tmpfs is RAM: keep at most ~2 x 256 KiB */
+    if (stat(LOG_PATH, &st) == 0 && st.st_size > 256 * 1024) rename(LOG_PATH, LOG_PATH ".old");
     int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) { (void)!write(fd, b, n); close(fd); }
 }
@@ -200,6 +248,8 @@ static int exists(const char *p) { struct stat st; return stat(p, &st) == 0; }
 static void msleep(unsigned ms) { struct timespec t = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&t, 0); }
 
 static time_t now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec; }
+static uint64_t now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000; }
+static int gettid_(void) { return (int)syscall(__NR_gettid); }
 
 /* ---- SHA-256 / HMAC-SHA256 (FIPS 180-4, RFC 2104), small and self-contained ---- */
 typedef struct { uint32_t h[8]; uint64_t n; unsigned char b[64]; unsigned bl; } sha256_t;
@@ -304,6 +354,149 @@ static int path_allowed(const char *in, char *out, size_t outsz)
     return allowed_name(rp);                          /* symlinks must not lead out either */
 }
 
+
+/* ---- diagnostics: thread / lock dump (watchdog, or /android/a5k/usbx.dump) -------------------
+ * Our plug-in object in ExtCmdSvc (= the ATTACH handle, ExtCmdSvc_PlugIn, 0x78 bytes): +104 state
+ * (4 attached, 0 may receive, 1 transfer pending, 2 data received, 3 finalizing), +108 transport
+ * queue, +112 / +116 MWF::ObjLock* (pthread mutex at +4: glibc lock word, count, owner tid).
+ * PtpExtCmd::Service singleton: libInfraPtpExtCmd.so .data +0xFF84; +28 UFW::Sem "ptpExt.map"
+ * (OSAL semaphore id at Sem+4; osal_stat_sem -> locked, owner thread pointer, waiters), +40 the
+ * transport thread's OSAL id. /proc/<pid>/syscall does not exist on this kernel: with
+ * /android/a5k/usbx.dumpregs a signal to each thread records pc / lr / sp / thread pointer and the
+ * stack above sp is scanned for code addresses (lib+offset). Read-only otherwise. */
+#define DIAG_SIG 54
+static int (*p_stat_sem)(int, uint32_t *);
+static volatile unsigned long g_cap_pc, g_cap_sp, g_cap_lr, g_cap_tp;
+static volatile int g_cap_done;
+static unsigned long g_tx_lo[64], g_tx_hi[64];
+static char g_tx_nm[64][40];
+static int g_ntx;
+
+static void cap_handler(int sig, siginfo_t *si, void *uc)
+{
+    ucontext_t *u = (ucontext_t *)uc; unsigned long tp;
+    (void)sig; (void)si;
+    __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tp));
+    g_cap_pc = u->uc_mcontext.arm_pc; g_cap_sp = u->uc_mcontext.arm_sp; g_cap_lr = u->uc_mcontext.arm_lr; g_cap_tp = tp;
+    __sync_synchronize(); g_cap_done = 1;
+}
+
+static int capture_regs(int tid)
+{
+    static int inst;
+    if (!inst) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = cap_handler; sa.sa_flags = SA_SIGINFO | SA_RESTART;
+        sigaction(DIAG_SIG, &sa, 0); inst = 1;
+    }
+    g_cap_done = 0;
+    if (syscall(__NR_tgkill, getpid(), tid, DIAG_SIG)) return 0;
+    for (int i = 0; i < 100 && !g_cap_done; i++) msleep(10);
+    return g_cap_done;
+}
+
+static void load_text_maps(void)
+{
+    FILE *fp = fopen("/proc/self/maps", "r"); char l[512]; g_ntx = 0;
+    if (!fp) return;
+    while (fgets(l, sizeof l, fp) && g_ntx < 64) {
+        unsigned long a, b; char perm[8], path[400] = "";
+        if (sscanf(l, "%lx-%lx %7s %*s %*s %*s %399s", &a, &b, perm, path) < 3 || perm[2] != 'x') continue;
+        char *sl = strrchr(path, '/');
+        g_tx_lo[g_ntx] = a; g_tx_hi[g_ntx] = b; snprintf(g_tx_nm[g_ntx], sizeof g_tx_nm[0], "%s", sl ? sl + 1 : path);
+        g_ntx++;
+    }
+    fclose(fp);
+}
+
+static int sym_of(unsigned long a, char *o, size_t n)
+{
+    for (int i = 0; i < g_ntx; i++) if (a >= g_tx_lo[i] && a < g_tx_hi[i]) {
+        unsigned long base = g_tx_lo[i];
+        for (int j = 0; j < g_ntx; j++) if (!strcmp(g_tx_nm[j], g_tx_nm[i]) && g_tx_lo[j] < base) base = g_tx_lo[j];
+        snprintf(o, n, "%s+%lx", g_tx_nm[i], a - base); return 1;
+    }
+    return 0;
+}
+
+static unsigned long map_end(unsigned long a)          /* end of the mapping that holds a, 0 = none */
+{
+    FILE *fp = fopen("/proc/self/maps", "r"); char l[512]; unsigned long r = 0;
+    if (!fp) return 0;
+    while (fgets(l, sizeof l, fp)) { unsigned long x, y; if (sscanf(l, "%lx-%lx", &x, &y) == 2 && a >= x && a < y) { r = y; break; } }
+    fclose(fp); return r;
+}
+
+static void rd_small(const char *p, char *o, size_t n)
+{
+    int fd = open(p, O_RDONLY); o[0] = 0; if (fd < 0) return;
+    int r = read(fd, o, n - 1); close(fd); if (r < 0) r = 0; o[r] = 0;
+    while (r > 0 && (o[r - 1] == '\n' || o[r - 1] == ' ')) o[--r] = 0;
+}
+
+static void mutex_desc(const char *tag, uint32_t objlock, char *o, size_t n)
+{
+    if (!objlock || !map_end(objlock)) { snprintf(o, n, "%s=none", tag); return; }
+    const uint32_t *m = (const uint32_t *)(uintptr_t)(objlock + 4);
+    snprintf(o, n, "%s@%08x lock=%x owner=%d", tag, objlock + 4, m[0], (int)m[2]);
+}
+
+static void diag_dump(const char *why)
+{
+    char l[700], p[96], a[120], b[120];
+    int regs = exists(RUN "/usbx.dumpregs");
+    uint32_t h = g_handle;
+    ulog("DIAG begin (%s): job=%d late=%d disabled=%d handle=%08x", why, g_job, g_job_late, g_disabled, h);
+    if (h && map_end(h)) {
+        const uint32_t *pl = (const uint32_t *)(uintptr_t)h;
+        mutex_desc("lock112", pl[28], a, sizeof a); mutex_desc("lock116", pl[29], b, sizeof b);
+        ulog("DIAG plug-in state=%u transport=%08x %s %s", pl[26], pl[27], a, b);
+    }
+    {
+        unsigned long base = lib_base("libInfraPtpExtCmd.so");
+        if (base && p_stat_sem) {
+            uint32_t svc = *(const uint32_t *)(base + 0xFF84);
+            if (svc && map_end(svc)) {
+                const uint32_t *sv = (const uint32_t *)(uintptr_t)svc; uint32_t st[3] = { 0, 0, 0 };
+                int rc = p_stat_sem((int)sv[8], st);           /* Sem object at +28, id at Sem+4 = word 8 */
+                ulog("DIAG PtpExtCmd service %08x thread-osal-id %u sem %08x stat rc=%d locked=%u owner-tp=%08x waiters=%u",
+                     svc, sv[10], sv[8], rc, st[0], st[1], st[2]);
+            }
+        }
+    }
+    load_text_maps();
+    DIR *d = opendir("/proc/self/task"); struct dirent *e;
+    if (!d) return;
+    while ((e = readdir(d)) != 0) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char comm[32], st[400], wch[64];
+        snprintf(p, sizeof p, "/proc/self/task/%s/comm", e->d_name); rd_small(p, comm, sizeof comm);
+        snprintf(p, sizeof p, "/proc/self/task/%s/stat", e->d_name); rd_small(p, st, sizeof st);
+        snprintf(p, sizeof p, "/proc/self/task/%s/wchan", e->d_name); rd_small(p, wch, sizeof wch);
+        char *rp = strrchr(st, ')'); char state = rp && rp[1] ? rp[2] : '?';
+        if (!regs && strcmp(comm, "PtpExtCmd") && strcmp(comm, "UsbControl") && strncmp(comm, "Mtp", 3)
+            && strcmp(comm, "im.elf") && strcmp(comm, "ObjMediaServer") && strcmp(comm, "MassStorageServ")) continue;
+        int n = snprintf(l, sizeof l, "DIAG tid %s %-16s %c wchan=%s", e->d_name, comm, state, wch);
+        int tid = atoi(e->d_name);
+        if (regs && tid != gettid_() && capture_regs(tid)) {
+            unsigned long sp = g_cap_sp; char sy[64];
+            n += snprintf(l + n, sizeof l - n, " tp=%08lx", g_cap_tp);
+            if (sym_of(g_cap_pc, sy, sizeof sy)) n += snprintf(l + n, sizeof l - n, " pc=%s", sy);
+            if (sym_of(g_cap_lr & ~1ul, sy, sizeof sy)) n += snprintf(l + n, sizeof l - n, " lr=%s", sy);
+            unsigned long end = map_end(sp); int lim = end > sp ? (int)((end - sp) / 4) : 0, got = 0;
+            if (lim > 512) lim = 512;
+            for (int i = 0; i < lim && got < 14 && n < (int)sizeof l - 50; i++) {
+                unsigned long w = ((const unsigned long *)sp)[i];
+                if (sym_of(w & ~1ul, sy, sizeof sy) && !strstr(sy, "libc-") && !strstr(sy, "libpthread"))
+                    { n += snprintf(l + n, sizeof l - n, " <%s", sy); got++; }
+            }
+        }
+        ulog("%s", l);
+    }
+    closedir(d);
+    ulog("DIAG end");
+}
+
 /* One synchronous message to ExtCmdSvc. Copies the reply back into w[]. */
 static int svc_send(uint32_t w[21])
 {
@@ -329,19 +522,22 @@ static int req_xfer(int dir, void *buf, unsigned size, unsigned tmo_ms)
     return 0;
 }
 
-static int arm_receive(void) { memset(g_in, 0, 32); return req_xfer(0, g_in, BUF_SIZE, 0); }
+/* both run only in the transport thread (inside one of its callbacks) or before activation */
+static int arm_receive(void) { memset(g_in, 0, 32); return req_xfer(0, g_in, IN_SIZE, 0); }
 
 /* ---- the A5KX request handlers (run in our worker thread) ---- */
-static unsigned put_resp(uint16_t op, int16_t st, uint32_t seq, unsigned len)
+static unsigned put_resp_to(unsigned char *buf, uint16_t op, int16_t st, uint32_t seq, unsigned len)
 {
-    uint32_t *h = (uint32_t *)g_out;
+    uint32_t *h = (uint32_t *)buf;
     h[0] = A5KX_MAGIC; h[1] = op | ((uint32_t)(uint16_t)st << 16); h[2] = seq; h[3] = len;
     return 16 + len;
 }
+static unsigned put_resp(uint16_t op, int16_t st, uint32_t seq, unsigned len) { return put_resp_to(g_out, op, st, seq, len); }
 
-/* run sh -c cmd, collect at most cap bytes of output, 8 s cap */
-static unsigned do_exec(const char *cmd, unsigned char *out, unsigned cap)
+/* run sh -c cmd, collect at most cap bytes of output, 8 s cap (*capped = 1 when it hit the cap) */
+static unsigned do_exec(const char *cmd, unsigned char *out, unsigned cap, int *capped)
 {
+    *capped = 0;
     int p[2];
     if (pipe(p)) return snprintf((char *)out, cap, "pipe: %s", strerror(errno));
     pid_t pid = vfork();
@@ -361,7 +557,7 @@ static unsigned do_exec(const char *cmd, unsigned char *out, unsigned cap)
         if (r > 0) { n += r; if (n >= cap) break; continue; }
         if (r == 0) break;
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-        if (t.tv_sec - t0.tv_sec > 8) { kill(pid, SIGKILL); break; }   /* the host waits ~10 s */
+        if (t.tv_sec - t0.tv_sec > 8) { kill(pid, SIGKILL); *capped = 1; break; }
         msleep(20);
     }
     close(p[0]);
@@ -505,10 +701,10 @@ static int do_launch(const char *parts, char *msg, unsigned cap)
 
 static unsigned handle_request(unsigned rxlen)
 {
-    const uint32_t *h = (const uint32_t *)g_in;
+    const uint32_t *h = (const uint32_t *)g_req;
     unsigned char *pl = g_out + 16;
-    unsigned cap = BUF_SIZE - 16;
-    if (g_auth_reset) { g_auth_reset = 0; g_auth = 0; g_fails = 0; g_nonce_ok = 0; }
+    unsigned cap = OUT_SIZE - 16;
+    if (g_auth_reset) { g_auth_reset = 0; g_auth = 0; g_fails = 0; g_nonce_ok = 0; g_auth_block = 0; }
     if (rxlen < 16 || h[0] != A5KX_MAGIC) {
         ulog("bad request: rxlen=%u magic=%08x", rxlen, rxlen >= 4 ? h[0] : 0);
         return put_resp(0, -1, 0, 0);
@@ -516,7 +712,7 @@ static unsigned handle_request(unsigned rxlen)
     uint16_t op = h[1] & 0xffff;
     uint32_t seq = h[2], len = h[3];
     if (len > rxlen - 16) len = rxlen - 16;
-    const unsigned char *rq = g_in + 16;
+    const unsigned char *rq = g_req + 16;
     unsigned char key[65];
     int needs_auth = op == OP_READ || op == OP_EXEC || op == OP_STATUS || op == OP_LAUNCH;
     if (needs_auth && !g_auth) {
@@ -535,6 +731,7 @@ static unsigned handle_request(unsigned rxlen)
         return put_resp(op, 0, seq, n + len);
     }
     case OP_CHALLENGE: {
+        if (now_ms() < g_auth_block) return put_resp(op, -11, seq, snprintf((char *)pl, cap, "slow down: retry in %u ms", (unsigned)(g_auth_block - now_ms())));
         int kl = read_key(key); memset(key, 0, sizeof key);
         if (!kl) { ulog("CHALLENGE: no usable key (%s, 16..64 bytes)", KEY_PATH); return put_resp(op, -2, seq, snprintf((char *)pl, cap, "no key: put 16..64 secret bytes into A5K/USBX.KEY on the card")); }
         if (g_fails >= MAX_FAILS) { ulog("CHALLENGE refused: %d failed AUTHs in this USB session", g_fails); return put_resp(op, -1, seq, snprintf((char *)pl, cap, "locked: too many failed AUTHs, re-plug the cable")); }
@@ -548,6 +745,7 @@ static unsigned handle_request(unsigned rxlen)
     }
     case OP_AUTH: {
         unsigned char mac[32];
+        if (now_ms() < g_auth_block) { g_nonce_ok = 0; return put_resp(op, -11, seq, snprintf((char *)pl, cap, "slow down: retry in %u ms", (unsigned)(g_auth_block - now_ms()))); }
         int kl = read_key(key);
         int ok = 0;
         if (kl && g_nonce_ok && now_s() - g_nonce_t <= NONCE_TTL && len == 32 && g_fails < MAX_FAILS) {
@@ -560,7 +758,7 @@ static unsigned handle_request(unsigned rxlen)
         if (ok) { g_auth = 1; ulog("AUTH ok"); return put_resp(op, 0, seq, snprintf((char *)pl, cap, "authenticated for this USB session")); }
         g_fails++;
         ulog("AUTH failed (%d/%d)", g_fails, MAX_FAILS);
-        msleep(500u * g_fails);                /* slow down guessing */
+        g_auth_block = now_ms() + 500u * g_fails;   /* slow down guessing (no sleeping here) */
         return put_resp(op, -13, seq, snprintf((char *)pl, cap, "authentication failed (%d/%d)", g_fails, MAX_FAILS));
     }
     case OP_READ: {                           /* READ: u32 offset, u32 max, path */
@@ -585,13 +783,14 @@ static unsigned handle_request(unsigned rxlen)
         if (!exists(EXEC_FLAG)) { ulog("EXEC refused (no %s)", EXEC_FLAG); return put_resp(op, -1, seq, snprintf((char *)pl, cap, "refused: shell exec is off (no %s)", EXEC_FLAG)); }
         char cmd[1024]; unsigned cl = len < sizeof cmd - 1 ? len : sizeof cmd - 1;
         memcpy(cmd, rq, cl); cmd[cl] = 0;
-        unsigned n = do_exec(cmd, pl, cap);
-        ulog("EXEC '%s' -> %u bytes", cmd, n);
-        return put_resp(op, 0, seq, n);
+        int capped;
+        unsigned n = do_exec(cmd, pl, cap, &capped);
+        ulog("EXEC '%s' -> %u bytes%s", cmd, n, capped ? " (killed at the 8 s cap)" : "");
+        return put_resp(op, capped ? -62 : 0, seq, n);          /* -62 ETIME: output so far */
     }
     case OP_INFO: {
-        int n = snprintf((char *)pl, cap, "attached=%d handle=%08x queue=%08x attach=%u start=%u req=%u final=%u session=%u",
-                         g_attached, g_handle, g_q, g_nattach, g_nstart, g_nreq, g_nfinal, g_nsess);
+        int n = snprintf((char *)pl, cap, "attached=%d handle=%08x queue=%08x attach=%u start=%u req=%u final=%u session=%u late=%u busy=%u watchdog=%u not-taken=%u",
+                         g_attached, g_handle, g_q, g_nattach, g_nstart, g_nreq, g_nfinal, g_nsess, g_nlate, g_nbusy, g_nwd, g_nnotaken);
         return put_resp(op, 0, seq, n);
     }
     case OP_STATUS: {
@@ -611,7 +810,78 @@ static unsigned handle_request(unsigned rxlen)
     }
 }
 
-/* ---- OSAL callback: runs in the sender's (ExtCmdSvc's) thread; keep it short ---- */
+/* ---- the transport-thread side --------------------------------------------------------------
+ * on_msg runs inside ExtCmdSvc's SndMsgToUpperSync, in the thread that sent the message to
+ * ExtCmdSvc: the PTP transport thread "PtpExtCmd" for START_EVT and XFER_CMP. That thread holds the
+ * transport's service semaphore and our plug-in lock +116 here; ExtCmdSvc has released lock +112.
+ * A REQ_XFER from here is the stock pattern (ScalarExtCmdPlugIn::ReqTranserCmp): the semaphore is
+ * re-entrant for its owner thread. Everything below therefore posts REQ_XFER only from here, and
+ * never waits longer than BUDGET_MS. */
+static unsigned quick_resp(uint16_t op, int16_t st, uint32_t seq, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf((char *)g_alt + 16, 240, fmt, ap); va_end(ap);
+    if (n < 0) n = 0;
+    if (n > 239) n = 239;
+    return put_resp_to(g_alt, op, st, seq, (unsigned)n);
+}
+
+static void send_resp(const unsigned char *buf, unsigned n)
+{
+    if (req_xfer(0x80, (void *)buf, n, 10000) != 0) arm_receive();   /* refused: back to receiving */
+}
+
+static void on_request(unsigned rxlen)
+{
+    const uint32_t *h = (const uint32_t *)g_in;
+    uint16_t op = rxlen >= 16 && h[0] == A5KX_MAGIC ? (uint16_t)(h[1] & 0xffff) : 0;
+    uint32_t seq = rxlen >= 16 ? h[2] : 0;
+    if (rxlen > IN_SIZE) rxlen = IN_SIZE;
+    if (g_disabled) { send_resp(g_alt, quick_resp(op, -5, seq, "channel disabled: a request handler exceeded %u s (see usbx.log); reboot the camera", WATCHDOG_MS / 1000)); return; }
+    pthread_mutex_lock(&g_mu);
+    if (op == OP_RESULT) {                    /* answered here, without the worker */
+        uint32_t want = rxlen >= 20 ? ((const uint32_t *)(g_in + 16))[0] : 0;
+        if (g_job != J_IDLE && g_job_late && g_job_seq == want) {
+            pthread_mutex_unlock(&g_mu);
+            send_resp(g_alt, quick_resp(op, -115, seq, "pending: request %u still running", want)); return;
+        }
+        if (g_late && g_late_ok && g_late_seq == want && g_late_sess == g_nsess) {
+            g_late_ok = 0;                    /* single fetch */
+            unsigned n = g_late_len;
+            pthread_mutex_unlock(&g_mu);
+            send_resp(g_late, n); return;
+        }
+        pthread_mutex_unlock(&g_mu);
+        send_resp(g_alt, quick_resp(op, -2, seq, "no stored result for request %u", want)); return;
+    }
+    if (g_job != J_IDLE) {                    /* an earlier request is still running (answered -115) */
+        g_nbusy++;
+        uint32_t busy = g_job_seq;
+        pthread_mutex_unlock(&g_mu);
+        send_resp(g_alt, quick_resp(op, -16, seq, "busy: request %u still running; retry, or fetch it with RESULT", busy)); return;
+    }
+    memcpy(g_req, g_in, rxlen);
+    g_late_ok = 0;                            /* a new request: an unfetched late result is dropped, so
+                                                 g_late is never rewritten while a RESULT sends it */
+    g_job_len = rxlen; g_job_seq = seq; g_job_sess = g_nsess; g_job_late = 0; g_job = J_QUEUED;
+    pthread_cond_signal(&g_cv_job);
+    struct timespec dl; clock_gettime(CLOCK_MONOTONIC, &dl);
+    dl.tv_sec += BUDGET_MS / 1000; dl.tv_nsec += (long)(BUDGET_MS % 1000) * 1000000L;
+    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
+    while (g_job != J_DONE)
+        if (pthread_cond_timedwait(&g_cv_done, &g_mu, &dl) == ETIMEDOUT) break;
+    if (g_job == J_DONE) {
+        unsigned n = g_resp_len;
+        g_job = J_IDLE;
+        pthread_mutex_unlock(&g_mu);
+        send_resp(g_out, n); return;
+    }
+    g_job_late = 1; g_nlate++;                /* the worker keeps going; its result goes to g_late */
+    pthread_mutex_unlock(&g_mu);
+    ulog("request seq=%u op=%u not done in %u ms: answered -115 (pending, fetch with RESULT)", seq, op, BUDGET_MS);
+    send_resp(g_alt, quick_resp(op, -115, seq, "pending: not done in %u ms; fetch the result with RESULT %u", BUDGET_MS, seq));
+}
+
 static void on_msg(void *msg, void *user, void *q)
 {
     uint32_t *m = (uint32_t *)msg;
@@ -621,17 +891,19 @@ static void on_msg(void *msg, void *user, void *q)
         g_nstart++;
         ulog("START_EVT handle=%08x -> arm receive", m[3]);
         if (m[3]) g_handle = m[3];
-        arm_receive();
+        if (arm_receive() != 0) {             /* rare (1 of 133 soak plugs): the PTP transport does not
+                                                 know our number (stock attach / transport
+                                                 registration race, usb/0003 s5) */
+            g_nnotaken++;
+            ulog("START_EVT: the transport refused the receive: the host gets 0x2006 for 0x%x on this plug; re-plug the cable", A5KX_CMD);
+        }
         break;
     case M_XFER_CMP:
         if (m[4] == 0) {                      /* host -> camera data arrived */
             ulog("XFER_CMP rx status=%d actual=%u", (int)m[9], m[10]);
             if ((int)m[9] != 0) { arm_receive(); break; }
-            pthread_mutex_lock(&g_mu);
-            g_rxlen = m[10]; g_pending = 1;
-            pthread_cond_signal(&g_cv);
-            pthread_mutex_unlock(&g_mu);
-        } else {                              /* response sent (or timed out): re-arm */
+            on_request(m[10]);
+        } else {                              /* response sent (or timed out / cancelled): re-arm */
             ulog("XFER_CMP tx status=%d actual=%u", (int)m[9], m[10]);
             arm_receive();
         }
@@ -650,10 +922,15 @@ static void on_msg(void *msg, void *user, void *q)
     }
 }
 
+/* ATTACH runs in the watcher thread (like the stock IMDB plug-ins' own threads), before the
+   transport is activated: no transfer is in flight then. ExtCmdSvc::AttachCmd holds its list lock
+   (+20) while it sends the attach to the transport, which takes the transport's semaphore; the
+   transport thread takes them in the opposite order when it reports a completion, so an ATTACH
+   while transfers run could deadlock in Sony's own code. Hence the attach window (watcher). */
 static int attach(int quiet)
 {
     uint32_t w[21]; memset(w, 0, sizeof w);
-    w[0] = M_ATTACH; w[2] = g_q; w[4] = A5KX_CMD; w[5] = BUF_SIZE; w[6] = BUF_SIZE; w[20] = COOKIE;
+    w[0] = M_ATTACH; w[2] = g_q; w[4] = A5KX_CMD; w[5] = IN_SIZE; w[6] = OUT_SIZE; w[20] = COOKIE;
     int rc = svc_send(w);
     if (rc == -1020) {                         /* 0xfffffc04: ExtCmdSvc queue has no receiver = no USB session */
         if (!quiet) ulog("ATTACH: ext-cmd service not running (osal %d); polling", rc);
@@ -662,10 +939,13 @@ static int attach(int quiet)
     ulog("ATTACH cmd=0x%x: osal rc=%d status=%d handle=%08x", A5KX_CMD, rc, (int)w[1], w[3]);
     if (rc || w[1]) return -1;
     g_handle = w[3]; g_attached = 1; g_nattach++;
-    /* A receive is accepted only once the transport is activated (plug-in state 0). If the
-       activation already happened, START_EVT will not come again in this USB session. */
-    if (arm_receive() == 0) ulog("receive armed right after attach (late attach)");
-    else ulog("attached before activation: waiting for START_EVT");
+    /* ExtCmdSvc_PlugIn +96: first transport the attach reached (0 = none registered yet: the host
+       would get 0x2006 for our number in this whole session) */
+    if (map_end(g_handle) && ((const uint32_t *)(uintptr_t)g_handle)[24] == 0)
+        ulog("ATTACH reached no transport (attached before the PTP transport registered): unusable until the next plug");
+    /* No receive is armed here: before activation it is refused (state 4), and START_EVT arms it
+       from the transport thread. An attach after activation stays inactive (state 4) until the
+       next plug. */
     return 0;
 }
 
@@ -675,19 +955,48 @@ static void online(int on)
     else unlink(ONLINE);
 }
 
+static int ptp_transport_alive(void)
+{
+    uint32_t st[4] = { 0, 0, 0, 0 };
+    return p_stat(PTPEXT_Q, st) == 0 && st[3] == 1;
+}
+
 /* The ext-cmd service (libInfraExtCmdSvc) is created per USB session: its sync queue has no
    receiver while the cable is out. Poll every 50 ms so that we attach in the window between
-   the service start and the transport activation. The same edge ends the authentication. */
+   the transport's registration and its activation. The same edge ends the authentication and
+   drops what belongs to the session (a stored late result; a running job's result). The watcher
+   is also the watchdog of the worker. */
 static void *watcher(void *arg)
 {
     (void)arg;
-    int quiet = 0, fails = 0, was = 0;
+    int quiet = 0, fails = 0, was = 0, skipped = 0;
+    uint64_t up_at = 0;
+    ulog("watcher tid %d", gettid_());
     for (;;) {
         if (exists(STOP_FLAG)) { ulog("stop flag: watcher idle"); online(0); g_auth_reset = 1; return 0; }
+        if (exists(RUN "/usbx.dump")) { unlink(RUN "/usbx.dump"); diag_dump("requested"); }
         int alive = svc_alive();
-        if (alive && !was) { g_nsess++; online(1); ulog("USB session %u: ext-cmd service up", g_nsess); }
-        if (!alive && was) { online(0); g_auth_reset = 1; }
+        if (alive && !was) { g_nsess++; online(1); up_at = now_ms(); skipped = 0; ulog("USB session %u: ext-cmd service up", g_nsess); }
+        if (!alive && was) {
+            online(0); g_auth_reset = 1;
+            pthread_mutex_lock(&g_mu);
+            g_late_ok = 0;                    /* a stored result does not outlive its session (a job
+                                                 still running stores its result under its own
+                                                 session number, which RESULT then refuses) */
+            pthread_mutex_unlock(&g_mu);
+        }
         was = alive;
+        /* watchdog */
+        {
+            pthread_mutex_lock(&g_mu);
+            int run = g_job == J_RUNNING; uint64_t t0 = g_job_t0; uint32_t sq = g_job_seq;
+            pthread_mutex_unlock(&g_mu);
+            if (run && !g_disabled && now_ms() - t0 > WATCHDOG_MS) {
+                g_disabled = 1; g_nwd++;
+                ulog("WATCHDOG: request seq=%u has run %u s: channel disabled (every request answered -5, no new attach) until it returns", sq, (unsigned)((now_ms() - t0) / 1000));
+                diag_dump("watchdog");
+            }
+        }
         static unsigned tick;
         if (!alive && (++tick % 10) == 0 && exists(ARMED_FLAG)) {  /* a LAUNCH waits: every 0.5 s */
             static int last = -100;
@@ -696,29 +1005,53 @@ static void *watcher(void *arg)
             if (ok) { int fd = open(SHOOTING, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) close(fd); }
             else unlink(SHOOTING);
         } else if ((alive || !exists(ARMED_FLAG)) && exists(SHOOTING)) unlink(SHOOTING);
-        if (!g_attached && alive) {
-            int r = attach(quiet);
-            if (r == 1) quiet = 1;
-            else if (r < 0) { if (++fails > 20) msleep(2000); }
-            else { quiet = 0; fails = 0; }
+        if (!g_attached && alive && !g_disabled && !skipped) {
+            if (now_ms() - up_at > ATTACH_WINDOW_MS) {
+                skipped = 1;
+                ulog("USB session %u: no attach (the session is up for more than %u ms, the transport may be active already); re-plug the cable", g_nsess, ATTACH_WINDOW_MS);
+            } else if (ptp_transport_alive()) {
+                int r = attach(quiet);
+                if (r == 1) quiet = 1;
+                else if (r < 0) { if (++fails > 20) msleep(2000); }
+                else { quiet = 0; fails = 0; }
+            }
         } else if (g_attached && !alive) {
             ulog("ext-cmd service gone (USB session over)");
             g_attached = 0; g_handle = 0; quiet = 0; fails = 0;
         }
-        msleep(alive && g_attached ? 500 : 50);
+        msleep(alive && g_attached ? 200 : 50);
     }
 }
 
+/* the worker: runs the handlers. It never calls into ExtCmdSvc or the transport. */
 static void *worker(void *arg)
 {
     (void)arg;
+    ulog("worker tid %d", gettid_());
     for (;;) {
         pthread_mutex_lock(&g_mu);
-        while (!g_pending) pthread_cond_wait(&g_cv, &g_mu);
-        unsigned rx = g_rxlen; g_pending = 0;
+        while (g_job != J_QUEUED) pthread_cond_wait(&g_cv_job, &g_mu);
+        g_job = J_RUNNING; g_job_t0 = now_ms();
+        unsigned len = g_job_len;
         pthread_mutex_unlock(&g_mu);
-        unsigned n = handle_request(rx);
-        if (req_xfer(0x80, g_out, n, 10000) != 0) arm_receive();
+        unsigned n = handle_request(len);
+        pthread_mutex_lock(&g_mu);
+        uint64_t took = now_ms() - g_job_t0;
+        if (!g_job_late) {
+            g_resp_len = n; g_job = J_DONE;
+            pthread_cond_signal(&g_cv_done);
+        } else {                              /* the callback gave up waiting: keep it for RESULT */
+            if (!g_late) g_late = malloc(OUT_SIZE);
+            if (g_late && g_job_sess == g_nsess) {
+                memcpy(g_late, g_out, n); g_late_len = n; g_late_seq = g_job_seq; g_late_sess = g_job_sess; g_late_ok = 1;
+            }
+            g_job = J_IDLE;
+        }
+        int late = g_job_late;
+        pthread_mutex_unlock(&g_mu);
+        if (late) ulog("request seq=%u finished after %u ms (late): %s", g_job_seq, (unsigned)took,
+                       g_late_ok ? "stored for RESULT" : "dropped (session over)");
+        if (g_disabled) { g_disabled = 0; ulog("WATCHDOG: the request returned after %u ms: channel enabled again", (unsigned)took); }
     }
     return 0;
 }
@@ -757,9 +1090,15 @@ __attribute__((constructor)) static void a5kusbx_init(void)
     p_free        = dlsym(RTLD_DEFAULT, "osal_free_msg");
     p_stat        = dlsym(RTLD_DEFAULT, "osal_stat_msgq");
     if (!p_dynamic_id || !p_reg_sync_cb || !p_valloc || !p_snd_sync || !p_free || !p_stat) { ulog("OSAL symbols missing"); return; }
+    p_stat_sem    = dlsym(RTLD_DEFAULT, "osal_stat_sem");          /* diagnostics only, may be absent */
     if (!crypto_selftest()) { ulog("SHA-256/HMAC self-test FAILED: not starting (no channel)"); return; }
-    g_in = malloc(BUF_SIZE); g_out = malloc(BUF_SIZE);
-    if (!g_in || !g_out) { ulog("no memory"); return; }
+    g_in = malloc(IN_SIZE); g_req = malloc(IN_SIZE); g_out = malloc(OUT_SIZE); g_alt = malloc(256);
+    if (!g_in || !g_req || !g_out || !g_alt) { ulog("no memory"); return; }
+    {
+        pthread_condattr_t ca; pthread_condattr_init(&ca);
+        pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+        pthread_cond_init(&g_cv_done, &ca);
+    }
     int rc = p_dynamic_id(0x29, OUR_DOMAIN, &g_q);          /* same op ExtCmdSvc uses for a local queue */
     if (rc) { ulog("osal_dynamic_id rc=%d", rc); return; }
     rc = p_reg_sync_cb(g_q, &g_rec, on_msg, 0);
