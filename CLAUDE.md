@@ -29,6 +29,7 @@ root
 ├── packages/
 │   ├── emulator/           QEMU sony-a5000 machine (experiment ground). Own CLAUDE/README
 │   ├── android-app/        Track A: ILCE Remote fork (Android app for UI-design validation)
+│   ├── android-app-launcher/  boot2emuNAND: on-camera app that starts the card launcher (emuNAND + custom UI). Own README
 │   ├── custom-binary-app/  Track B (current primary): route-b a5kinproc.so (native UI injected into im.elf). STATUS.md
 │   ├── custom-firmware/    Replacement transition (future plan). Do NOT apply on a real device
 │   ├── mobile-remote/      Companion phone app for the CFW (iOS-first + Android, Expo). GPS replies, background sync, recipes, remote control. Protocol is placeholder + mock. Own CLAUDE/README

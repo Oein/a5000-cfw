@@ -1,0 +1,6 @@
+# boot2emunand build outputs
+**/build/
+.gradle/
+local.properties
+*.apk
+jni/out/

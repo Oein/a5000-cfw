@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.oein.b2e'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'dev.oein.b2e'
+        // ILCE-5000 runs Android 2.3.7 (API 10), as Track A
+        minSdk 10
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk 10
+        versionCode 6
+        versionName 'b2e-6'
+        ndk { abiFilters 'armeabi' }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug   // PMCA installs debug-signed APKs
+        }
+    }
+
+    // libb2erootexec.so is built by jni/build.sh (NDK r10e, docker a5k-ndk) into
+    // src/main/jniLibs/armeabi; Gradle only packs it.
+    sourceSets.main {
+        jniLibs.srcDirs = ['src/main/jniLibs']
+    }
+    // libb2estart.so is the start wrapper shell script (jni/b2e_start.sh): pack it as is.
+    // Native libs stay extracted at install (minSdk 10 default), which is what puts the
+    // wrapper into the app's lib directory.
+    packagingOptions {
+        jniLibs {
+            keepDebugSymbols += ['**/libb2estart.so']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        checkReleaseBuilds false
+        error 'NewApi'
+        disable 'ExpiredTargetSdkVersion', 'MinSdkTooLow', 'OldTargetApi',
+                'MissingApplicationIcon', 'SetTextI18n', 'UnspecifiedRegisterReceiverFlag',
+                'ExportedReceiver'
+    }
+
+    applicationVariants.configureEach { variant ->
+        variant.outputs.configureEach {
+            outputFileName = "boot2emunand-${variant.buildType.name}-${variant.versionName}.apk"
+        }
+    }
+}
