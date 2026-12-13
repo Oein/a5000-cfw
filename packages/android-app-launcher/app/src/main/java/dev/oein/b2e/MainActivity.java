@@ -28,15 +28,24 @@ import java.util.List;
  *  3. The wrapper sees the process gone and runs LAUNCH.SH, so the launcher starts with the
  *     camera on its shooting screen, as in a start from the root shell. The engine resync
  *     and the custom UI need that screen.
- * MENU while armed cancels: the wrapper is told to stop, then the app closes. MENU when not
- * armed closes the app. Leaving with MENU returns the camera to its menu (stock behaviour
- * for an app that closes itself), which is why the start leaves through the shutter.
+ * Any key that reaches the app while armed (MENU, centre, wheel, PLAY, MOVIE: the declared
+ * keys, see notifyAppInfo) cancels: the wrapper is told to stop, then the app closes. MENU
+ * when not armed closes the app. Leaving with MENU returns the camera to its menu (stock
+ * behaviour for an app that closes itself), which is why the start leaves through the shutter.
  * Nothing starts without the centre press, and nothing runs while the app is open.
+ *
+ * Session contract (docs/RE/boot/0025, 0027): switching the camera off (lever or auto power-off)
+ * ENDS a guarded session; the next power-on is a stock boot and the app is opened again to
+ * continue with the card (the card keeps the settings and files of the earlier sessions).
  */
 public class MainActivity extends Activity {
     static final String TAG = "b2e";
     private static final int SCAN_ENTER = 232;   // control wheel centre (ISV_KEY_ENTER)
     private static final int SCAN_MENU = 514;    // MENU (ISV_KEY_MENU)
+    private static final int SCAN_DOWN = 108;    // control wheel down (ISV_KEY_DOWN): USB channel only
+    private static final int SCAN_S1_1 = 516;    // shutter half-press (ISV_KEY_S1_1), and S1_2 / S2 below
+    private static final int SCAN_S1_2 = 517;
+    private static final int SCAN_S2 = 518;
     private static final int CONFIRM_MS = 8000;  // wait for the wrapper's first line
 
     private enum Phase { IDLE, POSTED, ARMED }
@@ -46,9 +55,11 @@ public class MainActivity extends Activity {
     private TextView text;
     private volatile CamState state;
     private String message = "";
+    private int refreshes;
     private Phase phase = Phase.IDLE;
     private long nonce;
     private long sentAt;
+    private String parts;          // null = the launcher's default (emuNAND + UI + USB channel)
 
     @Override
     protected void onCreate(Bundle b) {
@@ -68,6 +79,7 @@ public class MainActivity extends Activity {
         super.onResume();
         notifyAppInfo();
         normalAutoPowerOff();
+        RootExec.exec(RootExec.usbModeCommand());     // read-only; the result is picked up below
         refresh();
         if (phase == Phase.ARMED) handler.postDelayed(armedPoll, 1000);
     }
@@ -90,9 +102,10 @@ public class MainActivity extends Activity {
                     public void run() {
                         state = s;
                         render();
-                        if (s.launcherBusy && phase == Phase.IDLE) handler.postDelayed(new Runnable() {
+                        boolean again = (s.launcherBusy || s.usbMode == null) && phase == Phase.IDLE && refreshes++ < 20;
+                        if (again) handler.postDelayed(new Runnable() {
                             public void run() { refresh(); }
-                        }, 3000);
+                        }, s.launcherBusy ? 3000 : 1000);
                     }
                 });
             }
@@ -112,10 +125,16 @@ public class MainActivity extends Activity {
         b.append("Payload  : ").append(s.payloadDetail).append('\n');
         b.append("Root     : ").append(s.rootProblem == null ? "available (bootin)" : "NOT available: " + s.rootProblem).append('\n');
         b.append("Now      : ").append(s.summary()).append('\n');
+        b.append("USB      : ").append(s.usbMode == null ? "reading ..." : s.usbModeOk
+                ? "MTP (only MTP is safe with a computer during a session)"
+                : s.usbMode + " -- NOT safe during a session: set MENU > Setup > USB Connection > MTP").append('\n');
         if (s.lastResult != null || s.lastExit >= 0) {
             b.append("Last run : ").append(s.lastWhen).append('\n');
             if (s.lastResult != null) b.append("  ").append(s.lastResult).append('\n');
-            if (s.lastExit >= 0) b.append("  exit ").append(s.lastExit).append(": ").append(CamState.exitText(s.lastExit)).append('\n');
+            if (s.lastReason != null && (s.lastExit != 0 || s.lastResult == null || !s.lastResult.contains("(exit 0)")))
+                b.append("  reason: ").append(s.lastReason.length() > 150 ? s.lastReason.substring(0, 147) + "..." : s.lastReason).append('\n');
+            if (s.lastExit >= 0) b.append(s.lastEarlierBoot ? "  then: exit " : "  exit ").append(s.lastExit).append(": ")
+                    .append(CamState.exitText(s.lastExit)).append('\n');
         }
         if (s.b2eNote != null && phase == Phase.IDLE) b.append("Note     : ").append(s.b2eNote).append('\n');
         b.append('\n');
@@ -125,14 +144,22 @@ public class MainActivity extends Activity {
                 break;
             case ARMED:
                 b.append("[shutter half-press] go to the shooting screen and start\n");
-                b.append("[MENU]   cancel (nothing is started)\n");
+                b.append("[any other key] cancel (nothing is started)\n");
                 break;
             default:
                 String offer = s.startOffer();
+                String usbOnly = s.usbOnlyOffer();
                 if (offer != null) {
                     b.append("[centre] ").append(offer).append('\n');
+                    if (usbOnly != null) b.append("[down]   ").append(usbOnly).append('\n');
+                    if (!s.guardLoaded) b.append("Switching the camera off (or auto power-off) ends the session;\n"
+                            + "after switching on, open this app again: the card keeps your settings and files.\n");
                 } else if (!s.cardPresent) {
                     b.append("No card: nothing to start. The camera stays stock.\n");
+                } else if (s.payloadOk && s.rootProblem == null && !s.launcherBusy && !s.guardLoaded
+                        && s.usbMode != null && !s.usbModeOk) {
+                    b.append("USB Connection is ").append(s.usbMode).append(": the launcher would refuse.\n"
+                            + "Set MENU > Setup > USB Connection > MTP, then open this app again.\n");
                 } else if (!s.payloadOk) {
                     b.append("The card payload is not usable: nothing will be started.\n");
                 } else if (s.rootProblem != null) {
@@ -147,14 +174,16 @@ public class MainActivity extends Activity {
 
     // ---- start ----
 
-    private void arm() {
+    private void arm(boolean usbOnly) {
         CamState s = state;
-        if (phase != Phase.IDLE || s == null || s.startOffer() == null) return;
+        if (phase != Phase.IDLE || s == null) return;
+        if (usbOnly ? s.usbOnlyOffer() == null : s.startOffer() == null) return;
+        parts = usbOnly ? "usbx" : null;
         int pid = Process.myPid();
         nonce = System.currentTimeMillis();
         String cmd;
         try {
-            cmd = RootExec.launcherCommand(getApplicationInfo().nativeLibraryDir, pid, nonce);
+            cmd = RootExec.launcherCommand(getApplicationInfo().nativeLibraryDir, pid, nonce, parts);
         } catch (IllegalStateException e) {
             message = "internal error: " + e.getMessage();
             render();
@@ -187,11 +216,17 @@ public class MainActivity extends Activity {
             if (outHas("b2e " + nonce, false)) {
                 Log.i(TAG, "arm: confirmed after " + (System.currentTimeMillis() - sentAt) + " ms");
                 phase = Phase.ARMED;
-                message = "ARMED (the start command runs as root and waits for this app to close).\n"
+                message = parts != null
+                        ? "ARMED: USB channel only (the camera stays stock).\n"
+                        + "Half-press the shutter; the channel is loaded on the shooting screen\n"
+                        + "within seconds. A computer (MTP, a5k_usbx.py with the card's key) can\n"
+                        + "then read the status and start the CFW. Result: A5K/LAUNCH.LOG."
+                        : "ARMED (the start command runs as root and waits for this app to close).\n"
                         + "Half-press the shutter: the camera goes to the shooting screen and the\n"
                         + "start runs there. Then wait without pressing buttons until the custom UI\n"
                         + "is up (up to about 2 min; MENU then opens the custom menu). The result\n"
-                        + "line is written to A5K/LAUNCH.LOG on the card.";
+                        + "line is written to A5K/LAUNCH.LOG on the card. The session lasts until\n"
+                        + "the camera is switched off; then open this app again after switching on.";
                 render();
                 handler.postDelayed(armedPoll, 1000);
             } else if (System.currentTimeMillis() - sentAt > CONFIRM_MS) {
@@ -242,14 +277,31 @@ public class MainActivity extends Activity {
         int scan = event.getScanCode();
         if (!pressed.get(scan)) return true;     // released key pressed before we came to the front
         pressed.delete(scan);
+        if (scan == SCAN_S1_1 || scan == SCAN_S1_2 || scan == SCAN_S2) {
+            // The shutter belongs to the camera (it leaves the app for the shooting screen), but
+            // the half-press can ALSO reach the app while the camera is leaving it (measured:
+            // "onChange: state = 4", then "key down scan=516" in the app). Never act on it.
+            Log.i(TAG, "shutter key scan=" + scan + " ignored (" + phase + ")");
+            return true;
+        }
+        if (phase == Phase.ARMED) {
+            // Leaving through a key other than the shutter would run the launcher with the
+            // camera elsewhere (playback, movie, menu). Every other key that reaches the app cancels.
+            Log.i(TAG, "armed: key scan=" + scan + " code=" + keyCode + " -> cancel");
+            cancelAndClose();
+            return true;
+        }
         if (scan == SCAN_MENU || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU
                 || keyCode == KeyEvent.KEYCODE_DEL) {
-            if (phase == Phase.ARMED) cancelAndClose();
-            else if (phase == Phase.IDLE) exitApp();
+            if (phase == Phase.IDLE) exitApp();
             return true;
         }
         if (scan == SCAN_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-            arm();
+            arm(false);
+            return true;
+        }
+        if (scan == SCAN_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            arm(true);
             return true;
         }
         return true;
@@ -262,14 +314,17 @@ public class MainActivity extends Activity {
      * camera itself leave the app for its shooting screen (DAConnectionManagerService state 4
      * -> finishComp -> ExitCompleted). Wheel/centre and MENU still reach the app. Without a
      * "pkey" list the camera hands every key to the app, the shutter included (measured,
-     * boot/0023 s3).
+     * boot/0023 s3). KEY_PLAY and KEY_MOVREC are declared as well (b2e-7) so that PLAY and
+     * MOVIE reach the app (where they cancel an armed start) instead of making the camera leave
+     * the app for playback / movie recording with the start armed (docs/RE/boot/0027).
      */
     private void notifyAppInfo() {
         Intent i = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
         i.putExtra("package_name", getComponentName().getPackageName());
         i.putExtra("class_name", getComponentName().getClassName());
         i.putExtra("pkey", new String[] {
-            "KEY_LANC", "KEY_EVF", "KEY_MENU", "KEY_AFMF", "KEY_FN", "KEY_SK1", "KEY_SK2"});
+            "KEY_LANC", "KEY_EVF", "KEY_MENU", "KEY_AFMF", "KEY_FN", "KEY_SK1", "KEY_SK2",
+            "KEY_PLAY", "KEY_MOVREC"});
         sendBroadcast(i);
     }
 

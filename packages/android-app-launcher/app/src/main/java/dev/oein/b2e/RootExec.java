@@ -54,9 +54,24 @@ final class RootExec {
      *
      * @param libDir the app's nativeLibraryDir as the app sees it (inside the chroot)
      */
-    static String launcherCommand(String libDir, int pid, long nonce) {
+    static String launcherCommand(String libDir, int pid, long nonce, String parts) {
         String c = "/bin/sh /android" + libDir + "/" + WRAPPER + " " + pid + " " + nonce
-                + " </dev/null >/dev/null 2>&1 &";
+                + (parts != null ? " " + parts : "") + " </dev/null >/dev/null 2>&1 &";
+        if (c.length() > MAX_LEN) throw new IllegalStateException("command too long: " + c.length());
+        return c;
+    }
+
+    /** File (app view) that usbModeCommand() fills. */
+    static final String USB_MODE_FILE = "b2e.usb";
+
+    /**
+     * Read-only: the camera's USB Connection setting (Backup 0x0107001F: 01 Auto, 02 Mass
+     * Storage, 03 MTP) into tmpfs, through the stock Backup tool (docs/RE/usb/0002).
+     */
+    static String usbModeCommand() {
+        String c = "(/bin/busybox mkdir -p /android/a5k; /usr/bin/bk.elf r 0107001F > /android/a5k/" + USB_MODE_FILE
+                + ".tmp 2>&1; /bin/busybox mv -f /android/a5k/" + USB_MODE_FILE + ".tmp /android/a5k/" + USB_MODE_FILE
+                + ") </dev/null >/dev/null 2>&1 &";
         if (c.length() > MAX_LEN) throw new IllegalStateException("command too long: " + c.length());
         return c;
     }

@@ -26,12 +26,22 @@
 #   a switch-off ends the session (settings saved to the card), the next power-on is stock,
 #   and this launcher is run again to pick the card's settings up.
 #   Already loaded -> part 1 is skipped (the second run goes straight to part 2).
+#   USB (docs/RE/usb/0002): in USB Connection "Mass Storage" or "Auto" the camera hands the card
+#   to a computer as a block device while the guard keeps writing its extents underneath; a
+#   computer that deletes A5K/ files or formats the card makes the guard write over other files.
+#   Part 1 therefore refuses to start unless USB Connection (Backup 0x0107001F) is MTP (03) on the
+#   camera, and after the reload sets it to MTP in the card's settings too (only the card copy).
 #   5b. engine resync (docs/RE/settings/0005): the camera built its setting models from the
 #      NAND at boot, so right after the reload it still shows -- and on the next setting change
 #      would store back -- the NAND values. A5KRSYNC.SO (one-shot) is injected into im.elf with
 #      a5kinject; it calls the stock set-init for the current mode (what the stock mode selector
 #      does), which re-reads the reloaded store. Outcome in /android/a5k/resync.res; a failure
 #      leaves the camera running and gives exit 4 (unless something worse happened).
+#
+# Part 1c, USB channel (A5K_PARTS contains usbx and A5K/A5KUSBX.SO is on the card): inject the
+#   ext-cmd plug-in a5kusbx.so (packages/custom-binary-app/usb, docs/RE/usb/0001-0002) so that a
+#   computer on the USB cable (MTP mode) can read logs, ask for the status and arm a launcher run.
+#   Absent on the card = skipped. A failure is logged and does not change the exit code.
 #
 # Part 2, custom UI (only after part 1 is up, or when part 1 is not requested):
 #   6. already injected (a5kinproc mapped in im.elf) -> nothing to do. A5KUI.SO and A5KINJ
@@ -53,8 +63,9 @@
 #           before its first setting write and refuses the write if it still fails. Selecting
 #           a shooting mode in the stock mode selector also re-syncs.
 # Env (optional): A5K_CARD (default /android/mnt/sdcard), A5K_DISK (default /dev/mmca),
-# A5K_PARTS=emunand,ui (default both; "ui" alone = UI without the emuNAND, "emunand" alone
-# = no UI), A5K_UI_WAIT (seconds to wait for the UI log line, default 60),
+# A5K_PARTS=emunand,ui,usbx (default all three; "ui" alone = UI without the emuNAND, "emunand"
+# alone = no UI, "usbx" alone = only the USB channel on a stock camera),
+# A5K_UI_WAIT (seconds to wait for the UI log line, default 60),
 # A5K_RESYNC_WAIT (seconds to wait for the resync result, default 70),
 # A5K_REENROLL=1 (re-enroll the overlay image from the camera's /setting, discarding the card's
 # /setting contents; the way out after an interrupted flush),
@@ -74,9 +85,12 @@ ST=12800                      # /setting = nflasha2: first absolute flash sector
 NS=26624                      #   and its length in sectors (13 MiB)
 NEED=1179656                  # store sectors: 8 + 131072 rows x 9
 MOD=a5k_nandguard             # module name in /proc/modules (all guard builds)
-PARTS=${A5K_PARTS:-emunand,ui}
+PARTS=${A5K_PARTS:-emunand,ui,usbx}
 case ",$PARTS," in *,emunand,*) DO_EMU=1 ;; *) DO_EMU=0 ;; esac
 case ",$PARTS," in *,ui,*) DO_UI=1 ;; *) DO_UI=0 ;; esac
+case ",$PARTS," in *,usbx,*) DO_USBX=1 ;; *) DO_USBX=0 ;; esac
+USBX=n/a                      # USB channel outcome (part 1c), for the result line
+BK=/usr/bin/bk.elf            # stock Backup tool: USB Connection = 0x0107001F (01 Auto, 02 Mass Storage, 03 MTP)
 UIWAIT=${A5K_UI_WAIT:-60}
 RSWAIT=${A5K_RESYNC_WAIT:-70}
 RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
@@ -125,6 +139,7 @@ kv() {      # parse "k=v k=v ..." from a5kstore into fs/lba/sectors/contiguous (
     case "$lba$sectors" in ''|*[!0-9]*) return 1 ;; esac
 }
 want_md5() { while read m n; do [ "$n" = "$1" ] && { echo $m; return 0; }; done < "$DIR/MD5SUMS"; return 1; }
+usbmode() { v=$($BK r 0107001F 2>/dev/null); v=${v##*data:}; v=${v%%,*}; set -- $v; echo "$1"; }   # "03" = MTP
 
 # ---- 0. single instance ------------------------------------------------------------------
 $B mkdir -p "$RUN" || { echo "a5k-launch: cannot create $RUN"; exit 1; }
@@ -144,6 +159,12 @@ $B grep -q '^/dev/nflasha2 /setting vfat ' /proc/mounts || fail "/setting is not
 [ -d "$DIR" ] || fail "$DIR missing"
 set -- $($B ls -l "$DISK" 2>/dev/null)
 [ "${1#b}" != "$1" ] && [ "$5" = "250," ] && [ "$6" = 10 ] || fail "$DISK is not block device 250,10 (got: $*)"
+case "$(usbmode)" in       # docs/RE/usb/0002: Mass Storage / Auto hand the card to a computer under the guard
+    03) ;;
+    01) fail "USB Connection is set to Auto: with a computer that takes mass storage the camera hands the card to it while the emuNAND writes it. Set MENU > Setup > USB Connection > MTP, then start again" ;;
+    02) fail "USB Connection is set to Mass Storage: the camera would hand the card to a computer while the emuNAND writes it. Set MENU > Setup > USB Connection > MTP, then start again" ;;
+    *)  log "*** WARNING: USB Connection (Backup 0x0107001F) not readable ('$(usbmode)'); use only MTP with a computer during this session ***" ;;
+esac
 
 for f in A5KSTORE:a5kstore EMUNAND.KO:emunand.ko BKRELOAD.KO:bkreload.ko; do
     src=${f%%:*}; dst=$RUN/${f#*:}
@@ -171,12 +192,15 @@ L=$lba; LS=$sectors
 log "resolved ($FS): EMUNAND.BIN lba=$E sectors=$ES; SETTING.IMG lba=$L sectors=$LS"
 
 o=$(tool vhdr "$DISK" $E emu $ES); rc=$?
-[ $rc = 0 ] || fail "store header at lba $E invalid (rc $rc): $o$(terr)"
+# the store keeps no data across sessions (rows are per session), only this header: if a power cut
+# tore it (the module rewrites it once at load, with the session nonce), re-creating it loses nothing
+[ $rc = 0 ] || fail "store header at lba $E invalid (rc $rc): $o$(terr) -- if the card was not changed, re-create it (no data is lost): $T hdr $DIR/EMUNAND.BIN $E"
 o=$(tool vhdr "$DISK" $L lovl $ST $NS); rc=$?
 case $rc in
     0) ENROLL=0; log "overlay image enrolled (header ok at lba $L)" ;;
     3) ENROLL=1; log "overlay image has no header -> first run, will enroll" ;;
-    *) fail "overlay header at lba $L invalid (rc $rc): $o$(terr) -- refusing (file moved or damaged?)" ;;
+    *) if [ "$A5K_REENROLL" = 1 ]; then ENROLL=1; log "overlay header at lba $L invalid (rc $rc) -- A5K_REENROLL=1: re-enrolling"
+       else fail "overlay header at lba $L invalid (rc $rc): $o$(terr) -- refusing (file moved or damaged, or a power cut while the module rewrote the header). To discard the card's /setting image and re-enroll it from the camera's /setting, run: A5K_REENROLL=1 sh $DIR/LAUNCH.SH"; fi ;;
 esac
 # The module brackets every overlay flush (card return, suspend) with "A5KFLUSH" at bytes
 # 0x20..0x27 of this header sector; still set = the last flush was interrupted (power cut,
@@ -242,6 +266,11 @@ $B insmod "$RUN/bkreload.ko" 2>/dev/null    # init always returns an error by de
 l=$($B dmesg | $B grep 'a5k_bkreload: ' | last)
 case "$l" in *"a5k_bkreload: reloaded from file"*"baseline used"*) log "  $l" ;;
     *"a5k_bkreload: reloaded from file"*) log "  $l"; log "*** settings reload ran WITHOUT the boot-time baseline ***" ;; *) loud "settings reload failed: ${l:-no a5k_bkreload line}" ;; esac
+u=$(usbmode)        # the reload brought the card's settings: keep USB Connection at MTP in this session
+if [ "$u" != 03 ]; then
+    if $BK w 0107001F 03 >/dev/null 2>&1 && [ "$(usbmode)" = 03 ]; then log "USB Connection was '$u' in the card's settings: set to MTP for this session (card copy only)"
+    else log "*** USB Connection is '$u' in the card's settings and could not be set to MTP: do NOT connect a computer during this session ***"; fi
+fi
 PID2=$(imelf) || loud "im.elf vanished"
 log "emuNAND UP (enroll=$ENROLL store=$E image=$L im.elf=$PID2)"
 EMU=up
@@ -311,21 +340,40 @@ else
     log "emuNAND: not requested (A5K_PARTS=$PARTS)"
 fi
 
+# ---- 5c. USB channel: inject a5kusbx.so into im.elf (docs/RE/usb/0002) --------------------
+usbx() {
+    if [ ! -f "$DIR/A5KUSBX.SO" ]; then USBX=absent; return 0; fi
+    PID=$(imelf) || { USBX=failed; log "USBX FAIL: im.elf is not running"; return 0; }
+    if $B grep -q a5kusbx "/proc/$PID/maps" 2>/dev/null; then USBX=already; return 0; fi
+    o=$(stage A5KUSBX.SO a5kusbx.so) || { USBX=failed; log "USBX FAIL: $o"; return 0; }
+    o=$(stage A5KINJ a5kinject) || { USBX=failed; log "USBX FAIL: $o"; return 0; }
+    log "USBX: injecting $RUN/a5kusbx.so into im.elf pid $PID"
+    "$RUN/a5kinject" $PID "$RUN/a5kusbx.so" $DLOPEN > "$RUN/inject.out" 2>&1; rc=$?
+    while read x; do log "  $x"; done < "$RUN/inject.out"
+    n=; read n < "/proc/$PID/comm" 2>/dev/null
+    [ "$n" = im.elf ] || loud "im.elf pid $PID is gone after the USB channel inject (now: $(imelf || echo none))"
+    if $B grep -q a5kusbx "/proc/$PID/maps" && $B grep -q 'a5kusbx proto' "$RUN/usbx.log" 2>/dev/null; then
+        USBX=up; l=; while read x; do case "$x" in *"a5kusbx proto"*) l=$x ;; esac; done < "$RUN/usbx.log"; log "  usbx.log: $l"
+    else USBX=failed; log "USBX FAIL: a5kinject rc $rc, not mapped or no 'a5kusbx proto' line in $RUN/usbx.log"; fi
+    return 0
+}
+if [ $DO_USBX = 1 ]; then usbx; else USBX="not requested"; fi
+
 # ---- 6. custom UI: inject a5kinproc.so into im.elf -----------------------------------------
 done_ok() {
     # a resync the launcher could not do may still have been done by the UI (a5kinproc retries at start)
     if [ "$RSYNC" != ok ] && [ "$RSYNC" != n/a ] && [ -f "$RUN/resync.done" ]; then RSYNC="ok (by the UI)"; fi
     case "$RSYNC" in
-        ok*|n/a) log "result: emuNAND $EMU, resync $RSYNC, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
+        ok*|n/a) log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
     esac
     log "*** engine NOT re-synced after the settings reload: the camera shows the internal-NAND values; do not change settings in the stock menu this session (or select a shooting mode first) ***"
-    log "result: emuNAND $EMU, resync $RSYNC, UI $1 (exit 4)"
+    log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 4)"
     $B rm -rf "$RUN/launch.lock"
     exit 4
 }
 uifail() {  # UI not up; im.elf alive; part 1 untouched
     log "UI FAIL: $*"
-    log "result: emuNAND $EMU, resync $RSYNC, UI NOT UP (exit 3)"
+    log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI NOT UP (exit 3)"
     $B rm -rf "$RUN/launch.lock"
     exit 3
 }

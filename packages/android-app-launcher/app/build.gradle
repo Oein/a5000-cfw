@@ -13,8 +13,8 @@ android {
         minSdk 10
         //noinspection ExpiredTargetSdkVersion
         targetSdk 10
-        versionCode 6
-        versionName 'b2e-6'
+        versionCode 7
+        versionName 'b2e-7'
         ndk { abiFilters 'armeabi' }
     }
 

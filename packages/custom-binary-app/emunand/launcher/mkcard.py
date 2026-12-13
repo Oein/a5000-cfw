@@ -3,7 +3,7 @@
 
     mkcard.py OUT.img [--size-gib 4] [--build DIR] [--launch FILE] [--damage MODE[,MODE..]]
                       [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--assets DIR] [--no-assets]
-                      [--resync-so FILE] [--no-resync]
+                      [--resync-so FILE] [--no-resync] [--usbx FILE] [--no-usbx] [--usbx-key FILE]
     mkcard.py --damage-existing MODE IMG          (damage the payload of an existing card)
 
 Card = MBR + FAT32 (packages/emulator/tools/mksd.py layout: SDHC, 32 KiB clusters), which is
@@ -23,11 +23,14 @@ Layout (8.3 names, upper case, short entries only):
     A5K/A5KUI.SO      Track B custom UI, a5kinproc.so (omitted with --no-ui)
     A5K/A5KRSYNC.SO   one-shot engine resync after the settings reload, a5kresync.so
                       (docs/RE/settings/0005; omitted with --no-resync)
-    A5K/A5KINJ        static ARM a5kinject (ptrace dlopen injector; omitted with --no-ui
-                      and --no-resync together)
+    A5K/A5KUSBX.SO    USB command channel a5kusbx.so (packages/custom-binary-app/usb; docs/RE/usb/0002;
+                      default usb/build/a5kusbx.so when it exists, omitted with --no-usbx)
+    A5K/USBX.KEY      shared secret of the USB channel (--usbx-key FILE; 16..64 bytes, never md5-listed)
+    A5K/A5KINJ        static ARM a5kinject (ptrace dlopen injector; omitted when none of
+                      A5KUI.SO / A5KRSYNC.SO / A5KUSBX.SO is placed)
     A5K/ASSETS/       UI font/icon atlases (icons.bin, font_*.bin under their 8.3 aliases
                       FUI12.BIN, FOSD15.BIN, ...; omitted with --no-assets or --no-ui)
-    A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE, A5KUI.SO, A5KRSYNC.SO, A5KINJ
+    A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE, A5KUI.SO, A5KRSYNC.SO, A5KUSBX.SO, A5KINJ
                       (checked on the tmpfs copies)
 
 Damage modes (negative tests): emuhdr (zero the store header), fragment (SETTING.IMG in two
@@ -134,7 +137,7 @@ def n83(name):
     return (b.ljust(8) + e.ljust(3)).encode()
 
 
-def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None):
+def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None, usbx=None, usbx_key=None):
     mksd = load_mksd()
     mksd.mksd(out, gib, 'A5KCARD')
     fs = Fat32(out)
@@ -182,7 +185,9 @@ def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inj
         files += [('A5KUI.SO', ui)]
     if resync:
         files += [('A5KRSYNC.SO', resync)]
-    if ui or resync:
+    if usbx:
+        files += [('A5KUSBX.SO', usbx)]
+    if ui or resync or usbx:
         files += [('A5KINJ', inject)]
     sums = []
     for name, src in files:
@@ -199,6 +204,10 @@ def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inj
         add_file(name, len(data), data)
     s = ''.join(sums).encode()
     add_file('MD5SUMS', len(s), s)
+    if usbx_key:
+        k = open(usbx_key, 'rb').read()
+        assert 16 <= len(k.rstrip(b'\r\n')) <= 64, 'USBX.KEY must be 16..64 bytes'
+        add_file('USBX.KEY', len(k), k)
     if ui and assets:
         ad = mkdir(d, 'ASSETS', nt=0x08)                  # shows as "assets" (the UI looks there)
         for fn in sorted(os.listdir(assets)):
@@ -262,6 +271,9 @@ if __name__ == '__main__':
     ap.add_argument('--no-ui', action='store_true', help='no A5KUI.SO / ASSETS (emuNAND only)')
     ap.add_argument('--resync-so', default=os.path.join(EMUNAND, '..', 'platform', 'a5000-inproc', 'build', 'a5kresync.so'))
     ap.add_argument('--no-resync', action='store_true', help='no A5KRSYNC.SO (the launcher then exits 4)')
+    ap.add_argument('--usbx', default=os.path.join(EMUNAND, '..', 'usb', 'build', 'a5kusbx.so'))
+    ap.add_argument('--no-usbx', action='store_true', help='no A5KUSBX.SO (USB channel)')
+    ap.add_argument('--usbx-key', help='file with the USB channel secret -> A5K/USBX.KEY')
     ap.add_argument('--assets', default=os.path.join(EMUNAND, '..', 'uicore', 'build', 'assets'))
     ap.add_argument('--no-assets', action='store_true')
     ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'))
@@ -277,4 +289,5 @@ if __name__ == '__main__':
     ui = None if a.no_ui else a.ui_so
     resync = None if a.no_resync else a.resync_so
     assets = None if (a.no_assets or not os.path.isdir(a.assets)) else a.assets
-    build(a.out, a.size_gib, a.build, a.launch, dm, ui, assets, resync, a.ui_inject)
+    usbx = None if (a.no_usbx or not os.path.isfile(a.usbx)) else a.usbx
+    build(a.out, a.size_gib, a.build, a.launch, dm, ui, assets, resync, a.ui_inject, usbx, a.usbx_key)

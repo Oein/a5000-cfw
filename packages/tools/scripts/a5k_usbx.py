@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""a5k_usbx.py - host side of the a5kusbx custom USB command channel.
+"""a5k_usbx.py - host side of the a5kusbx custom USB command channel (protocol 2).
 
 The camera side is packages/custom-binary-app/usb/a5kusbx.so, an ext-cmd plug-in injected into
 im.elf that owns ext-cmd number 0xA5. The camera stays in its stock USB mode (MTP/PTP); this
@@ -7,7 +7,11 @@ script talks to it with two Sony vendor PTP operations (the same ones Sony-PMCA-
   0x9280 SonyDiExtCmd_write [cmd]  + data phase host->camera  (our request)
   0x9281 SonyDiExtCmd_read  [cmd]  + data phase camera->host  (our response)
 and retries while the camera answers 0x2019 DeviceBusy (response not posted yet).
-RE: docs/RE/usb/0001. custom-usb-protocol-registration.md.
+Protocol: packages/custom-binary-app/usb/README.md. RE: docs/RE/usb/0001, docs/RE/usb/0002.
+
+Authentication: read/exec/status/launch need the shared secret that is in A5K/USBX.KEY on the
+card (--key FILE, or env A5K_USBX_KEY=FILE). The script asks for a challenge (16 random bytes)
+and answers HMAC-SHA256(key, "a5kusbx-auth-v2" || challenge); the key never crosses the cable.
 
 Transports:
   --socket HOST:PORT   the emulator's virtual cable (A5KU protocol, -M usb-socket=...), no deps
@@ -15,13 +19,22 @@ Transports:
                        kernel must not hold the interface - gvfs/gphoto2 must be stopped)
 
 Usage:
-  a5k_usbx.py [--socket H:P] ping [text]
-  a5k_usbx.py [--socket H:P] read PATH [--offset N] [--max N] [--out FILE]
-  a5k_usbx.py [--socket H:P] exec 'CMD'          (camera must have /android/a5k/usbx.exec)
-  a5k_usbx.py [--socket H:P] info
-  a5k_usbx.py [--socket H:P] probe               (PTP DeviceInfo, no custom command)
+  a5k_usbx.py keygen FILE                         (32 random bytes -> FILE; copy it to A5K/USBX.KEY)
+  a5k_usbx.py [--socket H:P] ping [text]           (open)
+  a5k_usbx.py [--socket H:P] info                  (open)
+  a5k_usbx.py [--socket H:P] --key F status
+  a5k_usbx.py [--socket H:P] --key F read PATH [--offset N] [--max N] [--out FILE]
+                                                   (allow-list: /android/a5k/..., card A5K/*.LOG|*.OLD)
+  a5k_usbx.py [--socket H:P] --key F exec 'CMD'    (camera must also have /android/a5k/usbx.exec)
+  a5k_usbx.py [--socket H:P] --key F launch [--parts emunand,ui]
+                                                   (arms the card launcher; it runs after the cable is
+                                                    unplugged, with the camera back on its shooting screen)
+  a5k_usbx.py [--socket H:P] probe                 (PTP DeviceInfo, no custom command)
 """
 import argparse
+import hashlib
+import hmac
+import os
 import socket
 import struct
 import sys
@@ -30,7 +43,8 @@ import time
 
 EXT_CMD = 0xA5
 MAGIC = 0x584B3541          # 'A5KX'
-OP_PING, OP_READ, OP_EXEC, OP_INFO = 1, 2, 3, 4
+OP_PING, OP_READ, OP_EXEC, OP_INFO, OP_CHALLENGE, OP_AUTH, OP_STATUS, OP_LAUNCH = 1, 2, 3, 4, 5, 6, 7, 8
+AUTH_TAG = b'a5kusbx-auth-v2'
 PTP_RC_OK, PTP_RC_BUSY = 0x2001, 0x2019
 SONY_VID = 0x054C
 
@@ -272,18 +286,46 @@ def a5kx(ptp, op, body=b''):
     return status, resp[16:16 + ln], dt
 
 
+def load_key(path):
+    k = open(path, 'rb').read().rstrip(b'\r\n')
+    if not 16 <= len(k) <= 64:
+        raise SystemExit('key file %s: need 16..64 bytes, got %d' % (path, len(k)))
+    return k
+
+
+def authenticate(ptp, key):
+    st, nonce, _ = a5kx(ptp, OP_CHALLENGE)
+    if st or len(nonce) != 16:
+        raise SystemExit('CHALLENGE refused (status %d): %s' % (st, nonce.decode(errors='replace')))
+    mac = hmac.new(key, AUTH_TAG + nonce, hashlib.sha256).digest()
+    st, msg, _ = a5kx(ptp, OP_AUTH, mac)
+    print('AUTH status %d: %s' % (st, msg.decode(errors='replace')))
+    if st:
+        raise SystemExit('authentication failed')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--socket', help='emulator A5KU address HOST:PORT')
     ap.add_argument('--hold', type=float, default=0, help='keep the cable plugged N s after the command')
+    ap.add_argument('--key', default=os.environ.get('A5K_USBX_KEY'), help='shared secret file (= A5K/USBX.KEY on the card)')
+    ap.add_argument('--no-auth', action='store_true', help='do not authenticate (to exercise the refused paths)')
     sp = ap.add_subparsers(dest='cmd', required=True)
+    p = sp.add_parser('keygen'); p.add_argument('file')
     p = sp.add_parser('ping'); p.add_argument('text', nargs='?', default='hello from the host')
     p = sp.add_parser('read'); p.add_argument('path'); p.add_argument('--offset', type=int, default=0)
     p.add_argument('--max', type=int, default=0xFFF0); p.add_argument('--out')
     p = sp.add_parser('exec'); p.add_argument('command')
+    p = sp.add_parser('launch'); p.add_argument('--parts', default='', help='A5K_PARTS for the launcher (default: its own default)')
+    sp.add_parser('status')
     sp.add_parser('info')
     sp.add_parser('probe')
     a = ap.parse_args()
+    if a.cmd == 'keygen':
+        fd = os.open(a.file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, os.urandom(32).hex().encode()[:32]); os.close(fd)    # 32 printable bytes
+        print('wrote a 32-byte key to %s; copy it to A5K/USBX.KEY on the card' % a.file)
+        return
 
     cable = A5kuCable(a.socket) if a.socket else PyusbCable()
     print('device %04x:%04x interface class %d, bulk out 0x%02x in 0x%02x' % (cable.vid, cable.pid, cable.if_class, cable.ep_out, cable.ep_in))
@@ -295,12 +337,23 @@ def main():
         print('GetDeviceInfo -> 0x%04x, %d bytes; vendor ext ops 0x9280/0x9281 present: %s' % (
             rc, len(info), struct.pack('<H', 0x9280) in info and struct.pack('<H', 0x9281) in info))
         return
+    if a.cmd in ('read', 'exec', 'status', 'launch') and not a.no_auth:
+        if not a.key:
+            raise SystemExit('%s needs --key FILE (the secret in A5K/USBX.KEY) or --no-auth' % a.cmd)
+        authenticate(ptp, load_key(a.key))
     if a.cmd == 'ping':
         st, data, dt = a5kx(ptp, OP_PING, a.text.encode())
         print('PING status %d in %.0f ms: %s' % (st, dt * 1000, data.decode(errors='replace')))
     elif a.cmd == 'info':
         st, data, dt = a5kx(ptp, OP_INFO)
         print('INFO status %d: %s' % (st, data.decode(errors='replace')))
+    elif a.cmd == 'status':
+        st, data, dt = a5kx(ptp, OP_STATUS)
+        print('STATUS status %d:' % st)
+        sys.stdout.write(data.decode(errors='replace'))
+    elif a.cmd == 'launch':
+        st, data, dt = a5kx(ptp, OP_LAUNCH, a.parts.encode())
+        print('LAUNCH status %d: %s' % (st, data.decode(errors='replace')))
     elif a.cmd == 'exec':
         st, data, dt = a5kx(ptp, OP_EXEC, a.command.encode())
         print('EXEC status %d (%.0f ms):' % (st, dt * 1000))
@@ -310,7 +363,7 @@ def main():
         while True:
             st, data, dt = a5kx(ptp, OP_READ, struct.pack('<II', off, a.max) + a.path.encode() + b'\0')
             if st:
-                raise SystemExit('READ %s -> status %d' % (a.path, st))
+                raise SystemExit('READ %s -> status %d %s' % (a.path, st, data.decode(errors='replace')))
             out += data
             off += len(data)
             if len(data) < a.max or not a.out:

@@ -40,6 +40,24 @@ sector(s) could NOT be written ... LOST` in that case. The NAND is never written
 History: boot/0021-0022 measured, in the emulator only, a guarded session that survived warm
 off -> wake (HOT resume). That is no longer the product behaviour.
 
+## USB during a session: MTP only (docs/RE/usb/0002)
+
+In USB Connection **Mass Storage**, and in **Auto** with a computer that takes mass storage, the
+camera hands the whole card to the computer as a block device while the guard goes on writing the
+`EMUNAND.BIN` and `SETTING.IMG` extents underneath. The guard does not notice (the disk never goes
+away). A computer that deletes or moves those files, or formats the card, makes the guard write
+over whatever the computer or the camera puts there next (measured: a camera-written file and a
+computer-written file were both corrupted). In **MTP** the camera keeps the card mounted itself and
+exposes no `A5K/` file, and MTP cannot delete, write or format (measured on the emulated a5000).
+
+So the launcher **refuses to start part 1 unless USB Connection (Backup `0x0107001F`) is MTP (03)**
+(exit 1, camera stock, `FAIL: USB Connection is set to Auto|Mass Storage ... Set MENU > Setup >
+USB Connection > MTP`), and after the settings reload it sets the card's copy to MTP if the card
+held another value (`USB Connection was 'NN' in the card's settings: set to MTP ...`). Changing USB
+Connection back to Auto / Mass Storage during a session is not blocked yet (the custom UI does not
+offer it; the stock menu is reachable only with the UI stopped): **do not**, and do not format or
+delete images on the card in the camera during a session either (0002 §4).
+
 ## Card layout (`A5K/`, 8.3 upper-case names)
 
 | file | content |
@@ -50,7 +68,9 @@ off -> wake (HOT resume). That is no longer the product behaviour.
 | `A5KSTORE` | static ARM `build/a5kstore` |
 | `A5KUI.SO` | Track B UI, `platform/a5000-inproc/build/a5kinproc.so` (optional: absent = emuNAND only) |
 | `A5KRSYNC.SO` | one-shot engine resync, `platform/a5000-inproc/build/a5kresync.so` (absent = no resync, exit 4) |
-| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO` and `A5KRSYNC.SO`) |
+| `A5KUSBX.SO` | USB command channel, `usb/build/a5kusbx.so` (optional: absent = no channel; `packages/custom-binary-app/usb/README.md`) |
+| `USBX.KEY` | the channel's shared secret, 16..64 bytes (optional; without it the channel answers only PING/INFO). Not in `MD5SUMS` |
+| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO`, `A5KRSYNC.SO` and `A5KUSBX.SO`) |
 | `ASSETS/` | UI font/icon atlases (`icons.bin` + `font_*.bin` under their 8.3 aliases `FUI12.BIN`, `FOSD15.BIN`, ...), read by the UI itself at start; absent = built-in 5x7 font |
 | `keymap.conf` | written by the UI when the user saves a custom key map |
 | `MD5SUMS` | `md5  NAME` lines for the executables/modules above (LF line endings) |
@@ -63,6 +83,8 @@ off -> wake (HOT resume). That is no longer the product behaviour.
    `a5k_nandguard` is already in `/proc/modules`, part 1 (steps 1-5) is skipped.
 1. **Checks only; the camera is not touched yet.** It checks that `im.elf` is alive, `/setting` is the stock
    `nflasha2` vfat mount, and `/dev/mmca` is block device 250,10 (the device the module opens).
+   USB Connection (Backup `0x0107001F`, read with `/usr/bin/bk.elf r`) must be MTP (03); Auto (01)
+   and Mass Storage (02) make it exit 1 with the reason (see "USB during a session").
    It copies the tool and both modules to tmpfs `/android/a5k/` and checks their md5 against
    `MD5SUMS`. It re-resolves both files from the card filesystem through the whole-disk node
    (`a5kstore resolve`: MBR, then exFAT or FAT32, path walk, O_DIRECT reads); a stored LBA is
@@ -90,7 +112,9 @@ off -> wake (HOT resume). That is no longer the product behaviour.
    off" message (only possible with a foreign module build).
 5. Mount `/setting` again (now served from the card image) and `insmod` the one-shot reload.
    Success is the `a5k_bkreload: reloaded from file` kernel-log line. The launcher then writes
-   the tmpfs marker `/android/a5k/bkreload.done`.
+   the tmpfs marker `/android/a5k/bkreload.done`. If the reloaded (card) settings hold a USB
+   Connection other than MTP, it writes MTP (`bk.elf w 0107001F 03`; this lands in the card's
+   settings only) and logs it.
 5b. **Engine resync.** `im.elf` built its setting models from the internal NAND at boot, so after
    the reload the camera still shows the NAND values, and the next setting change (stock menu or
    ours) would store some of them back over the card values (docs/RE/settings/0005 §3). The
@@ -105,6 +129,12 @@ off -> wake (HOT resume). That is no longer the product behaviour.
    `/android/a5k/resync.done`. The launcher waits `A5K_RESYNC_WAIT` seconds (default 70). A
    resync failure never stops the camera or part 2; it gives exit 4. The library stays mapped
    and idle; a second launcher run in the same boot does not inject it again.
+
+5c. **USB channel** (part `usbx`). If `A5KUSBX.SO` is on the card and `a5kusbx` is not yet
+   mapped in `im.elf`, it is copied to tmpfs, md5-checked and injected like the UI; it counts as
+   up when it is mapped and `/android/a5k/usbx.log` has its `a5kusbx proto` line. Absent file =
+   `usbx absent`; a failure is logged (`USBX FAIL: ...`) and never changes the exit code. The
+   result line reports it (`usbx up|already|absent|failed|not requested`).
 
 6. **Custom UI.** Nothing to do if `a5kinproc` is already mapped in `im.elf`
    (`/proc/<pid>/maps`), so a second run is a no-op. If `A5KUI.SO` and `A5KINJ` are both
@@ -132,8 +162,9 @@ did not manage it either): the camera shows the internal-NAND values and a setti
 stock menu would store them over the card values. The card values stay intact until such a
 change. Selecting a shooting mode in the stock mode selector also re-syncs.
 
-`A5K_PARTS` selects the parts: `emunand,ui` (default), `emunand` (no UI), `ui` (UI without the
-emuNAND; `/setting` stays on the physical NAND).
+`A5K_PARTS` selects the parts: `emunand,ui,usbx` (default), `emunand` (no UI), `ui` (UI without the
+emuNAND; `/setting` stays on the physical NAND), `usbx` (only the USB channel on a stock camera, so
+that a computer can read the status and start the CFW: `a5k_usbx.py launch`).
 
 Teardown of the UI without a reboot: `touch /android/a5k/stop` (the UI restores the stock hooks
 and exits its loop; the `.so` stays mapped, so a re-inject of the same file is not possible until
@@ -156,7 +187,8 @@ skipped) does the resync, so a test can capture the stale state in between.
 ## Emulator
 
 `mkcard.py OUT.img [--build DIR] [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--resync-so FILE]
-[--no-resync] [--assets DIR] [--no-assets] [--damage emuhdr,fragment,truncate,noko,badmd5,uibad]` writes an MBR + FAT32 card
+[--no-resync] [--usbx FILE] [--no-usbx] [--usbx-key FILE] [--assets DIR] [--no-assets]
+[--damage emuhdr,fragment,truncate,noko,badmd5,uibad]` writes an MBR + FAT32 card
 (SDHC layout from `packages/emulator/tools/mksd.py`) with the layout above, from the repo build
 outputs (`--build` for the emuNAND files, `platform/a5000-inproc/build/a5kinproc.so` and
 `a5kresync.so`,
@@ -176,6 +208,7 @@ partition 1 is `/dev/mmca1`, starting at LBA 8192.
   `a5kstore hdr /android/mnt/sdcard/A5K/EMUNAND.BIN <lba>`. Create `SETTING.IMG` as 13,635,584
   zero bytes.
 - The mount path is the same, `/android/mnt/sdcard` (FuFsys inside `im.elf`, noexec).
+- USB Connection is read and set with the stock `/usr/bin/bk.elf` (`r 0107001F`, `w 0107001F 03`).
 - The script uses only these BusyBox applets: `mkdir rm cp mv chmod ls md5sum grep date sync
   umount mount insmod dmesg sleep dd`, always called as `busybox <applet>`. It avoids `head`, `tail`,
   `wc`, `pidof`, `ps`, `stat` and `od` (`im.elf` is found through `/proc/*/comm`). All of them are

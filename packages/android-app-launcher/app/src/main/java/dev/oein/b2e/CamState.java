@@ -44,9 +44,14 @@ final class CamState {
     boolean uiStopped;
     boolean launcherBusy;
     String lastResult;          // launcher "result:" line
+    String lastReason;          // the launcher's last FAIL / *** line before that result
     int lastExit = -1;
-    String lastWhen = "";       // "this boot" / "LAUNCH.LOG"
+    String lastWhen = "";       // "this boot" / "an earlier boot"
+    boolean lastEarlierBoot;    // the last result is from a session that a power-off has ended
     String b2eNote;             // our own command's note (app still open, ...)
+    String usbMode;             // USB Connection setting: "MTP" / "Auto" / "Mass Storage" / null (not read yet)
+    boolean usbModeOk;          // MTP (the only mode that keeps the card with the camera)
+    boolean uiCopyBlocked;      // UI stopped in this boot: the same .so cannot be loaded again (soname)
 
     /** @param libDir the app's nativeLibraryDir (holds the start wrapper) */
     static CamState read(String libDir) {
@@ -95,7 +100,9 @@ final class CamState {
                 String[] p = line.trim().split("\\s+");
                 if (p.length != 2 || p[0].length() != 32) continue;
                 File f = new File(a5k, p[1]);
-                if (!f.isFile()) continue;          // optional parts may be absent
+                // optional parts may be absent from the card, but then they are not listed either
+                // (mkcard / the card builder lists only what it placed): listed + missing = damaged
+                if (!f.isFile()) { problems.add(p[1] + " listed in MD5SUMS but missing"); continue; }
                 String got = md5(f);
                 if (got == null) problems.add(p[1] + " unreadable");
                 else if (!got.equalsIgnoreCase(p[0])) problems.add(p[1] + " md5 mismatch");
@@ -128,27 +135,48 @@ final class CamState {
         uiStopped = ui == UI_ENDED || new File(RUN, "stop").exists();
         uiRunning = ui == UI_RUNNING && !uiStopped;
         launcherBusy = new File(RUN, "launch.lock").isDirectory();
+        uiCopyBlocked = uiStopped;
+        readUsbMode();
 
         // Our own run in this boot: tmpfs b2e.out ("b2e <nonce>", launcher output, "exit=N")
         List<String> out = readLines(new File(RUN, "b2e.out"), 2000);
+        String reason = null;
         if (out != null) {
             for (String l : out) {
                 if (l.startsWith("exit=")) lastExit = parseInt(l.substring(5));
-                if (l.contains("result: ")) lastResult = l.substring(l.indexOf("result: "));
+                if (isReason(l)) reason = l;
+                if (l.contains("result: ")) { lastResult = l.substring(l.indexOf("result: ")); lastReason = reason; reason = null; }
                 if (l.startsWith("b2e: ")) b2eNote = l.substring(5);
             }
             if (lastResult != null || lastExit >= 0) lastWhen = "this boot";
         }
         if (lastResult == null && cardPresent) {
-            // Card log: the last launcher result, possibly from an earlier boot
+            // Card log: the last launcher result, possibly from an earlier boot. Since boot/0025 a
+            // power-off ENDS a guarded session (the next power-on is stock), so a result from an
+            // earlier boot describes a session that is over: say so instead of "up".
             List<String> log = readLines(new File(A5K, "LAUNCH.LOG"), 4000);
+            double resultUp = -1;
             if (log != null) {
                 for (String l : log) {
+                    if (isReason(l)) reason = l;
                     int i = l.indexOf("result: ");
-                    if (i >= 0) lastResult = l.substring(i);
+                    if (i >= 0) { lastResult = l.substring(i); lastReason = reason; reason = null; resultUp = logUptime(l); }
                 }
-                if (lastResult != null) lastWhen = "LAUNCH.LOG on the card";
             }
+            if (lastResult != null) {
+                double now = uptime();
+                // the line's uptime is larger than ours: certainly an earlier boot; without the guard
+                // loaded a launcher result other than "STOCK" cannot be from this boot either
+                lastEarlierBoot = (resultUp >= 0 && now >= 0 && resultUp > now)
+                        || (!guardLoaded && lastResult.contains("emuNAND up"));
+                lastWhen = lastEarlierBoot ? "an earlier boot (that session ended when the camera was switched off)"
+                        : "LAUNCH.LOG on the card";
+            }
+        }
+        if (lastReason != null) {
+            int i = lastReason.indexOf("FAIL");
+            if (i < 0) i = lastReason.indexOf("***");
+            if (i >= 0) lastReason = lastReason.substring(i);
         }
         if (lastResult != null && lastExit < 0) {
             int i = lastResult.lastIndexOf("(exit ");
@@ -160,27 +188,79 @@ final class CamState {
     String startOffer() {
         if (!cardPresent || !payloadOk || rootProblem != null) return null;
         if (launcherBusy) return null;
+        if (!guardLoaded && usbMode != null && !usbModeOk) return null;   // the launcher would refuse
         if (guardLoaded && (uiRunning || !uiPayload) && (resyncDone || !resyncPayload)) {
             return "OK: run the launcher again (everything is up; it only re-checks)";
         }
         if (guardLoaded && uiStopped && (resyncDone || !resyncPayload)) {
-            return "OK: run the launcher again (it only re-checks; a stopped UI comes back"
-                    + " only after a power cycle and a new start)";
+            return "OK: run the launcher again (it only re-checks; the stopped custom UI cannot be"
+                    + " loaded twice in one boot: switch off, switch on, start again)";
         }
         if (guardLoaded) return "OK: finish the start (emuNAND is up; resync / UI part)";
         return "OK: start emuNAND + custom UI";
     }
 
+    /** Second action: only the USB channel (a computer can then start the CFW), or null. */
+    String usbOnlyOffer() {
+        if (!cardPresent || !payloadOk || rootProblem != null || launcherBusy || guardLoaded) return null;
+        if (!new File(A5K, "A5KUSBX.SO").isFile()) return null;
+        return "load only the USB channel (stock camera; a computer can then start the CFW)";
+    }
+
+    private void readUsbMode() {
+        List<String> l = readLines(new File(RUN, RootExec.USB_MODE_FILE), 10);
+        if (l == null) return;
+        StringBuilder b = new StringBuilder();
+        for (String x : l) b.append(x);
+        String v = b.toString().replace(" ", "");
+        int i = v.indexOf("data:");
+        if (i < 0) { usbMode = "unknown (" + v + ")"; return; }
+        String d = v.substring(i + 5);
+        if (d.startsWith("03")) { usbMode = "MTP"; usbModeOk = true; }
+        else if (d.startsWith("01")) usbMode = "Auto";
+        else if (d.startsWith("02")) usbMode = "Mass Storage";
+        else if (d.startsWith("04")) usbMode = "PC Remote";
+        else usbMode = "unknown (" + d + ")";
+    }
+
+    private static boolean isReason(String l) {
+        return l.contains("FAIL") || l.contains("*** ");
+    }
+
+    /** "... up=123.45 ..." in a LAUNCH.LOG line, or -1 */
+    private static double logUptime(String l) {
+        int i = l.indexOf(" up=");
+        if (i < 0) return -1;
+        int e = l.indexOf(' ', i + 4);
+        try {
+            return Double.parseDouble(l.substring(i + 4, e < 0 ? l.length() : e));
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
+    }
+
+    private static double uptime() {
+        List<String> l = readLines(new File("/proc/uptime"), 2);
+        if (l == null || l.isEmpty()) return -1;
+        try {
+            return Double.parseDouble(l.get(0).trim().split("\\s+")[0]);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     String summary() {
         if (launcherBusy) return "launcher running now";
         if (!guardLoaded) {
-            return uiRunning ? "custom UI up, emuNAND NOT up (internal NAND in use)" : "stock (internal NAND, no custom UI)";
+            if (uiRunning) return "custom UI up, emuNAND NOT up (internal NAND in use)";
+            return lastEarlierBoot ? "stock (the last session ended at power-off; start again to continue with the card)"
+                    : "stock (internal NAND, no custom UI)";
         }
         StringBuilder b = new StringBuilder("emuNAND up");
         b.append(reloadDone ? ", settings reloaded" : "");
         b.append(resyncDone ? ", engine re-synced" : ", engine NOT re-synced");
         b.append(uiRunning ? ", custom UI up"
-                : uiStopped ? ", custom UI stopped (back after a power cycle and a new start)"
+                : uiStopped ? ", custom UI stopped (back after switching off and on and starting again)"
                 : ", custom UI not up");
         return b.toString();
     }
@@ -189,7 +269,8 @@ final class CamState {
         switch (code) {
             case 0: return "everything requested is up (or was already up)";
             case 1: return "failed, camera stock: nothing was changed";
-            case 2: return "failed after the guard loaded: NAND stays protected; power off/on returns to stock";
+            case 2: return "failed after the guard loaded: NAND stays protected; switching off ends the session"
+                    + " (see the reason line: if it says NOT to switch off, remove the battery instead)";
             case 3: return "custom UI not up; emuNAND is unaffected";
             case 4: return "up, but the engine was not re-synced: do not change settings in the stock menu"
                     + " this session (or select a shooting mode first)";

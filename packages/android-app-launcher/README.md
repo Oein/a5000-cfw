@@ -4,7 +4,19 @@ A small Android app for the Sony a5000 (package `dev.oein.b2e`, label **emuNAND*
 MENU → Application → Application List). It starts the card launcher
 `A5K/LAUNCH.SH` (`packages/custom-binary-app/emunand/launcher/`) as root, so the camera,
 which always powers on stock, comes up in emuNAND + custom UI without a computer.
-Design, measurements and limits: [docs/RE/boot/0023](<../../docs/RE/boot/0023. boot2emunand-launcher-app.md>).
+Design, measurements and limits: [docs/RE/boot/0023](<../../docs/RE/boot/0023. boot2emunand-launcher-app.md>),
+session contract and USB safety: [docs/RE/boot/0027](<../../docs/RE/boot/0027. launcher-app-with-session-end-and-usb-safety.md>).
+
+## The session contract
+
+- **Switching the camera off ends the session.** The power lever and the auto power-off both
+  end it (docs/RE/boot/0025): the camera saves its settings to the card, and the next power-on is
+  a plain stock camera with nothing of ours loaded.
+- **After switching on, open the app again** and start again. The card keeps the settings and
+  files of the earlier sessions; the new session continues from them.
+- **USB: only MTP.** During a session connect a computer only with MENU > Setup > USB Connection =
+  MTP. The launcher refuses to start in Auto or Mass Storage, and the app says so before you
+  press anything. Do not format the card or delete images in the camera during a session.
 
 The app does not depend on OpenMemories-Tweak. Its root path is the camera's own
 `bootin.elf`: `libb2erootexec.so` posts one OSAL message (queue `0x94020A`, command
@@ -17,7 +29,10 @@ command line with `system()` as root in the native namespace.
    launcher README for a real card).
 2. MENU → Application → Application List → **emuNAND**. The screen shows: card present?,
    payload valid? (required files, sizes, md5 against `MD5SUMS`), root path available?,
-   what is running now, and the last launcher result line with its exit code.
+   what is running now, the USB Connection setting (read with the stock `bk.elf`, read-only),
+   and the last launcher result with its exit code and, when it failed, the reason line. A result
+   from an earlier boot is labelled "an earlier boot (that session ended when the camera was
+   switched off)", and "Now" says stock.
 3. **Centre** arms the start: the start wrapper runs as root and waits for the app to close.
    The screen says ARMED.
 4. **Half-press the shutter.** The camera leaves the app for its shooting screen (the app
@@ -29,15 +44,32 @@ command line with `system()` as root in the native namespace.
    Application List is not reachable (the custom menu replaces the stock one), so the app's
    own status screen is for the next boot, or for a session in which the UI was stopped.
 
-**MENU** closes the app (or cancels an armed start; nothing is started). With no card or an
-invalid payload the app offers no start at all and the camera stays stock. Opening it again
-while emuNAND is up is harmless: the launcher only re-checks (idempotent). A custom UI
-stopped with `/android/a5k/stop` stays stopped until the next power cycle (the launcher
-sees it as already injected).
+**MENU** closes the app. While ARMED, **any key that reaches the app** cancels (nothing is
+started): MENU, centre, the wheel, and also **PLAY** and **MOVIE**, which the app declares to the
+camera for that reason (without that, PLAY or MOVIE would make the camera leave the app for
+playback / recording with the start armed). The shutter stays with the camera; its key events can
+also reach the app while the camera leaves it (measured), so the app ignores them (scans 516, 517,
+518) in every state. The power lever and the other camera keys stay with the camera. With no card, an invalid payload (required file missing, a file listed in `MD5SUMS` missing,
+wrong size, md5 mismatch) or USB
+Connection not MTP, the app offers no start at all and the camera stays stock. Opening it again
+while emuNAND is up is harmless: the launcher only re-checks (idempotent).
 
-Exit codes shown by the app: 0 up · 1 failed, camera stock · 2 failed after the guard loaded
-(NAND protected; power cycle = stock) · 3 custom UI not up · 4 up but the engine not
-re-synced (do not change settings in the stock menu this session).
+**[down]** (wheel down) loads only the USB command channel (`A5K/A5KUSBX.SO`, launcher part
+`usbx`) on the stock camera, with the same ARMED / shutter sequence. A computer with the card's key
+can then read the status and logs and start the CFW (`a5k_usbx.py launch`; the start runs after the
+cable is unplugged and the camera is back on its shooting screen: after USB the camera shows
+playback, so half-press the shutter). Offered only when `A5KUSBX.SO` is on the card and no session
+is up.
+
+A custom UI stopped with `/android/a5k/stop` cannot be loaded again in the same boot: the
+library stays mapped (glibc runs a library's constructor once per soname, docs/RE/display/0005),
+and the memory it holds is not given back (boot/0023 F5), so a second copy would leave too
+little. Switch off, switch on, open the app and start again.
+
+Exit codes shown by the app: 0 up · 1 failed, camera stock (the reason line says why, e.g. USB
+Connection not MTP) · 2 failed after the guard loaded (NAND protected; switching off ends the
+session) · 3 custom UI not up · 4 up but the engine not re-synced (do not change settings in the
+stock menu this session).
 
 ## Build
 
@@ -63,14 +95,16 @@ virtual cable, `docs/RE/emulator/RE_USB_APP_INSTALL.md`).
   extracted libraries in `/data/lib/dev.oein.b2e/lib`, an entry in
   `/data/system/packages.xml` (internal NAND, like any installed camera app).
 - At run time the app writes nothing itself. It reads the card, `/proc` and tmpfs; the
-  wrapper writes only tmpfs `/android/a5k/b2e.out` (and `b2e.cancel` on cancel); the
+  wrapper writes only tmpfs `/android/a5k/b2e.out` (and `b2e.cancel` on cancel), a read-only
+  root command writes the USB Connection value to tmpfs `/android/a5k/b2e.usb`; the
   launcher logs to `A5K/LAUNCH.LOG` on the card. Nothing is written to `/setting` by the
   app. Opening any app from the Application List makes the stock camera/Android write the
   NAND as it always does (measured: the NAND changes between boot and app open, and is
   byte-identical from the app being open to the end of the guarded session).
 - It sends two broadcasts to the camera's app manager when it comes to the front: its key
-  list (`AppInfoReceive`) and `APO/NORMAL` (auto power-off back to normal; the Application
-  List leaves it in `APO/SPECIAL`, which otherwise outlives the app). Both are RAM state.
+  list (`AppInfoReceive`: LANC, EVF, MENU, AFMF, FN, SK1, SK2, PLAY, MOVREC) and `APO/NORMAL`
+  (auto power-off back to normal; the Application List leaves it in `APO/SPECIAL`, which
+  otherwise outlives the app). Both are RAM state.
 
 ## Remove
 
