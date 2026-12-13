@@ -1,19 +1,26 @@
-// a5kresync.so: one-shot engine resync, injected into im.elf by the card launcher right after the
-// emuNAND settings reload (emunand/launcher/LAUNCH.SH, docs/RE/settings/0005).
+// a5kresync.so: engine resync after the emuNAND settings reload, injected into im.elf by the card
+// launcher right after the reload (emunand/launcher/LAUNCH.SH, docs/RE/settings/0005, 0006).
 //
 // The constructor runs inside a5kinject's dlopen on a hijacked im.elf thread, so it only starts a
-// detached worker and returns. The worker resolves the engine, waits (up to 60 s) for the shooting
-// screen, calls engineResync() once and records the outcome:
-//   /android/a5k/resync.log   log lines (tmpfs)
-//   /android/a5k/resync.res   one line: "OK <reason>" | "NOTNOW <reason>" | "FAIL <reason>"
-//   /android/a5k/resync.done  written by engineResync on success (read by a5kinproc and the launcher)
-// The library then stays mapped and idle (it is never dlclose'd from inside itself).
+// detached worker and returns. The worker resolves the engine and runs resyncWatch(): it attempts
+// the resync whenever the camera shows a shooting screen and waits -- with no time limit -- while
+// it does not (an Android app in front, playback, the stock menu), so the resync happens the moment
+// the user is back in the shooting screen. A failed attempt is retried (back-off, at most 10).
+//   /android/a5k/resync.log    log lines (tmpfs)
+//   /android/a5k/resync.state  "WAIT <reason>" while waiting, then "OK|FAIL <reason>" (rewritten)
+//   /android/a5k/resync.res    one line, written ONCE at the end: "OK <reason>" | "FAIL <reason>"
+//                              (the launcher waits for this file; settings/0006 §6 for the launcher
+//                              side of a resync that is still waiting when the launcher finishes)
+//   /android/a5k/resync.done   written by engineResync on success (read by a5kinproc and the launcher)
+// The library then stays mapped and idle (it is never dlclose'd from inside itself). Debug builds
+// keep a small command channel (/android/a5k/rscmd -> rsout) for the emulator measurements.
 #include "resync.h"
 #include "engine.h"
 
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,20 +62,89 @@ bool isImElf() {
     return !strcmp(c, "im.elf");
 }
 
-void *worker(void *) {
-    static a5kinproc::Engine eng;
-    for (int i = 0; i < 20 && !eng.resolve(); i++) { struct timespec t = { 0, 200000000L }; nanosleep(&t, 0); }
-    rlog("a5kresync: start (pid %d) libObj=0x%lx vu=0x%lx", (int)getpid(), eng.libObj(), eng.vu());
-    if (!eng.ok()) { rlog("a5kresync: engine NOT resolved -> nothing done"); result("FAIL", "engine not resolved"); return 0; }
-    char why[160] = "";
-    int r = a5kinproc::RESYNC_FAIL;
-    for (int t = 0; t <= 120; t++) {                  // up to 60 s for the shooting screen
-        r = a5kinproc::engineResync(&eng, rlog, why, sizeof why);
-        if (r != a5kinproc::RESYNC_NOT_NOW) break;
-        if (t == 0) rlog("a5kresync: waiting: %s", why);
-        struct timespec s = { 0, 500000000L }; nanosleep(&s, 0);
+a5kinproc::Engine g_eng;
+
+#ifdef A5K_DEBUG
+// Debug channel (emulator measurements, settings/0006): one command per line in /android/a5k/rscmd,
+// answers appended to /android/a5k/rsout. Lets the harness read the view state and run the resync
+// while the stock UI keeps every key (a5kinproc is not injected in those runs).
+//   st        state line (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2)
+//   resync    engineResync with RS_RERUN (the same gate as the shipped path)
+//   loop N    N x resync with RS_RERUN, one per ~1.5 s (thread-safety stress, settings/0006 §7)
+void dout(const char *fmt, ...) {
+    char b[400];
+    va_list ap; va_start(ap, fmt); int n = vsnprintf(b, sizeof b - 1, fmt, ap); va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    int fd = open("/android/a5k/rsout", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) { ssize_t w = write(fd, b, n); (void)w; close(fd); }
+    b[n - 1] = 0; rlog("dbg: %s", b);
+}
+void dexec(char *line) {
+    char *sp = 0, *cmd = strtok_r(line, " \t\r\n", &sp), *arg = strtok_r(0, " \t\r\n", &sp);
+    if (!cmd) return;
+    char s[300];
+    if (!strcmp(cmd, "st")) { a5kinproc::resyncStateLine(&g_eng, s, sizeof s); dout("st: %s", s); }
+    else if (!strcmp(cmd, "resync") || !strcmp(cmd, "loop")) {
+        int n = (!strcmp(cmd, "loop") && arg) ? atoi(arg) : 1;
+        if (n < 1) n = 1;
+        if (n > 200) n = 200;
+        int ok = 0, nn = 0, fl = 0;
+        for (int i = 0; i < n; i++) {
+            char why[160] = "";
+            int r = a5kinproc::engineResync(&g_eng, rlog, why, sizeof why, a5kinproc::RS_RERUN);
+            if (r == a5kinproc::RESYNC_OK) ok++; else if (r == a5kinproc::RESYNC_NOT_NOW) nn++; else fl++;
+            a5kinproc::resyncStateLine(&g_eng, s, sizeof s);
+            dout("%s %d/%d -> %d (%s) | %s", cmd, i + 1, n, r, why, s);
+            if (n > 1) { struct timespec t = { 1, 500000000L }; nanosleep(&t, 0); }
+        }
+        if (n > 1) dout("loop done: ok %d notnow %d fail %d", ok, nn, fl);
+    } else if (!strcmp(cmd, "gw") && arg) {        // test prep: stock Element group write (= our UI's apply path)
+        char *a2 = strtok_r(0, " \t\r\n", &sp);
+        int g = atoi(arg), v = a2 ? atoi(a2) : -1;
+        static const int ok[] = { 0, 1, 2, 7, 9, 12, 20, 22, 24, 41, 49, 120, 187 };   // measured 0x107-only (0004 §3)
+        bool allowed = false;
+        for (unsigned i = 0; i < sizeof ok / sizeof ok[0]; i++) if (ok[i] == g) allowed = true;
+        if (!allowed || v < 0) { dout("gw %d %d -> refused (not a measured group)", g, v); return; }
+        int r = g_eng.cvpdmGroupWrite(g, v), rb = -1;
+        for (int i = 0; i < 20; i++) { struct timespec t = { 0, 100000000L }; nanosleep(&t, 0); if (g_eng.cvpdmGroupRead(g, &rb) && rb == v) break; }
+        dout("gw %d %d -> ret %d read-back %d", g, v, r, rb);
+    } else if (!strcmp(cmd, "gr") && arg) {
+        int g = atoi(arg), v = -1; bool k = g_eng.cvpdmGroupRead(g, &v);
+        dout("gr %d -> %s %d", g, k ? "ok" : "fail", v);
+    } else dout("unknown: %s (st | resync | loop N | gw G V | gr G)", cmd);
+}
+void *dbgThread(void *) {
+    for (;;) {
+        struct timespec t = { 0, 200000000L }; nanosleep(&t, 0);
+        int fd = open("/android/a5k/rscmd", O_RDWR);
+        if (fd < 0) continue;
+        char buf[512];
+        ssize_t r = read(fd, buf, sizeof buf - 1);
+        if (r > 0) { if (ftruncate(fd, 0) < 0) {} }
+        close(fd);
+        if (r <= 0) continue;
+        buf[r] = 0;
+        char *sp = 0;
+        for (char *ln = strtok_r(buf, "\n", &sp); ln; ln = strtok_r(0, "\n", &sp)) dexec(ln);
     }
-    const char *tag = r == a5kinproc::RESYNC_OK ? "OK" : r == a5kinproc::RESYNC_NOT_NOW ? "NOTNOW" : "FAIL";
+    return 0;
+}
+#endif
+
+void *worker(void *) {
+    for (int i = 0; i < 20 && !g_eng.resolve(); i++) { struct timespec t = { 0, 200000000L }; nanosleep(&t, 0); }
+    rlog("a5kresync: start (pid %d) libObj=0x%lx vu=0x%lx", (int)getpid(), g_eng.libObj(), g_eng.vu());
+    if (!g_eng.ok()) { rlog("a5kresync: engine NOT resolved -> nothing done"); result("FAIL", "engine not resolved"); return 0; }
+#ifdef A5K_DEBUG
+    { pthread_t t; if (pthread_create(&t, 0, dbgThread, 0) == 0) pthread_detach(t); }
+#endif
+    char why[160] = "";
+    int r = a5kinproc::resyncWatch(&g_eng, rlog, why, sizeof why, 10, true);
+    if (r < 0) { rlog("a5kresync: no settings reload recorded in this boot (no %s) -> nothing to do", a5kinproc::RESYNC_RELOAD_MARKER);
+                 result("FAIL", "no settings reload recorded (bkreload.done absent)"); return 0; }
+    const char *tag = r == a5kinproc::RESYNC_OK ? "OK" : "FAIL";
     rlog("a5kresync: %s: %s", tag, why);
     result(tag, why);
     return 0;

@@ -30,6 +30,9 @@ enum CameraEventKind {
 };
 // OSD Wi-Fi status icon: NONE draws nothing (and takes no space).
 enum WifiStatus { WIFI_NONE = 0, WIFI_CONNECTING, WIFI_CONNECTED, WIFI_AP };
+// emuNAND card session (platform a5000-inproc emunand_session.h; docs/RE/settings/0006 s9).
+// NONE = stock boot (nothing drawn). A power-off ends a card session (boot/0025).
+enum CardSession { CARD_NONE = 0, CARD_UP, CARD_AWAY, CARD_DETACHED, CARD_LATCHED };
 
 struct CameraEvent { int kind; int msgId; int a; int b; };
 
@@ -52,6 +55,8 @@ struct CameraState {
     int  mfNearestMm;                  // lens minimum focus distance (mm), 0 unknown
     int  wifiStatus;                   // WifiStatus
     int  nfcState;                     // NfcState (NFS_OFF when there is no NFC backend)
+    int  cardSession;                  // CardSession
+    bool settingsSyncPending;          // card settings reloaded, engine not yet re-synced (writes refused)
     long stampMs;
 
     CameraState() { reset(); }
@@ -61,7 +66,7 @@ struct CameraState {
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; focusState = FOCUS_IDLE; stampMs = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
-        wifiStatus = WIFI_NONE; nfcState = 0; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfDistMm = 0; mfNearestMm = 0;
+        wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfDistMm = 0; mfNearestMm = 0;
     }
     bool get(int id, int *out) const {
         if (id <= SET_NONE || id >= SET_COUNT || !has[id]) return false;

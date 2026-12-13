@@ -5,7 +5,7 @@ namespace uicore {
 namespace {
 const MenuOpt kO0[] = {
     { "small", "S" },
-    { "midium", "Midium" },
+    { "midium", "M" },
     { "large", "L" },
 };
 const MenuOpt kO1[] = {
@@ -18,8 +18,8 @@ const MenuOpt kO2[] = {
     { "rawjpeg", "RAW+JPEG" },
 };
 const MenuOpt kO3[] = {
-    { "50", "50" },
-    { "25", "25" },
+    { "fine", "파인" },
+    { "standard", "표준" },
 };
 const MenuOpt kO6[] = {
     { "keep", "기본 유지" },
@@ -109,9 +109,9 @@ const MenuOpt kO23[] = {
     { "wide", "Wide" },
 };
 const MenuOpt kO24[] = {
-    { "small", "Small" },
-    { "midium", "Midium" },
-    { "large", "Large" },
+    { "small", "S" },
+    { "midium", "M" },
+    { "large", "L" },
 };
 const MenuOpt kO28[] = {
     { "0", "AUTO" },
@@ -387,7 +387,7 @@ const MenuItem kMenuItems[140] = {
     { "image-size", "이미지 크기", 0, 0, 3, kO0, 0, 0, "large" },
     { "image-aspect", "종횡비", 0, 0, 2, kO1, 0, 0, "16:9" },
     { "storage-fmt", "화질(RAW/JPEG)", 0, 0, 3, kO2, 0, 0, "rawjpeg" },
-    { "jpeg-quality", "JPEG 화질", 0, 0, 2, kO3, 0, 0, "50" },
+    { "jpeg-quality", "JPEG 화질", 0, 0, 2, kO3, 0, 0, "fine" },
     { "info-na-panorama", "파노라마: 크기", 4, 1, 0, 0, 0, 0, "" },
     { "info-na-panorama", "파노라마: 방향", 4, 1, 0, 0, 0, 0, "" },
     { "movie-format", "파일 형식", 7, 0, 3, kO6, 0, 0, "keep" },

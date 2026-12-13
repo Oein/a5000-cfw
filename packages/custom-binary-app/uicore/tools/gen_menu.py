@@ -19,7 +19,7 @@ EXP_ENABLED_RE = r'EXPERIMENTAL_ENABLED\s*=.*?\)\);'
 
 # 호스트 시뮬 가짜 모델 기본값(Track A 골든 캡처의 에뮬레이터 상태와 일치). 기기 동작 아님.
 DEFAULTS = {
-    "image-size": "large", "image-aspect": "16:9", "storage-fmt": "rawjpeg", "jpeg-quality": "50",
+    "image-size": "large", "image-aspect": "16:9", "storage-fmt": "rawjpeg", "jpeg-quality": "fine",
     "exposure-compensation": "0", "iso-sensitivity": "0", "metering-mode": "multi", "dro-mode": "auto",
     "dro-level": "1", "hdr-mode": "off", "auto-shutter-low-limit": "1", "ae-lock": "unlocked",
     "long-exposure-nr": "on", "ovf_preview": "true",
@@ -29,6 +29,16 @@ INFO_FAKE = {
     "info-auto-rotate": "켬", "info-model": "ILCE-5000", "info-fw-version": "1.10",
     "info-ui-version": "a5k-2.2-complete",
 }
+
+# Option lists the a5000 stock menu offers where the TSV's HAL list does not match it. The stock
+# "Quality" item is RAW / RAW+JPEG / Fine / Standard (CVPDM group 2 raws 0/1/3/4, docs/RE/settings/0004
+# s3); our menu splits it into storage-fmt (JPEG/RAW/RAW+JPEG) and this JPEG grade row. The TSV's
+# "values 50,25" are the emulator HAL's integer qualities, not stock menu values (settings/0006 s8).
+A5000_OPTS = {"jpeg-quality": ["fine", "standard"]}
+# HAL value spellings -> the spellings the Track A label table (A5kSettings.VAL) uses. The HAL says
+# "midium" (Sony's spelling in libcamera); VAL keys "image-size:middle" and the flexible-spot size by
+# s/m/l, so without this the label fell back to pretty("midium") = "Midium".
+LABEL_ALIAS = {"midium": ["middle", "medium", "m"], "small": ["s"], "large": ["l"]}
 
 def read(p): return open(p, encoding="utf-8").read()
 
@@ -108,6 +118,9 @@ def main():
     def label(key, raw):
         h = VAL.get(key + ":" + raw)
         if h is not None: return h
+        for al in LABEL_ALIAS.get(raw, []):
+            h = VAL.get(key + ":" + al)
+            if h is not None: return h
         h = VAL.get(raw)
         return h if h is not None else pretty(raw)
 
@@ -140,7 +153,7 @@ def main():
         elif t == "EXP":
             if k in er: opts = [(str(i), str(i)) for i in range(er[k][0], er[k][1] + 1)]
             else: opts = [(x, label(k, x)) for x in ev.get(k, [])]
-        elif t == "ENUM": opts = [(x, label(k, x)) for x in tsvopts.get(k, [])]
+        elif t == "ENUM": opts = [(x, label(k, x)) for x in A5000_OPTS.get(k, tsvopts.get(k, []))]
         elif t == "RANGE":
             rmin, rmax = tsvrange.get(k) or FAKE_RANGE.get(k) or (0, 0)
         dflt = DEFAULTS.get(k)

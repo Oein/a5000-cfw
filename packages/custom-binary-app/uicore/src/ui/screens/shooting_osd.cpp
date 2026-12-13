@@ -706,6 +706,24 @@ private:
             c.rectOutline(17, 70, 52, 28, kWhite);
             g.text(c, GF_OSD_21, 23, 91, "AEL", kWhite);
         }
+        drawCardSession(c, g, s);
+    }
+
+    // emuNAND card-session tag, right-aligned under the top row (settings/0006 s9). Nothing in a stock
+    // boot (CARD_NONE) or a healthy session that is in sync, so the stock look is unchanged.
+    void drawCardSession(Canvas &c, const Gfx &g, const CameraState &s) {
+        const char *t = 0; Color col = kWhite;
+        switch (s.cardSession) {
+            case CARD_DETACHED: t = "CARD DETACHED"; col = rgb(255, 48, 48); break;
+            case CARD_LATCHED:  t = "CARD LATCHED";  col = rgb(255, 48, 48); break;
+            case CARD_AWAY:     t = "CARD AWAY";     col = rgb(255, 196, 0); break;
+            default: if (s.cardSession == CARD_UP && s.settingsSyncPending) { t = "CARD SYNC..."; col = rgb(255, 196, 0); } break;
+        }
+        if (!t) return;
+        int w = g.textWidth(GF_OSD_21, t);
+        int x = PANEL_W - dp(10) - w - 8, y = 70;
+        c.rectOutline(x - 6, y, w + 12, 28, col);
+        g.text(c, GF_OSD_21, x, y + 21, t, col);
     }
 
     // Wi-Fi status icon (own design): dot + 3 concentric arcs (+-48 deg), white with the OSD shadow.

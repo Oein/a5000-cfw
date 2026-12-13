@@ -1,4 +1,4 @@
-// Engine resync after the emuNAND settings reload (docs/RE/settings/0005).
+// Engine resync after the emuNAND settings reload (docs/RE/settings/0005, 0006).
 //
 // im.elf builds its setting models from the NAND store at boot. The launcher's a5k_bkreload
 // replaces the store RAM image with the card's Backup.bin afterwards, but the models keep the
@@ -7,8 +7,11 @@
 // CmnViewBigModelUtil::setInitForRec(view, mode 0 = "the mode stored in 0x10708BF", ...).
 // It re-reads the store; it does not write the models' old values back.
 //
-// Used by a5kresync.so (one-shot, injected by the launcher right after the reload) and by
-// a5kinproc.so at start (fallback, only when the reload marker exists and no resync is recorded).
+// Used by a5kresync.so (injected by the launcher right after the reload; it now WATCHES until the
+// resync is done, see resyncWatch) and by a5kinproc.so (the same watch loop on a background
+// thread, for a launch without a5kresync.so, and once more before each setting write).
+// Both libraries compile this file; they serialise through a tmpfs lock file (one resync at a
+// time in the process, whoever comes first does it, the other sees the done marker).
 #pragma once
 
 namespace a5kinproc {
@@ -23,20 +26,41 @@ enum ResyncResult {
     RESYNC_FAIL    = 2    // unresolved engine / no live view / call did not complete
 };
 
+enum ResyncFlags {
+    RS_RERUN = 1          // run even when the done marker exists (debug channel / stress test)
+};
+
 // tmpfs markers (RAM only)
 extern const char *const RESYNC_RELOAD_MARKER;   // written by the launcher after a5k_bkreload
 extern const char *const RESYNC_DONE_MARKER;     // written by engineResync on RESYNC_OK
+extern const char *const RESYNC_STATE_FILE;      // one line, rewritten on every state change:
+                                                 // "WAIT <reason>" | "OK <reason>" | "FAIL <reason>"
 
-// One attempt. `why` (may be 0) receives a one-line reason.
-int engineResync(Engine *eng, ResyncLog log, char *why, int whyLen);
+// One attempt. `why` (may be 0) receives a one-line reason. Without RS_RERUN an existing done
+// marker makes it return RESYNC_OK at once (nothing called).
+int engineResync(Engine *eng, ResyncLog log, char *why, int whyLen, unsigned flags = 0);
+
+// The shooting-screen allow-list of the gate (getCurrentFuncEventMode codes, settings/0006 §5).
+bool resyncFuncModeAllowed(int funcMode);
 
 // True when a reload happened in this boot and no resync is recorded yet: the engine may still
 // hold the boot-time (NAND) values, and a setting write would store them back (settings/0005 §3).
 bool resyncPending();
 
-// a5kinproc start hook: if resyncPending(), try engineResync for up to `waitSec` seconds
-// (it waits while the camera is not in shooting). Returns the last ResyncResult, or -1 when
-// nothing was pending.
-int resyncIfReloaded(Engine *eng, ResyncLog log, int waitSec);
+// Watch loop (settings/0006 §6): while resyncPending(), attempt the resync whenever the camera
+// shows a shooting screen; wait (no time limit) while it does not -- Android app, playback, stock
+// menu, dialogs -- and re-arm when the shooting screen returns. A FAIL is retried with a back-off,
+// at most `maxFails` times. Updates RESYNC_STATE_FILE when `writeState`. Logs the store watch-list
+// before the first attempt and reports any watched property that changed between the start of the
+// watch and the resync (a stale write-back that happened while the engine was stale).
+// Returns the final ResyncResult (RESYNC_OK also when another library did it), or -1 when nothing
+// was pending.
+int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails, bool writeState);
+
+// a5kinproc: run resyncWatch on a detached background thread (no-op without a pending reload).
+void startResyncWatcher(Engine *eng, ResyncLog log);
+
+// Debug/diagnostic one-liner (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2).
+int resyncStateLine(Engine *eng, char *out, int n);
 
 }  // namespace a5kinproc

@@ -117,8 +117,12 @@ void exec(Ctx *c, char *line) {
     } else if (!strcmp(cmd, "resync")) {            // engine resync after the reload (settings/0005)
         if (!c->eng || !c->eng->ok()) { out("resync -> engine not ready"); return; }
         char why[160] = "";
-        int r = engineResync(c->eng, uicore::logf, why, sizeof why);
-        out("resync -> %d (%s)", r, why);
+        int r = engineResync(c->eng, uicore::logf, why, sizeof why, RS_RERUN);
+        char st[300]; resyncStateLine(c->eng, st, sizeof st);
+        out("resync -> %d (%s) | %s", r, why, st);
+    } else if (!strcmp(cmd, "st")) {                // view/store state line (settings/0006)
+        char st[300]; resyncStateLine(c->eng, st, sizeof st);
+        out("st: %s", st);
     } else if (!strcmp(cmd, "sysaction")) {
         if (n < 2 || !num(tok[1], &a)) { out("sysaction: usage <kind> [arg]"); return; }
         if (!c->cam) { out("sysaction -> no camera"); return; }

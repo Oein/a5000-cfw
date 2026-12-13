@@ -275,7 +275,7 @@ class MenuScreen : public Screen {
 public:
     MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), valSel_(0), n_(0), synced_(false),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), dirty_(true),
-                   actModal_(AMK_NONE), confirmSel_(0) {
+                   actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) { strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0; }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
     }
@@ -525,6 +525,11 @@ public:
 
     void draw(Canvas &c, App &app) {
         const Gfx &g = app.gfx();
+        {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints
+            const CameraState &cs = app.model().state();
+            if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_) dirty_ = true;
+            cardSess_ = cs.cardSession; cardSync_ = cs.settingsSyncPending;
+        }
         if (!synced_) { syncFromModel(app); synced_ = true; dirty_ = true; }
         clampSel();
         int startI, endI, nI;
@@ -632,6 +637,17 @@ public:
         const char *h = "\xe2\x96\xb6 \xec\x95\x88\xec\x9c\xbc\xeb\xa1\x9c   \xe2\x97\x80 \xec\x9d\xb4\xec\xa0\x84   \xe2\x97\x8f \xec\x84\xa0\xed\x83\x9d   MENU \xeb\x8b\xab\xea\xb8\xb0";
         int w = g.textWidth(GF_UI_20, h);
         g.text(c, GF_UI_20, LX(821) - w + 1, 468, h, kDim, false);
+        // Card session (emuNAND): the settings live on the card for this power-on only (boot/0025).
+        const char *n = 0; Color nc = kDim;
+        switch (cardSess_) {
+            case CARD_UP:       n = cardSync_ ? "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xa4\xec\xa0\x95 \xeb\x8f\x99\xea\xb8\xb0\xed\x99\x94 \xec\xa4\x91"          // "카드 설정 동기화 중"
+                                          : "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98: \xec\xa0\x84\xec\x9b\x90 \xeb\x81\x84\xeb\xa9\xb4 \xec\xa2\x85\xeb\xa3\x8c"; break;   // "카드 세션: 전원 끄면 종료"
+            case CARD_AWAY:     n = "\xec\xb9\xb4\xeb\x93\x9c \xec\x97\x86\xec\x9d\x8c: \xeb\x8b\xa4\xec\x8b\x9c \xeb\x84\xa3\xec\x9c\xbc\xec\x84\xb8\xec\x9a\x94"; nc = rgb(255, 196, 0); break;       // "카드 없음: 다시 넣으세요"
+            case CARD_DETACHED: case CARD_LATCHED:
+                                n = "\xec\xb9\xb4\xeb\x93\x9c \xeb\xb6\x84\xeb\xa6\xac\xeb\x90\xa8: \xeb\xb3\x80\xea\xb2\xbd \xec\xa0\x80\xec\x9e\xa5 \xec\x95\x88 \xeb\x90\xa8"; nc = rgb(255, 48, 48); break;   // "카드 분리됨: 변경 저장 안 됨"
+            default: break;
+        }
+        if (n) g.text(c, GF_UI_20, LX(31), 468, n, nc, false);
     }
 
     void drawBody(Canvas &c, const Gfx &g, const Cols &k, int startI, int endI, int nI) {
@@ -816,6 +832,8 @@ private:
     enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST };
     int  actModal_;
     int  confirmSel_;              // AMK_CONFIRM: 0 = cancel, 1 = run
+    int  cardSess_;                                    // CameraState::cardSession at the last draw
+    bool cardSync_;                                    // CameraState::settingsSyncPending at the last draw
     MenuActionDesc actDesc_;
     char toast_[96];
 };

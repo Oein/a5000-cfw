@@ -3,7 +3,7 @@ idx	key	label	type	method	routes	sdcom_param	backup_prop	catalog_id	coverage	not
 0	image-size	이미지 크기	ENUM	sdcom	sdcom	351	-	-	3/3	SDCom msg 0x1003 param 351, A-side value from TSV
 1	image-aspect	종횡비	ENUM	inproc	inproc+sdcom	352	-	-	inproc 1/2; sdcom 2/2	inproc CmnViewProcessDataMgr group 1 (TRACKB §18): 16:9=1 [V], 4:3=2 [V], 1:1=3 [V] (OSD-observed); 3:2 internal value [?] unmapped; also SDCom msg 0x1003 param 352, A-side value from TSV
 2	storage-fmt	화질(RAW/JPEG)	ENUM	inproc	inproc+sdcom	330	-	SET_STORAGE_FMT	inproc 3/3; sdcom 3/3	inproc CmnViewProcessDataMgr group 2 (TRACKB §23): raw=0 rawjpeg=1 jpeg=2 (decode sub_21FA82 + boot OSD RAW+J=1); round-trip [V] (grpscan); also SDCom msg 0x1003 param 330, A-side value from TSV
-3	jpeg-quality	JPEG 화질	ENUM	sdcom	sdcom	259	-	-	2/2	int param 259 (values 50,25 (emu -values); SD s_stillFormatQuality special()
+3	jpeg-quality	JPEG 화질	ENUM	inproc	inproc	-	-	-	inproc 2/2	inproc CmnViewProcessDataMgr group 2 (settings/0004 s3, 0006 s8): Fine=3 Standard=4, JPEG only (the a5000 RAW+JPEG is always Fine); also TSV int param 259, but the a5000 options are not integers (fine,standard) -> no SDCom value
 4	info-na-panorama	파노라마: 크기	INFO	unmapped	-	-	-	-	-	native-only (HDMI/USB/region/rec-folder/...): no mapping data -> [unmapped]
 5	info-na-panorama	파노라마: 방향	INFO	unmapped	-	-	-	-	-	native-only (HDMI/USB/region/rec-folder/...): no mapping data -> [unmapped]
 6	movie-format	파일 형식	PREF	sdcom	sdcom	1792	-	-	2/3	SDCom msg 0x300a param 1792, A-side value from TSV

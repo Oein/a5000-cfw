@@ -20,6 +20,7 @@
 #include "uicore/log.h"
 #include "engine.h"
 #include "resync.h"
+#include "emunand_session.h"
 #include <unistd.h>
 #include <pthread.h>
 #include <string.h>
@@ -427,10 +428,22 @@ static const short kRawQuality[]    = { 3, 0, 1 };
 // So the raw is computed from the live aspect (imageSizeRaw); this table only marks the item as
 // option-routed. Our options [small,midium,large].
 static const short kRawImageSize[]  = { 2, 1, 0 };
+// #3 JPEG quality: the JPEG grade of the stock "Quality" item (CVPDM group 2, raw Fine 3 / Standard 4).
+// Our options [fine,standard]. Written only while the file format is JPEG: the a5000 menu offers RAW,
+// RAW+JPEG, Fine and Standard -- RAW+JPEG always uses Fine and RAW has no JPEG -- so a grade change in
+// RAW or RAW+JPEG has no stock equivalent and is refused (settings/0006 s8).
+static const short kRawJpegQuality[] = { 3, 4 };
+// #17 flash mode: CVPDM group 8, raw == settings_tree FlashMode {off0,auto1,fill2} (= the A-side values,
+// see above). Option-routed so the row READS the engine (settings/0006 s8); the write is unchanged.
+static const short kRawFlash[]       = { 0, 1, 2 };
+// #56 face detection: CVPDM group 31 {off0,on1} (TRACKB s23 grpscan2 round-trip in P). Option-routed for
+// the read; the write is the same raw the IK_GROUP route sent.
+static const short kRawFace[]        = { 0, 1 };
 static int imageSizeBase(int aspectRaw) { return aspectRaw == 1 ? 24 : aspectRaw == 0 ? 21 : -1; }
 static const GroupApply kGroupApply[] = {
     // item, eventId, conv, semantic, note, rawByOpt, nOpt   (eventId = DISASM/settings_tree PROVEN)
-    { 17, 8,   GCONV_IDENTITY,  'P', "flash-mode ev8 (SET_STROBE_MODE_CMD): A-side{off0,auto1,fill2}==raw PROVEN", 0, 0 },
+    { 17, 8,   GCONV_IDENTITY,  'P', "flash-mode ev8 (SET_STROBE_MODE_CMD): {off0,auto1,fill2} settings_tree FlashMode", kRawFlash, 3 },
+    { 56, 31,  GCONV_IDENTITY,  'P', "face-detection ev31 {off0,on1} (TRACKB s23)", kRawFace, 2 },
     { 19, 9,   GCONV_IDENTITY,  'S', "flash-compensation ev9 (SET_STROBE_EV_SHIFT_CMD, signed int; raw==EV int [?])", 0, 0 },
     { 30, 24,  GCONV_IDENTITY,  'S', "dro-mode ev24 PROVEN; raw=combined{off0,DRO1-6,AutoHDR7-13} (A-side!=raw past off)", 0, 0 },
     { 32, 24,  GCONV_IDENTITY,  'S', "hdr-mode ev24 PROVEN; shares grp24 combined range -> on/auto need level sub-map", 0, 0 },
@@ -442,6 +455,7 @@ static const GroupApply kGroupApply[] = {
     {   1, 1,   GCONV_IDENTITY,  'P', "image-aspect ev1 {3:2=0,16:9=1} settings_tree StlImageAspectRatio", kRawAspect, 2 },
     {   2, 2,   GCONV_IDENTITY,  'P', "image-quality ev2 {jpeg->fine3,raw0,rawjpeg1} settings_tree StlImageQuality", kRawQuality, 3 },
     {   0, 0,   GCONV_IDENTITY,  'P', "image-size ev0 {small->S2,mid->M1,large->L0} raw = aspect base (3:2 21, 16:9 24) + class", kRawImageSize, 3 },
+    {   3, 2,   GCONV_IDENTITY,  'P', "jpeg-quality ev2 {fine3,standard4}, JPEG format only (settings_tree StlImageQuality)", kRawJpegQuality, 2 },
     // --- option-index raw map (settings_tree §15 label-matched; read-back guarded) --------------
     { 20, 12,  GCONV_IDENTITY,  'P', "red-eye-reduction ev12 {on0,off1} settings_tree RedEyeReduction", kRawRedEye,    2 },
     { 37, 27,  GCONV_IDENTITY,  'P', "long-exposure-NR ev27 {off1,on0} settings_tree StillLongExposureNR", kRawLongExpNR, 2 },
@@ -548,7 +562,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -577,6 +591,17 @@ public:
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
         storeCheckPoll();
+        {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside
+            a5kinproc::SessionInfo si;
+            a5kinproc::emunandSession(&si);
+            out->cardSession = si.state;               // SessionState == uicore::CardSession by value
+            out->settingsSyncPending = si.resyncPending;
+            if (si.state != sessLogged_) {
+                logf("cam: card session %s (source %d)%s%s", a5kinproc::sessionStateName(si.state), si.source,
+                     si.why[0] ? ": " : "", si.why);
+                sessLogged_ = si.state;
+            }
+        }
 
         // ================= LIVE reads (real engine state) ====================
         // Each value below is read from the live engine through the stock
@@ -926,6 +951,16 @@ public:
                     int base = eng_->cvpdmGroupRead(1, &asp) ? imageSizeBase(asp) : -1;
                     raw = base < 0 ? -1 : base + raw;         // rawByOpt = class L0/M1/S2
                 }
+                if (item == 3 && raw >= 0) {                  // JPEG grade: JPEG format only (stock parity)
+                    int cur = -1;
+                    if (!eng_->cvpdmGroupRead(2, &cur)) return APPLY_REJECTED;
+                    if (cur < 2 || cur > 4) {
+                        logf("cam: apply %s -> refused: the file format is %s (raw%d); the a5000 offers a JPEG grade only for JPEG (RAW+JPEG is always Fine)",
+                             kApply[item].key, cur == 0 ? "RAW" : cur == 1 ? "RAW+JPEG" : "?", cur);
+                        return APPLY_REJECTED;
+                    }
+                    if (cur == raw) { logf("cam: apply %s -> already raw%d, no write", kApply[item].key, cur); return APPLY_OK; }
+                }
                 if (item == 2 && raw == 3) {                  // "jpeg": keep the current JPEG grade (Fine/Std)
                     int cur = -1;
                     if (eng_->cvpdmGroupRead(2, &cur) && cur >= 2 && cur <= 4) {
@@ -1041,6 +1076,10 @@ public:
         int raw = -1;
         if (!eng_->cvpdmGroupRead(g->eventId, &raw)) return -1;
         if (item == 2 && raw >= 2 && raw <= 4) raw = 3;          // any JPEG grade -> our "jpeg"
+        if (item == 3) {                                         // JPEG grade: Fine 3 / Std 4; RAW+JPEG = Fine;
+            if (raw == 1) raw = 3;                               // RAW: no JPEG -> not shown as a grade (-1)
+            else if (raw != 3 && raw != 4) return -1;
+        }
         if (item == 0) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // raw -> class L0/M1/S2
         for (int i = 0; i < g->nOpt; i++) if (g->rawByOpt[i] >= 0 && g->rawByOpt[i] == raw) return i;
         return -1;
@@ -1176,6 +1215,7 @@ private:
     unsigned reads_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
+    int sessLogged_;                 // last card-session state logged (-1 = none yet)
     a5kinproc::SdcomClient sdcom_;   // lazy, offset-resolved; inert until an SDCom-only apply
 };
 

@@ -9,6 +9,7 @@ const int kS1[] = { 1, 2 };
 const int kI1[] = { APPLY_UNMAPPED_VAL, 1 };
 const int kS2[] = { 0, 1, 2 };
 const int kI2[] = { 2, 0, 1 };
+const int kI3[] = { 3, 4 };
 const int kS6[] = { APPLY_UNMAPPED_VAL, 0, 1 };
 const int kS10[] = { 0, 1, 2, 3 };
 const int kS13[] = { 0 };
@@ -50,7 +51,7 @@ const ApplyEntry kApply[140] = {
     /*  0*/ { "image-size", AM_SDCOM, AR_SDCOM, AE_OPT, IK_NONE, 0, 0, 351, 0x1003, 0x00000000, kS0, 0, "SDCom msg 0x1003 param 351, A-side value from TSV" },
     /*  1*/ { "image-aspect", AM_INPROC, AR_INPROC | AR_SDCOM, AE_OPT, IK_ASPECT, 1, 0, 352, 0x1003, 0x00000000, kS1, kI1, "inproc CmnViewProcessDataMgr group 1 (TRACKB §18): 16:9=1 [V], 4:3=2 [V], 1:1=3 [V] (OSD-observed); 3:2 internal value [?] unmapped; also SDCom msg 0x1003 param 352, A-side value from TSV" },
     /*  2*/ { "storage-fmt", AM_INPROC, AR_INPROC | AR_SDCOM, AE_OPT, IK_GROUP, 2, SET_STORAGE_FMT, 330, 0x1003, 0x00000000, kS2, kI2, "inproc CmnViewProcessDataMgr group 2 (TRACKB §23): raw=0 rawjpeg=1 jpeg=2 (decode sub_21FA82 + boot OSD RAW+J=1); round-trip [V] (grpscan); also SDCom msg 0x1003 param 330, A-side value from TSV" },
-    /*  3*/ { "jpeg-quality", AM_SDCOM, AR_SDCOM, AE_INT, IK_NONE, 0, 0, 259, 0x1003, 0x00000000, 0, 0, "int param 259 (values 50,25 (emu -values); SD s_stillFormatQuality special()" },
+    /*  3*/ { "jpeg-quality", AM_INPROC, AR_INPROC, AE_NONE, IK_GROUP, 2, 0, 0, 0x0, 0x00000000, 0, kI3, "inproc CmnViewProcessDataMgr group 2 (settings/0004 s3, 0006 s8): Fine=3 Standard=4, JPEG only (the a5000 RAW+JPEG is always Fine); also TSV int param 259, but the a5000 options are not integers (fine,standard) -> no SDCom value" },
     /*  4*/ { "info-na-panorama", AM_UNMAPPED, 0, AE_NONE, IK_NONE, 0, 0, 0, 0x0, 0x00000000, 0, 0, "native-only (HDMI/USB/region/rec-folder/...): no mapping data -> [unmapped]" },
     /*  5*/ { "info-na-panorama", AM_UNMAPPED, 0, AE_NONE, IK_NONE, 0, 0, 0, 0x0, 0x00000000, 0, 0, "native-only (HDMI/USB/region/rec-folder/...): no mapping data -> [unmapped]" },
     /*  6*/ { "movie-format", AM_SDCOM, AR_SDCOM, AE_OPT, IK_NONE, 0, 0, 1792, 0x300a, 0x00000000, kS6, 0, "SDCom msg 0x300a param 1792, A-side value from TSV" },

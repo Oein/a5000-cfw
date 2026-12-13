@@ -39,12 +39,14 @@ INPROC = {
     "storage-fmt":         ("IK_GROUP",  2,  {"raw": 0, "rawjpeg": 1, "jpeg": 2}),   # boot RAW+J = internal 1
     "metering-mode":       ("IK_GROUP",  22, {"multi": 2, "center-weighted": 1, "center-spot": 4}),  # boot multi = internal 2
     "face-detection-mode": ("IK_GROUP",  31, {"off": 0, "auto": 1}),
+    "jpeg-quality":        ("IK_GROUP",  2,  {"fine": 3, "standard": 4}),     # JPEG grade of the stock Quality item
 }
 INPROC_NOTE = {
     "image-aspect":        "inproc CmnViewProcessDataMgr group 1 (TRACKB §18): 16:9=1 [V], 4:3=2 [V], 1:1=3 [V] (OSD-observed); 3:2 internal value [?] unmapped",
     "storage-fmt":         "inproc CmnViewProcessDataMgr group 2 (TRACKB §23): raw=0 rawjpeg=1 jpeg=2 (decode sub_21FA82 + boot OSD RAW+J=1); round-trip [V] (grpscan)",
     "metering-mode":       "inproc CmnViewProcessDataMgr group 22 (TRACKB §23): multi=2 center-weighted=1 center-spot=4 (decode sub_2219DE + boot multi=2); round-trip [V] in P (grpscan2)",
     "face-detection-mode": "inproc CmnViewProcessDataMgr group 31 (TRACKB §23): off=0 auto=1; round-trip [V] in P (grpscan2)",
+    "jpeg-quality":        "inproc CmnViewProcessDataMgr group 2 (settings/0004 s3, 0006 s8): Fine=3 Standard=4, JPEG only (the a5000 RAW+JPEG is always Fine)",
 }
 
 ALIAS = {"on": "true", "off": "false", "true": "on", "false": "off", "midium": "medium", "medium": "midium"}
@@ -127,7 +129,11 @@ def main():
             else:
                 pid = int(ids[0]); e["param"] = pid; e["msg"] = MOVIE_MSG.get(pid, 0x1003)
                 introw = [r for r in pr if r[4].startswith("<int")]
-                if introw:
+                numeric = all(raw.lstrip("-").isdigit() for raw, lab in it["opts"])
+                if introw and not numeric:
+                    e["note"] = "TSV int param %d, but the a5000 options are not integers (%s) -> no SDCom value" % (pid, ",".join(r for r, l in it["opts"]))
+                    e["param"] = 0
+                elif introw:
                     e["enc"] = "AE_INT"; e["covered"] = "%d/%d" % (max(it["n"], 1), max(it["n"], 1))
                     e["routes"].append("AR_SDCOM"); e["method"] = "AM_SDCOM"
                     e["note"] = "int param %d (%s)" % (pid, introw[0][7][:60])

@@ -147,9 +147,10 @@ void *worker(void *) {
     if (!eng.ok()) { uicore::logf("inproc: engine symbols NOT resolved -> abort (stock untouched)"); return 0; }
     uicore::logf("inproc: engine resolved libObj=0x%lx vu=0x%lx", eng.libObj(), eng.vu());
     // emuNAND: if the launcher reloaded the settings store and no resync is recorded (a5kresync.so
-    // absent or failed), re-initialise the engine from the store before our UI reads or writes
-    // anything (docs/RE/settings/0005). No-op without the reload marker.
-    a5kinproc::resyncIfReloaded(&eng, uicore::logf, 20);
+    // absent, still waiting or failed), watch on a background thread and re-initialise the engine
+    // from the store as soon as the camera shows a shooting screen (docs/RE/settings/0005, 0006 §6).
+    // Our setting writes are refused until then (groupSetChecked). No-op without the reload marker.
+    a5kinproc::startResyncWatcher(&eng, uicore::logf);
 
     // RE probe (file-gated; writes persistent /setting/rprobe.log). Read-only dump
     // of the stock FbContainer -> VDF OSD scanout state, for the GPU/VDF present
