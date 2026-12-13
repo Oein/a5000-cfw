@@ -40,6 +40,48 @@ sector(s) could NOT be written ... LOST` in that case. The NAND is never written
 History: boot/0021-0022 measured, in the emulator only, a guarded session that survived warm
 off -> wake (HOT resume). That is no longer the product behaviour.
 
+## Power cut during a guarded session (docs/RE/boot/0026 §4)
+
+A power cut means a battery pull or a flat battery: the power goes with none of our code running.
+It also ends the session, but without the power-off save.
+
+**The NAND is never involved.** A guarded session never writes the internal flash. After a cut
+the camera's NAND is exactly as it was before the launcher ran, and the next power-on is stock
+(emulator: byte-identical NAND after every cut tested).
+
+**What is lost** is what existed only in RAM:
+- settings changed since the last power-off save. The camera saves settings at power-off, so a
+  stock camera loses the same thing on a battery pull;
+- a file being written at that moment;
+- in the cases marked below, the card's `/setting` image.
+
+**Which writes reach the card in order.** Writes made while the card is in are written through in
+the camera's own order, like the stock sync mount. Writes made while the card was out form a
+backlog. The backlog is flushed under the `A5KFLUSH` marker: after a re-insert, or at power-off.
+
+| power cut during | card afterwards | next launcher run | lost |
+|---|---|---|---|
+| normal use (card in) | overlay image consistent up to the last completed write; no marker | accepts | the unsaved tail: settings since the last power-off save, the file in flight |
+| the power-off settings save (card in, no backlog) | consistent prefix of the save; no marker. In the emulator test, `BACKUP.BAK` was half written (cookie 0, bad checksum) and `BACKUP.BIN` held the previous valid copy | accepts; the reload takes the valid copy | the settings changed in that session |
+| a backlog flush (card was removed and re-inserted; or a power-off with a backlog) | **marker set**: image may be torn | **refuses**: `overlay image may be TORN ... To discard the card's /setting image and re-enroll it ..., run: A5K_REENROLL=1 sh .../LAUNCH.SH` | with `A5K_REENROLL=1`: the whole card `/setting` image. The image is re-copied from the camera's own `/setting`, i.e. the state before the first guarded session, since guarded sessions never write the NAND. Every setting and file saved to the card since the enroll is gone |
+| the first-run enroll | image without a header | enrolls again (first run) | nothing |
+| the module's one-sector header rewrite (store nonce at load; marker set/clear) | header unreadable | refuses. Store header: run the `a5kstore hdr ...` command it prints (the store keeps no data across sessions, nothing is lost). Overlay header: `A5K_REENROLL=1` as above | store: nothing; overlay: as for the marker |
+
+**The flush-marker window.** The window exists only while a backlog is being written. In the
+emulator the flush began 2–4 s after a re-insert, and a 61-row backlog was done 5.6 s after
+`CARD BACK` (boot/0026 §4.4, §5).
+
+**What would make that case lossless.** A redo journal:
+- the backlog is first written to a spare card area of up to 13 MB (the overlay size), then in
+  place;
+- the launcher replays it before the header check.
+
+That costs twice the card writes for every flush, a card-layout change and a replay step. It is not
+implemented.
+
+The page store (`EMUNAND.BIN`) has no cross-session hazard. Its rows are per-session (never read by a
+later session), so a half-written row is never used.
+
 ## USB during a session: MTP only (docs/RE/usb/0002)
 
 In USB Connection **Mass Storage**, and in **Auto** with a computer that takes mass storage, the
@@ -96,7 +138,11 @@ delete images on the card in the camera during a session either (0002 §4).
    interrupted and the image's FAT may be torn. The launcher then refuses (exit 1, camera
    stock) and logs how to re-enroll: `A5K_REENROLL=1 sh /android/mnt/sdcard/A5K/LAUNCH.SH`
    re-copies the camera's `/setting` into the image (the card's `/setting` contents are
-   discarded) and writes a fresh header. It never re-enrolls on its own. Finally it patches the tmpfs copy of the module (`a5kstore patch`) and checks
+   discarded) and writes a fresh header. It never re-enrolls on its own. An unreadable overlay
+   header (a power cut during its one-sector rewrite) is refused the same way and accepts the same
+   `A5K_REENROLL=1`. An unreadable store header is refused with the `a5kstore hdr` command that
+   re-creates it (no data lost: the store keeps nothing across sessions). See "Power cut during a
+   guarded session". Finally it patches the tmpfs copy of the module (`a5kstore patch`) and checks
    the patch output.
 2. `sync; umount /setting`. If this fails, nothing has changed.
 3. First run only, **enroll**: copy `/dev/nflasha2` into `SETTING.IMG` through the card

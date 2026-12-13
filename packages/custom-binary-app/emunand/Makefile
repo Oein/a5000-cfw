@@ -122,11 +122,14 @@ devbad:
 # emuNAND proper: SD-card page store (direct-mapped, cannot overflow) + STRICT + non-removable.
 # docs/RE/boot/0017. SDS_BASE_LBA is the default extent LBA; the deploy tool patches the
 # "A5KCFG01" config word in a copy of the .ko with the real LBA of the store file.
+# EMUX = extra -D flags for TEST builds only (e.g. the docs/RE/boot/0026 power-cut test knobs);
+# empty by default, so the production build is unchanged.
+EMUX ?=
 emunand: build/a5k_emunand.ko
-build/a5k_emunand.ko: a5k_nandguard.c a5k_nandguard_mod.S | build
+build/a5k_emunand.ko: a5k_nandguard.c a5k_nohot.h a5k_nandguard_mod.S | build
 	$(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
 	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame \
-	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT -DA5K_NO_UNLOAD -DA5K_GUARD_SDSTORE \
+	  -DA5K_GUARD_SHADOW -DA5K_GUARD_HEARTBEAT -DA5K_GUARD_STRICT -DA5K_NO_UNLOAD -DA5K_GUARD_SDSTORE $(EMUX) \
 	  $(if $(A5K_HB_EVERY),-DA5K_HB_EVERY=$(A5K_HB_EVERY)u,) \
 	  -Wall -c a5k_nandguard.c -o build/a5k_emunand.o
 	$(CC) -marm -march=armv7-a -mfloat-abi=soft -DA5K_NO_UNLOAD -c a5k_nandguard_mod.S -o build/a5k_nandguard_mod_perm.o
@@ -144,3 +147,26 @@ build/a5k_bkreload.ko: a5k_bkreload.c a5k_bkreload_mod.S | build
 	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_bkreload_mod.S -o build/a5k_bkreload_mod.o
 	arm-linux-gnueabi-ld -r --build-id=none build/a5k_bkreload.o build/a5k_bkreload_mod.o -o $@
 	arm-linux-gnueabi-readelf -s $@ | grep UND
+
+# One-shot pm.sus_error check modules (docs/RE/boot/0025 "smallest safe camera check", 0026 s2).
+# Same identity checks as the guard's NOHOT arming (a5k_nohot.h). init always fails -> never stays
+# loaded. a5k_nohotprobe.ko sets the word to 1, a5k_nohotpeek.ko only reads it, a5k_nohotclear.ko
+# sets it to 0; a5k_nohotprobe_bad.ko = negative test (one expected word wrong: must refuse).
+NOHOT_CC = $(CC) -marm -march=armv7-a -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+	  -fno-pic -fno-stack-protector -fno-omit-frame-pointer -mapcs-frame -Wall
+nohotprobe: build/a5k_nohotprobe.ko build/a5k_nohotpeek.ko build/a5k_nohotclear.ko build/a5k_nohotprobe_bad.ko
+build/a5k_nohotprobe_mod.o: a5k_nohotprobe_mod.S | build
+	$(CC) -marm -march=armv7-a -mfloat-abi=soft -c a5k_nohotprobe_mod.S -o $@
+build/a5k_nohotprobe.ko: a5k_nohotprobe.c a5k_nohot.h build/a5k_nohotprobe_mod.o
+	$(NOHOT_CC) -c a5k_nohotprobe.c -o build/a5k_nohotprobe.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nohotprobe.o build/a5k_nohotprobe_mod.o -o $@
+	arm-linux-gnueabi-readelf -s $@ | grep UND
+build/a5k_nohotpeek.ko: a5k_nohotprobe.c a5k_nohot.h build/a5k_nohotprobe_mod.o
+	$(NOHOT_CC) -DA5K_NOHOT_PEEK -c a5k_nohotprobe.c -o build/a5k_nohotpeek.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nohotpeek.o build/a5k_nohotprobe_mod.o -o $@
+build/a5k_nohotclear.ko: a5k_nohotprobe.c a5k_nohot.h build/a5k_nohotprobe_mod.o
+	$(NOHOT_CC) -DA5K_NOHOT_CLEAR -c a5k_nohotprobe.c -o build/a5k_nohotclear.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nohotclear.o build/a5k_nohotprobe_mod.o -o $@
+build/a5k_nohotprobe_bad.ko: a5k_nohotprobe.c a5k_nohot.h build/a5k_nohotprobe_mod.o
+	$(NOHOT_CC) -DA5K_NOHOT_SELFTEST_BAD -c a5k_nohotprobe.c -o build/a5k_nohotprobe_bad.o
+	arm-linux-gnueabi-ld -r --build-id=none build/a5k_nohotprobe_bad.o build/a5k_nohotprobe_mod.o -o $@

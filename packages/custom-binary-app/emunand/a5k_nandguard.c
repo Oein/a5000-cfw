@@ -697,6 +697,7 @@ static void sg_stream(u32 *sg, u32 npages,
 #ifdef A5K_GUARD_SDSTORE
 static u32 g_sds_wr, g_sds_rd, g_sds_ioerr;   /* bios written / read / failed */
 static u32 g_lovl_w, g_lovl_r, g_lovl_err;     /* logical-overlay requests */
+static u32 g_lovl_defer;                       /* overlay writes NOT written through: older backlog pending, no marker */
 static u32 g_ioc_n, g_ioc_rej;                 /* muminblk_ioctl calls seen / logical erases rejected */
 static u32 g_gate_susp, g_gate_res;            /* SD gate: suspends / resumes seen */
 #endif
@@ -901,7 +902,7 @@ static int   (*ks_lld_mutex)(int lock);
  * study rei/E5), polls blkdev_get_by_dev every 200 ms while AWAY, proves the identity of what comes
  * back (store header + self-LBA + per-session nonce written at load + overlay header) BEFORE
  * any write, then flushes the backlog (overlay: under a flush-in-progress marker, see flush_ovl).
- * Away longer than A5K_AWAY_MS (jiffies, counted from the first removal of an episode, or from the
+ * Away longer than A5K_AWAY_MS (CLOCK_MONOTONIC, see now_ms; counted from the first removal of an episode, or from the
  * wake after a suspend) or a different card => DETACHED. A dirty backlog that no longer fits =>
  * LATCHED, which still serves reads from RAM but fails every NAND write to the FTL; the stock FTL
  * does not survive that (it unmounts itself): it trades the session for zero NAND writes. Locks: boss_lld_udm_mutex (sds_lock) guards all row state; g_olk (a sleeping flag
@@ -935,11 +936,40 @@ static int   (*ks_lld_mutex)(int lock);
 static volatile u32 g_cs = CS_AWAY, g_card_err, g_susp, g_wgo;
 static u32  g_cref;                                /* card I/O in flight outside sds_lock */
 static u32  g_away_ms, g_settle_ms, g_back_verify, g_n_away, g_n_back;
-static volatile u32 g_away_t0;                     /* clock (ms) when the away period started */
+static volatile u32 g_away_t0, g_away_j0, g_away_m0; /* away / jiffies / monotonic clock (ms) when the away period started */
+static u32  g_ret_n, g_ret_max, g_ret_last;        /* return attempts in this episode, longest / last one (ms) */
 static unsigned long long (*ks_get_jiffies_64)(void);
 static unsigned int (*ks_jiffies_to_msecs)(unsigned long j);
-/* monotonic ms from jiffies (stops while suspended; the away clock restarts at the wake anyway) */
-static u32 now_ms(void) { return ks_get_jiffies_64 && ks_jiffies_to_msecs ? ks_jiffies_to_msecs((unsigned long)ks_get_jiffies_64()) : 0; }
+static void (*ks_ktime_get_ts)(u32 *ts);           /* struct timespec { long tv_sec; long tv_nsec; } */
+static u32 jif_ms(void) { return ks_get_jiffies_64 && ks_jiffies_to_msecs ? ks_jiffies_to_msecs((unsigned long)ks_get_jiffies_64()) : 0; }
+static u32 mono_ms(void) { u32 ts[2]; if (!ks_ktime_get_ts) return 0; ks_ktime_get_ts(ts); return ts[0] * 1000u + (ts[1] >> 20); }
+/* The away clock, ms: CLOCK_MONOTONIC (ktime_get_ts, clocksource based; stops while suspended, and
+ * the away clock restarts at a wake anyway). NOT jiffies: this kernel runs a periodic tick
+ * (tick_periodic; no NO_HZ jiffies catch-up), so jiffies advance once per timer interrupt actually
+ * taken. In the emulator ticks are lost (measured at host load 2-7) and jiffies ran at ~64 % of real time,
+ * which made DETACHED come at 186-245 s instead of 120 s (docs/RE/boot/0026 s3). ns -> ms by >> 20
+ * (no libgcc divide; the sub-second part reads up to 5 % low, still monotonic). Falls back to
+ * jiffies if ktime_get_ts does not resolve. A5K_AWAY_CLOCK_JIFFIES (test builds) = the old clock. */
+static u32 now_ms(void)
+{
+#ifndef A5K_AWAY_CLOCK_JIFFIES
+    if (ks_ktime_get_ts) return mono_ms();
+#endif
+    return jif_ms();
+}
+static int have_clock(void)
+{
+#ifdef A5K_AWAY_CLOCK_JIFFIES
+    return ks_get_jiffies_64 && ks_jiffies_to_msecs;
+#else
+    return ks_ktime_get_ts || (ks_get_jiffies_64 && ks_jiffies_to_msecs);
+#endif
+}
+#ifdef A5K_AWAY_CLOCK_JIFFIES
+static const char *clock_name(void) { return ks_jiffies_to_msecs ? "jiffies (test build)" : "loop-count"; }
+#else
+static const char *clock_name(void) { return ks_ktime_get_ts ? "monotonic" : ks_jiffies_to_msecs ? "jiffies" : "loop-count"; }
+#endif
 static const char *g_away_why = "";
 static const char *g_det_why = "";
 static u32  g_episode;                             /* 1 from going away until a return is fully verified */
@@ -1062,7 +1092,7 @@ static void go_away(const char *why)
     bd = g_sds_bdev;
     if (g_cs == CS_DET || (g_cs == CS_AWAY && !bd)) { sds_unlock(); ounlock(); return; }
     g_cs = CS_AWAY; g_sds_bdev = 0; g_settle_ms = 0; g_away_why = why; g_n_away++;
-    if (!g_episode) { g_episode = 1; g_away_ms = 0; g_away_t0 = now_ms(); }   /* a card that keeps failing
+    if (!g_episode) { g_episode = 1; g_away_ms = 0; g_away_t0 = now_ms(); g_away_j0 = jif_ms(); g_away_m0 = mono_ms(); g_ret_n = g_ret_max = g_ret_last = 0; }   /* a card that keeps failing
                                                        after each return still reaches the timeout */
     sds_unlock(); ounlock();
     while (g_cref) ks_msleep(1);
@@ -1296,9 +1326,21 @@ static int lovl_xfer(int *req, int is_write)
         if (seg_off == *(u32 *)(sg + 8)) { sg += 0x10; seg_off = 0; }
     }
     if (is_write) {
-        for (i = a; i < b; i++) set_odirty(i - g_lovl_start);
-        if ((bd = cref_get()) != 0) {
+        u32 pre = g_ondirty, already = 0;
+        for (i = a; i < b; i++) { if (odirty(i - g_lovl_start)) already++; else set_odirty(i - g_lovl_start); }
+        /* Write order on the card (power-cut consistency, docs/RE/boot/0026 s4): write through only
+         * when the card already holds every older write (no OTHER sector dirty) or the flush marker
+         * is on the card (a backlog flush is in progress and the marker covers out-of-order data).
+         * Otherwise -- the card is back after an away period and its backlog is not flushed yet --
+         * this newer write would reach the card before older dirty sectors, and a power cut in that
+         * window would leave a torn image WITHOUT the marker. Such a write stays dirty; the worker
+         * (or the suspend) flushes it with the backlog, under the marker. */
+        if (pre != already && !g_omark) { if (g_cs == CS_UP && !g_lovl_defer++) printk("a5k_nandguard: LOVL write deferred behind a %u-sector backlog (flushed under the marker)\n", pre - already); wkick(); }
+        else if ((bd = cref_get()) != 0) {
             int e = cio(2, bd, g_lovl_data + (a - g_lovl_start), b - a, m, 1, TMO_LEAF);
+#ifdef A5K_TEST_CARDW_DELAY_MS                       /* TEST builds only (boot/0026 s4): widen the power-cut window */
+            ks_msleep(A5K_TEST_CARDW_DELAY_MS);
+#endif
             cref_put();
             if (e == 0) for (i = a; i < b; i++) clr_odirty(i - g_lovl_start);
             else { g_card_err = 1; wkick(); }
@@ -1589,6 +1631,9 @@ static int flush_ovl(int who, u32 tmo)
             g_omark = 1; g_omarks++;
         }
         if (cio(who, bd, g_lovl_data + s, n, g_om + s * 512u, 1, tmo) != 0) { cref_put(); g_card_err = 1; break; }
+#ifdef A5K_TEST_CARDW_DELAY_MS                       /* TEST builds only (boot/0026 s4): widen the power-cut window */
+        ks_msleep(A5K_TEST_CARDW_DELAY_MS);
+#endif
         cref_put();
         while (n--) clr_odirty(s++);
         s--; did++;
@@ -1650,7 +1695,11 @@ int sds_worker(void *arg)
         if (g_cs == CS_UP) {
             if (g_card_err || !disk_alive(g_sds_bdev)) { go_away(g_card_err ? "card I/O error" : "card disk deleted"); continue; }
             mir_grow();
+#ifdef A5K_TEST_NO_WORKER_OVL                   /* TEST build (boot/0026 s4 case b2): leave the overlay backlog to the suspend */
+            if (flush_rows()) nap = 1;
+#else
             if (flush_ovl(1, TMO_WORKER) | flush_rows()) nap = 1;
+#endif
             else if (g_back_verify && !g_mndirty && !g_ondirty && !g_card_err) {
                 void *bd = cref_get(); int r = bd ? card_is_ours(bd, g_wbounce) : -1;
                 if (bd) cref_put();
@@ -1659,10 +1708,28 @@ int sds_worker(void *arg)
                 else g_card_err = 1;
             }
         } else {                                       /* AWAY */
-            if (ks_jiffies_to_msecs) g_away_ms = now_ms() - g_away_t0;   /* real time */
+            /* the deadline is checked before AND after a return attempt, so an attempt that blocks
+             * (blkdev open / identity read of a card that is half there) cannot push DETACHED out
+             * by more than its own duration; the attempt itself never holds a lock the leaves take */
+            if (have_clock()) g_away_ms = now_ms() - g_away_t0;   /* real time */
             else g_away_ms += nap;                     /* fallback: loop count (runs slow) */
-            if (g_away_ms >= g_settle_ms) try_return();
-            if (g_cs == CS_AWAY && g_away_ms > A5K_AWAY_MS) go_detached("card away longer than the timeout");
+            if (g_away_ms <= A5K_AWAY_MS && g_away_ms >= g_settle_ms) {
+                u32 t = now_ms();
+                try_return();
+                g_ret_last = now_ms() - t; g_ret_n++;
+                if (g_ret_last > g_ret_max) g_ret_max = g_ret_last;
+                if (have_clock()) g_away_ms = now_ms() - g_away_t0;
+            }
+#ifdef A5K_AWAY_DIAG
+            { static u32 said; if (g_away_ms / 10000u != said) { said = g_away_ms / 10000u;
+                printk("a5k_nandguard: AWAY diag: away %u ms by the %s clock; monotonic %u ms, jiffies %u ms; %u return attempts, longest %u ms, last %u ms\n",
+                       g_away_ms, clock_name(), mono_ms() - g_away_m0, jif_ms() - g_away_j0, g_ret_n, g_ret_max, g_ret_last); } }
+#endif
+            if (g_cs == CS_AWAY && g_away_ms > A5K_AWAY_MS) {
+                go_detached("card away longer than the timeout");
+                printk("a5k_nandguard: CARD DETACHED timing: away %u ms by the %s clock (monotonic %u ms, jiffies %u ms), timeout %u ms, %u return attempts (longest %u ms)\n",
+                       g_away_ms, clock_name(), mono_ms() - g_away_m0, jif_ms() - g_away_j0, A5K_AWAY_MS, g_ret_n, g_ret_max);
+            }
         }
         ks_msleep(nap);
     }
@@ -1682,6 +1749,7 @@ static int away_init(void)
     ks_get_jiffies_64   = (void *)kallsyms_lookup_name("get_jiffies_64");
     ks_jiffies_to_msecs = (void *)kallsyms_lookup_name("jiffies_to_msecs");
     if (!ks_get_jiffies_64 || !ks_jiffies_to_msecs) { ks_get_jiffies_64 = 0; ks_jiffies_to_msecs = 0; }
+    ks_ktime_get_ts     = (void *)kallsyms_lookup_name("ktime_get_ts");
     if (!ks_blkdev_put || !ks_kthread_create || !ks_wake || !ks_get_random_bytes || !ks_kthread_stop) { printk("a5k_nandguard: AWAY resolve failed\n"); return -2; }
     /* struct offsets (3.0.27 disassembly): the held disk must be the card disk, registered */
     if (!disk || *(int *)disk != (int)(g_sds_cfg.dev >> 20) || !(*(u32 *)(disk + GD_FLAGS) & GENHD_FL_UP)) {
@@ -1723,12 +1791,12 @@ static int away_init(void)
     if ((ulong)g_wtask >= (ulong)-4095) { g_wtask = 0; printk("a5k_nandguard: AWAY worker thread failed -- not loading\n"); return -12; }
     /* woken by away_start() once the hooks are live; kthread_stop()ped if a later load step fails */
     printk("a5k_nandguard: AWAY ready: overlay mirror %u KB, row mirror %u/%u rows (%u KB/chunk), away timeout %u ms (%s clock), nonce %08x%08x\n",
-           g_lovl_on ? g_lovl_nsect / 2 : 0, g_mnch * MIR_CH, MIR_NSLOT, MIR_CH * MIR_SLOT / 1024, A5K_AWAY_MS, ks_jiffies_to_msecs ? "jiffies" : "loop-count", g_nonce[0], g_nonce[1]);
+           g_lovl_on ? g_lovl_nsect / 2 : 0, g_mnch * MIR_CH, MIR_NSLOT, MIR_CH * MIR_SLOT / 1024, A5K_AWAY_MS, clock_name(), g_nonce[0], g_nonce[1]);
     return 0;
 }
 static void hb_sd(void)
 {
-    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u ioc=%u rej=%u gate s=%u r=%u | card %s%s%s%s away=%u back=%u mirror %u/%u free=%u dirty=%u conly=%u evict=%u odirty=%u omark=%u/%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res,
+    printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u defer=%u ioc=%u rej=%u gate s=%u r=%u | card %s%s%s%s away=%u back=%u mirror %u/%u free=%u dirty=%u conly=%u evict=%u odirty=%u omark=%u/%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_lovl_defer, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res,
            g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : g_cs == CS_DET ? "DETACHED" : "AWAY",
            g_cs == CS_DET ? " (" : "", g_cs == CS_DET ? g_det_why : "", g_cs == CS_DET ? ")" : "", g_n_away, g_n_back, g_mnch * MIR_CH - g_mnfree, g_mnch * MIR_CH, g_mnfree, g_mndirty, g_ncardonly, g_mevict, g_ondirty, g_omark, g_omarks);
 }
@@ -1834,7 +1902,7 @@ int sdgate_resume(void *dev, int ch, void *data)
     /* no card I/O here: after the wake im.elf deletes and re-creates the SD gendisk; the worker
      * waits A5K_SETTLE_MS, then re-acquires and proves the card. The away clock restarts now.
      * DETACHED stays DETACHED (terminal for the session): the worker never re-acquires. */
-    sds_lock(); g_away_ms = 0; g_away_t0 = now_ms(); g_settle_ms = A5K_SETTLE_MS; g_susp = 0; sds_unlock();
+    sds_lock(); g_away_ms = 0; g_away_t0 = now_ms(); g_away_j0 = jif_ms(); g_away_m0 = mono_ms(); g_ret_n = g_ret_max = g_ret_last = 0; g_settle_ms = A5K_SETTLE_MS; g_susp = 0; sds_unlock();
     g_gate_res++;
     /* With NOHOT a guarded power-off never comes back here through a power-on; this runs when the
      * suspend was aborted (a later UDIF node or a pending wakeup), or if a power-on resumed in place
@@ -1973,7 +2041,9 @@ static void sdgate_commit(void)
  * Load-time checks (all must pass, or the module refuses to load and the camera stays stock):
  * cxd90014_pm_prepare and cxd90014_pm_setup are the expected code, both address the same
  * parameter block, its pm.sus_error and pm.resume PAs are set and lie in one page of lowmem,
- * and the pm.resume word holds the PA of cxd90014_cpu_resume (what pm_setup wrote at init). */
+ * and the pm.resume word holds the PA of cxd90014_cpu_resume (what pm_setup wrote at init).
+ * The checks live in a5k_nohot.h, shared with the one-shot device check module a5k_nohotprobe.c
+ * (docs/RE/boot/0026), so the probe and the guard arm the word under identical conditions. */
 struct a5k_syscore_ops {                       /* include/linux/syscore_ops.h (3.0): list_head + 3 hooks */
     u32 node[2];
     int  (*suspend)(void);
@@ -2002,56 +2072,20 @@ void nohot_resume(void)
 }
 void nohot_shutdown(void);
 void nohot_shutdown(void) { *g_nohot_word = 1; }
-static int nohot_bl_to(const u32 *at, ulong to)  /* ARM "bl" at *at branches to `to` */
-{
-    u32 w = *at; long off;
-    if ((w & 0xff000000u) != 0xeb000000u) return 0;
-    off = (long)((w & 0x00ffffffu) << 8) >> 6;  /* sign-extended imm24 * 4 */
-    return (ulong)at + 8 + off == to;
-}
+#include "a5k_nohot.h"                      /* nohot_identify(): the checks, shared with a5k_nohotprobe.c */
 static int nohot_prepare(void)
 {
-    /* cxd90014_pm_prepare (0x400520e0): words 0..14, bl at 3 (udif_driver_suspend), 6 (wbi_drop),
-     * 12 (sleep entry), 13 (warm_boot_pm_prepare); literal 15 = parameter block (0x4037be30) */
-    static const u32 PREP[12] = { 0xe1a0c00du, 0xe92dd800u, 0xe24cb004u, 0, 0xe3500000u, 0x0a000006u,
-                                  0, 0xe59f3018u, 0xe3a00001u, 0xe5932054u, 0xe3a03103u,
-#ifdef A5K_NOHOT_SELFTEST_BAD           /* negative test build only: one expected word wrong -> must refuse */
-                                  0xe7820004u };
-#else
-                                  0xe7820003u };
-#endif
-    u32 *prep  = (u32 *)kallsyms_lookup_name("cxd90014_pm_prepare");
-    u32 *setup = (u32 *)kallsyms_lookup_name("cxd90014_pm_setup");
-    ulong resume = kallsyms_lookup_name("cxd90014_cpu_resume");
-    ulong usus   = kallsyms_lookup_name("udif_driver_suspend");
-    u32 *blk = 0, pa_res = 0, i; int bad = 0;
-    ks_register_syscore_ops = (void *)kallsyms_lookup_name("register_syscore_ops");
-    if (!prep || !setup || !resume || !usus || !ks_register_syscore_ops ||
-        (((ulong)prep | (ulong)setup | resume) & 3)) {
-        bad = 1;
-    } else {
-        for (i = 0; i < 12; i++) if (PREP[i] && prep[i] != PREP[i]) bad |= 2;
-        if (!nohot_bl_to(&prep[3], usus)) bad |= 2;
-        blk = (u32 *)(ulong)prep[15];
-        /* cxd90014_pm_setup (0x40052120): +0x70 ldr r2,[r4,#0x54]; +0x7c str r1(=0),[r2,r3]: clears
-         * pm.sus_error at init; literal +0xc4 = the same parameter block */
-        if (setup[0x70 / 4] != 0xe5942054u || setup[0x78 / 4] != 0xe3a01000u || setup[0x7c / 4] != 0xe7821003u ||
-            setup[0xc4 / 4] != (u32)(ulong)blk) bad |= 4;
-        if ((ulong)blk < 0x40000000UL || ((ulong)blk & 3)) bad |= 8;
-    }
-    if (!bad) {
-        g_nohot_pa = blk[0x54 / 4]; pa_res = blk[0x58 / 4];
-        if (g_nohot_pa == 0xffffffffu || pa_res == 0xffffffffu || (g_nohot_pa & 3) || (pa_res & 3) ||
-            (g_nohot_pa >> 12) != (pa_res >> 12) || g_nohot_pa < 0x80000000u || g_nohot_pa >= 0x8c800000u) bad |= 16;
-        else if (*(volatile u32 *)(ulong)(pa_res - 0x40000000u) != (u32)resume + 0x40000000u) bad |= 32;
-    }
+    struct nohot_id id;
+    int bad = nohot_identify(&id);
+    ks_register_syscore_ops = (void (*)(struct a5k_syscore_ops *))id.syscore;
+    g_nohot_pa = id.pa;
     if (bad) {
         printk("a5k_nandguard: *** NOHOT cannot be armed (mask %#x: prepare %p setup %p cpu_resume %08lx syscore %p, "
                "pm.sus_error %08x pm.resume %08x) -- not loading: a guarded session must never be HOT-resumed ***\n",
-               bad, prep, setup, resume, ks_register_syscore_ops, g_nohot_pa, pa_res);
+               bad, id.prep, id.setup, id.resume, id.syscore, id.pa, id.pa_res);
         return -22;
     }
-    g_nohot_word = (volatile u32 *)(ulong)(g_nohot_pa - 0x40000000u);
+    g_nohot_word = id.word;
     g_nohot_ops.suspend = nohot_suspend;
     g_nohot_ops.resume = nohot_resume;
     g_nohot_ops.shutdown = nohot_shutdown;
