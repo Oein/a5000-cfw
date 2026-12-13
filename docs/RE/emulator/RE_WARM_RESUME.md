@@ -481,6 +481,6 @@ This corrects two earlier statements: §3 item 3 ("presenting the boot mode is n
 
 Fix (`qemu-overlay/hw/arm/sony_a5000.c`, `a5k_hot_backup_bootmode()`): on the HOT branch of the boot reset the board locates the Backup RAM copy the way the loaders do (word 0 = its own PA, `BK4\0` at +0x0C), sets `0x0051000F` to 2 and adjusts the header byte-sum by the delta. Verified: two off/on cycles without SD and two with SD — uptime continues, same `im.elf` pid, tmpfs content kept.
 
-Still open: about one suspend in three crashes before the power-off line drops (abort storm; `tsk_thread_helper` in `liro.ko` unlocks a waiter object after waking its owner, whose stack frame is gone). It is independent of HOT, also happens on a stock boot, and looks like a guest SMP race exposed by emulator timing. Retry the boot when it happens. Only `system_wakeup` was tested, not the lever or S key.
+Still open: about one suspend in three crashes before the power-off line drops (abort storm; `tsk_thread_helper` in `liro.ko` unlocks a waiter object after waking its owner, whose stack frame is gone). It is independent of HOT, also happens on a stock boot, and looks like a guest SMP race exposed by emulator timing. Retry the boot when it happens. (Root-caused in RE_LIRO_SUSPEND_RACE.) Only `system_wakeup` was tested, not the lever or S key.
 
 Harness note: HMP `sendkey down 300` as a keep-alive opens the "Scene Selection" dialog, which blocks the auto power off; send no keys while waiting for it.

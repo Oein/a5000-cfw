@@ -23,6 +23,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_UPDATER_BOOT.md](RE_UPDATER_BOOT.md) | Updater boot (nflasha1 "updater core") in the emulator |
 | [RE_AUTOSTART_ENV.md](RE_AUTOSTART_ENV.md) | Clean-boot LD_PRELOAD autostart (`env.txt` / `dmode`) |
 | [RE_UART_RESUME.md](RE_UART_RESUME.md) | UART2 debug console after HOT resume: the `amba2:1:TXRIS` deadlock |
+| [RE_LIRO_SUSPEND_RACE.md](RE_LIRO_SUSPEND_RACE.md) | Suspend hang `external abort at 0xf3881f28` = `liro.ko` waker/waiter stack race exposed by MTTCG timing (not AIF, not the UI) |
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |
