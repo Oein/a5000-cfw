@@ -1000,9 +1000,30 @@ static void clr_odirty(u32 s) { if (odirty(s))  { g_odirty[s >> 5] &= ~(1u << (s
 static void sds_lock(void)    { ks_lld_mutex(1); }
 static void sds_unlock(void)  { ks_lld_mutex(0); }
 static u8  *mslotp(u32 s)     { return g_mch[s >> MIR_SHIFT] + (s & (MIR_CH - 1)) * MIR_SLOT; }
+static const char *g_latch_why = "";
+/* === USER-SPACE CONTROL + OWNERSHIP GATE (docs/RE/boot/0028) ================================
+ * /proc/a5k_emunand (created last at load, see proc_init) reports the card state in one line and
+ * takes a few root-only commands (mode 0644):
+ *   detach <why>   M1: DETACHED now (the launcher / UI do this before anything hands the card away)
+ *   hold <why>     the card is handed to someone else (USB mass storage): go AWAY, no return attempt
+ *   release        that hand-over ended: return attempts resume (with every check below)
+ *   verified <n>   the file-system ownership check of return token <n> passed (see g_vreq)
+ *   ping           the ownership checker (a5kstore watch, started by the launcher) is alive
+ * Return gate (M3): a card that comes back with the right headers and nonce is NOT written until
+ * user space has re-resolved both files through the card's file system (directory entry, first
+ * cluster, size, FAT chain / exFAT bitmap) and found the same extents: a computer that deleted or
+ * moved them, or a format, leaves the headers intact (docs/RE/usb/0002 s3-4). No answer = no write;
+ * the away timeout then ends in DETACHED. While UP, the checker repeats the check every 10 s and
+ * the worker re-reads both headers every 10 s (M2); a mismatch detaches.
+ * Hand-over detection (M4): the worker samples the card disk's open count (block_device.bd_openers)
+ * while UP; the USB mass-storage gadget filp_open()s the card when it exports it (usbg_storage
+ * storage_maincnt_setInitInfo case 1), see bdo_* below. */
+static volatile u32 g_req_det, g_hold, g_vreq, g_vtok, g_vok, g_vok_ms, g_ping_ms, g_pinged, g_hdrchk, g_hchk_ms;
+static char g_req_why[64], g_hold_why[64];
 static void latch(const char *why)
 {
     if (!g_overflow) {
+        g_latch_why = why;
         g_overflow = 1;
         printk("a5k_nandguard: *** LATCHED: %s *** -> NAND writes FAIL-CLOSED. POWER-CYCLE to recover.\n", why);
     }
@@ -1660,12 +1681,13 @@ static void mir_grow(void)
         sds_unlock();
     }
 }
+#define VOK_MS 15000u                              /* a granted ownership check is used within this time */
 static void try_return(void)
 {
     void *bd = ks_blkdev_get(g_sds_cfg.dev, 3 /* FMODE_READ|FMODE_WRITE */, 0);
     int r;
-    if ((ulong)bd >= (ulong)-4095) return;             /* not there (yet) */
-    if (!disk_alive(bd)) { ks_blkdev_put(bd, 3); return; }
+    if ((ulong)bd >= (ulong)-4095) { g_vreq = 0; g_vok = 0; return; }   /* not there (yet): a pending check is void */
+    if (!disk_alive(bd)) { ks_blkdev_put(bd, 3); g_vreq = 0; g_vok = 0; return; }
     r = card_is_ours(bd, g_wbounce);
     if (r < 0) { ks_blkdev_put(bd, 3); return; }       /* not readable yet: retry */
     if (r == 0) {
@@ -1673,12 +1695,35 @@ static void try_return(void)
         go_detached("a different card (or another session's store) was inserted");
         return;
     }
+    /* M3: headers and nonce match, but a computer may have deleted / moved the files (the headers
+     * survive that) or the card may have been formatted. Nothing is written until user space has
+     * re-resolved both files and found the same extents (proc "verified <token>"). */
+    if (!(g_vreq && g_vok == g_vtok && now_ms() - g_vok_ms < VOK_MS)) {
+        ks_blkdev_put(bd, 3);
+        if (!g_vreq || (g_vok == g_vtok && now_ms() - g_vok_ms >= VOK_MS)) {
+            g_vok = 0; g_vtok++; g_vreq = 1;
+            printk("a5k_nandguard: CARD BACK #%u pending: headers and session nonce match; waiting for the file-system ownership "
+                   "check of both files (token %u, a5kstore watch) before any write\n", g_n_back + 1, g_vtok);
+        }
+        return;
+    }
     sds_lock();
-    if (g_susp || g_overflow) { sds_unlock(); ks_blkdev_put(bd, 3); return; }   /* a suspend began meanwhile */
-    g_sds_bdev = bd; g_card_err = 0; g_cs = CS_UP; g_n_back++; g_back_verify = 1;
+    if (g_susp || g_overflow || g_cs != CS_AWAY || g_req_det || g_hold) { sds_unlock(); ks_blkdev_put(bd, 3); return; }   /* a suspend / detach / hold began meanwhile */
+    g_sds_bdev = bd; g_card_err = 0; g_cs = CS_UP; g_n_back++; g_back_verify = 1; g_vreq = 0;
     sds_unlock();
-    printk("a5k_nandguard: CARD BACK #%u after ~%u ms: store + overlay headers and session nonce match; flushing %u rows, %u overlay sectors\n",
-           g_n_back, g_away_ms, g_mndirty, g_ondirty);
+    printk("a5k_nandguard: CARD BACK #%u after ~%u ms: store + overlay headers and session nonce match, file-system ownership verified (token %u); flushing %u rows, %u overlay sectors\n",
+           g_n_back, g_away_ms, g_vtok, g_mndirty, g_ondirty);
+}
+/* M4 diagnostics / signal: open count of the card disk (struct block_device: bd_dev @0, bd_openers @4,
+ * bd_part_count @0x54, bd_disk @0x5c = BD_DISK), sampled by the worker while it holds the handle. */
+static volatile int g_bdo, g_bdo_pc, g_bdo_base = -1, g_bdo_said, g_bdo_hi;
+static volatile u32 g_probe_ms;                    /* the ownership checker has the disk open ("probe"), 5 s at most */
+/* openers allowed above the base: the checker's own short read-only open while it says so */
+static int bdo_allow(void) { u32 p = g_probe_ms; return p && now_ms() - p < 5000u ? 1 : 0; }
+static void bdo_sample(void *bd)
+{
+    if (!bd || *(u32 *)bd != g_sds_cfg.dev) { g_bdo = -1; return; }
+    g_bdo = *(int *)((u8 *)bd + 4); g_bdo_pc = *(int *)((u8 *)bd + 0x54);
 }
 int sds_worker(void *arg);
 int sds_worker(void *arg)
@@ -1690,10 +1735,37 @@ int sds_worker(void *arg)
             if (g_sds_bdev) go_away("latched");
             ks_msleep(1000); continue;
         }
+        if (g_req_det && g_cs != CS_DET) {             /* M1: user space asked (proc "detach") */
+            go_detached(g_req_why[0] ? g_req_why : "requested from user space");
+            continue;
+        }
         if (g_susp) { ks_msleep(50); continue; }
         if (g_cs == CS_DET) { ks_msleep(1000); continue; }   /* DETACHED: never touch the card again */
         if (g_cs == CS_UP) {
+            if (g_hold) { go_away(g_hold_why[0] ? g_hold_why : "card handed over (user space)"); continue; }
             if (g_card_err || !disk_alive(g_sds_bdev)) { go_away(g_card_err ? "card I/O error" : "card disk deleted"); continue; }
+            {   /* M4: the card disk gained an opener (the USB mass-storage gadget opens it to export it) */
+                void *bd = cref_get(); int o, b;
+                if (bd) { bdo_sample(bd); cref_put(); }
+                o = g_bdo; b = g_bdo_base;
+                if (o >= 0 && b < 0) g_bdo_base = o;
+#ifndef A5K_BDO_DIAG_ONLY
+                /* 3 samples in a row (~0.6 s): a stray short open (a shell `dd`, the launcher of
+                 * an earlier run) is not a hand-over; the export lasts as long as the cable */
+                else if (o >= 0 && o > b + bdo_allow() && ++g_bdo_hi >= 3) {
+                    g_bdo_hi = 0;
+                    printk("a5k_nandguard: CARD HANDED OVER: the card disk gained an opener (open count %d, was %d; "
+                           "USB mass storage exports the card this way) -- stopping card writes\n", o, b);
+                    go_away("card opened by another driver (USB mass storage)");
+                    g_hold = 2;                        /* released when the open count is back (worker, AWAY) */
+                    continue;
+                }
+#endif
+                else {
+                    if (o >= 0 && o <= b + bdo_allow()) g_bdo_hi = 0;
+                    if (o >= 0 && o != b && g_bdo_said != o) { g_bdo_said = o; printk("a5k_nandguard: card disk open count %d (base %d)\n", o, b); }
+                }
+            }
             mir_grow();
 #ifdef A5K_TEST_NO_WORKER_OVL                   /* TEST build (boot/0026 s4 case b2): leave the overlay backlog to the suspend */
             if (flush_rows()) nap = 1;
@@ -1703,9 +1775,15 @@ int sds_worker(void *arg)
             else if (g_back_verify && !g_mndirty && !g_ondirty && !g_card_err) {
                 void *bd = cref_get(); int r = bd ? card_is_ours(bd, g_wbounce) : -1;
                 if (bd) cref_put();
-                if (r == 1) { g_back_verify = 0; g_episode = 0; printk("a5k_nandguard: CARD BACK #%u: backlog flushed, headers read back OK (wr %u)\n", g_n_back, g_sds_wr); }
+                if (r == 1) { g_back_verify = 0; g_episode = 0; g_hchk_ms = now_ms(); printk("a5k_nandguard: CARD BACK #%u: backlog flushed, headers read back OK (wr %u)\n", g_n_back, g_sds_wr); }
                 else if (r == 0) go_detached("store header changed after the return flush");
                 else g_card_err = 1;
+            } else if (!g_card_err && now_ms() - g_hchk_ms >= 10000u) {   /* M2: both headers, every 10 s while UP */
+                void *bd = cref_get(); int r = bd ? card_is_ours(bd, g_wbounce) : -1;
+                if (bd) cref_put();
+                g_hchk_ms = now_ms(); g_hdrchk++;
+                if (r == 0) go_detached("the store or overlay header on the card changed while the session was writing it");
+                else if (r < 0 && bd) g_card_err = 1;
             }
         } else {                                       /* AWAY */
             /* the deadline is checked before AND after a return attempt, so an attempt that blocks
@@ -1713,7 +1791,20 @@ int sds_worker(void *arg)
              * by more than its own duration; the attempt itself never holds a lock the leaves take */
             if (have_clock()) g_away_ms = now_ms() - g_away_t0;   /* real time */
             else g_away_ms += nap;                     /* fallback: loop count (runs slow) */
-            if (g_away_ms <= A5K_AWAY_MS && g_away_ms >= g_settle_ms) {
+            if (g_hold == 2) {                         /* M4 hand-over: ends when the extra opener is gone */
+                void *bd = ks_blkdev_get(g_sds_cfg.dev, 3, 0);
+                if ((ulong)bd < (ulong)-4095) {
+                    if (disk_alive(bd)) {
+                        bdo_sample(bd);                /* includes our own open, as the base does */
+                        if (g_bdo >= 0 && g_bdo <= g_bdo_base + bdo_allow()) {
+                            g_hold = 0;
+                            printk("a5k_nandguard: CARD HAND-OVER ended (open count %d, base %d): return attempts resume (headers, nonce, ownership check)\n", g_bdo, g_bdo_base);
+                        }
+                    }
+                    ks_blkdev_put(bd, 3);
+                }
+            }
+            if (g_away_ms <= A5K_AWAY_MS && g_away_ms >= g_settle_ms && !g_hold) {
                 u32 t = now_ms();
                 try_return();
                 g_ret_last = now_ms() - t; g_ret_n++;
@@ -1799,6 +1890,106 @@ static void hb_sd(void)
     printk("a5k_nandguard: HB sd bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u err=%u defer=%u ioc=%u rej=%u gate s=%u r=%u | card %s%s%s%s away=%u back=%u mirror %u/%u free=%u dirty=%u conly=%u evict=%u odirty=%u omark=%u/%u\n", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_lovl_err, g_lovl_defer, g_ioc_n, g_ioc_rej, g_gate_susp, g_gate_res,
            g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : g_cs == CS_DET ? "DETACHED" : "AWAY",
            g_cs == CS_DET ? " (" : "", g_cs == CS_DET ? g_det_why : "", g_cs == CS_DET ? ")" : "", g_n_away, g_n_back, g_mnch * MIR_CH - g_mnfree, g_mnch * MIR_CH, g_mnfree, g_mndirty, g_ncardonly, g_mevict, g_ondirty, g_omark, g_omarks);
+}
+/* === /proc/a5k_emunand (see the USER-SPACE CONTROL note at latch()) ====================== */
+static int   (*ks_snprintf)(char *buf, u32 n, const char *fmt, ...);
+static ulong (*ks_copy_to_user)(void *to, const void *from, ulong n);
+static void *(*ks_proc_create_data)(const char *name, u32 mode, void *parent, const void *fops, void *data);
+static void *g_pfops[32];                          /* struct file_operations (3.0): owner, llseek, read @8, write @12, ... */
+static u32   g_proc_on;
+static const char *cs_name(void)
+{ return g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : g_cs == CS_DET ? "DETACHED" : "AWAY"; }
+static int proc_line(char *b, u32 n)
+{
+    const char *sub = g_overflow || g_cs == CS_DET ? "-" : g_hold ? "hold" : g_vreq ? "verify" : g_back_verify ? "flush" : "-";
+    const char *why = g_overflow ? g_latch_why : g_cs == CS_DET ? g_det_why : g_hold ? g_hold_why : g_cs == CS_AWAY ? g_away_why : "";
+    int w = g_pinged ? (int)((now_ms() - g_ping_ms) / 1000u) : -1;
+    return ks_snprintf(b, n, "state=%s sub=%s away=%u back=%u dirty=%u odirty=%u wr=%u rd=%u hdrchk=%u vtok=%u vok=%u hold=%u watch=%d "
+                       "opn=%d base=%d prb=%d awayms=%u nonce=%08x%08x why=%s\n",
+                       cs_name(), sub, g_n_away, g_n_back, g_mndirty, g_ondirty, g_sds_wr, g_sds_rd, g_hdrchk, g_vtok, g_vok, g_hold, w,
+                       g_bdo, g_bdo_base, bdo_allow(), g_cs == CS_AWAY ? g_away_ms : 0, g_nonce[0], g_nonce[1], why ? why : "");
+}
+int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos);
+int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos)
+{
+    char b[400]; int len; u32 k;
+    (void)f;
+    len = proc_line(b, sizeof b);
+    if (len < 0) return -5;
+    if (len > (int)sizeof b - 1) len = sizeof b - 1;
+    if (*pos >= len) return 0;
+    k = (u32)(len - *pos); if (k > n) k = n;
+    if (ks_copy_to_user(ubuf, b + *pos, k)) return -14;
+    *pos += k;
+    return (int)k;
+}
+static int pfx(const char *s, const char *p) { while (*p) if (*s++ != *p++) return 0; return 1; }
+static void scpy(char *d, const char *s, u32 n) { u32 i = 0; while (s[i] && i < n - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+/* wait (process context) until cond() holds or tmo ms passed; 1 = held */
+static int pwait(int (*cond)(void), u32 tmo)
+{ u32 t = 0; while (!cond() && t < tmo) { wkick(); ks_msleep(50); t += 50; } return cond(); }
+static int c_det(void)  { return g_cs == CS_DET || g_overflow; }
+static int c_off(void)  { return g_cs != CS_UP || g_overflow; }
+int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos);
+int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
+{
+    char b[80]; u32 k = n < sizeof b - 1 ? n : sizeof b - 1, v = 0; const char *a;
+    (void)f; (void)pos;
+    if (ks_copy_from_user(b, ubuf, k)) return -14;
+    b[k] = 0;
+    while (k && (b[k - 1] == '\n' || b[k - 1] == ' ' || b[k - 1] == '\r')) b[--k] = 0;
+    if (pfx(b, "ping")) { g_ping_ms = now_ms(); g_pinged = 1; return (int)n; }
+    if (pfx(b, "probe end")) { g_probe_ms = 0; return (int)n; }
+    if (pfx(b, "probe")) { u32 t = now_ms(); g_probe_ms = t ? t : 1; return (int)n; }
+    if (pfx(b, "detach")) {                            /* M1 */
+        a = b[6] == ' ' ? b + 7 : "";
+        if (!g_req_det) {
+            scpy(g_req_why, *a ? a : "requested from user space", sizeof g_req_why);
+            printk("a5k_nandguard: DETACH requested from user space (%s)\n", g_req_why);
+            g_req_det = 1;
+        }
+        return pwait(c_det, 30000) ? (int)n : -11;    /* returns once no card write can happen any more */
+    }
+    if (pfx(b, "hold")) {
+        a = b[4] == ' ' ? b + 5 : "";
+        if (g_cs == CS_DET || g_overflow) return (int)n;
+        scpy(g_hold_why, *a ? a : "card handed over (user space)", sizeof g_hold_why);
+        if (!g_hold) { printk("a5k_nandguard: HOLD requested from user space (%s): no card write until 'release'\n", g_hold_why); g_hold = 1; }
+        return pwait(c_off, 30000) ? (int)n : -11;
+    }
+    if (pfx(b, "release")) {                           /* a user-space hold only: the kernel's hand-over hold (2) ends by itself */
+        if (g_hold == 1) { printk("a5k_nandguard: HOLD released from user space: return attempts resume (headers, nonce, ownership check)\n"); g_hold = 0; }
+        wkick(); return (int)n;
+    }
+    if (pfx(b, "verified ")) {
+        for (a = b + 9; *a >= '0' && *a <= '9'; a++) v = v * 10 + (u32)(*a - '0');
+        if (!g_vreq || v != g_vtok) return -22;       /* stale or unknown token */
+        g_vok_ms = now_ms(); g_vok = v;
+        printk("a5k_nandguard: ownership check %u passed (user space): both files still own their extents\n", v);
+        wkick(); return (int)n;
+    }
+    return -22;
+}
+/* last step of the load, cannot fail the load (an entry created earlier would dangle if a later step
+ * refused). Without the node: the UI falls back to the kernel log, and a card return can never pass the
+ * ownership gate, so a removal ends in DETACHED (fail-safe). */
+static void proc_init(void)
+{
+    void *pde;
+    ks_snprintf         = (void *)kallsyms_lookup_name("snprintf");
+    ks_copy_to_user     = (void *)kallsyms_lookup_name("__copy_to_user");
+    ks_copy_from_user   = (void *)kallsyms_lookup_name("__copy_from_user");
+    ks_proc_create_data = (void *)kallsyms_lookup_name("proc_create_data");
+    if (!ks_snprintf || !ks_copy_to_user || !ks_copy_from_user || !ks_proc_create_data) {
+        printk("a5k_nandguard: *** PROC resolve failed: no /proc/a5k_emunand (card returns cannot be verified -> DETACHED on a removal) ***\n");
+        return;
+    }
+    g_pfops[2] = (void *)a5k_proc_read;
+    g_pfops[3] = (void *)a5k_proc_write;
+    pde = ks_proc_create_data("a5k_emunand", 0100644u /* S_IFREG | 0644: root writes */, 0, g_pfops, 0);
+    if (!pde) { printk("a5k_nandguard: *** PROC /proc/a5k_emunand not created (card returns cannot be verified -> DETACHED on a removal) ***\n"); return; }
+    g_proc_on = 1;
+    printk("a5k_nandguard: PROC /proc/a5k_emunand ready (state line; detach / hold / release / verified / ping)\n");
 }
 /* after the hooks are live: the card is UP, start the worker */
 static void away_start(void)
@@ -2609,6 +2800,7 @@ int init_module(void)
     sdgate_commit();       /* card suspend/resume reordered around mumindrv (docs/RE/boot/0021) */
     nohot_commit();        /* every power-off ends the session: no HOT resume (docs/RE/boot/0025) */
     away_start();          /* card UP, worker thread running (docs/RE/boot/0021) */
+    proc_init();           /* /proc/a5k_emunand: state + user-space control (docs/RE/boot/0028) */
 #endif
     printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
            g_nhk, (void *)g_tr);

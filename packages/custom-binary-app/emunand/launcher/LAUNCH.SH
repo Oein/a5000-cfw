@@ -31,12 +31,20 @@
 #   computer that deletes A5K/ files or formats the card makes the guard write over other files.
 #   Part 1 therefore refuses to start unless USB Connection (Backup 0x0107001F) is MTP (03) on the
 #   camera, and after the reload sets it to MTP in the card's settings too (only the card copy).
-#   5b. engine resync (docs/RE/settings/0005): the camera built its setting models from the
+#   5a. ownership checker (docs/RE/boot/0028): `a5kstore watch` is started (it daemonizes) with
+#      the two extents just resolved. Through /proc/a5k_emunand it re-resolves both files through
+#      the card's file system whenever the card comes back (the guard writes nothing until it
+#      says so) and every 10 s while the card is up, and tells the guard to hold while the
+#      camera's own card file system is gone (USB mass storage). Not running = a card removal
+#      ends in DETACHED (logged loudly; not a launch failure).
+#   5b. engine resync (docs/RE/settings/0005, 0006): the camera built its setting models from the
 #      NAND at boot, so right after the reload it still shows -- and on the next setting change
 #      would store back -- the NAND values. A5KRSYNC.SO (one-shot) is injected into im.elf with
 #      a5kinject; it calls the stock set-init for the current mode (what the stock mode selector
-#      does), which re-reads the reloaded store. Outcome in /android/a5k/resync.res; a failure
-#      leaves the camera running and gives exit 4 (unless something worse happened).
+#      does), which re-reads the reloaded store. It waits without a time limit for a shooting
+#      screen; its progress is in /android/a5k/resync.state (WAIT / OK / FAIL), its outcome in
+#      resync.res. Still WAITing after A5K_RESYNC_WAIT s = pending (exit 5, not a failure: it
+#      finishes by itself when a shooting screen opens); FAIL = exit 4.
 #
 # Part 1c, USB channel (A5K_PARTS contains usbx and A5K/A5KUSBX.SO is on the card): inject the
 #   ext-cmd plug-in a5kusbx.so (packages/custom-binary-app/usb, docs/RE/usb/0001-0002) so that a
@@ -62,11 +70,16 @@
 #           the card values. The card values are intact until then. Our UI re-tries the resync
 #           before its first setting write and refuses the write if it still fails. Selecting
 #           a shooting mode in the stock mode selector also re-syncs.
+#       5 = everything requested is up; the engine resync is still PENDING: a5kresync.so waits for
+#           a shooting screen (a menu, playback or a dialog is in front) and finishes by itself
+#           (resync.res / resync.done). Not a failure. Until then the camera shows the internal-NAND
+#           values; a stock-menu change of image size / aspect / quality made before it is repaired
+#           to the card values, other settings changed then are logged (docs/RE/settings/0006 s4).
 # Env (optional): A5K_CARD (default /android/mnt/sdcard), A5K_DISK (default /dev/mmca),
 # A5K_PARTS=emunand,ui,usbx (default all three; "ui" alone = UI without the emuNAND, "emunand"
 # alone = no UI, "usbx" alone = only the USB channel on a stock camera),
 # A5K_UI_WAIT (seconds to wait for the UI log line, default 60),
-# A5K_RESYNC_WAIT (seconds to wait for the resync result, default 70),
+# A5K_RESYNC_WAIT (seconds to wait for the resync result before calling it pending, default 15),
 # A5K_REENROLL=1 (re-enroll the overlay image from the camera's /setting, discarding the card's
 # /setting contents; the way out after an interrupted flush),
 # A5K_FAULT=enroll|insmod (TEST ONLY: inject a failure after the umount to exercise the
@@ -92,7 +105,7 @@ case ",$PARTS," in *,usbx,*) DO_USBX=1 ;; *) DO_USBX=0 ;; esac
 USBX=n/a                      # USB channel outcome (part 1c), for the result line
 BK=/usr/bin/bk.elf            # stock Backup tool: USB Connection = 0x0107001F (01 Auto, 02 Mass Storage, 03 MTP)
 UIWAIT=${A5K_UI_WAIT:-60}
-RSWAIT=${A5K_RESYNC_WAIT:-70}
+RSWAIT=${A5K_RESYNC_WAIT:-15}
 RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
 DLOPEN=c37cc                  # __libc_dlopen_mode in the firmware 1.10 libc-2.11.2 (Thumb)
 EMU=skipped                   # part 1 outcome, for the result line
@@ -151,6 +164,22 @@ if [ -f "$LOG" ]; then           # keep the card log small
     [ "${5:-0}" -gt 65536 ] 2>/dev/null && $B mv -f "$LOG" "$DIR/LAUNCH.OLD"
 fi
 log "---- launcher start (card $CARD, disk $DISK, parts $PARTS) ----"
+
+# ---- 5a. ownership checker (docs/RE/boot/0028); needs $T and the extents in $RUN/extents -------
+watcher() {
+    [ -f /proc/a5k_emunand ] || { log "*** WATCH: /proc/a5k_emunand absent (module without the state node): card returns cannot be verified, a card removal ends in DETACHED ***"; return 0; }
+    for p in $($B pidof a5kstore 2>/dev/null); do
+        # argv is NUL-separated; busybox grep matches inside it (the camera's busybox has no tr)
+        $B grep -q "watch" "/proc/$p/cmdline" 2>/dev/null && { log "WATCH: ownership checker already running (pid $p)"; return 0; }
+    done
+    set -- $(cat "$RUN/extents" 2>/dev/null)
+    [ $# = 4 ] || { log "*** WATCH: no extents recorded in $RUN/extents: ownership checker NOT started (a card removal ends in DETACHED) ***"; return 0; }
+    o=$("$RUN/a5kstore" watch "$DISK" $1 $2 $3 $4 "$CARD" 2>&1)
+    case "$o" in watch=started*) log "WATCH: ownership checker started ($o; log $RUN/watch.log)" ;;
+        *) log "*** WATCH: ownership checker did not start ($o): a card removal ends in DETACHED ***" ;; esac
+    $B sleep 1
+    l=; read l < /proc/a5k_emunand; log "  guard: ${l%% why=*}"
+}
 
 emunand_up() {
 # ---- 1. checks (camera untouched) ---------------------------------------------------------
@@ -274,6 +303,8 @@ fi
 PID2=$(imelf) || loud "im.elf vanished"
 log "emuNAND UP (enroll=$ENROLL store=$E image=$L im.elf=$PID2)"
 EMU=up
+echo "$E $ES $L $LS" > "$RUN/extents"
+watcher
 $B rm -f "$RUN/resync.done" "$RUN/resync.res"
 echo "$l" > "$RUN/bkreload.done"          # tmpfs marker: the store was reloaded in this boot
 }
@@ -303,7 +334,12 @@ resync() {
     PID=$(imelf) || { log "RESYNC FAIL: im.elf is not running"; return 0; }
     if $B grep -q a5kresync "/proc/$PID/maps" 2>/dev/null; then   # dlopen would not run it again
         r=; [ -f "$RUN/resync.res" ] && read r < "$RUN/resync.res"
-        log "RESYNC FAIL: a5kresync.so already injected in this boot (its result: ${r:-none}); power-cycle to retry"
+        st=; [ -f "$RUN/resync.state" ] && read st < "$RUN/resync.state"
+        case "$r:$st" in
+            OK*) RSYNC=ok; log "RESYNC OK (earlier run in this boot): ${r#OK }" ;;
+            :WAIT*) RSYNC=pending; log "RESYNC PENDING: a5kresync.so (injected earlier in this boot) still waits: ${st#WAIT }" ;;
+            *) log "RESYNC FAIL: a5kresync.so already injected in this boot (its result: ${r:-none}); power-cycle to retry" ;;
+        esac
         return 0
     fi
     log "RESYNC: injecting $RUN/a5kresync.so into im.elf pid $PID"
@@ -320,9 +356,13 @@ resync() {
     [ -f "$RUN/resync.log" ] && while read x; do log "  resync.log: $x"; done < "$RUN/resync.log"
     n=; read n < "/proc/$PID/comm" 2>/dev/null
     [ "$n" = im.elf ] || loud "im.elf pid $PID died during the resync"
+    st=; [ -f "$RUN/resync.state" ] && read st < "$RUN/resync.state"
     case "$r" in
         OK*) RSYNC=ok; log "RESYNC OK: ${r#OK }" ;;
-        "")  log "RESYNC FAIL: no result in $RUN/resync.res after $RSWAIT s" ;;
+        "")  case "$st" in
+                 WAIT*) RSYNC=pending; log "RESYNC PENDING: ${st#WAIT } -- a5kresync.so keeps waiting for a shooting screen and finishes on its own (resync.res)" ;;
+                 *)     log "RESYNC FAIL: no result in $RUN/resync.res after $RSWAIT s (state: ${st:-none})" ;;
+             esac ;;
         *)   log "RESYNC FAIL: $r" ;;
     esac
     return 0
@@ -332,6 +372,7 @@ if [ $DO_EMU = 1 ]; then
     if $B grep -q "^$MOD " /proc/modules 2>/dev/null; then
         log "emuNAND: guard already loaded -- part 1 skipped"; EMU=already
         [ -f "$RUN/bkreload.done" ] && { [ -f "$RUN/resync.done" ] && RSYNC=ok || resync; }
+        T=$RUN/a5kstore; [ -x "$T" ] && watcher
     else
         emunand_up
         resync
@@ -365,6 +406,9 @@ done_ok() {
     if [ "$RSYNC" != ok ] && [ "$RSYNC" != n/a ] && [ -f "$RUN/resync.done" ]; then RSYNC="ok (by the UI)"; fi
     case "$RSYNC" in
         ok*|n/a) log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
+        pending)
+            log "engine re-sync pending: it runs by itself when a shooting screen opens; a stock menu change before that is repaired for image size / aspect / quality and logged for the rest"
+            log "result: emuNAND $EMU, resync pending, usbx $USBX, UI $1 (exit 5)"; $B rm -rf "$RUN/launch.lock"; exit 5 ;;
     esac
     log "*** engine NOT re-synced after the settings reload: the camera shows the internal-NAND values; do not change settings in the stock menu this session (or select a shooting mode first) ***"
     log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 4)"

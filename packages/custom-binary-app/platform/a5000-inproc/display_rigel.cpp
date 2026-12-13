@@ -1405,6 +1405,12 @@ void funcModeTick() {
         }
     }
     Engine *e = g_hts.eng;
+    // Until the first hand-to-stock / stock-shooting begin, g_hts.eng is null; fall back to the
+    // display's engine so the gate also works then. Found in usb/0002 s5.4: after a USB session the
+    // stock engine comes back in funcMode 21 (playback) while our UI kept its own screen up, all
+    // engine reads -1 and the half-press never reaching stock. The gate hands over (stock playback
+    // in front, keys to stock) and resumes once stock is back in a shooting funcMode (boot/0028).
+    if (!e && g_fmEng && g_fmEng->ok()) { g_hts.eng = g_fmEng; e = g_fmEng; uicore::logf("hts: funcMode gate armed with the display engine"); }
     if (!e || !e->ok()) return;
     long now = hts_mono_ms();
     static long last = 0;
@@ -1413,10 +1419,12 @@ void funcModeTick() {
     int m = e->currentFuncEventMode();
     g_funcMode = m;
     bool stockView = funcModeIsStockView(m) || !e->viewIsNative();
+    static int pdAtGate = 0;              // stock present-disable state when the gate engaged
     if (stockView && !g_hts.active) {
         g_hts.autoStock = 1;
         __sync_synchronize();
         g_hts.active = 1;
+        pdAtGate = g_pdSet;
         presentDisable(false);
         handToStock_forceReleaseInput();
         uicore::logf("hts: funcMode gate -> STOCK (funcMode=%d) our overlay off", m);
@@ -1425,7 +1433,11 @@ void funcModeTick() {
         if (!g_hts.passthrough) {
             g_hts.active = 0;
             __sync_synchronize();
-            presentDisable(true);
+            // put the stock present back the way it was: re-disable it only if it was disabled
+            // when the gate engaged (our menu was up). On the shooting screen the in-place present
+            // needs stock submits to re-latch our buffer (measured boot/0028: re-disabling it there
+            // left the stock frame on the panel after a USB session).
+            if (pdAtGate) presentDisable(true);
         }
         uicore::logf("hts: funcMode gate -> back to shooting (funcMode=%d)", m);
     }

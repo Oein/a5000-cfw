@@ -40,6 +40,9 @@ final class CamState {
     boolean guardLoaded;
     boolean reloadDone;
     boolean resyncDone;
+    boolean resyncPending;      // resync.state "WAIT ...": a5kresync.so waits for a shooting screen (launcher exit 5)
+    String guardState;          // /proc/a5k_emunand state= (UP / AWAY / DETACHED / LATCHED), null = no node
+    String guardWhy;            // its why= (reason of DETACHED / LATCHED / AWAY)
     boolean uiRunning;
     boolean uiStopped;
     boolean launcherBusy;
@@ -127,6 +130,19 @@ final class CamState {
         }
         reloadDone = new File(RUN, "bkreload.done").isFile();
         resyncDone = new File(RUN, "resync.done").isFile();
+        List<String> rs = readLines(new File(RUN, "resync.state"), 2);
+        resyncPending = !resyncDone && rs != null && !rs.isEmpty() && rs.get(0).startsWith("WAIT");
+        // the guard's state node (docs/RE/boot/0028): one line "state=.. sub=.. ... why=<text>"
+        List<String> gl = readLines(new File("/proc/a5k_emunand"), 2);
+        if (gl != null && !gl.isEmpty()) {
+            String l = gl.get(0);
+            int i = l.indexOf("state="), w = l.indexOf(" why=");
+            if (i >= 0) {
+                int e = l.indexOf(' ', i);
+                guardState = l.substring(i + 6, e < 0 ? l.length() : e);
+                guardWhy = w >= 0 ? l.substring(w + 5).trim() : "";
+            }
+        }
         // The UI logs "uicore UI running" when it comes up and "loop ended" when it stops (the
         // stop file /a5k/stop asks it to; it deletes that file on the way out). Only the last of
         // the two lines counts. A stopped UI stays injected, so the launcher will not start it
@@ -258,7 +274,17 @@ final class CamState {
         }
         StringBuilder b = new StringBuilder("emuNAND up");
         b.append(reloadDone ? ", settings reloaded" : "");
-        b.append(resyncDone ? ", engine re-synced" : ", engine NOT re-synced");
+        b.append(resyncDone ? ", engine re-synced"
+                : resyncPending ? ", engine re-sync pending (it runs by itself once the shooting screen is in front)"
+                : ", engine NOT re-synced");
+        if (guardState != null) {
+            b.append(", card ").append(guardState);
+            if ("DETACHED".equals(guardState) || "LATCHED".equals(guardState))
+                b.append(" (the card is no longer written; settings changed from now on are lost at power-off")
+                        .append(guardWhy != null && guardWhy.length() > 0 ? ": " + guardWhy : "").append(')');
+            else if ("AWAY".equals(guardState))
+                b.append(" (put the card back within 2 minutes)");
+        }
         b.append(uiRunning ? ", custom UI up"
                 : uiStopped ? ", custom UI stopped (back after switching off and on and starting again)"
                 : ", custom UI not up");
@@ -274,6 +300,8 @@ final class CamState {
             case 3: return "custom UI not up; emuNAND is unaffected";
             case 4: return "up, but the engine was not re-synced: do not change settings in the stock menu"
                     + " this session (or select a shooting mode first)";
+            case 5: return "everything is up; the engine re-sync is still pending: it finishes by itself as soon as"
+                    + " the shooting screen is in front (close the menu / playback). Not a failure";
             default: return code < 0 ? "" : "unknown exit code";
         }
     }

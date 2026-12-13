@@ -37,6 +37,15 @@ bool menuActionEntry(const char *key, const char *label, MenuActionDesc *out);
 // actions run ONLY when this is true AND the user confirmed. Safe actions ignore it.
 bool menuActionGateEnabled();
 
+// emuNAND card session (docs/RE/boot/0028): actions refused while the guard owns two files on the
+// card (cardSession = CameraState::cardSession; refused in CARD_UP and CARD_AWAY, allowed in NONE /
+// DETACHED / LATCHED, where the guard no longer writes the card):
+//   USBAUTO (USB connection picker): any mode but MTP hands the card's blocks to a computer;
+//   FORMAT: a quick format frees the guard's extents while it keeps writing them;
+//   INITIAL_SETTING (settings reset): resets USB connection to its default, Auto [inf].
+// Returns the one-line UTF-8 refusal to show, or 0 when the action may run.
+const char *menuActionCardBlock(const MenuActionDesc &d, int cardSession);
+
 // Dispatch a matched action through app.camera()->systemAction. Writes a short UTF-8 result line
 // into toastOut (<=n). Returns the SysActionResult (SA_DONE / SA_DEVICE_SEAL / SA_UNSUPPORTED).
 // For MAK_DESTRUCTIVE the caller MUST have shown the confirm modal and checked the gate first.

@@ -5,7 +5,8 @@ MENU → Application → Application List). It starts the card launcher
 `A5K/LAUNCH.SH` (`packages/custom-binary-app/emunand/launcher/`) as root, so the camera,
 which always powers on stock, comes up in emuNAND + custom UI without a computer.
 Design, measurements and limits: [docs/RE/boot/0023](<../../docs/RE/boot/0023. boot2emunand-launcher-app.md>),
-session contract and USB safety: [docs/RE/boot/0027](<../../docs/RE/boot/0027. launcher-app-with-session-end-and-usb-safety.md>).
+session contract and USB safety: [docs/RE/boot/0027](<../../docs/RE/boot/0027. launcher-app-with-session-end-and-usb-safety.md>),
+exit 5, card state and the Mass Storage defence: [docs/RE/boot/0028](<../../docs/RE/boot/0028. card-cfw-integration-and-acceptance-2.md>).
 
 ## The session contract
 
@@ -16,7 +17,11 @@ session contract and USB safety: [docs/RE/boot/0027](<../../docs/RE/boot/0027. l
   files of the earlier sessions; the new session continues from them.
 - **USB: only MTP.** During a session connect a computer only with MENU > Setup > USB Connection =
   MTP. The launcher refuses to start in Auto or Mass Storage, and the app says so before you
-  press anything. Do not format the card or delete images in the camera during a session.
+  press anything. The custom UI refuses USB Connection, Format and settings reset during a
+  session. If the card is exported as Mass Storage anyway, the guard stops writing the card at
+  once and, if the computer changed the `A5K` files or formatted the card, ends the card part of
+  the session (`DETACHED`, shown as "CARD DETACHED"): the camera goes on, but settings changed
+  from then on are not saved.
 
 The app does not depend on OpenMemories-Tweak. Its root path is the camera's own
 `bootin.elf`: `libb2erootexec.so` posts one OSAL message (queue `0x94020A`, command
@@ -69,7 +74,12 @@ little. Switch off, switch on, open the app and start again.
 Exit codes shown by the app: 0 up · 1 failed, camera stock (the reason line says why, e.g. USB
 Connection not MTP) · 2 failed after the guard loaded (NAND protected; switching off ends the
 session) · 3 custom UI not up · 4 up but the engine not re-synced (do not change settings in the
-stock menu this session).
+stock menu this session) · 5 up, the engine re-sync is **pending** (not a failure: it runs by
+itself once the shooting screen is in front; a menu or playback was open).
+
+"Now" also shows the engine re-sync as pending while `resync.state` says `WAIT`, and the guard's
+card state from `/proc/a5k_emunand` (`card UP`, `card AWAY (put the card back within 2 minutes)`,
+`card DETACHED (...)` with the reason) when a session is up.
 
 ## Build
 

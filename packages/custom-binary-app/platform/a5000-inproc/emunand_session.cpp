@@ -38,7 +38,7 @@ int stateFromWord(const char *w) {
 int readProcNode(char *why, int whyLen) {
     FILE *f = fopen("/proc/a5k_emunand", "r");
     if (!f) return -1;
-    char line[256] = "";
+    char line[512] = "";               // the node's line is ~250 bytes + the reason
     char *ok = fgets(line, sizeof line, f);
     fclose(f);
     if (!ok) return -1;

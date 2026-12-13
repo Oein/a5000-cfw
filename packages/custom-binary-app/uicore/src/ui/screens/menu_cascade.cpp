@@ -470,6 +470,13 @@ public:
     // and run only when BOTH the user confirms AND menuActionGateEnabled() (CLAUDE.md s1 brick-0).
     void startAction(App &app, const MenuActionDesc &d) {
         actDesc_ = d;
+        if (const char *no = menuActionCardBlock(d, app.model().state().cardSession)) {   // boot/0028
+            snprintf(toast_, sizeof toast_, "%s", no);
+            logf("menu-action: %s refused: card session (%s)", d.arg ? d.arg : "?", no);
+            actModal_ = AMK_TOAST;
+            dirty_ = true;
+            return;
+        }
         if (d.kind == MAK_DESTRUCTIVE) {
             if (!menuActionGateEnabled()) {
                 // Inert, exactly like Track A's EXPERIMENTAL_ENABLED: no run, explain the gate.

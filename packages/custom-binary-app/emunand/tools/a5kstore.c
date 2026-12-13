@@ -37,6 +37,10 @@
 #include <stdint.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <time.h>
+#include <sys/stat.h>
 
 #define NEED_SECT (8u + 131072u * 9u)
 static int fd; static uint32_t bps, spc_bytes, fat_off, heap_off, nclus;
@@ -46,8 +50,18 @@ static int fd; static uint32_t bps, spc_bytes, fat_off, heap_off, nclus;
 static uint64_t pbase; static int direct;
 static int rd_direct(uint64_t off, void *buf, size_t n);
 
+/* optional 64 KiB read window for the many small FAT / bitmap reads of `watch` (off by default) */
+static int rcache_on; static uint64_t rc_base = (uint64_t)-1; static uint8_t rc_buf[65536];
 static int rd(uint64_t off, void *buf, size_t n)
 {
+    if (direct && rcache_on && n <= 4096) {
+        uint64_t a = off + pbase, w = a & ~65535ull;
+        if (a + n <= w + 65536) {
+            if (rc_base != w) { if (rd_direct(w, rc_buf, 65536)) { rc_base = (uint64_t)-1; return rd_direct(a, buf, n); } rc_base = w; }
+            memcpy(buf, rc_buf + (a - w), n);
+            return 0;
+        }
+    }
     if (direct) return rd_direct(off + pbase, buf, n);
     off += pbase;
     return (lseek64(fd, (off64_t)off, SEEK_SET) == (off64_t)-1 || read(fd, buf, n) != (ssize_t)n) ? -1 : 0;
@@ -296,61 +310,104 @@ out:
     free(buf); return r;
 }
 
-static int cmd_resolve(const char *dev, const char *path)
+/* resolve one file on the whole-disk node: 0 = found (r filled), 1 = error (message in err).
+ * For an exFAT file without a FAT chain it also reads whether the allocation bitmap marks every
+ * cluster of the file used (bitmap_ok 1 / 0; -1 = not applicable). Only `watch` uses that, as a
+ * change from its first reading (not verified on a camera-formatted exFAT card yet). */
+struct res { int fat32; uint64_t lba, len, sectors; uint32_t extents, c0, ncl, volid; int bitmap_ok; };
+static int resolve_core(const char *dev, const char *path, struct res *out, char *err, size_t errn)
 {
-    uint8_t b[512]; char p[512], *tok; int fat32 = 0;
-    uint32_t c0, ncl, i, c, extents = 0; uint64_t len; int nochain = 0, broken = 0;
-    if (open_raw(dev)) return 1;
-    if (rd(0, b, 512)) { fprintf(stderr, "read error\n"); return 1; }
+    uint8_t b[512]; char p[512], *tok, *save = 0; int fat32 = 0;
+    uint32_t c0, root, ncl, i, c, extents = 0; uint64_t len; int nochain = 0;
+    memset(out, 0, sizeof *out); out->bitmap_ok = -1;
+    if (open_raw(dev)) { snprintf(err, errn, "cannot open %s", dev); return 1; }
+    if (rd(0, b, 512)) { snprintf(err, errn, "read error"); return 1; }
     if (memcmp(b + 3, "EXFAT   ", 8) && memcmp(b + 82, "FAT32   ", 8)) {        /* not a VBR: MBR */
         uint32_t s = le32(b + 446 + 8);
-        if (b[510] != 0x55 || b[511] != 0xAA || !b[446 + 4] || !s) { fprintf(stderr, "no MBR partition 1\n"); return 1; }
+        if (b[510] != 0x55 || b[511] != 0xAA || !b[446 + 4] || !s) { snprintf(err, errn, "no MBR partition 1"); return 1; }
         pbase = (uint64_t)s * 512;
-        if (rd(0, b, 512)) { fprintf(stderr, "read error\n"); return 1; }
+        if (rd(0, b, 512)) { snprintf(err, errn, "read error"); return 1; }
     }
     if (!memcmp(b + 3, "EXFAT   ", 8)) {
         fat_off = le32(b + 80); heap_off = le32(b + 88); nclus = le32(b + 92); c0 = le32(b + 96);
         bps = 1u << b[108]; spc_bytes = bps << b[109];
+        out->volid = le32(b + 100);                  /* VolumeSerialNumber */
     } else if (!memcmp(b + 82, "FAT32   ", 8) && b[510] == 0x55 && b[511] == 0xAA) {
         uint32_t rsc = b[14] | b[15] << 8, nf = b[16], sf = le32(b + 36), tot = le32(b + 32);
+        out->volid = le32(b + 67);                   /* BS_VolID */
         fat32 = 1; bps = b[11] | b[12] << 8; spc_bytes = bps * b[13];
         fat_off = rsc; heap_off = rsc + nf * sf; c0 = le32(b + 44);
         nclus = b[13] ? (tot - heap_off) / b[13] : 0;
-    } else { fprintf(stderr, "neither exFAT nor FAT32\n"); return 1; }
-    if (bps != 512 || !spc_bytes || !nclus) { fprintf(stderr, "unsupported geometry (bps %u)\n", bps); return 1; }
+    } else { snprintf(err, errn, "neither exFAT nor FAT32"); return 1; }
+    if (bps != 512 || !spc_bytes || !nclus) { snprintf(err, errn, "unsupported geometry (bps %u)", bps); return 1; }
+    root = c0;
     strncpy(p, path, sizeof p - 1); p[sizeof p - 1] = 0;
     len = 0;
     {
         int isdir = 1;
-        for (tok = strtok(p, "/"); tok; tok = strtok(0, "/")) {
-            if (!isdir) { fprintf(stderr, "not a directory before %s\n", tok); return 1; }
+        for (tok = strtok_r(p, "/", &save); tok; tok = strtok_r(0, "/", &save)) {
+            if (!isdir) { snprintf(err, errn, "not a directory before %s", tok); return 1; }
             if (fat32) {
                 struct ent32 e = lookup32(c0, tok);
-                if (!e.found) { fprintf(stderr, "%s: not found\n", tok); return 1; }
+                if (!e.found) { snprintf(err, errn, "%s: not found", tok); return 1; }
                 c0 = e.clus; len = e.len; isdir = e.isdir; nochain = 0;
             } else {
                 struct ent e = lookup(c0, nochain, len, tok);
-                if (!e.found) { fprintf(stderr, "%s: not found\n", tok); return 1; }
+                if (!e.found) { snprintf(err, errn, "%s: not found", tok); return 1; }
                 c0 = e.clus; len = e.len; isdir = e.isdir; nochain = e.nochain;
             }
         }
-        if (isdir) { fprintf(stderr, "%s is a directory\n", path); return 1; }
+        if (isdir) { snprintf(err, errn, "%s is a directory", path); return 1; }
     }
-    if (!len || c0 < 2 || c0 >= nclus + 2) { fprintf(stderr, "empty file or bad first cluster\n"); return 1; }
+    if (!len || c0 < 2 || c0 >= nclus + 2) { snprintf(err, errn, "empty file or bad first cluster"); return 1; }
     ncl = (uint32_t)((len + spc_bytes - 1) / spc_bytes);
-    if (c0 + (uint64_t)ncl > (uint64_t)nclus + 2) { fprintf(stderr, "file runs past the cluster heap\n"); return 1; }
+    if (c0 + (uint64_t)ncl > (uint64_t)nclus + 2) { snprintf(err, errn, "file runs past the cluster heap"); return 1; }
     for (i = 1, c = c0, extents = 1; i < ncl && !nochain; i++) {
         uint32_t n = fat32 ? fat32_next(c) : fat_next(c);
-        if (n < 2 || n >= nclus + 2) { fprintf(stderr, "bad FAT link %u after cluster %u\n", n, c); broken = 1; break; }
+        if (n < 2 || n >= nclus + 2) { snprintf(err, errn, "bad FAT link %u after cluster %u", n, c); return 1; }
         if (n != c + 1) extents++;
         c = n;
     }
-    if (broken) return 1;
+    if (!fat32 && nochain) {                         /* exFAT contiguous file: the bitmap must mark it used */
+        uint8_t *buf = malloc(spc_bytes); uint32_t bc = 0, cc; uint64_t blen = 0;
+        out->bitmap_ok = 0;
+        for (cc = root; buf && cc >= 2 && cc < nclus + 2 && !bc; cc = fat_next(cc)) {
+            if (rd(clus_off(cc), buf, spc_bytes)) break;
+            for (i = 0; i < spc_bytes; i += 32) {
+                if (buf[i] == 0) break;
+                if (buf[i] == 0x81) { bc = le32(buf + i + 20); blen = le64(buf + i + 24); break; }
+            }
+        }
+        free(buf);
+        if (bc && blen * 8 >= (uint64_t)(c0 - 2) + ncl) {
+            uint64_t bit, cur = (uint64_t)-1; uint8_t byte = 0; int ok = 1; uint32_t bcl = bc, bidx = 0;
+            for (bit = c0 - 2; bit < (uint64_t)(c0 - 2) + ncl && ok; bit++) {
+                if (bit / 8 != cur) {
+                    cur = bit / 8;
+                    while (bidx < cur / spc_bytes && ok) { bcl = fat_next(bcl); bidx++; if (bcl < 2 || bcl >= nclus + 2) ok = 0; }
+                    if (!ok || rd(clus_off(bcl) + cur % spc_bytes, &byte, 1)) { ok = 0; break; }
+                }
+                if (!(byte >> (bit & 7) & 1)) ok = 0;
+            }
+            out->bitmap_ok = ok;
+        }
+    }
+    out->fat32 = fat32; out->c0 = c0; out->ncl = ncl; out->len = len; out->sectors = len / 512; out->extents = extents;
+    out->lba = (pbase + clus_off(c0)) / 512;
+    return 0;
+}
+
+static int cmd_resolve(const char *dev, const char *path)
+{
+    struct res r; char err[160]; int rc;
+    rc = resolve_core(dev, path, &r, err, sizeof err);
+    if (fd >= 0) { close(fd); fd = -1; }
+    if (rc) { fprintf(stderr, "%s\n", err); return 1; }
     printf("fs=%s part_lba=%llu lba=%llu bytes=%llu sectors=%llu contiguous=%d extents=%u\n",
-           fat32 ? "fat32" : "exfat", (unsigned long long)(pbase / 512),
-           (unsigned long long)((pbase + clus_off(c0)) / 512), (unsigned long long)len,
-           (unsigned long long)(len / 512), extents == 1, extents);
-    return extents == 1 ? 0 : 2;
+           r.fat32 ? "fat32" : "exfat", (unsigned long long)(pbase / 512),
+           (unsigned long long)r.lba, (unsigned long long)r.len,
+           (unsigned long long)r.sectors, r.extents == 1, r.extents);
+    return r.extents == 1 ? 0 : 2;
 }
 
 static int cmd_vhdr(const char *dev, uint32_t lba, const char *kind, uint32_t a1, uint32_t a2)
@@ -412,8 +469,197 @@ static int cmd_fput(const char *file, uint64_t off, const char *src, uint64_t n)
     return 0;
 }
 
+
+/* ===================== watch: the guard's ownership checker (docs/RE/boot/0028) =====================
+ * a5kstore watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]
+ * Started by the launcher right after the guard loaded (it daemonizes; log /android/a5k/watch.log).
+ * Talks to the guard through /proc/a5k_emunand:
+ *  - "ping" every 2 s (the guard shows how long ago in watch=);
+ *  - sub=verify vtok=N (a card came back with the right headers and nonce): re-resolve both files
+ *    through the card's file system; the same LBA, size and a single extent (FAT chain contiguous,
+ *    exFAT bitmap marks the clusters used) -> "verified N"; otherwise, after one re-try 1.5 s later,
+ *    "detach <why>" (a computer deleted or moved them, or the card was formatted);
+ *  - state=UP: the same check every 10 s (catches a format made by the camera itself);
+ *  - state=UP and the card file system of the camera (FuFsys, <card-dir>/A5K) fails twice in a row:
+ *    "hold ..." (the camera handed the card over: USB mass storage); "release" once it works again;
+ *  - state=DETACHED / LATCHED: nothing left to do, exit.
+ * READ-ONLY on the card (O_DIRECT reads). Never writes anything but the proc node and its log. */
+static const char *PROCN = "/proc/a5k_emunand";
+static int wlogfd = -1;
+static void wlog(const char *fmt, ...)
+{
+    char b[400], up[32] = "?"; int n, u; va_list ap;
+    if ((u = open("/proc/uptime", O_RDONLY)) >= 0) { n = read(u, up, sizeof up - 1); close(u); if (n > 0) { up[n] = 0; char *sp = strchr(up, ' '); if (sp) *sp = 0; } }
+    n = snprintf(b, sizeof b, "%s a5kstore-watch: ", up);
+    va_start(ap, fmt); n += vsnprintf(b + n, sizeof b - n, fmt, ap); va_end(ap);
+    if (n > (int)sizeof b - 2) n = sizeof b - 2;
+    b[n++] = '\n';
+    if (wlogfd >= 0) { if (write(wlogfd, b, n) < 0) {} }
+    else if (write(2, b, n) < 0) {}
+}
+static int proc_cmd(const char *cmd)
+{
+    int f = open(PROCN, O_WRONLY), r; if (f < 0) return -errno;
+    r = (int)write(f, cmd, strlen(cmd)); if (r < 0) r = -errno; else r = 0;
+    close(f); return r;
+}
+static int proc_get(char *b, size_t n)
+{
+    int f = open(PROCN, O_RDONLY), r; if (f < 0) return -1;
+    r = (int)read(f, b, n - 1); close(f); if (r <= 0) return -1;
+    b[r] = 0; return 0;
+}
+static void kv_get(const char *line, const char *key, char *out, size_t n)
+{
+    size_t kl = strlen(key), i = 0; const char *p = line;
+    out[0] = 0;
+    while ((p = strstr(p, key)) != 0) {
+        if ((p == line || p[-1] == ' ') && p[kl] == '=') {
+            p += kl + 1;
+            while (p[i] && p[i] != '\n' && (p[i] != ' ' || !strcmp(key, "why")) && i < n - 1) { out[i] = p[i]; i++; }
+            out[i] = 0; return;
+        }
+        p += kl;
+    }
+}
+/* 1 = both files own exactly the session's extents, 0 = not (why filled) */
+static uint32_t g_volid; static int g_volid_ok;  /* the session card's volume serial (first check) */
+static int owned(const char *disk, const char *rel, uint64_t E, uint64_t ES, uint64_t L, uint64_t LS, char *why, size_t wn, uint32_t *volid)
+{
+    static const char *names[2] = { "EMUNAND.BIN", "SETTING.IMG" };
+    static int base_bm[2] = { -2, -2 };
+    uint64_t lb[2] = { E, L }, ls[2] = { ES, LS }; int k, ok = 1;
+    proc_cmd("probe");                       /* our own short open of the disk is not a USB hand-over */
+    for (k = 0; k < 2 && ok; k++) {
+        char path[300], err[160]; struct res r; int rc;
+        snprintf(path, sizeof path, "%s/%s", rel, names[k]);
+        rcache_on = 1; rc_base = (uint64_t)-1;
+        rc = resolve_core(disk, path, &r, err, sizeof err);
+        rcache_on = 0;
+        if (fd >= 0) { close(fd); fd = -1; }
+        if (volid && k == 0) *volid = r.volid;
+        if (rc) {                            /* resolve_core's text already names the missing path element */
+            if (!strncmp(err, names[k], strlen(names[k]))) snprintf(why, wn, "%s", err);
+            else snprintf(why, wn, "%s: %s", names[k], err);
+            ok = 0; break;
+        }
+        if (base_bm[k] == -2) { base_bm[k] = r.bitmap_ok; if (r.bitmap_ok == 0) wlog("note: %s: exFAT bitmap reads 'free' already at the first check: bitmap not used for this card", names[k]); }
+        if (base_bm[k] == 1 && r.bitmap_ok != 1) { snprintf(why, wn, "%s: the exFAT allocation bitmap no longer marks its clusters used", names[k]); ok = 0; break; }
+        if (r.lba != lb[k] || r.sectors != ls[k] || r.extents != 1) {
+            snprintf(why, wn, "%s now at lba %llu, %llu sectors, %u extent(s); the session uses lba %llu, %llu sectors", names[k],
+                     (unsigned long long)r.lba, (unsigned long long)r.sectors, r.extents, (unsigned long long)lb[k], (unsigned long long)ls[k]);
+            ok = 0;
+        }
+    }
+    proc_cmd("probe end");
+    return ok;
+}
+static uint64_t mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+static int cmd_watch(const char *disk, uint64_t E, uint64_t ES, uint64_t L, uint64_t LS, const char *card)
+{
+    char line[600], st[24], sub[16], vt[16], cmd[220], why[200], a5k[300], rel[16] = "A5K";
+    uint64_t t_ping = 0, t_own = 0, t_away = 0; unsigned last_ok_tok = 0; int fbad = 0, fgood = 0, held = 0, miss = 0, ownfail = 0, awayfail = 0;
+    uint32_t vid = 0; struct stat sb;
+    snprintf(a5k, sizeof a5k, "%s/A5K", card);
+    if (!getenv("A5K_WATCH_FG")) {                    /* daemonize: the launcher returns, we stay */
+        pid_t p = fork();
+        if (p < 0) { perror("fork"); return 1; }
+        if (p > 0) { printf("watch=started pid=%d\n", (int)p); return 0; }
+        setsid();
+        if (chdir("/")) {}
+        { int nf = open("/dev/null", O_RDWR); if (nf >= 0) { dup2(nf, 0); dup2(nf, 1); dup2(nf, 2); if (nf > 2) close(nf); } }
+        wlogfd = open("/android/a5k/watch.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    wlog("start: disk %s, store lba %llu+%llu, image lba %llu+%llu, card %s", disk, (unsigned long long)E, (unsigned long long)ES,
+         (unsigned long long)L, (unsigned long long)LS, card);
+    if (owned(disk, rel, E, ES, L, LS, why, sizeof why, &vid)) { g_volid = vid; g_volid_ok = vid != 0; wlog("first check OK: both files own the session's extents (volume serial %08x)", vid); }
+    else wlog("*** first check FAILED (%s): the guard will be told at the first periodic check", why);
+    t_own = mono_ms();
+    for (;;) {
+        uint64_t now = mono_ms();
+        if (proc_get(line, sizeof line)) {
+            if (++miss >= 20) { wlog("no %s for 10 s: exit", PROCN); return 1; }
+            usleep(500000); continue;
+        }
+        miss = 0;
+        kv_get(line, "state", st, sizeof st); kv_get(line, "sub", sub, sizeof sub); kv_get(line, "vtok", vt, sizeof vt);
+        if (!strcmp(st, "DETACHED") || !strcmp(st, "LATCHED")) { kv_get(line, "why", why, sizeof why); wlog("guard %s (%s): nothing left to check, exit", st, why); return 0; }
+        if (now - t_ping >= 2000) { proc_cmd("ping"); t_ping = now; }
+        if (!strcmp(sub, "verify")) {
+            unsigned tok = (unsigned)strtoul(vt, 0, 10);
+            if (tok && tok != last_ok_tok) {
+                int ok = owned(disk, rel, E, ES, L, LS, why, sizeof why, &vid);
+                if (!ok) { usleep(1500000); ok = owned(disk, rel, E, ES, L, LS, why, sizeof why, &vid); }
+                if (ok) {
+                    snprintf(cmd, sizeof cmd, "verified %u", tok);
+                    int r = proc_cmd(cmd);
+                    wlog("return %u: both files still own the session's extents -> %s (rc %d)", tok, cmd, r);
+                    if (r == 0) last_ok_tok = tok;
+                } else {
+                    snprintf(cmd, sizeof cmd, "detach files changed while away: %.150s", why);
+                    wlog("return %u: OWNERSHIP LOST (%s) -> detach (rc %d)", tok, why, proc_cmd(cmd));
+                }
+                t_own = mono_ms();
+            }
+        } else if (!strcmp(st, "AWAY") && strcmp(sub, "hold")) {
+            /* away (card out, or back but not ours by its headers): when the card in the slot is the
+             * session's card (same volume serial) and the files no longer own the extents, nothing can
+             * come back: detach now instead of at the away timeout. Another card: just wait. */
+            if (g_volid_ok && now - t_away >= 3000) {
+                vid = 0;
+                if (!owned(disk, rel, E, ES, L, LS, why, sizeof why, &vid) && vid == g_volid) {
+                    if (++awayfail >= 2) {
+                        snprintf(cmd, sizeof cmd, "detach files changed while away: %.150s", why);
+                        wlog("away: the session's card (volume %08x) is in the slot but %s -> detach (rc %d)", vid, why, proc_cmd(cmd));
+                        awayfail = 0;
+                    }
+                } else awayfail = 0;
+                t_away = mono_ms();
+            }
+        } else if (!strcmp(st, "UP")) {
+            if (now - t_own >= 10000) {
+                if (!owned(disk, rel, E, ES, L, LS, why, sizeof why, &vid)) {
+                    if (++ownfail >= 2) {
+                        snprintf(cmd, sizeof cmd, "detach files changed in session: %.150s", why);
+                        wlog("periodic check: OWNERSHIP LOST (%s) -> detach (rc %d)", why, proc_cmd(cmd));
+                        ownfail = 0;
+                    } else { wlog("periodic check failed once (%s): re-check in 1.5 s", why); t_own = now - 8500; continue; }
+                } else ownfail = 0;
+                t_own = mono_ms();
+            }
+        }
+        /* the camera's own file system on the card: fails (ENODEV) while the card is handed to a USB host */
+        if (stat(a5k, &sb) != 0) {
+            int e = errno; fgood = 0;
+            if (++fbad == 2 && !strcmp(st, "UP") && strcmp(sub, "hold")) {
+                /* A5K/ absent (ENOENT) while the disk still reads: the folder was deleted or the card was
+                 * formatted in the camera. Check the disk itself: files gone = detach now (a hold would
+                 * only wait for the away timeout while the camera may already reuse the clusters).
+                 * Disk unreadable or files still there = the file system is going away: hold as before. */
+                if (e == ENOENT) {
+                    char w2[200]; uint32_t v2 = 0;
+                    if (!owned(disk, rel, E, ES, L, LS, w2, sizeof w2, &v2) && v2) {
+                        snprintf(cmd, sizeof cmd, "detach files changed in session: %.120s (card formatted or A5K deleted)", w2);
+                        wlog("%s: %s and the card reads without our files (%s) -> detach (rc %d)", a5k, strerror(e), w2, proc_cmd(cmd));
+                        usleep(500000); continue;
+                    }
+                }
+                snprintf(cmd, sizeof cmd, "hold the camera released the card file system (%s): USB mass storage, or the card is out", strerror(e));
+                int r = proc_cmd(cmd); held = (r == 0);
+                wlog("%s: %s -> hold (rc %d)", a5k, strerror(e), r);
+            }
+        } else {
+            fbad = 0;
+            if (held && ++fgood >= 2) { int r = proc_cmd("release"); wlog("%s readable again -> release (rc %d)", a5k, r); held = 0; fgood = 0; }
+        }
+        usleep(500000);
+    }
+}
+
 int main(int c, char **v)
 {
+    if ((c == 7 || c == 8) && !strcmp(v[1], "watch"))
+        return cmd_watch(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0), strtoull(v[5], 0, 0), strtoull(v[6], 0, 0), c == 8 ? v[7] : "/android/mnt/sdcard");
     if (c == 4 && !strcmp(v[1], "resolve")) return cmd_resolve(v[2], v[3]);
     if (c == 6 && !strcmp(v[1], "vhdr") && !strcmp(v[4], "emu"))
         return cmd_vhdr(v[2], (uint32_t)strtoul(v[3], 0, 0), v[4], (uint32_t)strtoul(v[5], 0, 0), 0);
@@ -433,6 +679,6 @@ int main(int c, char **v)
         return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 1, (uint32_t)strtoul(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
     if (c == 7 && !strcmp(v[1], "lovl"))
         return cmd_lovl(v[2], (uint32_t)strtoul(v[3], 0, 0), strtoull(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes>\n");
+    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
     return 64;
 }

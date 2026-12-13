@@ -2,6 +2,7 @@
 #include "uicore/app.h"
 #include "uicore/platform.h"
 #include "uicore/log.h"
+#include "uicore/camera_state.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,6 +99,15 @@ bool menuActionGateEnabled() {
     FILE *f = fopen("/android/a5k/experimental", "r");   // RAM tmpfs marker (brick-safe)
     if (f) { fclose(f); return true; }
     return false;
+}
+
+const char *menuActionCardBlock(const MenuActionDesc &d, int cardSession) {
+    if (cardSession != CARD_UP && cardSession != CARD_AWAY) return 0;
+    if (d.sysAction != SYS_OPEN_VIEW || !d.arg) return 0;
+    if (!strcmp(d.arg, "USBAUTO"))         return "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98 \xec\xa4\x91: USB\xeb\x8a\x94 MTP \xea\xb3\xa0\xec\xa0\x95";   // "카드 세션 중: USB는 MTP 고정"
+    if (!strcmp(d.arg, "FORMAT"))          return "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98 \xec\xa4\x91\xec\x97\x90\xeb\x8a\x94 \xed\x8f\xac\xeb\xa7\xb7 \xeb\xb6\x88\xea\xb0\x80";   // "카드 세션 중에는 포맷 불가"
+    if (!strcmp(d.arg, "INITIAL_SETTING")) return "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98 \xec\xa4\x91\xec\x97\x90\xeb\x8a\x94 \xeb\xa6\xac\xec\x85\x8b \xeb\xb6\x88\xea\xb0\x80";   // "카드 세션 중에는 리셋 불가"
+    return 0;   // PLAYBACK_DELETE / MANUALREPAIR act on the image DB (DCIM, PRIVATE), never on A5K/
 }
 
 int runMenuAction(App &app, const MenuActionDesc &d, char *toastOut, int n) {

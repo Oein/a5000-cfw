@@ -1,13 +1,14 @@
 // emuNAND card-session state for the UI (docs/RE/settings/0006 s9).
 //
 // A card session = this boot runs on the card's settings (the guard module is loaded and the launcher
-// reloaded the store: /android/a5k/bkreload.done). The guard reports card trouble only through the
-// kernel log today ("CARD AWAY #n", "CARD BACK #n", "*** CARD DETACHED", "*** LATCHED"). We read, in
-// order of preference:
-//   1. /proc/a5k_emunand  -- proposed node for the module owner, one line
-//      "state=UP|AWAY|DETACHED|LATCHED away=<n> back=<n> dirty=<rows> why=<text>"; used when present;
-//   2. the kernel log (klogctl READ_ALL), the last guard state line. The ring can wrap (the emulator
-//      floods it), so DETACHED and LATCHED, which are terminal for the session, are latched here.
+// reloaded the store: /android/a5k/bkreload.done). We read, in order of preference:
+//   1. /proc/a5k_emunand  -- the guard's state node (docs/RE/boot/0028), one line
+//      "state=UP|AWAY|DETACHED|LATCHED sub=-|hold|verify|flush away=<n> back=<n> dirty=<rows> ... why=<text>"
+//      (why= is always last); used whenever it exists;
+//   2. only when the node is absent (a module older than boot/0028): the kernel log (klogctl READ_ALL),
+//      the guard's last state line ("CARD AWAY #n", "CARD BACK #n", "*** CARD DETACHED", "*** LATCHED").
+//      The ring can wrap (the emulator floods it), so DETACHED and LATCHED, which are terminal for the
+//      session, are latched here.
 // Everything is read-only; a missing source just means "no information".
 #pragma once
 

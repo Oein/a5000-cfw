@@ -82,23 +82,41 @@ implemented.
 The page store (`EMUNAND.BIN`) has no cross-session hazard. Its rows are per-session (never read by a
 later session), so a half-written row is never used.
 
-## USB during a session: MTP only (docs/RE/usb/0002)
+## USB during a session: MTP only (docs/RE/usb/0002, boot/0028)
 
 In USB Connection **Mass Storage**, and in **Auto** with a computer that takes mass storage, the
-camera hands the whole card to the computer as a block device while the guard goes on writing the
-`EMUNAND.BIN` and `SETTING.IMG` extents underneath. The guard does not notice (the disk never goes
-away). A computer that deletes or moves those files, or formats the card, makes the guard write
-over whatever the computer or the camera puts there next (measured: a camera-written file and a
-computer-written file were both corrupted). In **MTP** the camera keeps the card mounted itself and
-exposes no `A5K/` file, and MTP cannot delete, write or format (measured on the emulated a5000).
+camera hands the whole card to the computer as a block device. A guard older than boot/0028 went on
+writing the `EMUNAND.BIN` and `SETTING.IMG` extents underneath without noticing; a computer that
+deleted those files then had its own files and the camera's overwritten (measured, usb/0002 §3).
+In **MTP** the camera keeps the card mounted itself and exposes no `A5K/` file, and MTP cannot
+delete, write or format (measured on the emulated a5000).
 
-So the launcher **refuses to start part 1 unless USB Connection (Backup `0x0107001F`) is MTP (03)**
-(exit 1, camera stock, `FAIL: USB Connection is set to Auto|Mass Storage ... Set MENU > Setup >
-USB Connection > MTP`), and after the settings reload it sets the card's copy to MTP if the card
-held another value (`USB Connection was 'NN' in the card's settings: set to MTP ...`). Changing USB
-Connection back to Auto / Mass Storage during a session is not blocked yet (the custom UI does not
-offer it; the stock menu is reachable only with the UI stopped): **do not**, and do not format or
-delete images on the card in the camera during a session either (0002 §4).
+The rule stays **MTP only**:
+- the launcher refuses to start part 1 unless USB Connection (Backup `0x0107001F`) is MTP (03)
+  (exit 1, camera stock, `FAIL: USB Connection is set to Auto|Mass Storage ... Set MENU > Setup >
+  USB Connection > MTP`);
+- after the settings reload it sets the card's copy to MTP if the card held another value
+  (`USB Connection was 'NN' in the card's settings: set to MTP ...`);
+- the custom UI refuses its "USB connection", "Format" and "settings reset" rows during a card
+  session (toast; boot/0028).
+
+The defence when Mass Storage happens anyway (stock menu with the UI stopped, or an older UI),
+since boot/0028 [emu]:
+- the guard sees the export (the USB gadget opens the card disk: its open count rises) and stops
+  every card write at once: `CARD HANDED OVER ... stopping card writes`, state `AWAY`, `sub=hold`;
+- when the cable is pulled it re-reads both headers and the session nonce and then waits for the
+  ownership checker (`a5kstore watch`) to re-resolve both files through the card's file system;
+  only then does it write (`CARD BACK #n ... ownership verified`);
+- if the computer deleted, moved or replaced either file, or formatted the card, the checker tells
+  the guard to detach: `DETACHED` for the rest of the session, nothing more is written to the card
+  (settings changed from then on are lost at power-off; the NAND is never written).
+A computer session longer than the away timeout (120 s) ends in `DETACHED` too.
+
+A Format from the **stock** menu during a session (reachable while the launcher waits for the
+shooting screen, or without the custom UI) formats the card and detaches the session within a few
+seconds (the camera re-creates the disk, the store header is gone, the checker finds no `A5K/`);
+nothing more is written, the NAND is untouched, but the card's earlier contents are gone
+(boot/0028 §3.5).
 
 ## Card layout (`A5K/`, 8.3 upper-case names)
 
@@ -116,6 +134,7 @@ delete images on the card in the camera during a session either (0002 §4).
 | `ASSETS/` | UI font/icon atlases (`icons.bin` + `font_*.bin` under their 8.3 aliases `FUI12.BIN`, `FOSD15.BIN`, ...), read by the UI itself at start; absent = built-in 5x7 font |
 | `keymap.conf` | written by the UI when the user saves a custom key map |
 | `MD5SUMS` | `md5  NAME` lines for the executables/modules above (LF line endings) |
+| (tmpfs) `extents`, `watch.log` | `/android/a5k/extents` = the two extents of this session (for the ownership checker); `watch.log` = the checker's log |
 | `LAUNCH.SH` | the launcher |
 | `LAUNCH.LOG` | appended by the launcher; rotated to `LAUNCH.OLD` above 64 KiB |
 
@@ -166,15 +185,27 @@ delete images on the card in the camera during a session either (0002 §4).
    ours) would store some of them back over the card values (docs/RE/settings/0005 §3). The
    launcher copies `A5KRSYNC.SO` and `A5KINJ` to tmpfs, checks their md5 and injects
    `a5kresync.so` into `im.elf` (`a5kinject ... c37cc`, as for the UI). Its constructor starts a
-   thread that waits (up to 60 s) for the shooting screen and calls the stock set-init for the
+   thread that waits for the shooting screen and calls the stock set-init for the
    current mode, `CmnViewBigModelUtil::setInitForRec(view, 0, 1, 2)`: the call the stock mode
    selector makes. It re-reads the store and writes nothing of the old engine state back (the
    only store write is the init-state flag `0x10708B9 = 2`, the value a stock mode selection
-   leaves). The result is the line in `/android/a5k/resync.res` (`OK ...` / `NOTNOW ...` /
-   `FAIL ...`), copied into `LAUNCH.LOG` together with `resync.log`; success also writes
-   `/android/a5k/resync.done`. The launcher waits `A5K_RESYNC_WAIT` seconds (default 70). A
-   resync failure never stops the camera or part 2; it gives exit 4. The library stays mapped
-   and idle; a second launcher run in the same boot does not inject it again.
+   leaves). It waits for a shooting screen **without a time limit** (docs/RE/settings/0006 §6);
+   its progress is the line in `/android/a5k/resync.state` (`WAIT <reason>` / `OK` / `FAIL`), its
+   outcome the line in `/android/a5k/resync.res` (`OK ...` / `FAIL ...`), copied into `LAUNCH.LOG`
+   together with `resync.log`; success also writes `/android/a5k/resync.done`. The launcher waits
+   `A5K_RESYNC_WAIT` seconds (default 15) for the outcome. Still `WAIT` then = **pending**
+   (`RESYNC PENDING: ...`, result `resync pending`, exit 5): a menu, playback or a dialog is in
+   front; the resync runs by itself the moment a shooting screen opens. A resync failure never
+   stops the camera or part 2; it gives exit 4. The library stays mapped; a second launcher run in
+   the same boot does not inject it again and reports the earlier run's state (OK / pending / FAIL).
+5a. **Ownership checker** (boot/0028). Right after the guard loads, `a5kstore watch <disk> <store
+   lba> <sectors> <image lba> <sectors> <card dir>` is started (it daemonizes; log
+   `/android/a5k/watch.log`). Through `/proc/a5k_emunand` it pings the guard, re-resolves both
+   files through the card's file system when the guard asks (card back: `sub=verify`) and every
+   10 s while the card is up, and tells the guard to detach when they no longer own the session's
+   extents. It also asks for a hold while the camera's own card file system is gone. A later
+   launcher run starts it again if it is not running. Without it a card removal ends in `DETACHED`
+   (the guard writes nothing back to a returned card unless the checker confirmed it).
 
 5c. **USB channel** (part `usbx`). If `A5KUSBX.SO` is on the card and `a5kusbx` is not yet
    mapped in `im.elf`, it is copied to tmpfs, md5-checked and injected like the UI; it counts as
@@ -197,7 +228,10 @@ delete images on the card in the camera during a session either (0002 §4).
    refuses setting writes.
 
 Exit codes: 0 = everything requested is up, or already up, or the UI payload is absent
-(emuNAND only). 1 = failed, camera stock (`/setting` mounted from physical NAND, module not
+(emuNAND only). 5 = everything requested is up, the engine resync is **pending** (see 5b): not a
+failure; until it runs the camera shows the internal-NAND values, and a stock-menu change of image
+size / aspect / quality made before it is repaired to the card values (other settings changed then
+are logged, docs/RE/settings/0006 §4). 1 = failed, camera stock (`/setting` mounted from physical NAND, module not
 loaded, no UI). 2 = failed **after** an irreversible step: the guard loaded (the NAND stays
 protected), or `im.elf` was lost during the inject; a power-off (which ends the session, see above)
 returns the camera to stock.
