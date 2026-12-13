@@ -56,9 +56,17 @@
 
 static const float sh_rom[4] = { 0.0f, 0.5f, 1.0f, 2.0f };
 
+/*
+ * Writes reach X/Y 0..15 only (sh_write: w1[11:8]); every higher index
+ * always holds the uniform it was initialised from, so only the low part
+ * is kept per invocation and the rest is read from the program's uniforms
+ * (this used to copy 2 x 4 KiB per pixel).
+ */
+#define SH_NWREG      16
+
 typedef struct ShCtx {
-    DmpVec4 x[SH_NREG];
-    DmpVec4 y[SH_NREG];
+    DmpVec4 x[SH_NWREG];
+    DmpVec4 y[SH_NWREG];
     DmpVec4 v[SH_NV];           /* inputs (attributes / varyings) */
     DmpVec4 o[SH_NV];           /* outputs */
     const DmpShaderProg *p;
@@ -114,6 +122,9 @@ static const float *sh_src1(ShCtx *c, uint32_t w0, uint32_t w1)
     if (w1 & 0x80) {
         return c->p->funif[idx].v;
     }
+    if (idx >= SH_NWREG) {
+        return c->p->funif[idx].v;
+    }
     return (sel & 1) ? c->y[idx].v : c->x[idx].v;
 }
 
@@ -123,13 +134,13 @@ static const float *sh_src2(ShCtx *c, uint32_t w0)
 
     switch ((w0 >> 21) & 7) {
     case 1:
-        return c->y[idx].v;
+        return idx < SH_NWREG ? c->y[idx].v : c->p->funif[idx].v;
     case 2:
         return c->v[idx & (SH_NV - 1)].v;
     case 4:
         return c->p->funif[idx].v;
     default:
-        return c->x[idx].v;
+        return idx < SH_NWREG ? c->x[idx].v : c->p->funif[idx].v;
     }
 }
 
@@ -214,6 +225,7 @@ bool dmp_shader_run(DmpShaderStage stage, const DmpShaderProg *prog,
     memset(c.cond, 0, sizeof(c.cond));
     memcpy(c.x, prog->funif, sizeof(c.x));
     memcpy(c.y, prog->funif, sizeof(c.y));
+    QEMU_BUILD_BUG_ON(SH_NV > SH_NWREG);
     memset(c.v, 0, sizeof(c.v));
     for (unsigned i = 0; i < nin && i < SH_NV; i++) {
         c.v[i] = in[i];

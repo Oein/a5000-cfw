@@ -170,6 +170,11 @@ python3 tools/a5kshell.py --port 46310 pull /android/a5k/out.bin out.bin
 ## Status (2026-11-15)
 - ✅ Guest root shell next to the stock UI (`../../docs/RE/emulator/RE_GUEST_SHELL.md`): `console=ttyAM1` + `shell-socket=` (UART2), `tools/a5kshell.py` push/pull with md5 check; a static ARM binary pushed to `/android/a5k` runs while the shooting screen stays up. `debug-console=on` now maps to UART2 (UART0 = av-cam's monitor port; `console=ttyAM0` warns that the UI will not start)
 - ✅ Quad Cortex-A5 (VFPv4-D16), GIC, L2C-310, CXD4115 timers/WDT, SYSCTL, PL011, clock generator, USB OTG/HDC reset, BOSS DMAC
+- ✅ Timing fidelity (`../../docs/RE/emulator/RE_EMULATOR_FIDELITY.md`): jiffies follow real time under MTTCG (lost tick matches slewed back, 0.63 → 1.00); **deterministic SMP mode** `-accel tcg,thread=single,rr-parallel=on,rr-quantum=100000,rr-irqoff-grace=4096,rr-shift-min=1,rr-shift-max=4 -icount shift=auto,sleep=on` closes the `liro.ko` suspend race and the av-cam `kliro_*` oopses (0 in 27 APO cycles, guest time 0.84–1.0 × real); GPU jobs run on a worker thread
+- ⏳ Power-off sequence occasionally stops after the sub-micro ack (3 in 33 APO cycles, deterministic mode; `RE_EMULATOR_FIDELITY.md` §4.5)
+- ✅ SD card remove / insert at run time: `qom-set /machine sd-card on|off` + HMP `eject -f sd0` / `change sd0 FILE` (`tools/a5kkey.py card out|in`); NO CARD and the stock image-database dialog appear like on the camera; `-M sd-card=off` boots with the slot empty
+- ✅ SS power-on from the factory WBI (`-M wbi-snapshot=DIR`) restored (it had been dropped by an overlay export); HOT / SS / COLD chosen from the off data and `pm.sus_error`; SS still stops at the `im.elf` settings assert (`RE_WARM_RESUME.md` §8)
+- ✅ `tools/a5kkey.py` (control map + card / HDMI / wake helper) and `tools/a5k_regress.sh` (boot, shell, jiffies, keys, USB MTP, APO cycles, card; ~4–6 min)
 - ✅ NAND: ARM7 NAND firmware HLE (mailbox, LDEC LZ77) + raw NAND backing file; `provision.sh` writes a NAND dump through the Sony FTL
 - ✅ Two-stage boot like the real camera (`docs/BOOT.md`): the bootloader's NAND work is replayed through the Sony NAND stack, then the **kernel read from NAND** boots
 - ✅ Stock init → compressed rootfs and /usr mounted → 33 kernel modules → Android → **LIRO starts the av-cam.bin camera engine** → im.elf creates the input devices and initialises GLES

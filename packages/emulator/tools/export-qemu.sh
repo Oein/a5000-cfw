@@ -6,9 +6,11 @@
 #                   only the edits to EXISTING upstream files (build glue,
 #                   Cortex-A5, A9MPCore, L2C-310)
 # Run after every `git -C qemu commit`.  setup-qemu.sh does the reverse.
+# QEMU_TREE=<dir> exports from another work tree of the same repository
+# (e.g. a `git worktree` used for a parallel branch, AI_WORKFLOW 5.1).
 set -euo pipefail
 E="$(cd "$(dirname "$0")/.." && pwd)"
-Q="$E/qemu"
+Q="${QEMU_TREE:-$E/qemu}"
 BASE=v10.1.0
 OV="$E/qemu-overlay"
 

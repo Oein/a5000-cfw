@@ -56,9 +56,13 @@ typedef struct CXDChan {
     uint32_t cmp;
     uint32_t base_count;   /* count at base_ns */
     int64_t base_ns;
+    int64_t deadline_ns;   /* virtual time of the next match (timer armed) */
+    uint32_t lost;         /* reload matches that found the flag still set */
+    uint32_t catchup;      /* of those, still to be re-delivered */
     bool running;
     bool pending;
     QEMUTimer *timer;
+    QEMUTimer *slew;       /* catch-up delivery, see cxd_write +0x4 */
     qemu_irq irq;
 } CXDChan;
 
@@ -68,6 +72,7 @@ struct CXD4115TimerState {
     CXDChan ch[CXD_NCH];
     uint32_t nch;
     bool wdt;          /* watchdog instance: CTRL bit31 = reset on match */
+    bool catch_up;     /* re-deliver periodic matches lost to host lateness */
 };
 
 static uint64_t chan_hz(CXDChan *c)
@@ -91,14 +96,47 @@ static void chan_update_irq(CXDChan *c)
     qemu_set_irq(c->irq, c->pending && (c->ctrl & CTRL_IRQEN));
 }
 
+static int64_t chan_period_ns(CXDChan *c)
+{
+    return MAX(muldiv64(c->cmp, NANOSECONDS_PER_SECOND, chan_hz(c)), 1000);
+}
+
+/* catch-up: deliver one lost periodic match (cxd_write +0x4) */
+static void chan_slew(void *opaque)
+{
+    CXDChan *c = opaque;
+
+    if (!c->catchup || !c->running) {
+        c->catchup = 0;
+        return;
+    }
+    if (c->pending) {   /* the guest has not taken the last one yet */
+        timer_mod(c->slew, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  chan_period_ns(c) / 4);
+        return;
+    }
+    c->catchup--;
+    c->pending = true;
+    chan_update_irq(c);
+}
+
+/*
+ * Arm the QEMU timer for the next match.  The match time is computed from
+ * the channel's own time base (base_count at base_ns), not from "now": the
+ * counter runs on the 4 MHz bus clock independently of when the model
+ * happens to be called, so a late callback must not move later matches.
+ * (Before this, a periodic channel re-based itself on the callback time and
+ * every late QEMU timer callback stretched the period: the 100 Hz kernel
+ * tick ran at 62-76 % of real time under host load, docs/RE/emulator/
+ * RE_EMULATOR_FIDELITY.md section 3.)
+ */
 static void chan_rearm(CXDChan *c)
 {
     if (!c->running) {
         timer_del(c->timer);
         return;
     }
-    uint32_t now_cnt = chan_count(c);
-    uint32_t delta = c->cmp - now_cnt;   /* wraps naturally */
+    uint32_t delta = c->cmp - c->base_count;   /* wraps naturally */
     if (delta == 0) {
         delta = ((c->ctrl & CTRL_RELOAD) && !(c->ctrl & CTRL_FREE)) ?
                 c->cmp : 0xffffffffu;
@@ -106,16 +144,41 @@ static void chan_rearm(CXDChan *c)
             delta = 1;
         }
     }
-    int64_t ns = muldiv64(delta, NANOSECONDS_PER_SECOND, chan_hz(c));
-    timer_mod(c->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MAX(ns, 1));
+    /* first ns at which floor((t - base_ns) * hz / 1e9) reaches delta */
+    uint64_t hz = chan_hz(c);
+    int64_t ns = ((uint64_t)delta * NANOSECONDS_PER_SECOND + hz - 1) / hz;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    c->deadline_ns = c->base_ns + MAX(ns, 1);
+    if (c->deadline_ns <= now) {
+        /*
+         * The counter is already past the compare value (compare written
+         * behind the count, or a free-running hwtimer channel right after
+         * its match): the next match comes only after the 32-bit wrap.
+         * hwtimer_on() checks for exactly this case.
+         */
+        uint32_t d2 = c->cmp - chan_count(c);
+        if (d2 == 0) {
+            d2 = ((c->ctrl & CTRL_RELOAD) && !(c->ctrl & CTRL_FREE)) ?
+                 c->cmp : 0xffffffffu;
+        }
+        c->deadline_ns = now + MAX((int64_t)(((uint64_t)MAX(d2, 1) *
+                                   NANOSECONDS_PER_SECOND + hz - 1) / hz), 1);
+    }
+    timer_mod(c->timer, c->deadline_ns);
 }
 
 static void chan_tick(void *opaque)
 {
     CXDChan *c = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t match = c->deadline_ns;
 
-    trace_cxd4115_fire(c->idx, c->ctrl);
+    trace_cxd4115_fire(c->idx, c->ctrl, now - match);
+    if (c->pending && (c->ctrl & CTRL_RELOAD)) {
+        c->lost++;     /* flag still set: the hardware merges the match */
+        c->catchup++;
+    }
     c->pending = true;
     if (c->s->wdt && (c->ctrl & (1u << 31))) {
         qemu_log_mask(LOG_GUEST_ERROR, "cxd4115-wdt: watchdog expired, "
@@ -125,8 +188,9 @@ static void chan_tick(void *opaque)
         return;
     }
     if ((c->ctrl & CTRL_RELOAD) && !(c->ctrl & CTRL_FREE)) {
+        /* the counter restarted from 0 at the match, not at this callback */
         c->base_count = 0;
-        c->base_ns = now;
+        c->base_ns = match;
         if (c->ctrl & CTRL_ONESHT) {
             /*
              * A one-shot match ends the run and clears START: av-cam's
@@ -137,6 +201,21 @@ static void chan_tick(void *opaque)
              */
             c->running = false;
             c->ctrl &= ~CTRL_START;
+        } else {
+            /*
+             * Callback later than a whole period (host scheduling): the
+             * matches in between happened with the flag still set, so the
+             * hardware merged them.  Keep the counter phase.
+             */
+            int64_t period = ((uint64_t)(c->cmp ? c->cmp : 1) *
+                              NANOSECONDS_PER_SECOND + chan_hz(c) - 1) /
+                             chan_hz(c);
+            if (now - c->base_ns >= period) {
+                int64_t k = (now - c->base_ns) / period;
+                c->base_ns += k * period;
+                c->lost += k;
+                c->catchup += k;
+            }
         }
     }
     chan_update_irq(c);
@@ -146,6 +225,7 @@ static void chan_tick(void *opaque)
 static void chan_set_ctrl(CXDChan *c, uint32_t v)
 {
     uint32_t cnt = chan_count(c);
+    c->catchup = 0;
     c->ctrl = v;
     c->base_count = cnt;
     c->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -192,6 +272,31 @@ static void cxd_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
     case 0x4:
         if (v & 1) {
             c->pending = false;
+            /*
+             * catch-up: a periodic match that the guest could not see
+             * because the QEMU timer ran late (host scheduling, BQL) is
+             * delivered right after the acknowledge, so a tick-counting
+             * kernel (jiffies, 100 Hz ext timer) keeps real time.  A late
+             * callback of a whole period cannot happen on hardware, which
+             * is why the merge above is not the hardware behaviour to keep
+             * here.  They are slewed in at 4x the tick rate (QEMU's
+             * LOST_TICK_POLICY_SLEW idea), bounded to 2 s of 100 Hz ticks;
+             * a back-to-back burst starved the UI.  Never happens with
+             * icount (timers fire exactly).  Property catch-up=off restores
+             * plain merging.  docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+             * section 3.
+             */
+            if (c->catchup && s->catch_up && (c->ctrl & CTRL_RELOAD) &&
+                !(c->ctrl & (CTRL_FREE | CTRL_ONESHT)) && c->running) {
+                /* slew: one extra match per quarter period, not a burst */
+                c->catchup = MIN(c->catchup, 200);
+                if (!timer_pending(c->slew)) {
+                    timer_mod(c->slew, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                              chan_period_ns(c) / 4);
+                }
+            } else {
+                c->catchup = 0;
+            }
         }
         if (v & 0x10) {
             c->base_count = 0;
@@ -223,9 +328,11 @@ static void cxd_reset(DeviceState *dev)
     for (int i = 0; i < CXD_NCH; i++) {
         CXDChan *c = &s->ch[i];
         timer_del(c->timer);
+        timer_del(c->slew);
         c->ctrl = c->cmp = c->base_count = 0;
         c->running = c->pending = false;
-        c->base_ns = 0;
+        c->base_ns = c->deadline_ns = 0;
+        c->lost = c->catchup = 0;
     }
 }
 
@@ -239,6 +346,7 @@ static void cxd_init(Object *obj)
         s->ch[i].s = s;
         s->ch[i].idx = i;
         s->ch[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, chan_tick, &s->ch[i]);
+        s->ch[i].slew = timer_new_ns(QEMU_CLOCK_VIRTUAL, chan_slew, &s->ch[i]);
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->ch[i].irq);
     }
 }
@@ -246,6 +354,7 @@ static void cxd_init(Object *obj)
 static const Property cxd_props[] = {
     DEFINE_PROP_UINT32("num-channels", CXD4115TimerState, nch, CXD_NCH),
     DEFINE_PROP_BOOL("watchdog", CXD4115TimerState, wdt, false),
+    DEFINE_PROP_BOOL("catch-up", CXD4115TimerState, catch_up, true),
 };
 
 static void cxd_class_init(ObjectClass *klass, const void *data)

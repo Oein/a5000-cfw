@@ -314,6 +314,12 @@ by UI work.
 
 ---------------------------------------------------------------------------------------------------------------------
 
+## 6.1 Update 2026-12-13
+
+The cpusync barrier (§7) was not needed: `RE_EMULATOR_FIDELITY.md` §4 runs the four vCPUs in lock-step icount
+rounds with a fixed or bounded shift, so vCPU0 can no longer fall a whole slice behind; no `kliro_113` oops in any
+run of that mode. The GPU model now runs its jobs on a worker thread (§5.2 of this document, done there as §4.3).
+
 ## 7. Implementation notes (code agent, QEMU branch `cpusync`)
 
 > **Status:** the `cpusync` branch was **not merged**: it did not prevent the oops (premise below does not hold), so the

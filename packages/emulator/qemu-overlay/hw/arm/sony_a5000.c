@@ -74,6 +74,10 @@
 #define A5K_HANDOFF_RESUME  0x80021054ULL   /* pm.resume= (resume vector) */
 #define A5K_HANDOFF_SUS_ERR 0x80021060ULL   /* pm.sus_error= */
 #define A5K_HOT_SP          0xC0020000u     /* HOT entry sp, see a5k_boot_reset */
+/* SS (WBI snapshot) resume vector: nflasha5 header +0x0C =
+ * cxd90014_cpu_resume_ssboot (0x800523BC); sets cxd90014_ssboot_stat = 4,
+ * then falls through to cxd90014_cpu_resume (docs/RE/emulator/RE_WARM_RESUME.md 2.3) */
+#define A5K_SSBOOT_RESUME   0x800523BCu
 #define A5K_MACH_ID         0xDA8
 #define A5K_PERIPH_BASE     0xF8000000ULL
 #define A5K_L2C_BASE        0xF8002000ULL
@@ -187,9 +191,15 @@ struct A5KMachineState {
     int reset_kind;                 /* A5K_RESET_* consumed on reset */
     /* warm off -> HOT resume (docs/RE/emulator/RE_WARM_RESUME.md section 3) */
     bool warm_resume;               /* -M warm-resume=on|off */
+    char *wbi_snapshot;             /* -M wbi-snapshot=DIR (ram.bin+map.tsv):
+                                     * SS factory-snapshot boot (device-private,
+                                     * loaded at runtime; docs/RE/emulator/RE_WARM_RESUME) */
     bool hdmi;                      /* -M hdmi=on|off: cable plugged */
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
     DeviceState *hdmi_tx, *cec;
+    DeviceState *sysctl;            /* card-detect level, see a5k_set_sdcard */
+    bool sd_card;                   /* -M / qom-set sd-card: slot switch */
+    bool sd_card_boot_off;          /* -M sd-card=off: card out at power-on */
     bool dram_retained;             /* last off kept DDR in self-refresh */
     uint32_t hot_entry;             /* resume vector for the HOT reset */
     uint8_t *handoff_pristine;      /* factory hand-off ROM blob copy */
@@ -1222,8 +1232,9 @@ static bool a5k_hot_resume_ok(A5KMachineState *s)
  */
 #define A5K_BK_LDR_BOOT_MODE    0x0051000F
 #define A5K_LDR_BOOT_MODE_HOT   2
+#define A5K_LDR_BOOT_MODE_SS    11
 
-static void a5k_hot_backup_bootmode(void)
+static void a5k_backup_bootmode(uint8_t mode, const char *kind)
 {
     AddressSpace *as = &address_space_memory;
 
@@ -1266,18 +1277,18 @@ static void a5k_hot_backup_bootmode(void)
             break;
         }
         uint8_t old = ldub_phys(as, pa + off);
-        if (old != A5K_LDR_BOOT_MODE_HOT) {
+        if (old != mode) {
             uint32_t ck = ldl_le_phys(as, pa + 0x20);
-            stb_phys(as, pa + off, A5K_LDR_BOOT_MODE_HOT);
-            stl_le_phys(as, pa + 0x20, ck - old + A5K_LDR_BOOT_MODE_HOT);
+            stb_phys(as, pa + off, mode);
+            stl_le_phys(as, pa + 0x20, ck - old + mode);
         }
-        info_report("sony-a5000: HOT: Backup 0x%08x (loader boot mode) "
-                    "%u -> %u in the RAM copy @0x%08" HWADDR_PRIx,
-                    A5K_BK_LDR_BOOT_MODE, old, A5K_LDR_BOOT_MODE_HOT, pa);
+        info_report("sony-a5000: %s: Backup 0x%08x (loader boot mode) "
+                    "%u -> %u in the RAM copy @0x%08" HWADDR_PRIx, kind,
+                    A5K_BK_LDR_BOOT_MODE, old, mode, pa);
         return;
     }
-    warn_report("sony-a5000: HOT: Backup RAM copy not found, loader boot "
-                "mode not presented");
+    warn_report("sony-a5000: %s: Backup RAM copy not found, loader boot "
+                "mode not presented", kind);
 }
 
 static void a5k_power_wakeup(Notifier *n, void *data)
@@ -1473,6 +1484,113 @@ static void a5k_wbimem_preload(A5KMachineState *s)
                 "regions cleared by the board");
 }
 
+/*
+ * SS (WBI snapshot) boot (docs/RE/emulator/RE_WARM_RESUME.md 2.3, docs/RE/boot/0002):
+ * the real camera, on a cold power-on with a valid WBI (DDR lost), does not
+ * full-cold-boot vmlinux+initrd (boot mode 1).  The bootloader loads the
+ * factory RAM snapshot (nflasha5, 1073 sections, lz77) into DDR and jumps to
+ * the header resume vector 0x800523BC (boot mode 11 SS); the already-booted
+ * kernel resumes in place in ~1 s.  Here the snapshot is supplied, already
+ * decompressed, as a device-private directory (ram.bin + map.tsv rows
+ * "offset pa va len", from tools/wbi.py); the bootloader's lz77 decompressor
+ * is not reimplemented.  The snapshot BYTES are never committed; the path is
+ * a runtime -M wbi-snapshot=DIR option.
+ */
+static void a5k_ssboot_load(A5KMachineState *s)
+{
+    AddressSpace *as = &address_space_memory;
+    g_autofree char *mp = g_build_filename(s->wbi_snapshot, "map.tsv", NULL);
+    g_autofree char *rp = g_build_filename(s->wbi_snapshot, "ram.bin", NULL);
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GMappedFile) ram = g_mapped_file_new(rp, FALSE, &err);
+    g_autofree char *mapdata = NULL;
+    const uint8_t *rbuf;
+    gsize rlen, maplen;
+    char *save = NULL, *line;
+    uint32_t nsec = 0, nskip = 0;
+    uint64_t total = 0;
+
+    if (!ram) {
+        error_report("sony-a5000: wbi-snapshot: %s", err->message);
+        exit(1);
+    }
+    rbuf = (const uint8_t *)g_mapped_file_get_contents(ram);
+    rlen = g_mapped_file_get_length(ram);
+    if (!g_file_get_contents(mp, &mapdata, &maplen, &err)) {
+        error_report("sony-a5000: wbi-snapshot: %s", err->message);
+        exit(1);
+    }
+    for (line = strtok_r(mapdata, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        uint64_t off, pa, va, len;
+
+        if (sscanf(line, "%" SCNx64 " %" SCNx64 " %" SCNx64 " %" SCNx64,
+                   &off, &pa, &va, &len) != 4) {
+            continue;
+        }
+        if (off + len > rlen) {
+            error_report("sony-a5000: wbi-snapshot: section 0x%" PRIx64
+                         "@0x%" PRIx64 " past end of ram.bin (%zu B)",
+                         len, off, (size_t)rlen);
+            exit(1);
+        }
+        if (!a5k_ddr_range(pa, len)) {
+            nskip++;                /* section outside DDR: skip */
+            continue;
+        }
+        address_space_write(as, pa, MEMTXATTRS_UNSPECIFIED, rbuf + off, len);
+        nsec++;
+        total += len;
+    }
+    info_report("sony-a5000: WBI snapshot restored: %u sections, %" PRIu64
+                " B to DDR (%u skipped) from %s", nsec, total, nskip,
+                s->wbi_snapshot);
+
+    /*
+     * The WBI snapshot deliberately omits the MUMIN FTL hand-off at
+     * 0x80000000..0x80021000 (memrsv 0x28000@0x80000000).  On the real camera
+     * the bootloader does the NAND duties and leaves this region; on a cold
+     * boot the emulator's stage-1 nand.ko (boot_mode=1) rebuilds it from the
+     * NAND (docs/RE/emulator/RE_REBOOT.md, header magic "iMuM").  SS skips stage 1, so
+     * without it mumindrv_resume fails ("mumin_register_devctrl_info ...
+     * stat 0") and the UDIF resume chain aborts before liro/display.
+     *
+     * The region is NAND-content-dependent (block translation tables), not a
+     * small static structure, so it is not reproduced in C (that would mean
+     * reimplementing the MUMIN FTL).  Like ram.bin/map.tsv it is supplied as a
+     * device-private runtime artifact next to the snapshot
+     * ("nand_lowmem.bin", bytes never committed), captured once from a cold
+     * boot (pmemsave 0x80000000 0x21000); A5K_SS_LOWMEM overrides the path.
+     * Loaded last so the snapshot's own 0x80021000 hand-off page is intact.
+     * This is the board standing in for the bootloader's NAND hand-off on SS.
+     */
+    const char *env = getenv("A5K_SS_LOWMEM");
+    g_autofree char *dflt = g_build_filename(s->wbi_snapshot, "nand_lowmem.bin",
+                                             NULL);
+    const char *low = (env && *env) ? env : dflt;
+    g_autofree char *ldata = NULL;
+    gsize llen;
+    g_autoptr(GError) lerr = NULL;
+
+    if (g_file_get_contents(low, &ldata, &llen, &lerr)) {
+        if (llen > 0x21000) {
+            llen = 0x21000;         /* do not cross into the snapshot page */
+        }
+        address_space_write(as, A5K_DDR_BASE, MEMTXATTRS_UNSPECIFIED, ldata,
+                            llen);
+        info_report("sony-a5000: SS NAND/MUMIN hand-off: %zu B to 0x80000000 "
+                    "from %s", (size_t)llen, low);
+    } else if (env && *env) {
+        error_report("sony-a5000: A5K_SS_LOWMEM: %s", lerr->message);
+        exit(1);
+    } else {
+        warn_report("sony-a5000: SS NAND/MUMIN hand-off missing (%s): "
+                    "mumindrv will not resume and the UI will not come up; "
+                    "capture it once with 'pmemsave 0x80000000 0x21000 ...' "
+                    "from a cold boot (docs/RE/emulator/RE_WARM_RESUME.md)", low);
+    }
+}
+
 static void a5k_boot_reset(void *opaque)
 {
     A5KMachineState *s = opaque;
@@ -1481,6 +1599,36 @@ static void a5k_boot_reset(void *opaque)
     bool ext;
 
     bool hot = s->reset_kind == A5K_RESET_HOT;
+    /*
+     * Power-on kind, decided from the inputs the bootloader has
+     * (docs/RE/emulator/RE_WARM_RESUME.md 2.1, RE_EMULATOR_FIDELITY.md
+     * section 5).  The bootloader is not in the update package, so the rule
+     * is inferred from the kernel side:
+     *   HOT  - the sub-micro reported a warm off (off data +0x1B bit 0),
+     *          pm.sus_error was 0 and the resume vector is valid; decided
+     *          at the off / wake-up (a5k_power_off, a5k_hot_resume_ok).
+     *   SS   - otherwise, if a valid WBI is present (wbi-snapshot=DIR stands
+     *          in for the nflasha5 "WBI1" header check) and the previous
+     *          run did not set pm.sus_error.  [inferred: sus_error as the SS
+     *          veto; it is the kernel's "the off did not complete cleanly /
+     *          a mode switch is pending" flag, set for SWITCH_MODE (updater)
+     *          offs, which must reach stage 1.]
+     *   COLD - otherwise: vmlinux + initrd via the stage-1 loader, which
+     *          presents loader boot mode 1 itself (loader.sh).
+     * pm.sus_error is read from the hand-off page before anything here
+     * clears DDR (zero on the very first power-on: DDR starts empty).
+     * Backup 0x0051000F is an output of the decision (the bootloader
+     * writes the mode into the RAM copy, 2 = HOT, 11 = SS), not an input
+     * [inferred, RE_WARM_RESUME.md 2.1 (e)].
+     */
+    uint32_t prev_sus_error = ldl_le_phys(as, A5K_HANDOFF_SUS_ERR);
+    bool ss = !hot && s->wbi_snapshot && s->wbi_snapshot[0] &&
+              prev_sus_error == 0;
+
+    if (!hot && s->wbi_snapshot && s->wbi_snapshot[0] && !ss) {
+        info_report("sony-a5000: power-on: pm.sus_error %u vetoes the SS "
+                    "boot, cold boot", prev_sus_error);
+    }
 
     if (hot) {
         /*
@@ -1494,12 +1642,32 @@ static void a5k_boot_reset(void *opaque)
                           MEMTXATTRS_UNSPECIFIED);
         info_report("sony-a5000: power-on, HOT resume (DDR kept) -> "
                     "0x%08x", s->hot_entry);
-        a5k_hot_backup_bootmode();
+        a5k_backup_bootmode(A5K_LDR_BOOT_MODE_HOT, "HOT");
         s->off_info_valid = false;          /* micro: off data consumed */
     } else {
         a5k_handoff_restore(s);             /* factory page for this boot */
     }
-    if (s->reset_kind == A5K_RESET_POWER) {
+    if (ss) {
+        /*
+         * Cold power-on with a valid WBI (docs/RE/emulator/RE_WARM_RESUME.md 2.3): DDR
+         * and IRAM were lost, so clear both as for a power cycle, then the
+         * bootloader restores the factory snapshot into DDR.  The hand-off
+         * page (0x80021000) is a ROM blob restored by rom_reset after this
+         * handler (factory +0x54 = resume vector, matching the snapshot), so
+         * loading the snapshot over it is harmless.  Enter at the header SS
+         * resume vector; the saved CPU context (sleep_save_sp, page tables)
+         * comes from the snapshot, exactly like a HOT resume.
+         */
+        address_space_set(as, A5K_DDR_BASE, 0, A5K_DDR_SIZE,
+                          MEMTXATTRS_UNSPECIFIED);
+        address_space_set(as, A5K_IRAM_BASE, 0, A5K_IRAM_SIZE,
+                          MEMTXATTRS_UNSPECIFIED);
+        a5k_ssboot_load(s);
+        a5k_backup_bootmode(A5K_LDR_BOOT_MODE_SS, "SS");
+        info_report("sony-a5000: power-on, SS WBI-snapshot boot -> 0x%08x",
+                    A5K_SSBOOT_RESUME);
+        s->off_info_valid = false;          /* micro: off data consumed */
+    } else if (s->reset_kind == A5K_RESET_POWER) {
         /* power loss: DDR and IRAM content gone, ROM blobs come back next */
         address_space_set(as, A5K_DDR_BASE, 0, A5K_DDR_SIZE,
                           MEMTXATTRS_UNSPECIFIED);
@@ -1531,20 +1699,22 @@ static void a5k_boot_reset(void *opaque)
     address_space_write(as, A5K_SMP_MBOX, MEMTXATTRS_UNSPECIFIED, mbox,
                         sizeof(mbox));
 
-    uint32_t entry = cpu_to_le32(hot ? s->hot_entry : A5K_KERNEL_ADDR);
+    uint32_t entry = cpu_to_le32(hot ? s->hot_entry :
+                                 ss ? A5K_SSBOOT_RESUME : A5K_KERNEL_ADDR);
     address_space_write(as, A5K_STUB_ENTRY_LIT, MEMTXATTRS_UNSPECIFIED,
                         &entry, 4);
-    if (hot) {
+    if (hot || ss) {
         /*
-         * The stub still programs the GIC (ITARGETSR, ICFGR) and enters
-         * the resume vector with the MMU off; r0..r2 are not used.
+         * HOT and SS both enter a kernel resume vector with the MMU off; the
+         * stub still programs the GIC (ITARGETSR, ICFGR); r0..r2 are not used.
          * cxd90014_cpu_resume calls pl310_init and cxd90014_smp_init before
          * it restores the saved sp, so it runs on the bootloader's stack:
          * without one (sp = 0 after the CPU reset) the first push faults
          * (DFAR 0xffffffe4).  hypothesis: IRAM top of the sleep-code area,
          * 0xC0020000 (the sp the IRAM sleep code itself ran on at the off,
          * RE_WARM_RESUME.md 1.2); the a5k_cpu_reset handlers ran before
-         * this one, so the value sticks.
+         * this one, so the value sticks.  For SS the snapshot's own
+         * sleep_save_sp (in DDR) is used once cxd90014_cpu_resume restores it.
          */
         s->cpu[0]->env.regs[13] = A5K_HOT_SP;
         goto out;
@@ -1873,7 +2043,9 @@ static void a5k_init(MachineState *ms)
     }
 
     dev = qdev_new("cxd90014-sysctl");
-    qdev_prop_set_bit(dev, "sd-present", sd != NULL);
+    s->sysctl = dev;
+    s->sd_card = sd != NULL && !s->sd_card_boot_off;
+    qdev_prop_set_bit(dev, "sd-present", s->sd_card);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF2915000);
 
@@ -1950,7 +2122,7 @@ static void a5k_init(MachineState *ms)
             error_report("sony-a5000: submicro frames %s missing", fn);
             exit(1);
         }
-        if (sd) {
+        if (s->sd_card) {
             a5k_submicro_card_inserted(s->submicro_frames);
         }
         /* the power lever starts ON (snapshot byte 28 bit 0 = 1) */
@@ -2428,6 +2600,16 @@ static void a5k_set_rtclost(Object *o, bool v, Error **errp)
     A5K_MACHINE(o)->rtc_lost = v;
 }
 
+static char *a5k_get_wbisnap(Object *o, Error **errp)
+{
+    return g_strdup(A5K_MACHINE(o)->wbi_snapshot);
+}
+static void a5k_set_wbisnap(Object *o, const char *v, Error **errp)
+{
+    g_free(A5K_MACHINE(o)->wbi_snapshot);
+    A5K_MACHINE(o)->wbi_snapshot = g_strdup(v);
+}
+
 static char *a5k_get_nfc(Object *o, Error **errp)
 {
     return g_strdup(A5K_MACHINE(o)->nfc);
@@ -2529,6 +2711,43 @@ static void a5k_set_hdmi(Object *o, bool v, Error **errp)
     if (s->hdmi_tx) {
         object_property_set_bool(OBJECT(s->hdmi_tx), "hpd", v, errp);
         object_property_set_bool(OBJECT(s->cec), "connected", v, errp);
+    }
+}
+
+/*
+ * SD card removed / inserted at run time: the slot's card switch is seen
+ * by the SoC (SYSCTL +0x10 bit 24, active low) and by the sub-micro (slot A
+ * byte 2 bit 4), both as at boot.  The SD host side is the medium of the
+ * if=sd drive: remove it with HMP "eject -f sd0" before "sd-card off", put
+ * it back with "change sd0 FILE" before "sd-card on" (tools/a5kkey.py
+ * card out|in does both).  docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+ * section 8.
+ */
+static bool a5k_get_sdcard(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->sd_card;
+}
+
+static void a5k_set_sdcard(Object *o, bool v, Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+
+    if (!s->sysctl) {               /* -M sd-card=off: before machine init */
+        s->sd_card_boot_off = !v;
+        return;
+    }
+    s->sd_card = v;
+    if (s->sysctl) {
+        object_property_set_bool(OBJECT(s->sysctl), "card-in", v, errp);
+    }
+    if (s->submicro_frames) {
+        if (v) {
+            s->submicro_frames[2] |= 0x10;
+        } else {
+            s->submicro_frames[2] &= ~0x10;
+        }
+        a5k_submicro_crc(s->submicro_frames);
+        info_report("sony-a5000: SD card %s", v ? "inserted" : "removed");
     }
 }
 
@@ -2780,11 +2999,25 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "warm-resume",
         "Resume a warm off (idle power save, power lever) from the kept DDR "
         "image like the real camera (HOT boot); off = always cold power-on");
+    object_class_property_add_str(oc, "wbi-snapshot", a5k_get_wbisnap,
+                                  a5k_set_wbisnap);
+    object_class_property_set_description(oc, "wbi-snapshot",
+        "Directory holding the factory WBI RAM snapshot (ram.bin + map.tsv, "
+        "device-private, decompressed by tools/wbi.py): a cold power-on then "
+        "restores that snapshot into DDR and resumes it (boot mode 11 SS, "
+        "~1 s) like the real camera instead of a full cold boot "
+        "(docs/RE/emulator/RE_WARM_RESUME.md). The snapshot bytes are loaded at runtime "
+        "and never committed");
     object_class_property_add_str(oc, "lens", a5k_get_lens, a5k_set_lens);
     object_class_property_set_description(oc, "lens",
         "E-mount lens: none (empty mount, default) or ekit (detect low, "
         "power ack, handshake and the a5k-lens serial HLE)");
 
+    object_class_property_add_bool(oc, "sd-card", a5k_get_sdcard,
+                                   a5k_set_sdcard);
+    object_class_property_set_description(oc, "sd-card",
+        "SD slot card switch at run time (qom-set /machine sd-card on|off); "
+        "pair with HMP eject -f sd0 / change sd0 FILE for the medium");
     object_class_property_add_bool(oc, "hdmi", a5k_get_hdmi, a5k_set_hdmi);
     object_class_property_set_description(oc, "hdmi",
         "HDMI cable plugged into a virtual 1080p TV (default off = no "

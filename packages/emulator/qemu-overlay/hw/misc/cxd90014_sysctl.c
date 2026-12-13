@@ -95,6 +95,29 @@ static void sc_reset(DeviceState *dev)
     s->regs[0x10 / 4] = s->sd_present ? 0x0C010000 : 0x0D010000;
 }
 
+/*
+ * Card detect switch at run time (qom-set on the machine's "sd-card"):
+ * +0x10 bit 24 is the active-low SD-in level (see sc_reset).  [V: same
+ * bit as the boot-time value; the insertion edge handling is the
+ * firmware's]
+ */
+static bool sc_get_card_in(Object *obj, Error **errp)
+{
+    return CXD90014_SYSCTL(obj)->sd_present;
+}
+
+static void sc_set_card_in(Object *obj, bool v, Error **errp)
+{
+    CXDSysctlState *s = CXD90014_SYSCTL(obj);
+
+    s->sd_present = v;
+    if (v) {
+        s->regs[0x10 / 4] &= ~(1u << 24);
+    } else {
+        s->regs[0x10 / 4] |= 1u << 24;
+    }
+}
+
 static void sc_init(Object *obj)
 {
     CXDSysctlState *s = CXD90014_SYSCTL(obj);
@@ -110,6 +133,8 @@ static const Property sc_props[] = {
 
 static void sc_class_init(ObjectClass *klass, const void *data)
 {
+    object_class_property_add_bool(OBJECT_CLASS(klass), "card-in",
+                                   sc_get_card_in, sc_set_card_in);
     DeviceClass *dc = DEVICE_CLASS(klass);
     device_class_set_legacy_reset(dc, sc_reset);
     device_class_set_props(dc, sc_props);

@@ -45,6 +45,9 @@
 #include "qemu/module.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
+#include "qemu/thread.h"
+#include "qemu/main-loop.h"
+#include "hw/qdev-properties.h"
 #include "hw/display/dmp_shader.h"
 #include "trace.h"
 
@@ -73,7 +76,32 @@ struct SmaphState {
     unsigned tex_call;          /* fetch counter of the current run */
     bool tex_have_deriv;
     float tex_coord[2][16][2];
+    /*
+     * Asynchronous jobs (property "async", default on): PSC fills, PPF
+     * transfers and P3D lists run in order on a worker thread, as the
+     * GPU runs beside the CPUs on the real chip; the status bit and the
+     * IRQ come when the job is done.  Synchronous execution inside the
+     * MMIO write held the BQL for whole frames and stalled the vCPUs and
+     * the main loop (docs/RE/emulator/RE_EMULATOR_FIDELITY.md section 4.5).
+     */
+    bool async;
+    QemuThread worker;
+    QemuMutex lock;
+    QemuCond cond;              /* job queued / queue drained */
+    GQueue jobs;
+    bool busy;
+    uint32_t done_bits;         /* finished, not yet in status (lock) */
+    uint64_t gen;               /* reset generation (lock) */
+    QEMUBH *done_bh;
 };
+
+typedef struct SmaphJob {
+    uint32_t kind;              /* ST_PSC0, ST_PPF or ST_P3D */
+    uint64_t gen;
+    uint32_t reg[0x30 / 4 + 0xC];   /* +0x10..+0x1C or +0xC00..+0xC28 */
+    hwaddr pa;
+    uint32_t n;
+} SmaphJob;
 #define P3D_TEX_REC 16
 
 static void smaph_update(SmaphState *s)
@@ -81,10 +109,10 @@ static void smaph_update(SmaphState *s)
     qemu_set_irq(s->irq, s->status != 0);
 }
 
-static void psc_fill(SmaphState *s)
+static void psc_fill(SmaphState *s, const uint32_t *r)  /* r = +0x10.. */
 {
-    hwaddr a = (hwaddr)s->reg[0x10 / 4] << 3, e = (hwaddr)s->reg[0x14 / 4] << 3;
-    uint32_t v = s->reg[0x18 / 4], w = (s->reg[0x1C / 4] >> 8) & 3;
+    hwaddr a = (hwaddr)r[0] << 3, e = (hwaddr)r[1] << 3;
+    uint32_t v = r[2], w = (r[3] >> 8) & 3;
     unsigned bpp = w == 2 ? 4 : w == 1 ? 3 : 2;
     if (e <= a || e - a > 64 * MiB) {
         return;
@@ -142,14 +170,14 @@ static size_t tiled_index(unsigned x, unsigned y, unsigned w)
     return ((size_t)(y / 8) * (w / 8) + x / 8) * 64 + m;
 }
 
-static void ppf_run(SmaphState *s)
+static void ppf_run(SmaphState *s, const uint32_t *r)   /* r = +0xC00.. */
 {
-    hwaddr src = (hwaddr)s->reg[0xC00 / 4] << 2, dst = (hwaddr)s->reg[0xC04 / 4] << 2;
-    uint32_t flags = s->reg[0xC10 / 4];
+    hwaddr src = (hwaddr)r[0] << 2, dst = (hwaddr)r[1] << 2;
+    uint32_t flags = r[4];
     AddressSpace *as = &address_space_memory;
 
     if (flags & 8) {                    /* texture copy: plain byte copy */
-        uint32_t size = s->reg[0xC20 / 4];
+        uint32_t size = r[8];
         if (size && size < 64 * MiB) {
             g_autofree uint8_t *b = g_malloc(size);
             address_space_read(as, src, MEMTXATTRS_UNSPECIFIED, b, size);
@@ -158,8 +186,8 @@ static void ppf_run(SmaphState *s)
         trace_dmp_smaph_job("ppf-copy", dst, size);
         return;
     }
-    unsigned iw = s->reg[0xC08 / 4] & 0xffff, ih = s->reg[0xC08 / 4] >> 16;
-    unsigned ow = s->reg[0xC0C / 4] & 0xffff, oh = s->reg[0xC0C / 4] >> 16;
+    unsigned iw = r[2] & 0xffff, ih = r[2] >> 16;
+    unsigned ow = r[3] & 0xffff, oh = r[3] >> 16;
     unsigned ifmt = (flags >> 8) & 7, ofmt = (flags >> 12) & 7;
     bool to_tiled = flags & 2, flip = flags & 1;
     unsigned w = MIN(iw, ow), h = MIN(ih, oh);
@@ -1338,6 +1366,87 @@ static uint64_t smaph_read(void *opaque, hwaddr off, unsigned size)
     return s->reg[off / 4];
 }
 
+static void smaph_job_run(SmaphState *s, SmaphJob *j)
+{
+    switch (j->kind) {
+    case ST_PSC0:
+        psc_fill(s, j->reg);
+        break;
+    case ST_PPF:
+        ppf_run(s, j->reg);
+        break;
+    case ST_P3D:
+        trace_dmp_smaph_job("p3d-list", j->pa, j->n);
+        p3d_run_list(s, j->pa, j->n, 0);
+        break;
+    }
+}
+
+static void *smaph_worker(void *opaque)
+{
+    SmaphState *s = opaque;
+
+    rcu_register_thread();
+    qemu_mutex_lock(&s->lock);
+    for (;;) {
+        SmaphJob *j = g_queue_pop_head(&s->jobs);
+
+        if (!j) {
+            s->busy = false;
+            qemu_cond_broadcast(&s->cond);
+            qemu_cond_wait(&s->cond, &s->lock);
+            continue;
+        }
+        s->busy = true;
+        qemu_mutex_unlock(&s->lock);
+        smaph_job_run(s, j);
+        qemu_mutex_lock(&s->lock);
+        if (j->gen == s->gen) {
+            s->done_bits |= j->kind;
+            qemu_bh_schedule(s->done_bh);
+        }
+        g_free(j);
+    }
+    return NULL;
+}
+
+static void smaph_done_bh(void *opaque)
+{
+    SmaphState *s = opaque;
+
+    qemu_mutex_lock(&s->lock);
+    s->status |= s->done_bits;
+    s->done_bits = 0;
+    qemu_mutex_unlock(&s->lock);
+    qemu_set_irq(s->irq, s->status != 0);
+}
+
+static void smaph_kick(SmaphState *s, uint32_t kind)
+{
+    SmaphJob *j = g_new0(SmaphJob, 1);
+
+    j->kind = kind;
+    if (kind == ST_PSC0) {
+        memcpy(j->reg, &s->reg[0x10 / 4], 4 * 4);
+    } else if (kind == ST_PPF) {
+        memcpy(j->reg, &s->reg[0xC00 / 4], 11 * 4);
+    } else {
+        j->pa = s->reg[0x1804 / 4];
+        j->n = s->reg[0x1800 / 4];
+    }
+    if (!s->async) {
+        smaph_job_run(s, j);
+        s->status |= kind;
+        g_free(j);
+        return;
+    }
+    qemu_mutex_lock(&s->lock);
+    j->gen = s->gen;
+    g_queue_push_tail(&s->jobs, j);
+    qemu_cond_broadcast(&s->cond);
+    qemu_mutex_unlock(&s->lock);
+}
+
 static void smaph_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
 {
     SmaphState *s = opaque;
@@ -1345,24 +1454,20 @@ static void smaph_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
     switch (off) {
     case 0x1C:
         if (v & 1) {
-            psc_fill(s);
-            s->status |= ST_PSC0;
+            smaph_kick(s, ST_PSC0);
         } else if (v == 0) {
             s->status &= ~ST_PSC0;
         }
         break;
     case 0xC18:
         if (v) {
-            ppf_run(s);
-            s->status |= ST_PPF;
+            smaph_kick(s, ST_PPF);
         } else {
             s->status &= ~ST_PPF;
         }
         break;
     case 0x1800:
-        trace_dmp_smaph_job("p3d-list", s->reg[0x1804 / 4], v);
-        p3d_run_list(s, s->reg[0x1804 / 4], v, 0);
-        s->status |= ST_P3D;
+        smaph_kick(s, ST_P3D);
         break;
     case 0x1000:
         s->status &= ~ST_P3D;
@@ -1384,6 +1489,20 @@ static const MemoryRegionOps smaph_ops = {
 static void smaph_reset(DeviceState *dev)
 {
     SmaphState *s = DMP_SMAPH(dev);
+
+    if (s->async && s->done_bh) {
+        /* drop queued jobs, wait for the running one (it uses p3d/prog) */
+        qemu_mutex_lock(&s->lock);
+        s->gen++;
+        while (!g_queue_is_empty(&s->jobs)) {
+            g_free(g_queue_pop_head(&s->jobs));
+        }
+        while (s->busy) {
+            qemu_cond_wait(&s->cond, &s->lock);
+        }
+        s->done_bits = 0;
+        qemu_mutex_unlock(&s->lock);
+    }
     memset(s->reg, 0, sizeof(s->reg));
     memset(s->p3d, 0, sizeof(s->p3d));
     memset(s->prog, 0, sizeof(*s->prog));
@@ -1400,9 +1519,32 @@ static void smaph_init(Object *obj)
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
 }
 
+static void smaph_realize(DeviceState *dev, Error **errp)
+{
+    SmaphState *s = DMP_SMAPH(dev);
+
+    if (!s->async) {
+        return;
+    }
+    qemu_mutex_init(&s->lock);
+    qemu_cond_init(&s->cond);
+    g_queue_init(&s->jobs);
+    s->done_bh = qemu_bh_new(smaph_done_bh, s);
+    qemu_thread_create(&s->worker, "dmp-smaph", smaph_worker, s,
+                       QEMU_THREAD_DETACHED);
+}
+
+static const Property smaph_props[] = {
+    DEFINE_PROP_BOOL("async", SmaphState, async, true),
+};
+
 static void smaph_class_init(ObjectClass *klass, const void *data)
 {
-    device_class_set_legacy_reset(DEVICE_CLASS(klass), smaph_reset);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    device_class_set_legacy_reset(dc, smaph_reset);
+    dc->realize = smaph_realize;
+    device_class_set_props(dc, smaph_props);
 }
 
 static const TypeInfo smaph_info = {

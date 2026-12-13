@@ -1,3 +1,400 @@
+diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
+index d6471174..913f1212 100644
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -53,6 +53,33 @@ bool icount_align_option;
+ /* Do not count executed instructions */
+ ICountMode use_icount = ICOUNT_DISABLED;
+ 
++/*
++ * -icount shift=auto range (accel properties rr-shift-min / rr-shift-max):
++ * the adaptive shift stays within [min, max], so the guest CPUs are never
++ * made slower than 1 instruction per 2^max ns.  An unbounded shift starves
++ * the guest when the host falls behind and re-opens the av-cam
++ * relative-progress races (docs/RE/emulator/RE_EMULATOR_FIDELITY.md 4.2).
++ */
++uint32_t rr_shift_min;
++uint32_t rr_shift_max = MAX_ICOUNT_SHIFT;
++uint32_t rr_quantum_ns;
++uint32_t rr_irqoff_grace;
++bool icount_parallel;
++
++/*
++ * Parallel rounds (icount_parallel): qemu_icount is the published clock,
++ * the furthest any vCPU of the round has got; a running vCPU sees its own
++ * position par_base + par_done[cpu].
++ */
++#define ICOUNT_PAR_MAX_CPUS 64
++static int64_t par_base;
++static int64_t par_done[ICOUNT_PAR_MAX_CPUS];
++
++static bool icount_par_cpu(CPUState *cpu)
++{
++    return icount_parallel && cpu->cpu_index < ICOUNT_PAR_MAX_CPUS;
++}
++
+ static void icount_enable_precise(void)
+ {
+     /* Fixed conversion of insn to ns via "shift" option */
+@@ -86,10 +113,62 @@ static void icount_update_locked(CPUState *cpu)
+     int64_t executed = icount_get_executed(cpu);
+     cpu->icount_budget -= executed;
+ 
++    if (icount_par_cpu(cpu)) {
++        int64_t t = par_base + (par_done[cpu->cpu_index] += executed);
++
++        if (t > timers_state.qemu_icount) {
++            qatomic_set_i64(&timers_state.qemu_icount, t);
++        }
++        return;
++    }
+     qatomic_set_i64(&timers_state.qemu_icount,
+                     timers_state.qemu_icount + executed);
+ }
+ 
++/*
++ * Parallel rounds, all vCPUs idle: the vCPU thread itself waited @ns of
++ * real time (QEMU_CLOCK_VIRTUAL_RT) for the next deadline, so let
++ * QEMU_CLOCK_VIRTUAL run by the same amount (adaptive mode: never ahead of
++ * real time).  This replaces the warp timer, whose main-loop round trip on
++ * every one of the thousands of idle periods per second lost the wake-up
++ * latency each time (QEMU_CLOCK_VIRTUAL at 30-40 % of real time).
++ */
++static int64_t icount_get_locked(void);
++
++void icount_parallel_advance(int64_t ns)
++{
++    if (ns <= 0) {
++        return;
++    }
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    if (icount_enabled() == ICOUNT_ADAPTATIVE) {
++        int64_t lag = cpu_get_clock_locked() - icount_get_locked();
++
++        ns = MIN(ns, MAX(lag, 0));
++    }
++    qatomic_set_i64(&timers_state.qemu_icount_bias,
++                    timers_state.qemu_icount_bias + ns);
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++}
++
++bool icount_sleep_enabled(void)
++{
++    return icount_sleep;
++}
++
++/* Start a round: every vCPU starts from the published clock. */
++void icount_parallel_round_begin(void)
++{
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    par_base = timers_state.qemu_icount;
++    memset(par_done, 0, sizeof(par_done));
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++}
++
+ /*
+  * Update the global shared timer_state.qemu_icount to take into
+  * account executed instructions. This is done by the TCG vCPU
+@@ -115,6 +194,9 @@ static int64_t icount_get_raw_locked(void)
+         }
+         /* Take into account what has run */
+         icount_update_locked(cpu);
++        if (icount_par_cpu(cpu)) {
++            return par_base + par_done[cpu->cpu_index];
++        }
+     }
+     /* The read is protected by the seqlock, but needs atomic64 to avoid UB */
+     return qatomic_read_i64(&timers_state.qemu_icount);
+@@ -188,14 +270,15 @@ static void icount_adjust(void)
+     /* FIXME: This is a very crude algorithm, somewhat prone to oscillation.  */
+     if (delta > 0
+         && timers_state.last_delta + ICOUNT_WOBBLE < delta * 2
+-        && timers_state.icount_time_shift > 0) {
++        && timers_state.icount_time_shift > (int)rr_shift_min) {
+         /* The guest is getting too far ahead.  Slow time down.  */
+         qatomic_set(&timers_state.icount_time_shift,
+                     timers_state.icount_time_shift - 1);
+     }
+     if (delta < 0
+         && timers_state.last_delta - ICOUNT_WOBBLE > delta * 2
+-        && timers_state.icount_time_shift < MAX_ICOUNT_SHIFT) {
++        && timers_state.icount_time_shift < MIN(MAX_ICOUNT_SHIFT,
++                                                (int)rr_shift_max)) {
+         /* The guest is getting too far behind.  Speed time up.  */
+         qatomic_set(&timers_state.icount_time_shift,
+                     timers_state.icount_time_shift + 1);
+@@ -300,8 +383,9 @@ void icount_start_warp_timer(void)
+     /*
+      * Nothing to do if the VM is stopped: QEMU_CLOCK_VIRTUAL timers
+      * do not fire, so computing the deadline does not make sense.
++     * Parallel rounds: the vCPU thread does the idle wait itself.
+      */
+-    if (!runstate_is_running()) {
++    if (!runstate_is_running() || (icount_parallel && icount_sleep)) {
+         return;
+     }
+ 
+diff --git a/accel/tcg/tcg-accel-ops-icount.c b/accel/tcg/tcg-accel-ops-icount.c
+index d0f7b410..6414c990 100644
+--- a/accel/tcg/tcg-accel-ops-icount.c
++++ b/accel/tcg/tcg-accel-ops-icount.c
+@@ -93,11 +93,14 @@ void icount_handle_deadline(void)
+ int64_t icount_percpu_budget(int cpu_count)
+ {
+     int64_t limit = icount_get_limit();
+-    int64_t timeslice = limit / cpu_count;
++    int64_t timeslice = icount_parallel ? limit : limit / cpu_count;
+ 
+     if (timeslice == 0) {
+         timeslice = limit;
+     }
++    if (rr_quantum_ns) {
++        timeslice = MIN(timeslice, MAX(icount_round(rr_quantum_ns), 1));
++    }
+ 
+     return timeslice;
+ }
+@@ -116,7 +119,19 @@ void icount_prepare_for_run(CPUState *cpu, int64_t cpu_budget)
+ 
+     replay_mutex_lock();
+ 
+-    cpu->icount_budget = MIN(icount_get_limit(), cpu_budget);
++    /*
++     * Parallel rounds: the round budget was cut at the deadline seen at
++     * the start of the round; the published clock has moved on since (the
++     * vCPUs before this one), so do not cut again.  A grace run
++     * (cpu_budget < 0) may pass the deadline by -cpu_budget instructions.
++     */
++    if (cpu_budget < 0) {
++        cpu->icount_budget = -cpu_budget;
++    } else if (icount_parallel) {
++        cpu->icount_budget = cpu_budget;
++    } else {
++        cpu->icount_budget = MIN(icount_get_limit(), cpu_budget);
++    }
+     insns_left = MIN(0xffff, cpu->icount_budget);
+     cpu->neg.icount_decr.u16.low = insns_left;
+     cpu->icount_extra = cpu->icount_budget - insns_left;
+diff --git a/accel/tcg/tcg-accel-ops-rr.c b/accel/tcg/tcg-accel-ops-rr.c
+index 6eec5c9e..57cafcc3 100644
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -24,6 +24,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#ifdef __linux__
++#include <sys/prctl.h>
++#endif
+ #include "qemu/lockable.h"
+ #include "system/tcg.h"
+ #include "system/replay.h"
+@@ -36,6 +39,8 @@
+ #include "tcg-accel-ops.h"
+ #include "tcg-accel-ops-rr.h"
+ #include "tcg-accel-ops-icount.h"
++#include "accel/tcg/cpu-ops.h"
++#include "system/runstate.h"
+ 
+ /* Kick all RR vCPUs */
+ void rr_kick_vcpu_thread(CPUState *unused)
+@@ -64,7 +69,41 @@ static CPUState *rr_current_cpu;
+ 
+ static inline int64_t rr_next_kick_time(void)
+ {
+-    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TCG_KICK_PERIOD;
++    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++           (rr_quantum_ns ? rr_quantum_ns : TCG_KICK_PERIOD);
++}
++
++/*
++ * rr-irqoff-grace: a guest critical section with interrupts masked runs on
++ * real hardware without any other core overtaking it by more than a few
++ * cycles.  Ending a round-robin slice inside one lets the other vCPUs run a
++ * whole slice in the middle of it, which hardware cannot do (sony-a5000
++ * liro.ko waker/waiter race, docs/RE/emulator/RE_LIRO_SUSPEND_RACE.md).
++ * Keep running the vCPU in small steps until it unmasks interrupts, for at
++ * most rr_irqoff_grace instructions (a vCPU that spins with interrupts off
++ * waiting for another one still gets descheduled).  WFI/WFE exits are never
++ * extended.
++ */
++#define RR_GRACE_STEP 64
++
++static int rr_irqoff_grace_run(CPUState *cpu, int r)
++{
++    int64_t left = rr_irqoff_grace;
++
++    while (left > 0 && r == EXCP_INTERRUPT && !cpu->halted && !cpu->stop &&
++           !cpu->exit_request && cpu_work_list_empty(cpu) &&
++           cpu->cc->tcg_ops->cpu_irq_masked &&
++           cpu->cc->tcg_ops->cpu_irq_masked(cpu)) {
++        int64_t step = MIN(left, RR_GRACE_STEP);
++
++        bql_unlock();
++        icount_prepare_for_run(cpu, -step);
++        r = tcg_cpu_exec(cpu);
++        icount_process_data(cpu);
++        bql_lock();
++        left -= step;
++    }
++    return r;
+ }
+ 
+ /* Kick the currently round-robin scheduled vCPU to next */
+@@ -105,13 +144,45 @@ static void rr_stop_kick_timer(void)
+     }
+ }
+ 
++/*
++ * Parallel rounds, all vCPUs halted: wait in this thread until the next
++ * QEMU_CLOCK_VIRTUAL deadline (or a wake-up), then let virtual time run
++ * by the real time that passed and fire the due timers here.
++ */
++static void rr_parallel_idle_wait(void)
++{
++    int64_t deadline, t0, dt;
++
++    if (!runstate_is_running()) {
++        qemu_cond_wait_bql(first_cpu->halt_cond);
++        return;
++    }
++    deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
++                                          ~QEMU_TIMER_ATTR_EXTERNAL);
++    t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT);
++    if (deadline < 0) {
++        qemu_cond_wait_bql(first_cpu->halt_cond);
++    } else if (deadline > 0) {
++        qemu_cond_timedwait_bql_ns(first_cpu->halt_cond, deadline);
++    }
++    dt = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT) - t0;
++    if (runstate_is_running()) {
++        icount_parallel_advance(dt);
++        icount_handle_deadline();
++    }
++}
++
+ static void rr_wait_io_event(void)
+ {
+     CPUState *cpu;
+ 
+     while (all_cpu_threads_idle()) {
+         rr_stop_kick_timer();
+-        qemu_cond_wait_bql(first_cpu->halt_cond);
++        if (icount_enabled() && icount_parallel && icount_sleep_enabled()) {
++            rr_parallel_idle_wait();
++        } else {
++            qemu_cond_wait_bql(first_cpu->halt_cond);
++        }
+     }
+ 
+     rr_start_kick_timer();
+@@ -184,6 +255,12 @@ static void *rr_cpu_thread_fn(void *arg)
+ 
+     assert(tcg_enabled());
+     rcu_register_thread();
++#ifdef __linux__
++    if (icount_parallel) {
++        /* precise idle waits (rr_parallel_idle_wait), not 50 us slack */
++        prctl(PR_SET_TIMERSLACK, 1UL);
++    }
++#endif
+     force_rcu.notify = rr_force_rcu;
+     rcu_add_force_rcu_notifier(&force_rcu);
+     tcg_register_thread();
+@@ -234,6 +311,9 @@ static void *rr_cpu_thread_fn(void *arg)
+             icount_handle_deadline();
+ 
+             cpu_budget = icount_percpu_budget(cpu_count);
++            if (icount_parallel) {
++                icount_parallel_round_begin();
++            }
+         }
+ 
+         replay_mutex_unlock();
+@@ -263,6 +343,9 @@ static void *rr_cpu_thread_fn(void *arg)
+                     icount_process_data(cpu);
+                 }
+                 bql_lock();
++                if (icount_enabled() && rr_irqoff_grace) {
++                    r = rr_irqoff_grace_run(cpu, r);
++                }
+ 
+                 if (r == EXCP_DEBUG) {
+                     cpu_handle_guest_debug(cpu);
+diff --git a/accel/tcg/tcg-all.c b/accel/tcg/tcg-all.c
+index 5125e1a4..08b3ec4d 100644
+--- a/accel/tcg/tcg-all.c
++++ b/accel/tcg/tcg-all.c
+@@ -221,6 +221,34 @@ static void tcg_set_one_insn_per_tb(Object *obj, bool value, Error **errp)
+     qatomic_set(&one_insn_per_tb, value);
+ }
+ 
++static void tcg_get_u32_knob(Object *obj, Visitor *v, const char *name,
++                             void *opaque, Error **errp)
++{
++    uint32_t value = *(uint32_t *)opaque;
++
++    visit_type_uint32(v, name, &value, errp);
++}
++
++static void tcg_set_u32_knob(Object *obj, Visitor *v, const char *name,
++                             void *opaque, Error **errp)
++{
++    uint32_t value;
++
++    if (visit_type_uint32(v, name, &value, errp)) {
++        *(uint32_t *)opaque = value;
++    }
++}
++
++static bool tcg_get_rr_parallel(Object *obj, Error **errp)
++{
++    return icount_parallel;
++}
++
++static void tcg_set_rr_parallel(Object *obj, bool value, Error **errp)
++{
++    icount_parallel = value;
++}
++
+ static int tcg_gdbstub_supported_sstep_flags(AccelState *as)
+ {
+     /*
+@@ -267,6 +295,30 @@ static void tcg_accel_class_init(ObjectClass *oc, const void *data)
+                                    tcg_set_one_insn_per_tb);
+     object_class_property_set_description(oc, "one-insn-per-tb",
+         "Only put one guest insn in each translation block");
++
++    object_class_property_add(oc, "rr-quantum", "uint32",
++        tcg_get_u32_knob, tcg_set_u32_knob, NULL, &rr_quantum_ns);
++
++
++    object_class_property_add(oc, "rr-shift-min", "uint32",
++        tcg_get_u32_knob, tcg_set_u32_knob, NULL, &rr_shift_min);
++
++
++    object_class_property_add(oc, "rr-shift-max", "uint32",
++        tcg_get_u32_knob, tcg_set_u32_knob, NULL, &rr_shift_max);
++    object_class_property_set_description(oc, "rr-quantum",
++        "thread=single: longest vCPU time slice in ns of virtual time "
++        "(0 = default)");
++    object_class_property_add_bool(oc, "rr-parallel",
++        tcg_get_rr_parallel, tcg_set_rr_parallel);
++    object_class_property_set_description(oc, "rr-parallel",
++        "thread=single + icount: all vCPUs of a round share one virtual "
++        "time window (parallel cores)");
++    object_class_property_add(oc, "rr-irqoff-grace", "uint32",
++        tcg_get_u32_knob, tcg_set_u32_knob, NULL, &rr_irqoff_grace);
++    object_class_property_set_description(oc, "rr-irqoff-grace",
++        "thread=single + icount: extend a slice that ends with guest "
++        "interrupts masked by up to N instructions");
+ }
+ 
+ static const TypeInfo tcg_accel_type = {
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index 2aa4b5d7..2c503c93 100644
 --- a/hw/arm/Kconfig
@@ -646,7 +1043,7 @@ index 178321c0..cd8a0140 100644
  specific_ss.add(when: 'CONFIG_AVR_TIMER16', if_true: files('avr_timer16.c'))
 +system_ss.add(when: 'CONFIG_CXD4115_TIMER', if_true: files('cxd4115_timer.c'))
 diff --git a/hw/timer/trace-events b/hw/timer/trace-events
-index c5b6db49..1e3ced97 100644
+index c5b6db49..4338d067 100644
 --- a/hw/timer/trace-events
 +++ b/hw/timer/trace-events
 @@ -120,3 +120,7 @@ hpet_ram_write_invalid_tn_cmp(void) "invalid HPET_TN_CMP + 4 write"
@@ -656,7 +1053,7 @@ index c5b6db49..1e3ced97 100644
 +
 +# cxd4115_timer.c
 +cxd4115_write(uint32_t ch, uint32_t off, uint32_t val) "ch%u +0x%x = 0x%08x"
-+cxd4115_fire(uint32_t ch, uint32_t ctrl) "ch%u match ctrl=0x%x"
++cxd4115_fire(uint32_t ch, uint32_t ctrl, int64_t late_ns) "ch%u match ctrl=0x%x late %" PRId64 " ns"
 diff --git a/hw/usb/Kconfig b/hw/usb/Kconfig
 index 69c663be..cd352cfb 100644
 --- a/hw/usb/Kconfig
@@ -701,6 +1098,59 @@ index dd04f14a..4351fd0d 100644
 +cxd_usbhdc_au_rx(uint8_t type, uint8_t ep, uint32_t id, uint32_t arg, uint32_t len) "A5KU rx type 0x%x ep 0x%x id %u arg 0x%x len %u"
 +cxd_usbhdc_au_tx(uint8_t type, uint8_t ep, uint32_t id, uint32_t arg, uint32_t len) "A5KU tx type 0x%x ep 0x%x id %u arg 0x%x len %u"
 +cxd_usbhdc_req_done(uint8_t type, uint8_t ep, uint32_t id, uint32_t status) "request type 0x%x ep 0x%x id %u status %u"
+diff --git a/include/accel/tcg/cpu-ops.h b/include/accel/tcg/cpu-ops.h
+index dd8ea300..11ea4de8 100644
+--- a/include/accel/tcg/cpu-ops.h
++++ b/include/accel/tcg/cpu-ops.h
+@@ -20,6 +20,14 @@
+ #include "tcg/tcg-mo.h"
+ 
+ struct TCGCPUOps {
++    /**
++     * @cpu_irq_masked: optional; true while the vCPU has its (normal)
++     * interrupts masked.  Used by the round-robin scheduler's
++     * rr-irqoff-grace to avoid ending a slice inside a guest critical
++     * section.
++     */
++    bool (*cpu_irq_masked)(CPUState *cpu);
++
+     /**
+      * mttcg_supported: multi-threaded TCG is supported
+      *
+diff --git a/include/exec/icount.h b/include/exec/icount.h
+index 7a26b400..6a09f2f9 100644
+--- a/include/exec/icount.h
++++ b/include/exec/icount.h
+@@ -41,6 +41,29 @@ extern ICountMode use_icount;
+  * Update the icount with the executed instructions. Called by
+  * cpus-tcg vCPU thread so the main-loop can see time has moved forward.
+  */
++/*
++ * Round-robin scheduling knobs (tcg accel properties rr-quantum,
++ * rr-parallel, rr-irqoff-grace; sony-a5000 docs/RE/emulator/
++ * RE_EMULATOR_FIDELITY.md section 2).
++ *   rr_quantum_ns    upper bound of one vCPU time slice in ns of
++ *                    QEMU_CLOCK_VIRTUAL (0 = upstream behaviour)
++ *   icount_parallel  icount only: every vCPU of a round runs in the same
++ *                    virtual-time window, so the round advances virtual time
++ *                    by one slice instead of the sum of all slices (four
++ *                    cores in parallel instead of one core shared by four)
++ *   rr_irqoff_grace  icount only: a slice that ends while the vCPU has its
++ *                    interrupts masked is extended (by at most this many
++ *                    instructions) until they are unmasked
++ */
++extern uint32_t rr_quantum_ns;
++extern uint32_t rr_shift_min, rr_shift_max;
++extern uint32_t rr_irqoff_grace;
++extern bool icount_parallel;
++
++void icount_parallel_round_begin(void);
++void icount_parallel_advance(int64_t ns);
++bool icount_sleep_enabled(void);
++
+ void icount_update(CPUState *cpu);
+ 
+ /* get raw icount value */
 diff --git a/include/hw/sd/sd.h b/include/hw/sd/sd.h
 index 55d363f5..755bd13b 100644
 --- a/include/hw/sd/sd.h
@@ -738,8 +1188,54 @@ index 51fb30ea..4a40702b 100644
  };
  typedef struct SDHCIState SDHCIState;
  
+diff --git a/include/qemu/main-loop.h b/include/qemu/main-loop.h
+index 4e2436b1..5f3bd0df 100644
+--- a/include/qemu/main-loop.h
++++ b/include/qemu/main-loop.h
+@@ -406,6 +406,9 @@ void qemu_cond_wait_bql(QemuCond *cond);
+  */
+ void qemu_cond_timedwait_bql(QemuCond *cond, int ms);
+ 
++/* qemu_cond_timedwait_bql with a nanosecond timeout (POSIX hosts). */
++bool qemu_cond_timedwait_bql_ns(QemuCond *cond, int64_t ns);
++
+ /* internal interfaces */
+ 
+ #define qemu_bh_new_guarded(cb, opaque, guard) \
+diff --git a/include/qemu/thread.h b/include/qemu/thread.h
+index f0302ed0..0624322d 100644
+--- a/include/qemu/thread.h
++++ b/include/qemu/thread.h
+@@ -71,6 +71,9 @@ extern QemuMutexTrylockFunc qemu_mutex_trylock_func;
+ extern QemuRecMutexLockFunc qemu_rec_mutex_lock_func;
+ extern QemuRecMutexTrylockFunc qemu_rec_mutex_trylock_func;
+ extern QemuCondWaitFunc qemu_cond_wait_func;
++/* POSIX hosts only: wait at most @ns nanoseconds (monotonic clock). */
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex,
++                                 int64_t ns, const char *file, const int line);
+ extern QemuCondTimedWaitFunc qemu_cond_timedwait_func;
+ 
+ /* convenience macros to bypass the profiler */
+diff --git a/system/cpus.c b/system/cpus.c
+index 25672355..c3794a55 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -578,6 +578,13 @@ void qemu_cond_timedwait_bql(QemuCond *cond, int ms)
+     qemu_cond_timedwait(cond, &bql, ms);
+ }
+ 
++#ifndef _WIN32
++bool qemu_cond_timedwait_bql_ns(QemuCond *cond, int64_t ns)
++{
++    return qemu_cond_timedwait_ns_impl(cond, &bql, ns, __FILE__, __LINE__);
++}
++#endif
++
+ /* signal CPU creation */
+ void cpu_thread_signal_created(CPUState *cpu)
+ {
 diff --git a/target/arm/cpu.c b/target/arm/cpu.c
-index e2b23373..87ca75ea 100644
+index e2b23373..140b4007 100644
 --- a/target/arm/cpu.c
 +++ b/target/arm/cpu.c
 @@ -1516,6 +1516,10 @@ static const Property arm_cpu_reset_cbar_property =
@@ -762,6 +1258,20 @@ index e2b23373..87ca75ea 100644
      }
  
      if (arm_feature(&cpu->env, ARM_FEATURE_V8)) {
+@@ -2704,7 +2710,13 @@ static vaddr aprofile_pointer_wrap(CPUState *cs, int mmu_idx,
+ }
+ #endif /* !CONFIG_USER_ONLY */
+ 
++static bool arm_cpu_irq_masked(CPUState *cs)
++{
++    return cpu_env(cs)->daif & PSTATE_I;
++}
++
+ static const TCGCPUOps arm_tcg_ops = {
++    .cpu_irq_masked = arm_cpu_irq_masked,
+     .mttcg_supported = true,
+     /* ARM processors have a weak memory model */
+     .guest_default_memory_order = 0,
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
 index dc9b6dce..92689be8 100644
 --- a/target/arm/cpu.h
@@ -846,7 +1356,7 @@ index a2a23eae..67361653 100644
      { .name = "cortex-a15",  .initfn = cortex_a15_initfn },
      { .name = "cortex-r5",   .initfn = cortex_r5_initfn },
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index f7d6d8ce..e878498b 100644
+index f7d6d8ce..e1b8c922 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
 @@ -2928,6 +2928,7 @@ static void do_coproc_insn(DisasContext *s, int cpnum, int is64,
@@ -872,11 +1382,11 @@ index f7d6d8ce..e878498b 100644
          if (is64) {
              TCGv_i32 tmplo, tmphi;
              TCGv_i64 tmp64 = tcg_temp_new_i64();
-@@ -3187,6 +3196,32 @@ static void do_coproc_insn(DisasContext *s, int cpnum, int is64,
+@@ -3187,6 +3196,38 @@ static void do_coproc_insn(DisasContext *s, int cpnum, int is64,
           */
          need_exit_tb = true;
      }
-+    if (need_exit_tb && sctlr_old && !(tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
++    if (need_exit_tb && sctlr_old) {
 +        /*
 +         * Board opt-in (sony-a5000): an SCTLR write that turns the MMU on
 +         * (M 0 -> 1) does not end the TB, so the straight-line instructions
@@ -889,6 +1399,12 @@ index f7d6d8ce..e878498b 100644
 +         * ISB (sony-a5000 docs/RE/emulator/RE_WARM_RESUME.md section 3.3).  Same idea
 +         * as the XScale ARM_CP_SUPPRESS_TB_END case in helper.c, but only
 +         * for this transition; every other SCTLR write ends the TB.
++         * Also under -icount: excluding it there made every HOT resume
++         * take a prefetch abort on the XN identity section.  With icount
++         * the early exit below over-charges the TB's remaining
++         * instructions once per such SCTLR write (rare, harmless); a TB
++         * cut by the icount budget right after the mcr would still lose
++         * the old-regime fetch [residual, not seen].
 +         */
 +        TCGv_i64 t = tcg_temp_new_i64();
 +        TCGLabel *cont = gen_new_label();
@@ -905,7 +1421,7 @@ index f7d6d8ce..e878498b 100644
      if (need_exit_tb) {
          gen_lookup_tb(s);
      }
-@@ -7553,6 +7588,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+@@ -7553,6 +7594,7 @@ static void arm_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
      dc->condjmp = 0;
      dc->pc_save = dc->base.pc_first;
      dc->aarch64 = false;
@@ -968,3 +1484,29 @@ index 23b7a736..aa8ef70d 100644
                  }
              }
  
+diff --git a/util/qemu-thread-posix.c b/util/qemu-thread-posix.c
+index ba725444..601c0be9 100644
+--- a/util/qemu-thread-posix.c
++++ b/util/qemu-thread-posix.c
+@@ -244,6 +244,21 @@ qemu_cond_timedwait_ts(QemuCond *cond, QemuMutex *mutex, struct timespec *ts,
+     return err != ETIMEDOUT;
+ }
+ 
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex,
++                                 int64_t ns, const char *file, const int line)
++{
++    struct timespec ts;
++
++    clock_gettime(qemu_timedwait_clockid(), &ts);
++    ts.tv_sec += ns / 1000000000;
++    ts.tv_nsec += ns % 1000000000;
++    if (ts.tv_nsec >= 1000000000) {
++        ts.tv_sec++;
++        ts.tv_nsec -= 1000000000;
++    }
++    return qemu_cond_timedwait_ts(cond, mutex, &ts, file, line);
++}
++
+ bool qemu_cond_timedwait_impl(QemuCond *cond, QemuMutex *mutex, int ms,
+                               const char *file, const int line)
+ {

@@ -143,6 +143,14 @@ unlock@3f402520 cpu 02 waiter=4ab61d94 lock=4ab61da0 count=3f402738 task=3f401fe
 - **QEMU itself, a possible later change (not done):** there is no device-model gap to fill. The only QEMU-level cure is to avoid preempting a vCPU inside a guest IRQs-off section, which TCG cannot promise. Deterministic `-icount` scheduling is the nearest option.
 - **For the harness:** keep treating this signature as an emulator flake and retry the cycle. It is identified by `UDIF: suspend start: liro`, `[LIRO]: entry_suspend` and `Unhandled fault ... 0xf3881f28` with no timestamp.
 
+### 6.1 Update 2026-12-13: emulator-side fix
+
+`RE_EMULATOR_FIDELITY.md` §4 implements the "deterministic scheduling" option: parallel icount rounds with an
+IRQs-off grace (a vCPU slice that ends with IRQs masked is extended until the guest unmasks), so the waker always
+completes its unlock store before the woken CPU runs. 0 hangs in 27 APO cycles in that mode, against a hang at the
+first APO under MTTCG at the same host load. The `kliro_113` flake of plain `thread=single` came from serialised,
+CPU-starved round-robin (`RE_EMULATOR_FIDELITY.md` §4.2) and does not occur in the new mode.
+
 ## 7. Corrections
 
 - **boot/0022 §N1:** "`0xF3881F28` lies in the AIF RC group … [H: emulator model gap]" is wrong. The address is the runaway kernel stack (§2); the cause is the `liro.ko` waker race (§3–§4).
