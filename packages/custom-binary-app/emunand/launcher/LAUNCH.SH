@@ -22,6 +22,9 @@
 #   5. mount /setting (now served from the card image), insmod the one-shot settings reload
 #   After step 4 there is no way back (the guard is permanent): later failures are logged
 #   loudly with exit 2; the NAND stays protected, a power cycle returns the camera to stock.
+#   The module loads only with its no-HOT-resume hook armed ("NOHOT armed", docs/RE/boot/0025):
+#   a switch-off ends the session (settings saved to the card), the next power-on is stock,
+#   and this launcher is run again to pick the card's settings up.
 #   Already loaded -> part 1 is skipped (the second run goes straight to part 2).
 #   5b. engine resync (docs/RE/settings/0005): the camera built its setting models from the
 #      NAND at boot, so right after the reload it still shows -- and on the next setting change
@@ -227,7 +230,11 @@ if [ $rc != 0 ] || ! $B grep -q "^$MOD " /proc/modules; then
     fail "insmod failed (rc $rc)"
 fi
 UMOUNTED=0
-$B dmesg | $B grep -E 'a5k_nandguard: (SDSTORE ready|LOVL on|SHADOW active)' | while read l; do log "  $l"; done
+$B dmesg | $B grep -E 'a5k_nandguard: (SDSTORE ready|LOVL on|SHADOW active|NOHOT armed)' | while read l; do log "  $l"; done
+# boot/0025: the module refuses to load unless a power-off can be made to end the session (no HOT
+# resume of a guarded session); a module without that line is not this build -- say so loudly
+$B dmesg | $B grep -q 'a5k_nandguard: NOHOT armed' || loud "guard loaded WITHOUT the no-HOT-resume mechanism (no 'NOHOT armed' line): do NOT switch the camera off; end the session with a battery pull"
+log "NOTE: switching the camera off ENDS this session (the settings are saved to the card); the next power-on is stock -- run the launcher again"
 
 # ---- 5. mount /setting from the overlay, reload the settings RAM image --------------------
 $B mount -t vfat -o $MOPT /dev/nflasha2 /setting || loud "mount /setting over the overlay failed (rc $?)"

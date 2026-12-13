@@ -16,6 +16,30 @@ stays stock. Part 2 injects the custom UI (`a5kinproc.so`) into the running `im.
 `a5kinject` (ptrace + `dlopen` inside the process, no file outside tmpfs). Later a launcher app will start this script; in the emulator the test harness runs
 it with one guest command.
 
+## Power-off ends the session (docs/RE/boot/0025)
+
+A switch-off (power lever) or an auto power-off of a guarded session **ends that session**:
+
+1. the camera's own power-off save writes the settings to `/setting`, which under the overlay is
+   the card image, and the module's SD gate flushes the overlay backlog to the card;
+2. at the very end of the power-off the module sets the hand-off word `pm.sus_error` to 1, the
+   stock "do not resume this RAM image" signal (the same value the kernel writes when a suspend
+   fails, and upm writes for battery/heat offs);
+3. the next power-on therefore rebuilds RAM instead of resuming the guarded session in place:
+   the camera comes up **stock** (on the device: factory snapshot boot; in the emulator: cold
+   boot), with nothing of ours loaded and the NAND as it was before the launcher;
+4. run the launcher again: it finds the enrolled overlay image and picks up the settings and
+   files the previous session saved.
+
+Why: a guarded session's RAM describes NAND writes that never reached the flash; on the first
+device run (boot/0024) a guarded switch-off followed by a switch-on left the camera dead until a
+battery pull. What is not on the card when the power-off starts (card removed / `DETACHED`, or
+still away) is lost with that power-off; the module logs `*** SDGATE suspend: N /setting overlay
+sector(s) could NOT be written ... LOST` in that case. The NAND is never written either way.
+
+History: boot/0021-0022 measured, in the emulator only, a guarded session that survived warm
+off -> wake (HOT resume). That is no longer the product behaviour.
+
 ## Card layout (`A5K/`, 8.3 upper-case names)
 
 | file | content |
@@ -59,6 +83,11 @@ it with one guest command.
    the file (`a5kstore lovl`) and confirm it raw (`vhdr`). The header is written last, so an
    interrupted enroll is simply redone on the next run.
 4. `insmod` the guard. If it fails, `/setting` is mounted stock again and the script exits 1.
+   The module loads only if it can arm its no-HOT-resume hook (`NOHOT armed` in the kernel log,
+   copied into `LAUNCH.LOG`; see "Power-off ends the session" below); if it cannot, it refuses to
+   load with a `*** NOHOT cannot be armed ... -- not loading` line and the camera stays stock. A
+   loaded guard without that line makes the launcher exit 2 with a loud "do NOT switch the camera
+   off" message (only possible with a foreign module build).
 5. Mount `/setting` again (now served from the card image) and `insmod` the one-shot reload.
    Success is the `a5k_bkreload: reloaded from file` kernel-log line. The launcher then writes
    the tmpfs marker `/android/a5k/bkreload.done`.
@@ -94,7 +123,8 @@ it with one guest command.
 Exit codes: 0 = everything requested is up, or already up, or the UI payload is absent
 (emuNAND only). 1 = failed, camera stock (`/setting` mounted from physical NAND, module not
 loaded, no UI). 2 = failed **after** an irreversible step: the guard loaded (the NAND stays
-protected), or `im.elf` was lost during the inject; a power cycle returns the camera to stock.
+protected), or `im.elf` was lost during the inject; a power-off (which ends the session, see above)
+returns the camera to stock.
 3 = the UI is not up (copy, md5, inject or verification failed) while `im.elf` is alive; part 1
 is unaffected (the emuNAND stays up). 4 = everything requested is up, but the engine was not
 re-synced after the reload (`A5KRSYNC.SO` absent, or its inject or the resync failed, and the UI
@@ -151,6 +181,9 @@ partition 1 is `/dev/mmca1`, starting at LBA 8192.
   `wc`, `pidof`, `ps`, `stat` and `od` (`im.elf` is found through `/proc/*/comm`). All of them are
   in the applet table of the firmware's own `/bin/busybox` (v1.13.4, 2012-07-17; the emulator
   runs that same binary, from `nflasha7`).
+- The no-HOT-resume behaviour (power-off ends the session) is verified in the emulator only; its
+  premise, that the Sony bootloader does not HOT-resume when `pm.sus_error` = 1, is inferred from
+  the kernel/upm code (the bootloader has not been dumped). See boot/0025 for the device check.
 - The device has not been tested yet: FuFsys write-through timing before the raw `vimg` check,
   `insmod` from a launcher-app context (root path), and the whole sequence with the operator
   present.

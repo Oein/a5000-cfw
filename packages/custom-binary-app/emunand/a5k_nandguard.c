@@ -872,7 +872,11 @@ static int   (*ks_lld_mutex)(int lock);
 
 /* === CARD AWAY (docs/RE/boot/0021) =========================================================
  * The card can vanish while the guard is live: a warm power-off (suspend-to-RAM; after the wake
- * im.elf deletes and re-creates the SD gendisk, boot/0021 s7) or a physical removal. Neither may
+ * im.elf deletes and re-creates the SD gendisk, boot/0021 s7) or a physical removal. [Since
+ * boot/0025 a power-off ENDS the guarded session (NOHOT below: the next power-on is stock, never a
+ * HOT resume), so "after the wake" now only happens when a suspend is aborted after the device
+ * phase, or in an emulator run that overrides the flag; the session-surviving-power-off results
+ * of boot/0021-0022 are emulator history. What is not on the card at sdgate_suspend is lost.] Neither may
  * reach the FTL as an error (any FTL error = the stock FTL unmounts itself and the camera dies in
  * mumin_devif_ldec_read), and no leaf may wait for the card while holding boss_lld_udm_mutex
  * (the camera's own detach/attach handling does NAND I/O). So everything the card holds is ALSO
@@ -1771,8 +1775,10 @@ static void sds_release(void)
  * path needs only gpio/clock/DMA/IRQ services (mcmn_drv's own suspend just unregisters an OSAL
  * callback), and gpio, hwtimer, dmac stay up until after lld. On resume the card comes back
  * before mumindrv_resume, which re-inits the FTL and may read pages that live on the card.
- * The gate node closes the window in between: its suspend marks the card down (any card I/O
- * from then on fails closed at once instead of deadlocking); its resume reads the store
+ * The gate node closes the window in between: its suspend flushes the /setting overlay backlog
+ * (the card is still powered) and marks the card down (any card I/O from then on fails closed at
+ * once instead of deadlocking). Since boot/0025 that suspend is the last moment card data can be
+ * saved: the power-off ends the session (NOHOT). Its resume (aborted suspends only) reads the store
  * header back (this read waits for mmc_drv's deferred re-mount) and only then reopens the
  * store; a failed read or a different card latches the fail-closed flag.
  * udif_driver_add/suspend/resume and both driver nodes are identity-checked first; any
@@ -1800,6 +1806,7 @@ static const char *node_name(const u32 *n)
     for (i = 0; i < 12; i++) if (!p[i]) return p;
     return "?";
 }
+static u32 g_nohot_old, g_nohot_res, g_nohot_res_said;   /* NOHOT state (below), reported by sdgate_resume */
 int sdgate_suspend(void *dev, int ch, void *data);
 int sdgate_suspend(void *dev, int ch, void *data)
 {
@@ -1813,6 +1820,11 @@ int sdgate_suspend(void *dev, int ch, void *data)
     g_gate_susp++;
     printk("a5k_nandguard: SDGATE suspend #%u (%s): NAND users done, card handle dropped (bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u, rows dirty %u kept in RAM, overlay dirty %u, latched=%u)\n",
            g_gate_susp, g_cs == CS_DET ? "DETACHED" : "AWAY", g_sds_wr, g_sds_rd, g_sds_ioerr, g_lovl_w, g_lovl_r, g_mndirty, g_ondirty, g_overflow);
+    /* the power-off ends the session (NOHOT, docs/RE/boot/0025): what is not on the card now is gone */
+    if (g_ondirty)
+        printk("a5k_nandguard: *** SDGATE suspend: %u /setting overlay sector(s) could NOT be written to the card (%s): "
+               "they are LOST with this power-off (the next power-on is stock and starts from the card as it is) ***\n",
+               g_ondirty, g_cs == CS_DET ? "card DETACHED" : (g_overflow ? "LATCHED" : "card away"));
     return 0;                                      /* never fail: a UDIF suspend error aborts the power-off */
 }
 int sdgate_resume(void *dev, int ch, void *data);
@@ -1824,6 +1836,15 @@ int sdgate_resume(void *dev, int ch, void *data)
      * DETACHED stays DETACHED (terminal for the session): the worker never re-acquires. */
     sds_lock(); g_away_ms = 0; g_away_t0 = now_ms(); g_settle_ms = A5K_SETTLE_MS; g_susp = 0; sds_unlock();
     g_gate_res++;
+    /* With NOHOT a guarded power-off never comes back here through a power-on; this runs when the
+     * suspend was aborted (a later UDIF node or a pending wakeup), or if a power-on resumed in place
+     * despite pm.sus_error = 1 (bootloader not as inferred, or an emulator run that overrides it). */
+    if (g_nohot_res != g_nohot_res_said) {
+        g_nohot_res_said = g_nohot_res;
+        printk("a5k_nandguard: *** NOHOT: this session RESUMED IN PLACE after the no-resume flag was set (power-off "
+               "aborted after the device phase, or the power-on ignored pm.sus_error); flag restored to %u, re-armed "
+               "for the next power-off ***\n", g_nohot_old);
+    }
     if (g_cs == CS_DET)
         printk("a5k_nandguard: SDGATE resume #%u: card stays DETACHED (%s), session continues from RAM\n", g_gate_res, g_det_why);
     else
@@ -1923,6 +1944,127 @@ static void sdgate_commit(void)
     ks_mutex_unlock(UDIF_MTX(g_udif_base));
     printk("a5k_nandguard: SDGATE on: resume order %s, mmc_drv, a5k_sdgate, mumindrv, %s (suspend = reverse)\n",
            node_name(p), node_name((u32 *)(ulong)nd[0]));
+}
+
+/* === NO HOT RESUME after a guarded session (docs/RE/boot/0025) ==============================
+ * A camera power-off is a suspend-to-RAM; at the next power-on the bootloader either resumes the
+ * kept DDR image in place (HOT, boot mode 2), or restores the factory snapshot (SS, mode 11), or
+ * cold-boots (mode 1). A guarded session must never be HOT-resumed: its RAM (FTL tables, the
+ * guard's store state) describes NAND writes that never reached the flash, and the first device
+ * run (boot/0024) showed a guarded switch-off -> switch-on hanging until a battery pull. So the
+ * end of every guarded power-off arms the stock "do not resume" signal, after which the next
+ * power-on rebuilds RAM (stock), and the launcher is run again to pick the settings up from the
+ * card.
+ * The signal: the hand-off word pm.sus_error (kernel parameter, PA 0x80021060 on firmware 1.10).
+ * The kernel clears it at init (cxd90014_pm_setup) and writes 1 when the UDIF suspend fails
+ * (cxd90014_pm_prepare, then powers off anyway); upm writes 1 for every cold-type off (battery,
+ * heat, mode switch; k_upm_set_sus_error). The bootloader reads it at power-on [inferred: the
+ * bootloader has not been dumped; RE_WARM_RESUME.md 1.3/2.1]. Writing 1 here produces exactly
+ * the state of the kernel's own "suspend failed" path (warm off data + sus_error 1), and the
+ * factory snapshot carries 0 in that word, so an SS boot starts clean again.
+ * When: a syscore_ops suspend hook. suspend_enter runs ops->prepare (cxd90014_pm_prepare ->
+ * udif_driver_suspend: backup's settings save to the card, then a5k_sdgate's flush and AWAY),
+ * dpm_suspend_noirq, disable_nonboot_cpus, irqs off, syscore_suspend, and then ops->enter
+ * (cxd90014_pm_enter -> sleep code -> p0.10 low). So the hook runs after the save has reached the
+ * card and before the power line drops; nothing between them touches the word. No NAND write,
+ * no printk (irqs off, one CPU). If the power-off does not happen after all (wakeup pending:
+ * pm_enter is skipped), syscore_resume puts the old value back and the next power-off arms it
+ * again. syscore_shutdown (kernel reboot / power-off) sets it too.
+ * Load-time checks (all must pass, or the module refuses to load and the camera stays stock):
+ * cxd90014_pm_prepare and cxd90014_pm_setup are the expected code, both address the same
+ * parameter block, its pm.sus_error and pm.resume PAs are set and lie in one page of lowmem,
+ * and the pm.resume word holds the PA of cxd90014_cpu_resume (what pm_setup wrote at init). */
+struct a5k_syscore_ops {                       /* include/linux/syscore_ops.h (3.0): list_head + 3 hooks */
+    u32 node[2];
+    int  (*suspend)(void);
+    void (*resume)(void);
+    void (*shutdown)(void);
+};
+static struct a5k_syscore_ops g_nohot_ops;
+static volatile u32 *g_nohot_word;             /* lowmem VA of pm.sus_error (VA = PA - 0x40000000, as the kernel) */
+static u32 g_nohot_pa, g_nohot_set;
+static void (*ks_register_syscore_ops)(struct a5k_syscore_ops *ops);
+int nohot_suspend(void);
+int nohot_suspend(void)
+{
+    g_nohot_old = *g_nohot_word;
+    *g_nohot_word = 1;                         /* the kernel's own "suspend failed: do not resume" value */
+    g_nohot_set++;
+    return 0;                                  /* never fail: a syscore error aborts the power-off */
+}
+void nohot_resume(void);
+void nohot_resume(void)
+{
+    /* reached only if this power-off did not happen (pm_enter skipped), or if a power-on resumed
+     * the image in place despite the flag: the old value goes back; the next power-off re-arms */
+    *g_nohot_word = g_nohot_old;
+    g_nohot_res++;
+}
+void nohot_shutdown(void);
+void nohot_shutdown(void) { *g_nohot_word = 1; }
+static int nohot_bl_to(const u32 *at, ulong to)  /* ARM "bl" at *at branches to `to` */
+{
+    u32 w = *at; long off;
+    if ((w & 0xff000000u) != 0xeb000000u) return 0;
+    off = (long)((w & 0x00ffffffu) << 8) >> 6;  /* sign-extended imm24 * 4 */
+    return (ulong)at + 8 + off == to;
+}
+static int nohot_prepare(void)
+{
+    /* cxd90014_pm_prepare (0x400520e0): words 0..14, bl at 3 (udif_driver_suspend), 6 (wbi_drop),
+     * 12 (sleep entry), 13 (warm_boot_pm_prepare); literal 15 = parameter block (0x4037be30) */
+    static const u32 PREP[12] = { 0xe1a0c00du, 0xe92dd800u, 0xe24cb004u, 0, 0xe3500000u, 0x0a000006u,
+                                  0, 0xe59f3018u, 0xe3a00001u, 0xe5932054u, 0xe3a03103u,
+#ifdef A5K_NOHOT_SELFTEST_BAD           /* negative test build only: one expected word wrong -> must refuse */
+                                  0xe7820004u };
+#else
+                                  0xe7820003u };
+#endif
+    u32 *prep  = (u32 *)kallsyms_lookup_name("cxd90014_pm_prepare");
+    u32 *setup = (u32 *)kallsyms_lookup_name("cxd90014_pm_setup");
+    ulong resume = kallsyms_lookup_name("cxd90014_cpu_resume");
+    ulong usus   = kallsyms_lookup_name("udif_driver_suspend");
+    u32 *blk = 0, pa_res = 0, i; int bad = 0;
+    ks_register_syscore_ops = (void *)kallsyms_lookup_name("register_syscore_ops");
+    if (!prep || !setup || !resume || !usus || !ks_register_syscore_ops ||
+        (((ulong)prep | (ulong)setup | resume) & 3)) {
+        bad = 1;
+    } else {
+        for (i = 0; i < 12; i++) if (PREP[i] && prep[i] != PREP[i]) bad |= 2;
+        if (!nohot_bl_to(&prep[3], usus)) bad |= 2;
+        blk = (u32 *)(ulong)prep[15];
+        /* cxd90014_pm_setup (0x40052120): +0x70 ldr r2,[r4,#0x54]; +0x7c str r1(=0),[r2,r3]: clears
+         * pm.sus_error at init; literal +0xc4 = the same parameter block */
+        if (setup[0x70 / 4] != 0xe5942054u || setup[0x78 / 4] != 0xe3a01000u || setup[0x7c / 4] != 0xe7821003u ||
+            setup[0xc4 / 4] != (u32)(ulong)blk) bad |= 4;
+        if ((ulong)blk < 0x40000000UL || ((ulong)blk & 3)) bad |= 8;
+    }
+    if (!bad) {
+        g_nohot_pa = blk[0x54 / 4]; pa_res = blk[0x58 / 4];
+        if (g_nohot_pa == 0xffffffffu || pa_res == 0xffffffffu || (g_nohot_pa & 3) || (pa_res & 3) ||
+            (g_nohot_pa >> 12) != (pa_res >> 12) || g_nohot_pa < 0x80000000u || g_nohot_pa >= 0x8c800000u) bad |= 16;
+        else if (*(volatile u32 *)(ulong)(pa_res - 0x40000000u) != (u32)resume + 0x40000000u) bad |= 32;
+    }
+    if (bad) {
+        printk("a5k_nandguard: *** NOHOT cannot be armed (mask %#x: prepare %p setup %p cpu_resume %08lx syscore %p, "
+               "pm.sus_error %08x pm.resume %08x) -- not loading: a guarded session must never be HOT-resumed ***\n",
+               bad, prep, setup, resume, ks_register_syscore_ops, g_nohot_pa, pa_res);
+        return -22;
+    }
+    g_nohot_word = (volatile u32 *)(ulong)(g_nohot_pa - 0x40000000u);
+    g_nohot_ops.suspend = nohot_suspend;
+    g_nohot_ops.resume = nohot_resume;
+    g_nohot_ops.shutdown = nohot_shutdown;
+    return 0;
+}
+/* cannot fail; registered after the guard is live (the hook only touches the hand-off word) */
+static void nohot_commit(void)
+{
+    ks_register_syscore_ops(&g_nohot_ops);
+    printk("a5k_nandguard: NOHOT armed: pm.sus_error @PA %08x (now %u) := 1 at the end of every power-off "
+           "(syscore, after the UDIF suspend: settings save + SDGATE). The power-off ENDS this session: the "
+           "next power-on is stock (no HOT resume); run the launcher again (docs/RE/boot/0025)\n",
+           g_nohot_pa, *g_nohot_word);
 }
 #endif /* A5K_GUARD_SDSTORE */
 
@@ -2393,7 +2535,7 @@ int init_module(void)
     }
     printk("a5k_nandguard: STRICT identity OK: %d/%d leaves match stock lld.ko\n", g_nhk, STRICT_N);
 #ifdef A5K_GUARD_SDSTORE
-    { int lr = lovl_init(); if (lr == 0) lr = away_init(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); sds_release(); return lr; } }
+    { int lr = lovl_init(); if (lr == 0) lr = away_init(); if (lr == 0) lr = nohot_prepare(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); sds_release(); return lr; } }
     /* last fallible step: on success the UDIF list mutex stays held until sdgate_commit() */
     { int gr = sdgate_prepare(); if (gr != 0) { k_vfree(g_slot); k_vfree(g_data); sds_release(); return gr; } }
 #endif
@@ -2431,6 +2573,7 @@ int init_module(void)
     k_stop_machine(patch_cb, 0, 0);
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
     sdgate_commit();       /* card suspend/resume reordered around mumindrv (docs/RE/boot/0021) */
+    nohot_commit();        /* every power-off ends the session: no HOT resume (docs/RE/boot/0025) */
     away_start();          /* card UP, worker thread running (docs/RE/boot/0021) */
 #endif
     printk("a5k_nandguard: SHADOW active, %d leaves hooked, trace %p\n",
