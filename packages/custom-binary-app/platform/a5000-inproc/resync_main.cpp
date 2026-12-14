@@ -16,6 +16,7 @@
 // keep a small command channel (/android/a5k/rscmd -> rsout) for the emulator measurements.
 #include "resync.h"
 #include "engine.h"
+#include "dbg_vcall.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -82,6 +83,12 @@ void dout(const char *fmt, ...) {
     b[n - 1] = 0; rlog("dbg: %s", b);
 }
 void dexec(char *line) {
+    {   // shared read probes (dbg_vcall.h): vcall / vrd / pbdiag / greys
+        char cp[512]; strncpy(cp, line, sizeof cp - 1); cp[sizeof cp - 1] = 0;
+        char *tok[16]; int n = 0; char *s2 = 0;
+        for (char *t = strtok_r(cp, " \t\r\n", &s2); t && n < 16; t = strtok_r(0, " \t\r\n", &s2)) tok[n++] = t;
+        if (n > 0 && a5kinproc::dbgv::exec(&g_eng, tok, n, dout)) return;
+    }
     char *sp = 0, *cmd = strtok_r(line, " \t\r\n", &sp), *arg = strtok_r(0, " \t\r\n", &sp);
     if (!cmd) return;
     char s[300];

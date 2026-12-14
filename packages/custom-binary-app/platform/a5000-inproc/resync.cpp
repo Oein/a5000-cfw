@@ -356,6 +356,9 @@ void onViewThreadFn(void *rec, struct timespec *, void *arg) {   // TimerManager
 
 }  // namespace
 
+static void noLog(const char *, ...) {}
+void *liveStockView(Engine *eng, ResyncLog log) { return pickView(eng, log ? log : noLog); }
+
 int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret) {
     unsigned long lo = eng ? eng->libObj() : 0;
     if (!lo) return VT_NOT_RUN;
@@ -415,6 +418,71 @@ bool resyncFuncModeAllowed(int m) {
     }
 }
 namespace { bool resyncFuncModeAllowedC(int m) { return resyncFuncModeAllowed(m); } }
+
+// ---- the stock menu's playback-model preparation (docs/RE/menu/0013) ---------------------------------
+// The stock playback menu items' Elements (Delete, Image Index, Slide Show, Rotate, Enlarge, Protect,
+// Specify Printing) grey themselves unless the browser model @M010 (model/BROWSER) answers
+// getModelInfo(6) with 0x403 == 0 (vu sub_22883C). In a boot that never opened the stock menu that model
+// does not answer at all; ViewSettingMenu brings it up when it opens: its @M010 model-prepare handler
+// (sub_150160, event 36) calls CmnViewBigModelUtil::setInitForPlay(view, <stored view mode>, Notify 1,
+// true) -- requestModelExecute("model/BROWSER", 0xF01) -- and the camera goes back to rec through
+// setInitForRec (the stock rec re-entry, the call the resync above makes). Measured (0013 s2): after
+// these two calls the Elements answer exactly as after a stock menu open/close, and stay so.
+// We make the same two calls, once, when our menu opens and @M010 does not answer yet.
+namespace {
+const unsigned long OFF_BMU_setInitForPlay   = 0x174438;   // setInitForPlay(this, view, mode, Notify, bool)
+const unsigned long OFF_VM_getFromBackup     = 0x198DEC;   // CmnViewViewMode::GetViewModeFromBackup(this, int*)
+struct BpCall { Engine *eng; int step; int mode; int ret; int fm; void *view; };
+int bpOnView(void *p) {
+    BpCall *c = (BpCall *)p;
+    Engine *eng = c->eng;
+    c->fm = eng->currentFuncEventMode();
+    if (!resyncFuncModeAllowedC(c->fm)) return -1;             // only from a shooting screen, as the resync
+    void *view = pickView(eng, nolog);
+    c->view = view;
+    if (!view) return -2;
+    typedef void *(*get_fn)(void *);
+    void *bmu = ((get_fn)((eng->vu() + OFF_BMU_getInstance) | 1))(0);
+    if ((unsigned long)bmu != eng->vu() + OFF_BMU_object) return -3;
+    if (c->step == 0) {
+        char vmObj[4] = { 0 }; int mode = 10;                  // CmnViewViewMode has no state
+        typedef int (*gvm_fn)(void *, int *);
+        ((gvm_fn)((eng->vu() + OFF_VM_getFromBackup) | 1))(vmObj, &mode);
+        c->mode = mode;
+        if (mode < 0 || mode > 9) return -4;                    // 10 = no stored view mode: leave it
+        typedef int (*sip_fn)(void *, void *, int, int, int);
+        return ((sip_fn)((eng->vu() + OFF_BMU_setInitForPlay) | 1))(bmu, view, mode, 1, 1);
+    }
+    typedef int (*init_fn)(void *, void *, int, int, int);
+    return ((init_fn)((eng->vu() + OFF_BMU_setInitForRec) | 1))(bmu, view, 0, 1, 2);
+}
+bool browserReady(Engine *eng) { int v = -1; return eng->readModelParam("@M010", 6, 0x403, &v); }
+}  // namespace
+
+int browserPrepare(Engine *eng, ResyncLog log) {
+    if (!log) log = nolog;
+    if (!eng || !eng->ok() || !eng->cvpdmConstructed()) return -1;
+    if (browserReady(eng)) return 0;
+    int lk = lockAcquire();                                      // never next to a resync
+    if (lk < 0) { log("menu-prep: resync lock busy"); return -1; }
+    BpCall c = { eng, 0, -1, 0, 0, 0 };
+    int r = -9, vr = callOnViewThread(eng, bpOnView, &c, &r);
+    if (vr != VT_RAN || r != 1) {
+        log("menu-prep: setInitForPlay not made (vt %d ret %d fm %d mode %d)", vr, r, c.fm, c.mode);
+        lockRelease(lk);
+        return -1;
+    }
+    int ms = 0;
+    for (; ms < 4000 && !browserReady(eng); ms += 100) msleep(100);
+    c.step = 1;
+    int r2 = -9, vr2 = callOnViewThread(eng, bpOnView, &c, &r2);
+    int st = bkRead1(eng, BK_INIT_STATE);
+    lockRelease(lk);
+    bool ok = browserReady(eng);
+    log("menu-prep: setInitForPlay(mode %d) -> @M010 %s after %d ms; setInitForRec vt %d ret %d, 0x10708B9 = %d",
+        c.mode, ok ? "up" : "still down", ms, vr2, r2, st);
+    return ok && vr2 == VT_RAN && r2 == 1 ? 1 : -1;
+}
 
 bool resyncPending() {
     return access(RESYNC_RELOAD_MARKER, F_OK) == 0 && access(RESYNC_DONE_MARKER, F_OK) != 0;

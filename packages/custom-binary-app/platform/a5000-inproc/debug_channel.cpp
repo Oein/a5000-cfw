@@ -8,6 +8,7 @@
 // Only brick-safe backends are called (SDCom 0x1003 / engine vtable set / reads).
 #include "engine.h"
 #include "resync.h"
+#include "dbg_vcall.h"
 #include "uicore/platform.h"
 #include "uicore/menu_gen.h"
 
@@ -159,6 +160,7 @@ void exec(Ctx *c, char *line) {
         if (!c->cam) { out("sysaction -> no camera"); return; }
         int r = c->cam->systemAction(a, n >= 3 ? tok[2] : 0);
         out("sysaction %d %s -> %d", a, n >= 3 ? tok[2] : "", r);
+    } else if (dbgv::exec(c->eng, tok, n, out)) {
     } else {
         out("unknown: %s", cmd);
     }

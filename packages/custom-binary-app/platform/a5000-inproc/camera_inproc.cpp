@@ -943,6 +943,7 @@ public:
     int readSettingOption(int item) {
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
+        if (mi.route == MR_PB) return -1;   // stock playback list: options are screens, not a stored value
         if (mi.type == MT_ENUM && mi.route == MR_MODEL) {
             int raw = modelPageRead(mi);
             for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
@@ -954,6 +955,14 @@ public:
         if (isKey(item, "image-size")) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // -> class
         for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
         return -1;
+    }
+
+    // What ViewSettingMenu does when it opens, before its Elements are asked (docs/RE/menu/0013): bring
+    // up the browser model through setInitForPlay + setInitForRec (resync.cpp browserPrepare). Without it
+    // the playback Elements grey themselves in a session that never opened the stock menu.
+    void menuOpened() {
+        if (!eng_ || !eng_->ok()) return;
+        a5kinproc::browserPrepare(eng_, logf);
     }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
@@ -971,6 +980,7 @@ public:
             return dis ? AV_HIDDEN : gr ? AV_GREYED : AV_OK;
         }
         if (mi.type != MT_ENUM || opt >= mi.nOpts) return AV_UNKNOWN;
+        if (mi.route == MR_PB) return AV_OK;   // stock playback list: the stock menu offers every button
         int v = mi.opts[opt].eng;
         if (isKey(item, "image-size")) {
             int asp = -1;

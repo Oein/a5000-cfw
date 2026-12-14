@@ -38,6 +38,8 @@ public:
     int  readOption(int item) const;
     // Stock availability of a menu item (opt < 0) or one of its options (ItemAvail, platform.h).
     int  itemAvail(int item, int opt) const;
+    // The menu opens / re-reads: forwarded to the platform (CameraControl::menuOpened).
+    void menuOpened();
 
     void halfShutter(bool down);            // AF
     void fullShutter(bool down);            // capture (single: on press; burst: while held)

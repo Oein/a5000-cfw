@@ -12,7 +12,9 @@ enum MenuIconKind { MI_CAMERA = 0, MI_GEAR, MI_WIFI, MI_GRID, MI_PLAY, MI_WRENCH
 // screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher; MR_MODEL = option ->
 // value of a stock menu-page item without an Element: group = model/CAMERA cmd, arg = "param:backupId"
 // (CmnMRUtil::requestModelExecute, the stock page's call, which also stores the value).
-enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL };
+// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list; an option hands
+// off to its stock screen (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).
+enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL, MR_PB };
 
 struct MenuOpt  { const char *raw; const char *label; short eng; };   // eng = engine value
 struct MenuItem {

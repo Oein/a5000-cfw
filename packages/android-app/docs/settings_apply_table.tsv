@@ -74,16 +74,16 @@ idx	stock	key	label	method	route	group	values	note
 71	S66	network-reset	네트워크 설정 리셋	action	stock-screen	166	execProc(166)	
 72	S67	app-list	애플리케이션 목록	action	stock-screen	211	execProc(211)	
 73	S68	introduction	소개	action	stock-screen	212	execProc(212)	
-74	S69	delete	삭제	action	stock-screen	109	execProc(109)	
-75	S70	view-mode	보기 모드	action	stock-screen	110	execProc(110)	
-76	S71	image-index	이미지 인덱스	action	stock-screen	111	execProc(111)	
+74	S69	delete	삭제	action	stock-pb-list	109	openPlayback(0=복수 이미지,1=이 날짜의 전체)	
+75	S70	view-mode	보기 모드	action	stock-pb-list	110	openPlayback(8=날짜별 보기,9=폴더 보기 (정지영상),10=폴더 보기 (MP4),11=AVCHD 보기)	
+76	S71	image-index	이미지 인덱스	action	stock-pb-list	111	openPlayback(19=12개 이미지,18=30개 이미지)	
 77	S72	display-rotation	표시 회전	inproc	group	112	0=자동,1=수동,2=끔	
 78	S73	slide-show	슬라이드 쇼	action	stock-screen	113	execProc(113)	
 79	S74	rotate	회전	action	stock-screen	114	execProc(114)	
 80	S75	enlarge	이미지 확대	action	stock-screen	115	execProc(115)	
 81	S76	still-4k	4K 정지 이미지 재생	action	stock-screen	217	execProc(217)	
-82	S77	protect	보호	action	stock-screen	116	execProc(116)	
-83	S78	specify-printing	인쇄 지정	action	stock-screen	117	execProc(117)	
+82	S77	protect	보호	action	stock-pb-list	116	openPlayback(2=복수 이미지,4=이 날짜의 전체,3=이 날짜의 전체 취소)	
+83	S78	specify-printing	인쇄 지정	action	stock-pb-list	117	openPlayback(5=복수 이미지,6=전체 해제,100=인쇄 설정)	
 84	S79	monitor-brightness	모니터 밝기	action	stock-screen	120	execProc(120)	Manual carries a level -2..+2 -> stock picker
 85	S80	volume	음량 설정	inproc	group	123	15=0,14=1,13=2,12=3,11=4,10=5,9=6,8=7,7=8,6=9,5=10,4=11,3=12,2=13,1=14,0=15	
 86	S81	audio-signals	오디오 신호	inproc	group	124	0=켬,1=끔	

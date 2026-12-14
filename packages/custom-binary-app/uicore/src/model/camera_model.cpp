@@ -141,6 +141,10 @@ int CameraModel::itemAvail(int item, int opt) const {
     return cam_->itemAvail(item, opt);
 }
 
+void CameraModel::menuOpened() {
+    if (cam_ && online()) cam_->menuOpened();
+}
+
 int CameraModel::readOption(int item) const {
     if (item < 0 || item >= MENU_ITEMS || !cam_ || !online()) return -1;
     return cam_->readSettingOption(item);

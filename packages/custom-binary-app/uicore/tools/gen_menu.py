@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a5000_menu as M  # noqa: E402
 
 ICONS = {"MI_CAMERA": 0, "MI_GEAR": 1, "MI_WIFI": 2, "MI_GRID": 3, "MI_PLAY": 4, "MI_WRENCH": 5, "MI_STAR": 6}
-ROUTE = {M.ENUM: "MR_GROUP", M.ITEM: "MR_STOCK_ITEM", M.VIEW: "MR_VIEW", M.APP: "MR_APP", M.MODEL: "MR_MODEL"}
+ROUTE = {M.ENUM: "MR_GROUP", M.ITEM: "MR_STOCK_ITEM", M.VIEW: "MR_VIEW", M.APP: "MR_APP", M.MODEL: "MR_MODEL",
+         M.PB: "MR_PB"}
 
 
 def cstr(s):
@@ -56,7 +57,9 @@ def main():
     hdr.append("// screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher; MR_MODEL = option ->")
     hdr.append("// value of a stock menu-page item without an Element: group = model/CAMERA cmd, arg = \"param:backupId\"")
     hdr.append("// (CmnMRUtil::requestModelExecute, the stock page's call, which also stores the value).")
-    hdr.append("enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL };")
+    hdr.append("// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list; an option hands")
+    hdr.append("// off to its stock screen (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).")
+    hdr.append("enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL, MR_PB };")
     hdr.append("")
     hdr.append("struct MenuOpt  { const char *raw; const char *label; short eng; };   // eng = engine value")
     hdr.append("struct MenuItem {")
@@ -111,10 +114,10 @@ def main():
     src.append("")
     src.append("const MenuItem kMenuItems[%d] = {" % len(items))
     for i, it in enumerate(items):
-        enum = it["kind"] in (M.ENUM, M.MODEL)
+        enum = it["kind"] in (M.ENUM, M.MODEL, M.PB)
         typ = "MT_ENUM" if enum else "MT_ACTION"
         opts = ("kO%d" % i) if it["opts"] else "0"
-        dflt = str(it["opts"][0][0]) if it["opts"] else ""
+        dflt = str(it["opts"][0][0]) if it["opts"] and it["kind"] != M.PB else ""   # PB: no value of its own
         arg = (cstr(it["view"]) if it["kind"] == M.VIEW else
                cstr("0x%x:0x%08x" % (it["param"], it["bk"])) if it["kind"] == M.MODEL else "0")
         src.append("    { %s, %s, %s, 0, %d, %s, 0, 0, %s, %d, %d, %s, %s },   // %s" % (

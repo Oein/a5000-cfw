@@ -48,6 +48,12 @@ def main():
             vals = ",".join("%d=%s" % (v, l) for v, l in it["opts"])
             tsv.append("\t".join([str(i), it["s"], it["key"], it["label"], "inproc", "model-page",
                                   "cmd 0x%x param 0x%x bk 0x%08x" % (it["g"], it["param"], it["bk"]), vals, note]))
+        elif it["kind"] == M.PB:
+            cpp.append('    { "%s", AM_ACTION, 0, AE_NONE, IK_NONE, %d, 0, 0, 0, 0, 0, 0, "%s stock playback list" },'
+                       % (it["key"], it["g"], it["s"]))
+            vals = ",".join(("%d=%s" % (v, l)) for v, l in it["opts"])
+            tsv.append("\t".join([str(i), it["s"], it["key"], it["label"], "action", "stock-pb-list", str(it["g"]),
+                                  "openPlayback(" + vals + ")", note]))
         else:
             how = "execProc(%d)" % it["g"] if it["kind"] == M.ITEM else it.get("view", "")
             cpp.append('    { "%s", AM_ACTION, 0, AE_NONE, IK_NONE, %d, 0, 0, 0, 0, 0, 0, "%s hand-off %s" },'

@@ -492,10 +492,34 @@ const MenuOpt kO65[] = {   // S60 airplane
     { "0", "켬", 0 },
     { "1", "끔", 1 },
 };
+const MenuOpt kO74[] = {   // S69 delete
+    { "0", "복수 이미지", 0 },
+    { "1", "이 날짜의 전체", 1 },
+};
+const MenuOpt kO75[] = {   // S70 view-mode
+    { "8", "날짜별 보기", 8 },
+    { "9", "폴더 보기 (정지영상)", 9 },
+    { "10", "폴더 보기 (MP4)", 10 },
+    { "11", "AVCHD 보기", 11 },
+};
+const MenuOpt kO76[] = {   // S71 image-index
+    { "19", "12개 이미지", 19 },
+    { "18", "30개 이미지", 18 },
+};
 const MenuOpt kO77[] = {   // S72 display-rotation
     { "0", "자동", 0 },
     { "1", "수동", 1 },
     { "2", "끔", 2 },
+};
+const MenuOpt kO82[] = {   // S77 protect
+    { "2", "복수 이미지", 2 },
+    { "4", "이 날짜의 전체", 4 },
+    { "3", "이 날짜의 전체 취소", 3 },
+};
+const MenuOpt kO83[] = {   // S78 specify-printing
+    { "5", "복수 이미지", 5 },
+    { "6", "전체 해제", 6 },
+    { "100", "인쇄 설정", 100 },
 };
 const MenuOpt kO85[] = {   // S80 volume
     { "15", "0", 15 },
@@ -685,16 +709,16 @@ const MenuItem kMenuItems[107] = {
     { "network-reset", "네트워크 설정 리셋", MT_ACTION, 0, 0, 0, 0, 0, "", 66, 166, MR_STOCK_ITEM, 0 },   // S66
     { "app-list", "애플리케이션 목록", MT_ACTION, 0, 0, 0, 0, 0, "", 67, 211, MR_STOCK_ITEM, 0 },   // S67
     { "introduction", "소개", MT_ACTION, 0, 0, 0, 0, 0, "", 68, 212, MR_STOCK_ITEM, 0 },   // S68
-    { "delete", "삭제", MT_ACTION, 0, 0, 0, 0, 0, "", 69, 109, MR_STOCK_ITEM, 0 },   // S69
-    { "view-mode", "보기 모드", MT_ACTION, 0, 0, 0, 0, 0, "", 70, 110, MR_STOCK_ITEM, 0 },   // S70
-    { "image-index", "이미지 인덱스", MT_ACTION, 0, 0, 0, 0, 0, "", 71, 111, MR_STOCK_ITEM, 0 },   // S71
+    { "delete", "삭제", MT_ENUM, 0, 2, kO74, 0, 0, "", 69, 109, MR_PB, 0 },   // S69
+    { "view-mode", "보기 모드", MT_ENUM, 0, 4, kO75, 0, 0, "", 70, 110, MR_PB, 0 },   // S70
+    { "image-index", "이미지 인덱스", MT_ENUM, 0, 2, kO76, 0, 0, "", 71, 111, MR_PB, 0 },   // S71
     { "display-rotation", "표시 회전", MT_ENUM, 0, 3, kO77, 0, 0, "0", 72, 112, MR_GROUP, 0 },   // S72
     { "slide-show", "슬라이드 쇼", MT_ACTION, 0, 0, 0, 0, 0, "", 73, 113, MR_STOCK_ITEM, 0 },   // S73
     { "rotate", "회전", MT_ACTION, 0, 0, 0, 0, 0, "", 74, 114, MR_STOCK_ITEM, 0 },   // S74
     { "enlarge", "이미지 확대", MT_ACTION, 0, 0, 0, 0, 0, "", 75, 115, MR_STOCK_ITEM, 0 },   // S75
     { "still-4k", "4K 정지 이미지 재생", MT_ACTION, 0, 0, 0, 0, 0, "", 76, 217, MR_STOCK_ITEM, 0 },   // S76
-    { "protect", "보호", MT_ACTION, 0, 0, 0, 0, 0, "", 77, 116, MR_STOCK_ITEM, 0 },   // S77
-    { "specify-printing", "인쇄 지정", MT_ACTION, 0, 0, 0, 0, 0, "", 78, 117, MR_STOCK_ITEM, 0 },   // S78
+    { "protect", "보호", MT_ENUM, 0, 3, kO82, 0, 0, "", 77, 116, MR_PB, 0 },   // S77
+    { "specify-printing", "인쇄 지정", MT_ENUM, 0, 3, kO83, 0, 0, "", 78, 117, MR_PB, 0 },   // S78
     { "monitor-brightness", "모니터 밝기", MT_ACTION, 0, 0, 0, 0, 0, "", 79, 120, MR_STOCK_ITEM, 0 },   // S79
     { "volume", "음량 설정", MT_ENUM, 0, 16, kO85, 0, 0, "15", 80, 123, MR_GROUP, 0 },   // S80
     { "audio-signals", "오디오 신호", MT_ENUM, 0, 2, kO86, 0, 0, "0", 81, 124, MR_GROUP, 0 },   // S81

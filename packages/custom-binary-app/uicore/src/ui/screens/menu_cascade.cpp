@@ -292,6 +292,7 @@ public:
     // Pull every row's live value and stock availability from the camera model.
     void syncFromModel(App &app) {
         if (!app.model().online()) return;
+        app.model().menuOpened();       // the stock menu's own preparation first (availability as in stock)
         for (int i = 0; i < MENU_ITEMS; i++) {
             avail_[i] = app.model().itemAvail(i, -1);
             if (kMenuItems[i].type != MT_ENUM) continue;
@@ -320,7 +321,7 @@ public:
             snprintf(out, n, "\xe2\x80\x94"); return;
         }
         const char *raw = val_[idx];
-        if (!raw[0]) { snprintf(out, n, "--"); return; }
+        if (!raw[0]) { snprintf(out, n, it.route == MR_PB ? "\xe2\x96\xb6" : "--"); return; }   // PB list: no value -> hand-off mark
         for (int i = 0; i < it.nOpts; i++) if (!strcmp(it.opts[i].raw, raw)) { snprintf(out, n, "%s", it.opts[i].label); return; }
         if (it.type == MT_RANGE) { snprintf(out, n, "%s", raw); return; }
         prettyOf(raw, out, n);
@@ -436,6 +437,17 @@ public:
                 logf("menu: %s = %d refused: card session (%s)", mi.key, eng, no);
                 return;
             }
+        }
+        if (kMenuItems[idx].route == MR_PB) {   // stock playback list (menu/0013): the option is a stock screen
+            static char pbArg[24];
+            const MenuItem &mi = kMenuItems[idx];
+            snprintf(pbArg, sizeof pbArg, "%d:%d", mi.group, mi.opts[valSel_].eng);
+            MenuActionDesc d; memset(&d, 0, sizeof d);
+            d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = pbArg; d.title = mi.label; d.group = mi.group;
+            modal_ = false;
+            logf("menu: %s option %d (%s) -> stock playback list call %s", mi.key, valSel_, mi.opts[valSel_].label, pbArg);
+            startAction(app, d);
+            return;
         }
         optAt(idx, valSel_, raw, lab, sizeof raw);
         strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;

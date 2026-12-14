@@ -67,6 +67,17 @@ void startResyncWatcher(Engine *eng, ResyncLog log);
 enum { VT_RAN = 0, VT_NOT_RUN = -1, VT_BUSY = -2 };
 int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret);
 
+// A live stock ViewBaseProduct for stock calls that need a view (ViewBase::requestModelExecute,
+// ViewBase::openView): the CmnViewProcessDataMgr view when it is in the live view stack, else the top
+// viewUnified2 view of the stack (the setInitForRec rule above). 0 = none. Logs through `log`.
+void *liveStockView(Engine *eng, ResyncLog log);
+
+// The stock menu's playback-model preparation (docs/RE/menu/0013): when the browser model @M010 does not
+// answer yet, make the two calls ViewSettingMenu makes when it opens and the camera makes when it goes
+// back to shooting: setInitForPlay(<stored view mode>) and setInitForRec, on the view thread, from a
+// shooting screen only. 0 = already up, 1 = prepared now, -1 = not made / failed (logged).
+int browserPrepare(Engine *eng, ResyncLog log);
+
 // Debug/diagnostic one-liner (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2).
 int resyncStateLine(Engine *eng, char *out, int n);
 

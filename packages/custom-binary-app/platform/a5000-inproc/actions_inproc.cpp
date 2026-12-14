@@ -24,6 +24,7 @@ using uicore::SYS_OPEN_VIEW;
 using uicore::SYS_MODEL_EXEC;
 using uicore::SYS_LAUNCH_APP;
 using uicore::SYS_STOCK_ITEM;
+using uicore::SYS_STOCK_PB;
 using uicore::SA_DONE;
 using uicore::SA_DEVICE_SEAL;
 using uicore::SA_NOT_AVAILABLE;
@@ -63,6 +64,78 @@ static int spawn_am_start(const char *component) {
 // bounded the destructive set; app-launch itself is brick-0 so it always runs the launcher path).
 static const char *OM_TWEAK_COMPONENT =
     "com.github.ma1co.openmemories.tweak/.MainActivity";
+
+// ---- stock playback list options (docs/RE/menu/0013) -------------------------------------------------
+// The stock menu's "type 5" playback items (Delete, View Mode, Image Index, Protect, Specify Printing)
+// have no Element execProc of their own: ViewSettingMenu (view/SETTINGMENUX) shows a 2-4 button list and
+// each button makes one call, all static RE of viewUnified2.so (offsets = load base 0):
+//   CmnViewPbOpenUtil::openPlayback(ViewBaseProduct*, OpenInfo)   0x193B18
+//       from shooting it opens view/SINGLEPB (@V07B) with a boot element; the SinglePb boot handler
+//       then opens the item's own screen (multi-select delete, index, protect, DPOF, ...).
+//   Image Index: the stock option handler 0x14DCA4(view, twelve): it stores the index size through the
+//       view's own ViewBaseForMR::Bkup_Write (12 -> 2, 30 -> 1 at 0x1070042; on a change it also resets
+//       0x1070B71/72) and calls openPlayback(view, 19 / 18). We call that stock handler, not Bkup_Write.
+//   View Mode: CmnViewBigModelUtil::getInstance() 0x1714A0, setInitForPlay(inst, view, mode, Notify 1,
+//       true) 0x174438 (stores the view mode through model/BROWSER), then openPlayback(view, 8..11).
+//   Print Setting: the stock option handler 0x14FE6C(view, 2) = ViewBase::openView(view, "@V024", 0, 0).
+// `code` = the OpenInfo the stock button passes (a5000_menu.py P rows); 100 = Print Setting.
+// The view argument: the item Element's ViewBaseProduct (Element +4) -- the view the stock Elements'
+// own execProc opens their screens from (menu/0012) -- checked to be a live viewUnified2 object.
+namespace {
+enum : unsigned long {
+    OFF_getElement   = 0x1942FC,   // CmnViewProcessDataMgr::getElement(group)
+    OFF_openPlayback = 0x193B18,   // CmnViewPbOpenUtil::openPlayback(ViewBaseProduct*, OpenInfo)
+    OFF_indexOption  = 0x14DCA4,   // ViewSettingMenu Image Index option (view, 1 = 12 images / 0 = 30)
+    OFF_dpofOption   = 0x14FE6C,   // ViewSettingMenu Specify Printing option (view, 0/1/2)
+    OFF_bigModelInst = 0x1714A0,   // CmnViewBigModelUtil::getInstance()
+    OFF_setInitForPlay = 0x174438, // CmnViewBigModelUtil::setInitForPlay(this, view, mode, Notify, bool)
+};
+struct PbCall { Engine *eng; void *view; int code; int how; };
+int pbOnView(void *p) {
+    PbCall *c = (PbCall *)p;
+    unsigned long vu = c->eng->vu();
+    typedef int (*f2)(void *, int);
+    switch (c->code) {
+        case 0: case 1: case 2: case 3: case 4: case 5: case 6:          // Delete / Protect / DPOF lists
+            c->how = 0; return ((f2)((vu + OFF_openPlayback) | 1))(c->view, c->code);
+        case 18: case 19:                                                // Image Index 30 / 12
+            c->how = 1; return ((f2)((vu + OFF_indexOption) | 1))(c->view, c->code == 19 ? 1 : 0);
+        case 8: case 9: case 10: case 11: {                              // View Mode Date / Folder / MP4 / AVCHD
+            static const int mode[4] = { 3, 0, 1, 2 };                   // OpenInfo 8..11 -> setInitForPlay mode
+            typedef void *(*gi)(void);
+            typedef int (*sip)(void *, void *, int, int, int);
+            void *inst = ((gi)((vu + OFF_bigModelInst) | 1))();
+            if (!inst) { c->how = -1; return 0; }
+            ((sip)((vu + OFF_setInitForPlay) | 1))(inst, c->view, mode[c->code - 8], 1, 1);
+            c->how = 2; return ((f2)((vu + OFF_openPlayback) | 1))(c->view, c->code);
+        }
+        case 100:                                                        // Print Setting
+            c->how = 3; return ((f2)((vu + OFF_dpofOption) | 1))(c->view, 2);
+    }
+    c->how = -2; return 0;
+}
+bool pbCodeKnown(int g, int code) {
+    switch (g) {
+        case 109: return code == 0 || code == 1;
+        case 110: return code >= 8 && code <= 11;
+        case 111: return code == 18 || code == 19;
+        case 116: return code == 2 || code == 3 || code == 4;
+        case 117: return code == 5 || code == 6 || code == 100;
+    }
+    return false;
+}
+// The item Element's ViewBaseProduct, only when it is a live object with a viewUnified2 vtable.
+void *pbView(Engine *eng, int g) {
+    if (!eng->cvpdmConstructed()) return 0;
+    typedef void *(*ge)(void *, unsigned);
+    void *el = ((ge)((eng->vu() + OFF_getElement) | 1))((void *)(eng->vu() + 0x47FFF8), (unsigned)g);
+    if (!el) return 0;
+    void *v = *(void **)((char *)el + 4);
+    if (!v) return 0;
+    unsigned long vt = *(unsigned long *)v;
+    return eng->inVu(vt) ? v : 0;
+}
+} // namespace
 
 // Forwarded from InprocCamera::systemAction (camera_inproc.cpp). eng may be 0.
 int runSystemAction(Engine *eng, int kind, const char *arg) {
@@ -159,6 +232,33 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             bool called = ex.called;
             logf("action: stock item group %d execProc -> %d%s [%s]", g, r, called ? "" : " (not called)", how);
             if (!called || r == 0) { handToStock_cancel(); return called ? SA_NOT_AVAILABLE : SA_UNSUPPORTED; }
+            return SA_DONE;
+        }
+        case SYS_STOCK_PB: {
+            // arg "<group>:<code>" (menu_cascade commit of an MR_PB row): one stock playback list button.
+            int g = arg ? atoi(arg) : -1;
+            const char *c = arg ? strchr(arg, ':') : 0;
+            int code = c ? atoi(c + 1) : -1;
+            if (!eng || !eng->ok() || !pbCodeKnown(g, code)) return SA_UNSUPPORTED;
+            // The stock menu refuses a greyed item with its caution (menu/0013 s2) -- same here.
+            bool okg = false;
+            int grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
+            if (okg && grey) { logf("action: pb list group %d code %d -> greyed in stock", g, code); return SA_NOT_AVAILABLE; }
+            void *view = pbView(eng, g);
+            if (!view) { logf("action: pb list group %d: no live Element view", g); return SA_UNSUPPORTED; }
+            handToStock_begin(eng);
+            PbCall pc = { eng, view, code, -3 };
+            int r = 0, vr = callOnViewThread(eng, pbOnView, &pc, &r);
+            if (vr == VT_BUSY) { logf("action: pb list group %d code %d still running on the view thread", g, code); return SA_DONE; }
+            if (vr != VT_RAN) {   // the view thread did not take it: never open views from our own thread
+                logf("action: pb list group %d code %d -> view thread unavailable (%d)", g, code, vr);
+                handToStock_cancel();
+                return SA_UNSUPPORTED;
+            }
+            static const char *hows[] = { "openPlayback", "image-index option", "setInitForPlay+openPlayback", "print-setting option" };
+            logf("action: pb list group %d code %d view %p -> %s ret %d", g, code, view,
+                 pc.how >= 0 && pc.how <= 3 ? hows[pc.how] : "refused", r);
+            if (pc.how < 0) { handToStock_cancel(); return SA_UNSUPPORTED; }
             return SA_DONE;
         }
         default:

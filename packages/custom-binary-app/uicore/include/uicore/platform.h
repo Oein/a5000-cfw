@@ -63,9 +63,11 @@ enum SysAction {
     SYS_OPEN_VIEW = 0,   // openView(arg) reuse: arg = full stock view id ("view/SETTING_RESET", ...)
     SYS_MODEL_EXEC,      // requestModelExecute toggle (airplane): arg = stock model name
     SYS_LAUNCH_APP,      // Android world hand-off + launch: arg = "pkg/.Class" (0 = Sony launcher)
-    SYS_STOCK_ITEM       // run a stock menu item exactly as the stock menu does when it is pressed
+    SYS_STOCK_ITEM,      // run a stock menu item exactly as the stock menu does when it is pressed
                          // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
                          // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
+    SYS_STOCK_PB         // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
+                         // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting).
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
@@ -105,6 +107,9 @@ public:
     // AV_OK, AV_GREYED (shown, not selectable: the stock menu greys it in the current mode),
     // AV_HIDDEN (the stock menu does not offer it at all here), or AV_UNKNOWN. Read-only.
     virtual int  itemAvail(int /*item*/, int /*opt*/) { return AV_UNKNOWN; }
+    // The menu opens (and re-reads after a stock screen): the platform makes the preparation the stock
+    // menu makes when it opens, so itemAvail answers as in the stock menu (a5000: docs/RE/menu/0013).
+    virtual void menuOpened() {}
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /
     // smaller aperture / higher value). EV / ISO are done by the model via setSetting.

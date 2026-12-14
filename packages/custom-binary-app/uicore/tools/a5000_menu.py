@@ -20,7 +20,7 @@ Value notes:
 """
 
 # item kinds
-ENUM, ITEM, VIEW, APP, MODEL = "enum", "item", "view", "app", "model"
+ENUM, ITEM, VIEW, APP, MODEL, PB = "enum", "item", "view", "app", "model", "pb"
 
 
 def E(s, key, label, g, opts, note=""):
@@ -38,6 +38,17 @@ def L(s, key, label, cmd, param, bk, opts, note=""):
     CmnMRUtil::requestModelExecute("model/CAMERA", cmd, {param = value}), which also stores it (CmnMRUtil
     write_backup -> Backup id bk). Read back = the stored value (Bkup_Read of bk)."""
     return dict(s=s, key=key, label=label, kind=MODEL, g=cmd, param=param, bk=bk, opts=opts, note=note)
+
+
+def P(s, key, label, g, opts, note=""):
+    """Playback list row (docs/RE/menu/0013): a stock "type 5" playback item. The stock menu does not run
+    the item's Element (its execProc is the base one and returns 0); it shows its own option list and
+    each option makes the stock menu's call: CmnViewPbOpenUtil::openPlayback(view, code) (from shooting:
+    view/SINGLEPB with a boot element, which opens the item's screen). opts = [(code, label)] in stock
+    order; code = the OpenInfo the stock menu passes, 100 = Print Setting (openView "@V024", boot 0).
+    View Mode (g 110) runs CmnViewBigModelUtil::setInitForPlay(view, mode) first (the stored value);
+    g = the item's Element group (availability = its isGrayedOut)."""
+    return dict(s=s, key=key, label=label, kind=PB, g=g, opts=opts, note=note)
 
 
 def V(s, key, label, view, note=""):
@@ -233,16 +244,17 @@ CATS = [
     ]),
     ("재생", 0x3a6ea5, "MI_PLAY", [
         ("재생", [
-            H("S69", "delete", "삭제", 109),
-            H("S70", "view-mode", "보기 모드", 110),
-            H("S71", "image-index", "이미지 인덱스", 111),
+            P("S69", "delete", "삭제", 109, [(0, "복수 이미지"), (1, "이 날짜의 전체")]),
+            P("S70", "view-mode", "보기 모드", 110,
+              [(8, "날짜별 보기"), (9, "폴더 보기 (정지영상)"), (10, "폴더 보기 (MP4)"), (11, "AVCHD 보기")]),
+            P("S71", "image-index", "이미지 인덱스", 111, [(19, "12개 이미지"), (18, "30개 이미지")]),
             E("S72", "display-rotation", "표시 회전", 112, [(0, "자동"), (1, "수동"), (2, "끔")]),
             H("S73", "slide-show", "슬라이드 쇼", 113),
             H("S74", "rotate", "회전", 114),
             H("S75", "enlarge", "이미지 확대", 115),
             H("S76", "still-4k", "4K 정지 이미지 재생", 217),
-            H("S77", "protect", "보호", 116),
-            H("S78", "specify-printing", "인쇄 지정", 117),
+            P("S77", "protect", "보호", 116, [(2, "복수 이미지"), (4, "이 날짜의 전체"), (3, "이 날짜의 전체 취소")]),
+            P("S78", "specify-printing", "인쇄 지정", 117, [(5, "복수 이미지"), (6, "전체 해제"), (100, "인쇄 설정")]),
         ]),
     ]),
     ("설정", 0x8a6a3c, "MI_WRENCH", [
