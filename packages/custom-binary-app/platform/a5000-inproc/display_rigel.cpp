@@ -209,6 +209,7 @@ static volatile int g_funcMode = -1;
 // is only written under g_bufMu, so a release never races a present.
 static pthread_mutex_t g_bufMu = PTHREAD_MUTEX_INITIALIZER;
 static void (*g_releaseStockBuf)() = 0;      // set by the VDF backend while it owns the buffer
+static volatile bool g_vdfOwnPlane = false;   // VDF backend draws into its own OSD plane (no grm_sens_work)
 static void releaseStockBuf() { if (g_releaseStockBuf) g_releaseStockBuf(); }
 static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m == 22 || m == 2; }
 static long g_resumeChkMs = 0;               // time of the last hand-off resume (state lines at +1 s / +4 s)
@@ -599,7 +600,8 @@ public:
           loggedErr_(false), loggedOk_(false),
           patha_(false), mgrDisabled_(false), mgr_(0), mgrSaveWord_(0),
           pathaBmps_(0), rtFrames_(0), rtSubmit0_(0), suspended_(false),
-          fcN_(0), fcOn_(false), ownBuf_(false), released_(false) {
+          fcN_(0), fcOn_(false), ownBuf_(false), released_(false),
+          ownPlane_(false), maSpace_(0), maHandle_(0) {
         bufPhys_[0] = bufPhys_[1] = 0;
         bufMap_[0]  = bufMap_[1]  = 0;
         recBmpOut_[0] = recBmpOut_[1] = 0;
@@ -735,6 +737,32 @@ public:
         }
     }
 
+    // Our own OSD plane: MA_CreateSpace(NULL name, unit type 0x4092E) -> MA_Alloc -> LogicalToPhysical.
+    // Returns false (nothing held) on any MA error; the caller falls back to grm_sens_work.
+    bool allocOwnPlane() {
+        typedef int (*fn_cs)(void *, int *);
+        typedef int (*fn_al)(int, int, int, int *, int, int);
+        typedef int (*fn_l2p)(int, int, unsigned *);
+        typedef int (*fn_fr)(int, int);
+        unsigned desc[5] = { 0, (unsigned)a5kinproc::OSD_PLANE_UNIT_TYPE, 0, 0, 0 };
+        int sp = 0, h = 0; unsigned ph = 0;
+        int r = ((fn_cs)T(a5kinproc::OFF_MA_CreateSpace))(desc, &sp);
+        if (r != 0 || !sp) { plog("vdf: own plane: MA_CreateSpace(type 0x%x) = %d -> grm_sens_work fallback", a5kinproc::OSD_PLANE_UNIT_TYPE, r); return false; }
+        r = ((fn_al)T(a5kinproc::OFF_MA_Alloc))(sp, 0, 0, &h, -1, 0);
+        if (r != 0 || !h) { plog("vdf: own plane: MA_Alloc = %d -> grm_sens_work fallback", r); return false; }
+        r = ((fn_l2p)T(a5kinproc::OFF_MA_LogicalToPhys))(sp, h, &ph);
+        if (r != 0 || !ph) {
+            plog("vdf: own plane: MA_LogicalToPhysical = %d -> grm_sens_work fallback", r);
+            ((fn_fr)T(a5kinproc::OFF_MA_Free))(sp, h);
+            return false;
+        }
+        maSpace_ = sp; maHandle_ = h; ownPlane_ = true; ownBuf_ = false;
+        bufPhys_[0] = ph;
+        uicore::logf("vdf: own OSD plane phys 0x%08x (MA unit type 0x%x, 640x480x2 = 0x96000 B from the DMM OSD-plane pool; grm_sens_work untouched)",
+                     ph, a5kinproc::OSD_PLANE_UNIT_TYPE);
+        return true;
+    }
+
     bool init() {
         if (!eng_ || !eng_->ok()) { plog("vdf: engine unresolved"); return false; }
         // This backend is selected explicitly (A5K_UI_VDF / /android/a5k/vdf, see
@@ -772,7 +800,16 @@ public:
         typedef int (*fn_util)(int, int);
         fn_util util = (fn_util)T(a5kinproc::OFF_utilGetMemory);
 
-        // Buffer 0: reuse an already-bound grm_sens_work, else allocate our own.
+        // Buffer 0 (boot/0029 s5): our OWN OSD plane, allocated the way the stock allocates its OSD planes
+        // (MA space of unit type 0x4092E -> a free 640x480x2 slot of DMM pool 0x0003). The stock
+        // grm_sens_work (type 0x41716) is left alone: it sits at the head of the 20 MB DMM extent the still
+        // capture allocates from (type 0x50D16), so while we held it a capture stayed queued in DMM
+        // (/proc/udm/dmm_local_que) and wrote no file, and the Wi-Fi apps' image-DB check hung (menu/0013).
+        // Marker /android/a5k/vdf_grm (or A5K_VDF_GRM=1) = the former grm_sens_work path (A/B only).
+        bool wantGrm = env_int("A5K_VDF_GRM", 0) || ::access("/android/a5k/vdf_grm", F_OK) == 0;
+        if (!wantGrm && allocOwnPlane()) osdPhys_ = bufPhys_[0];
+        else if (!wantGrm) osdPhys_ = *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys);
+        // Fallback: reuse an already-bound grm_sens_work, else allocate it.
         if (!osdPhys_) {
             plog("vdf: grm_sens_work unbound -> utilGetMemory[0](type=%d)", a5kinproc::GRM_SENS_WORK_TYPE);
             int ur = util(0, a5kinproc::GRM_SENS_WORK_TYPE);
@@ -887,7 +924,9 @@ public:
         int physOff = env_int("A5K_VDF_PHYSOFF", 20);
         if (!vh_install(lo_, initPub, doSwap, physOff)) { plog("vdf: hook install failed -> fallback"); return false; }
         s_self = this;
-        g_releaseStockBuf = releaseHook;     // our step-back hands the grm_sens_work memory back (0013 s3)
+        // our step-back hands the grm_sens_work memory back (0013 s3) -- only when we hold it
+        g_releaseStockBuf = ownPlane_ ? 0 : releaseHook;
+        g_vdfOwnPlane = ownPlane_;
         gettimeofday(&rtLast_, 0); rtFrames_ = 0; rtSubmit0_ = g_submitCount;
         ok_ = true;
         return true;
@@ -1086,6 +1125,13 @@ public:
         if (mfd_ >= 0) { ::close(mfd_); mfd_ = -1; }
         if (shadow_) { free(shadow_); shadow_ = 0; }
         if (line_)   { free(line_);   line_   = 0; }
+        // our own OSD plane goes back to DMM (the empty MA space object, 184 B of heap, stays)
+        if (ownPlane_ && maSpace_ && maHandle_) {
+            typedef int (*fn_fr)(int, int);
+            int r = ((fn_fr)T(a5kinproc::OFF_MA_Free))(maSpace_, maHandle_);
+            plog("vdf: own OSD plane freed (MA_Free %d)", r);
+            maHandle_ = 0; ownPlane_ = false; g_vdfOwnPlane = false;
+        }
         // the grm_sens_work buffer we bound goes back to the stock camera (state as before the UI)
         if (ownBuf_ && *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag) == 1 &&
             *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys) == bufPhys_[0]) {
@@ -1133,6 +1179,8 @@ private:
     bool     suspended_;         // hand-to-stock: our present stepped back (one-time transition)
     bool     ownBuf_;            // we bound grm_sens_work ourselves (utilGetMemory): ours to release
     bool     released_;          // released to stock on a step-back; bind again before the next present
+    bool     ownPlane_;          // our own OSD plane (MA unit type 0x4092E), grm_sens_work untouched
+    int      maSpace_, maHandle_;
     // ---- frame counter diagnostic (marker /android/a5k/fc) ----
     // Increments every present() and is stamped DIRECTLY into the framebuffer as an
     // 8-bit bar at the top-left, independent of whether the UI model changed. This
@@ -1605,6 +1653,9 @@ void shutterEvent(int down) {
     if (down) g_shutPressMs = g_shutMs; else g_shutArmed = 1;
 }
 static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdAtGate) {
+    static int off = -1;                 // marker /android/a5k/nocaphold: no hold (A/B measurement)
+    if (off < 0) off = ::access("/android/a5k/nocaphold", F_OK) == 0 ? 1 : 0;
+    if (off || (g_vdfOwnPlane && !g_capHold)) return false;   // own plane: nothing to hand back
     if (!g_capHold) {
         if (g_hts.active || stockView) { g_capEndMs = now; return false; }   // a press during a hand-off is stock's
         if (!g_shutArmed || g_shutPressMs <= g_capEndMs || m < 0 || now - g_shutPressMs > 3000) return false;

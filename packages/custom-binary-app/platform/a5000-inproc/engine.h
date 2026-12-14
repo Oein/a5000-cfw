@@ -111,6 +111,18 @@ enum {
     // docs/RE/menu/0013 s3: while the buffer is bound, the Wi-Fi apps' image-DB check never ends.
     OFF_utilFreeMemory     = 0x5D9BF4,
     GRM_SENS_WORK_TYPE     = 268054     // the 'type' arg the stock passes (0x41716) -> 640x480x16bpp grm_sens_work
+    ,
+    // ---- MA (GRM memory-allocator) API, used for our OWN OSD plane (docs/RE/boot/0029 s5) ----
+    // MA_CreateSpace(desc{name, unit_type, 0,0,0}, &space); MA_Alloc(space, 0, 0, &handle, -1, 0);
+    // MA_LogicalToPhysical(space, handle, &phys); MA_Free(space, handle). Same calls utilGetMemory /
+    // utilFreeMemory make; the stock screen table (libObj unk_E81864) creates its OSD planes with a NULL
+    // name and unit_type 0x4092E. DMM serves that type from pool 0x0003 in fixed 0x96000 (640x480x2)
+    // slots: 6 slots, 2 used by the stock OSD double buffer in shooting (emulator /proc/udm, 0029 s5).
+    OFF_MA_CreateSpace     = 0x5E7274,
+    OFF_MA_Alloc           = 0x5E7384,
+    OFF_MA_Free            = 0x5E73B2,
+    OFF_MA_LogicalToPhys   = 0x5E745C,
+    OSD_PLANE_UNIT_TYPE    = 0x4092E
 };
 // viewUnified2.so
 enum {
