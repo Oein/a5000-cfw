@@ -25,7 +25,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_UART_RESUME.md](RE_UART_RESUME.md) | UART2 debug console after HOT resume: the `amba2:1:TXRIS` deadlock |
 | [RE_LIRO_SUSPEND_RACE.md](RE_LIRO_SUSPEND_RACE.md) | Suspend hang `external abort at 0xf3881f28` = `liro.ko` waker/waiter stack race exposed by MTTCG timing (not AIF, not the UI) |
 | [RE_EMULATOR_FIDELITY.md](RE_EMULATOR_FIDELITY.md) | Timing fidelity: lost ticks (jiffies 0.63 → 1.00), deterministic SMP mode (recommended, `A5K_DET=1`, now with `rr-irq-hold`), off stall = backwards virtual clock (fixed), HOT/SS/COLD, USB model fixes + stress, lens-line regression; §17: card insert = harness (fixed), USB → playback not a stall (replug hold 1.5 s); USB after a power-save wake = GIC trigger types lost at the HOT power-on (fixed, §17.1); off-sequence stall = PREEMPT_RT `sync_unplug` hot-unplug race widened by IPIs seen before they were sent (fixed by `rr-irq-hold`, §17.3); acceptance: mixed session 12/12, a5k_regress 3/3 green (§17.5); open: capture chain (see RE_ENGINE_START), 1-in-8 install short message |
-| [RE_ENGINE_START.md](RE_ENGINE_START.md) | Lens stays attached: caps 02/03/04, 05/06 sync replies, IRQ 126 edge, power-off 0A/16; shutter release blocked at the S2REQ/CAIF handshake with the sub-micro; gdb misses CPU2/3 breakpoints |
+| [RE_ENGINE_START.md](RE_ENGINE_START.md) | Lens stays attached: caps 02/03/04, 05/06 sync replies, IRQ 126 edge, power-off 0A/16; sub-micro CAIF release handshake modelled (payload room rule, burst ordering; the 1-in-3 "stall" was a guest oops), IDT frame-end IRQ, develop passes complete; SPICA + SA0 JPEG HLE → full press writes DSC0xxxx.JPG/.ARW; gdb misses CPU2/3 breakpoints |
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |
@@ -37,6 +37,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_ENGINE_OOPS.md](RE_ENGINE_OOPS.md) | av-cam task-113 NULL `memcpy` oops |
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
 | [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP cores: manager protocol, completion path, "null SA" model |
+| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0: doorbell command protocol (+0x00C, mailboxes A/B/C), command types, encode/strip ("tanzaku")/sort/decode buffers; SPICA accelerator (IRQ 81/82); [H] HLE encoder/decoder; first DSC JPG on the card, playback decode; open: playback display copy, auto review |
 
 ## Sensor, live view, capture and playback
 | Report | One-line status |

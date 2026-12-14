@@ -18,19 +18,26 @@
  *           are not decoded; bit 24 / 25 summarise bits 0..5 / 8..13).
  *   +0x444  event enables (436ACB80, a deferred write while a job runs:
  *           the behaviour of an interrupt-enable register).  Bit 0 = event
- *           1, bit 1 = event 2 (hypothesis: inferred from 3 = both events
- *           on the FOPD kick 439739F0 and 0 in live view).
- *   +0xC00  run (436ACBE0).  A write with bit 0 going 0 -> 1 starts one
- *           develop frame when +0x444 & 3 != 0; live view writes it every
- *           frame with +0x444 = 0 and stays silent.  Bit 0 is not polled by
- *           software and is left as written (hypothesis: no self-clear).
+ *           1.  Bit 1's meaning is open.  KickFOPD 439739F0 writes 3 only
+ *           for job mode 4 (descriptor 0x43E1D3D8+0x74, word 0 of the kick
+ *           request, 43ADA810) and 0 otherwise (439A9CD0), live view writes
+ *           0, yet the shutter develop pass with 0 still needs its frame-end
+ *           interrupt: IdtEv 43983798 -> 43983020 -> 43A59E6A ->
+ *           set_flg(22, 0x400) is the only setter of that bit, and release
+ *           stage 438583E0 waits for it.  The device's IRQ 72 count
+ *           (82813) matches liro-36's (82853, one per live-view frame).
+ *           Hypothesis from both: event 2 (frame end) interrupts whatever
+ *           +0x444 holds.
+ *   +0xC00  run (436ACBE0).  A write with bit 0 set starts one develop
+ *           frame unless one is running (live view writes it every frame).
+ *           Bit 0 is not polled by software and is left as written
+ *           (hypothesis: no self-clear).
  *   other   +0x400..+0x444, 0xF3020500.., 0xF3020600.., 0xF3020800..
  *           tables and the 0xF3020C00..+0xC7C job parameters (439AAB38..)
  *           read back as written (software reads only +0x420 of this block,
  *           as a read-modify-write).
  *
- * IRQ 72 level = ((st & 0x01000000) && (en & 1)) ||
- *                ((st & 0x02000000) && (en & 2)).
+ * IRQ 72 level = ((st & 0x01000000) && (en & 1)) || (st & 0x02000000).
  *
  * Frame timing (hypothesis: the real duration is one pass over the RAW,
  * 5504 x 3656 pixels; firmware only needs event 1 before event 2, both
@@ -94,8 +101,8 @@ static void idt_update(CxdIdtState *s)
 {
     uint32_t st = R(IDT_STATUS), en = R(IDT_ENABLE);
 
-    qemu_set_irq(s->irq, ((st & IDT_EV1) && (en & 1)) ||
-                         ((st & IDT_EV2) && (en & 2)));
+    /* event 2 (frame end) always interrupts; +0x444 bit 0 adds event 1 */
+    qemu_set_irq(s->irq, ((st & IDT_EV1) && (en & 1)) || (st & IDT_EV2));
 }
 
 static void idt_event1(CxdIdtState *s)
@@ -116,9 +123,7 @@ static void idt_event2(CxdIdtState *s, bool fallback)
     }
     s->running = false;
     timer_del(s->t_fallback);
-    if (R(IDT_ENABLE) & 2) {
-        R(IDT_STATUS) |= IDT_EV2_SET;
-    }
+    R(IDT_STATUS) |= IDT_EV2_SET;
     trace_cxd_idt_event(s->frames, fallback ? 3 : 2, R(IDT_STATUS),
                         R(IDT_ENABLE));
     idt_update(s);
@@ -200,7 +205,6 @@ static void idt_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
     unsigned sh = (off & 3) * 8;
     uint32_t m = size == 4 ? 0xFFFFFFFFu : ((1u << (size * 8)) - 1) << sh;
     uint32_t v = (uint32_t)val << sh;
-    bool was;
 
     trace_cxd_idt_wr((uint32_t)(s->base + w), v, m);
     switch (w) {
@@ -213,9 +217,8 @@ static void idt_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         idt_update(s);
         return;
     case IDT_RUN:
-        was = R(w) & 1;
         R(w) = (R(w) & ~m) | (v & m);
-        if (!was && (R(w) & 1) && (R(IDT_ENABLE) & 3)) {
+        if ((v & m & 1) && !s->running) {
             idt_start(s);
         }
         return;

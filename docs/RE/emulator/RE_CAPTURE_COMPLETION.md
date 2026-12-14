@@ -255,6 +255,17 @@ reached with only the first exposure's events and one Iif clear forced, so part 
 fires every event of every job [?]. Start from probes on `43A3FF9A`, `43A3FF7E`, the callbacks above and the IRQ
 35/36/37 dispatch (`436A6414`, `436A65A8`, `43A465F2`, `436A6940`) after §5 is in.
 
+**Resolved with a lens attached (2026-12, `RE_ENGINE_START.md` §2.5, a5ktrace on the real shutter path).**
+- Bit `0x400` (`43A59E6A`) is set only by the IDT event handler `43983798` → `43983020`, i.e. by the FOPD develop
+  pass's frame-end interrupt (IRQ 72). It is not a CamCore job.
+  - The shutter KickFOPD writes the IDT enables as 0.
+  - The fix was in the IDT model: the frame end always interrupts.
+- The release stage that waits for it is `438583E0`, waiting for `0x04000400`. Task 115's own wait in this build is
+  `0x4000`, the callback `43A59DDA` of a unit-1 CamCore memory pass started at `4385B612`. It completes on the
+  existing model.
+- `43858954` is the call site of CamCore start (`bl 43A3F6DA`). Its result is at `43858958` (r0 = 0 = OK). It is the
+  0x208 error only when that result is non-zero.
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ## 7. Acceptance tests
@@ -1004,6 +1015,13 @@ pin unresolved. Gate-3 not reached; OPD table still 0; sink `[?]`; `opd_done()` 
 2. Or RE the **FocusMode Backup propId** and set MF at boot via the loader (like `shoot-mode`), then retest S2.
 3. Either way, once S2 drives `EnterCap→RawDevInit→…→StageOPD`, resume §5/§6 (a5ktrace sink confirmation →
    `opd_done()` implement/verify).
+
+> **Correction (2026-12).** §6.3–§6.7 were measured with `lens=none` and "Release w/o Lens". With the lens model
+> fixed (`lens=ekit`, `RE_ENGINE_START.md` §1) and the sub-micro release handshake modelled (§2.2–§2.4 there), a
+> 200 ms full press in P mode with MF reaches `CapStart → EnterCap → RawDevInit → exposure → read-out → develop` on
+> every press: 8/8 in the loop test, with two-frame bursts. The "release decision" gate of §6.4–§6.7 was the missing
+> lens and sub-micro, not AF focus-priority: the S2 pin model was right, as §6.4 says. The IDA licence and host-load
+> issues of §6.5–§6.7 no longer apply: the a5ktrace plugin and a local Ghidra copy were enough.
 
 ### 6.4 S2 GPIO pin confirmed correct at runtime — block is the release decision (2026-11-16)
 

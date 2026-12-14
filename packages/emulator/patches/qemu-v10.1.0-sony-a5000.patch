@@ -665,6 +665,22 @@ index dc683913..02fcce7e 100644
  hw_arch += {'arm': arm_ss}
  hw_common_arch += {'arm': arm_common_ss}
 +arm_common_ss.add(when: 'CONFIG_SONY_A5000', if_true: files('sony_a5000.c'))
+diff --git a/hw/arm/trace-events b/hw/arm/trace-events
+index f3386bd7..e62f6876 100644
+--- a/hw/arm/trace-events
++++ b/hw/arm/trace-events
+@@ -79,3 +79,11 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
+ 
+ # bcm2838.c
+ bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
++
++# sony_a5000.c
++a5k_ca_s2req(int level, int old, int qn, int phase) "S2REQ (p10.3) %d (was %d, queue %d, phase %d)"
++a5k_ca_msg(int cmd, int dir, int len) "CA header cat 3 cmd %d dir %d len %d"
++a5k_ca_rx(int cmd, int len, const char *hex) "CPU -> CA cmd %d len %d: %s"
++a5k_ca_strobe(int level, int phase) "p0.12 = %d (phase %d)"
++a5k_ca_exp(int step) "CA exposure step %d"
++a5k_ca_line(int pin, int level) "CPU line p7.%d = %d"
 diff --git a/hw/block/Kconfig b/hw/block/Kconfig
 index 737dbcdb..c28b38be 100644
 --- a/hw/block/Kconfig
@@ -865,7 +881,7 @@ index cc7810be..50434c1e 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_mdma.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_aif.c'))
 diff --git a/hw/dma/trace-events b/hw/dma/trace-events
-index 4c09790f..f7b93e46 100644
+index 4c09790f..436d46cb 100644
 --- a/hw/dma/trace-events
 +++ b/hw/dma/trace-events
 @@ -47,3 +47,17 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
@@ -874,7 +890,7 @@ index 4c09790f..f7b93e46 100644
  xilinx_axidma_loading_desc_fail(uint32_t res) "error:%u"
 +
 +# cxd90014_dmac.c
-+cxd_dmac_done(int ch, uint32_t n) "ch0 chain of 0 done"
++cxd_dmac_done(int ch, uint32_t n) "ch%d chain of %u done"
 +cxd_mdma_copy(int ch, uint32_t src, uint32_t dst, uint64_t len) "ch%d 0x%08x -> 0x%08x len 0x%" PRIx64
 +
 +# cxd90014_aif.c
@@ -984,10 +1000,10 @@ index 8b4b61ee..7659e951 100644
          return;
      case 0xF60:
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index b1d8d8e5..715f1cca 100644
+index b1d8d8e5..ecc2046c 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -161,3 +161,19 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+@@ -161,3 +161,20 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
  
  # HPPA devices
  system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
@@ -1005,13 +1021,14 @@ index b1d8d8e5..715f1cca 100644
 +system_ss.add(when: 'CONFIG_CXD90014_SA', if_true: files('cxd90014_sa.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_idt.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_opd.c'))
++system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_spica.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index e3f64c0f..b56e8c2f 100644
+index e3f64c0f..311cacfb 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -403,3 +403,59 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
+@@ -403,3 +403,67 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
  i2c_echo_event(const char *id, const char *event) "%s: %s"
  i2c_echo_recv(const char *id, uint8_t data) "%s: recv 0x%02" PRIx8
  i2c_echo_send(const char *id, uint8_t data) "%s: send 0x%02" PRIx8
@@ -1051,6 +1068,10 @@ index e3f64c0f..b56e8c2f 100644
 +# cxd90014_sa.c
 +cxd_sa_start(uint32_t core, uint32_t n, uint32_t entry, uint32_t prog, uint32_t m0, uint32_t m1, uint32_t m2, uint32_t m3) "SA%u start #%u entry 0x%08x +0x008 0x%08x mbox %08x %08x %08x %08x"
 +cxd_sa_done(uint32_t core, uint32_t factor, uint32_t mask) "SA%u done, factor A 0x%02x mask 0x%02x"
++cxd_sa_wr(uint32_t core, uint32_t off, uint32_t v, uint32_t m) "SA%u wr +0x%03x = 0x%08x (mask 0x%08x)"
++cxd_sa_cmd(uint32_t core, int ch, uint32_t w0, uint32_t w1, int done) "SA%u doorbell ch %d word0 0x%08x cmdbuf 0x%08x done %d"
++cxd_sa_jpeg(uint32_t core, uint32_t type, uint32_t w, uint32_t h, uint32_t out, uint32_t n, uint32_t rpt) "SA%u JPEG HLE type 0x%x %ux%u out PA 0x%08x scan %u bytes rpt 0x%08x"
++cxd_sa_cbdump(int core, unsigned type, unsigned off, uint32_t a, uint32_t b, uint32_t c, uint32_t d) "SA%d type 0x%x cmd +0x%03x: %08x %08x %08x %08x"
 +
 +# cxd90014_idt.c
 +cxd_idt_start(uint32_t n, uint32_t en, uint32_t geom, uint32_t mode) "frame #%u start, +0x444 0x%x +0xC0C 0x%08x +0x418 0x%x"
@@ -1071,6 +1092,10 @@ index e3f64c0f..b56e8c2f 100644
 +a5k_lens_block(int id, uint64_t a, uint64_t b) "request block 0x%02x (A %" PRIu64 ", reply B %" PRIu64 ")"
 +a5k_lens_reply(uint64_t len, uint64_t pos, uint64_t taken, int id, int64_t us) "reply len %" PRIu64 " at %" PRIu64 " taken %" PRIu64 " first block 0x%02x t=%" PRId64
 +a5k_lens_in(int n, int level, int64_t us) "in%d = %d t=%" PRId64
++
++# cxd90014_spica.c
++cxd_spica_start(uint32_t base, uint32_t job, int path, uint32_t r24, uint32_t r100, uint32_t r38) "0x%08x job %u path %d +0x24 0x%x +0x100 0x%x +0x38 0x%x"
++cxd_spica_done(uint32_t base, uint32_t job, int fallback, uint32_t st, uint32_t en) "0x%08x job %u fallback %d status 0x%x enable 0x%x"
 diff --git a/hw/net/meson.build b/hw/net/meson.build
 index e6759e26..665cf75e 100644
 --- a/hw/net/meson.build

@@ -177,6 +177,18 @@ static void gpio_reset(DeviceState *dev)
     memset(s->mode, 0, sizeof(s->mode)); memset(s->out, 0, sizeof(s->out));
     memset(s->misc, 0, sizeof(s->misc));
     memset(s->ext, 0, sizeof(s->ext));
+    /*
+     * CA handshake outputs S2REQ p10.3, ImageRead p7.13, ExposureReady
+     * p7.15: av-cam drives their latches (43ac7734/7740) but never sets
+     * their dir bits, and its getter 43ac774c reads the latch only when
+     * the dir bit is set, the input register otherwise.  With dir = 0 the
+     * link state machine read its own S2REQ back as 0 and left command
+     * mode in the middle of a capture.  Outputs from power-on: the boot
+     * loader's pin setup, which the emulator skips (RE_ENGINE_START.md
+     * section 2.4) [H].
+     */
+    s->dir[10] |= 1u << 3;
+    s->dir[7] |= (1u << 15) | (1u << 13);
     s->ext[5] |= 1u << 2;           /* key (active low) released */
     s->ext[10] |= 1u << 10;         /* key (active low) released */
     /*

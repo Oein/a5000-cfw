@@ -563,6 +563,8 @@ Identical on all 4 retries. **A minimal lens reply** (type 2, block 1, 41 bytes)
 0x0B, 0x0D, 0x10 (plus 0x0C only if 1.5 M is offered). Leaving 0x32 and 0x3D clear skips sub-states 30/31.
 Value of b0: [?] (use 0).
 
+> **Correction (2026-12-14, `RE_ENGINE_START.md` §0).** "Ids 1, 5–B, D, 10" is not enough: a lens that leaves ids 2/3/4 clear gets no per-V Info1/Info2 (blocks 03/04) frames, and the body detaches after 239 V. A real lens declares `FF 97 78 15 80 40 10` (ids 1–8 all set, LexOptical capture); the model now declares 02/03/04 and answers 04 with 05 + 06.
+
 ### 9.7 Lens HLE (stage C) checklist for the code agent
 1. Timer fix (§9.1). Without it nothing after the handshake runs.
 2. mdma peripheral mode for 0xF2001000 (§9.4). PL011 at UART1 needs no IRQ (callbacks are null). The RX FIFO can
@@ -841,6 +843,8 @@ cap-table[64]" **high** (pattern-equals-offset). Semantics of that capability wo
 
 ### 11.8 Decoded trigger for the periodic 5/6 request (2026-11-16): av-cam's AE control/apply job, not a lens byte
 
+> **Superseded (2026-12-14, `RE_ENGINE_START.md` §0–§1).** The body always runs its per-V poll (`43A4AA0C` → `436B5EC8`); blocks 03/04 were never sent because the lens model's block-01 capability bitmap did not declare ids 2/3/4. The AE-control unit is not involved. The conclusions of this section about AE control gating the 5/6 traffic are wrong.
+
 Follow-up to §11.7 / `RE_LIVEVIEW.md` §3–§4 (the open "what makes av-cam issue a periodic type-1 request"
 question). Method: IDA 9.4 / Hex-Rays on `lens2/lens_avcam.i64` (the av-cam process image) and a dynamic
 `a5ktrace` run of the unmodified firmware (`lens=ekit`, pristine COW NAND, no SD) with per-function probes at
@@ -920,6 +924,8 @@ sets `AE-ctx[35]=1` **not decoded** (the deeper layer).
 
 ### 11.9 AE-ctx[35] decoded with Ghidra: it is a generic job sub-state; the real gate is the AE-control job never being POSTED (2026-11-16)
 
+> **Superseded (2026-12-14, `RE_ENGINE_START.md` §0–§1).** The body always runs its per-V poll (`43A4AA0C` → `436B5EC8`); blocks 03/04 were never sent because the lens model's block-01 capability bitmap did not declare ids 2/3/4. The AE-control unit is not involved. The conclusions of this section about AE control gating the 5/6 traffic are wrong.
+
 Follow-up to §11.8. Method: **Ghidra 12.2 headless + PyGhidra** (oeindev) on `av-cam.bin` (raw image,
 image base `0x43541000`, `ARM:LE:32:v7`), decompiling and disassembling the exact VAs below. All facts are
 backed by the decompiled C / raw disasm; `[?]` = unproven, `[H]` = hypothesis.
@@ -998,6 +1004,8 @@ state-stuck)" **high** (0 hits + `+0x23`-init-0 semantics). "Gate lives in the l
 level" **undecided** — that is exactly what the dynamic next step settles.
 
 ### 11.10 Dynamic resolution (a5ktrace): AE-control unit never STARTS; it is NOT pixel-gated (2026-11-16)
+
+> **Superseded (2026-12-14, `RE_ENGINE_START.md` §0–§1).** The body always runs its per-V poll (`43A4AA0C` → `436B5EC8`); blocks 03/04 were never sent because the lens model's block-01 capability bitmap did not declare ids 2/3/4. The AE-control unit is not involved. The conclusions of this section about AE control gating the 5/6 traffic are wrong.
 
 Follow-up to §11.9 (which left "deep vs tractable" undecided). Method: local QEMU (`qemu-frozen`, COW NAND
 clones, headless), `tools/liba5ktrace.dylib` probing av-cam VAs, `fnwords=10` to read `*(u8*)(r0+0x23)` (the
@@ -1085,6 +1093,8 @@ Details in `RE_EMULATOR_FIDELITY.md` §16. In short:
   4 tries it forces a detach (BL 0xF2). No type-1 frame is requested in between.
 
 ## 13. 2026-12-14: why the body detaches 8.6 s after a complete init
+
+> **Superseded (2026-12-14, `RE_ENGINE_START.md` §0–§1).** The body always runs its per-V poll (`43A4AA0C` → `436B5EC8`); blocks 03/04 were never sent because the lens model's block-01 capability bitmap did not declare ids 2/3/4. The AE-control unit is not involved. The conclusions of this section about AE control gating the 5/6 traffic are wrong.
 
 All addresses are fw 1.10 av-cam. Found with gdb and Ghidra; details in `RE_EMULATOR_FIDELITY.md` §17.
 

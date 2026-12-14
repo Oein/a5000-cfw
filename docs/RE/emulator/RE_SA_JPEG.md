@@ -1,0 +1,261 @@
+# RE: the JPEG codec on the SA (ZIMA) cores, the SPICA units, and the emulator's JPEG HLE (fw 1.10)
+
+Scope: after develop, a still capture stops in the SA DSP stage (`RE_ENGINE_START.md` §2.5). This document covers:
+- the JPEG driver's protocol with the SA cores;
+- the SPICA image accelerator that feeds the still encoder;
+- the HLE that stands in for the Sony DSP programs (`sa_jpeg_*`, `sa_zima_*`).
+
+Method:
+- static: Ghidra on av-cam (VA base 0x43541000, Thumb);
+- runtime: the `a5ktrace` plugin (probes on the SDF error logger `43621BAC`) and QEMU trace events (`cxd_sa_*`,
+  `cxd_spica_*`).
+
+Tags: `[V]` = read from the code or seen at run time, `[H]` = inference, or a choice made by us. Related documents:
+`RE_SA_DSP.md` (SA manager, register map, the "null SA"), `RE_ENGINE_START.md` §2.5.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 0. Summary
+
+| Question | Answer |
+|---|---|
+| Who encodes the still JPEG? | The JPEG driver task `tsk_jpeg` (loop `438C5790`, queue 0x640100), through the SA manager (task 44, queue 0x101), on SA0 ("ZMA0"). The main image is encoded in **vertical strips** ("tanzaku": `dgi_jpeg_tanz_ready` / `_tanz_encode` / `_tanz_sort`). The input is streamed from the SPICA accelerator. The 1920×1080 preview and the 160×120 thumbnail use the plain encode. [V] |
+| Why was SA0 booted three times with no file? | Two blockers in a row. (1) **SPICA was not modelled.** The SDF step `43A1B196` → `ddl_spica` `438DA7A4` waited 20 s for its callback flag (log 0x7053 / 0xEE). The module failed (0x6017 / 0x658), and SDF closed the JPEG driver and retried the whole module, which re-opens the driver and reboots SA0 [V]. (2) **Nothing answered the command doorbell** at SA `+0x00C` [V]. |
+| What does the HLE do? | SPICA: completes jobs (status bit 4 / bit 12, IRQ 81). SA0/SA2: answers the doorbell. Encode writes a baseline scan that matches the header the CPU wrote. Strip encode reports sizes, and the strip sort writes the whole scan. Decode runs a real baseline decoder. Fill fills. All **[H] HLE**: the picture is synthetic, not the camera image. |
+| Result | A full press writes `DCIM/100MSDCF/_DSC6486.JPG` and `_DSC6486.ARW` through the firmware's own file path. The JPG decodes on the host. Playback shows the image's info view and decodes the preview. The display path after decode is still open (§6). |
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 1. Open: booting the codec program [V]
+
+1. `ddl_jpeg_open` (`438BD014`) → `tsk_jpeg` cmd 0 → `438C39D4`. This sends cmd 0x14 to queue 0x101:
+   - byte 9 = codec, from table `43B2DD2C`: open modes 0/2/4/5/9 → 0xE0, 1/3/6/7/8 → 0xE8;
+   - byte 10 = system mode.
+2. Task 44 (`43ACA518`) allocates a handle and replies 0x14 (the "sa_ack") at once. Byte 0x15 is the codec unit,
+   from table `43B2F8BC`.
+3. The loader `43922E78` case 0xD/0xE (SA0) → `43922DB0` programs SA0:
+   - reset 0x11, clock 5;
+   - `+0x150` = boot table, `+0x110` = cfg + 0x38;
+   - `+0x008` = 0x80000000, `+0x030` = the entry of `sa_zima_startup_zma0`;
+   - the state-1 arm `43925E44` (mask 0x80);
+   - then `+0x000 |= 1` and `+0x004 |= 1`.
+4. The completion is source A with factor bit 0x80 (the model raises 0x80 for a mask-0x80-only arm). Handler
+   `43925888` case 0, state 1:
+   - it does not read the factor or the SA→host mailboxes;
+   - it marks the unit ready (cfg + 0x15 = 1, `4391C0DC`);
+   - it clears the mailboxes and sends the pending 0x15 reply (the "sa_comp").
+5. `tsk_jpeg` `438C3598` allocates the unit's work area (`438BF1F4`). The unit struct `438BED90(unit)` holds:
+
+   | Offset | Content |
+   |---|---|
+   | +0x20 | command buffer A = base |
+   | +0x24 | command buffer B = base + 0x180 |
+   | +0x28 | sort command = base + 0x300 |
+   | +0x2C / +0x30 / +0x34 | reports at base + 0x500 / + 0x580 / + 0x600 |
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 2. Commands: the doorbell [V]
+
+A JPEG operation (for example `ddl_jpeg_encode`, `43AB55F8`) sends cmd 0x31 (24 bytes) to task 44:
+- byte 0x12 = command type;
+- word 0x14 = command-buffer address.
+
+Task 44 (`43ACB6DC`) accepts it only on a booted unit. Dispatch is in `439262BC`; channel C is in `43926190`:
+
+| Channel | Word 0 | Word 1 | Doorbell | Completion | State word |
+|---|---|---|---|---|---|
+| A | `+0x110` = seq << 24 \| type << 8 | `+0x114` = command buffer | `+0x00C` byte 0 = 1 | source A (IRQ 51 on SA0) | `0x43E10FF8` = 2 |
+| B | `+0x150` | `+0x154` | `+0x00C` byte 2 = 1 | source B (IRQ 52) | `0x43E10FFC` = 2 |
+| C (sort) | `+0x210` | `+0x214` | `+0x00C` byte 0 = 2 | source C (IRQ 53) | `0x43E11000` = 2 |
+
+- seq runs from 1 to 255. Strip ready and strip encode alternate between channels A and B (run time).
+- Each channel has at most one command outstanding.
+- Any factor bit on the source completes the command. The state-2 handler `43925A00` builds the result:
+  - b10 = factor;
+  - b14..15 = the low half of `+0x120`;
+  - word 16 = `+0x124`.
+
+  Then it calls the client callback (`438C0FE8`, `438C47C8`, `438C2198` or `438C4D54`). The callback reads the
+  command's report (below) and passes `(error, size)` on.
+- Close sends type 0xEA (terminate) the same way.
+- Cancel (cmd 0x32) sets `+0x110` byte 0 = 1 as an abort request.
+
+### 2.1 Command types
+
+| Type | Operation | Seen at run time |
+|---|---|---|
+| 0x14 / 0x16 | encode (0x16 = page or extent mode) | 0x16: 1920×1080 preview and 160×120 thumbnail of each still |
+| 0x11 | decode | playback: the 1920×1080 preview (first try: the 160×120 thumbnail) |
+| 0x1B | estimate (codeLength = rpt + 8 + 0x24B) | — |
+| 0x12 | rotate | — |
+| 0x13 | fill | playback: 1920×1080, value 0x00800080 |
+| 0x18 / 0x19 | strip ("tanzaku") ready / encode | 3 pairs per still (16:9 L) |
+| 0x1A | strip sort (channel C) | once per still |
+| 0xEA | terminate | at close |
+
+### 2.2 Encode command buffer (0x180 bytes, `43AB67A6`; the strip encoder `43AB69EE` uses the same layout)
+
+| Offset | Content |
+|---|---|
+| +0x04 | bits 6:0 = o, the output start offset within a 128-byte line |
+| +0x18 | MCU columns = (W + 15) >> 4 |
+| +0x1C | lines (rounded up to 8) |
+| +0x20 | pitch (pixels) |
+| +0x34 | input YC address (packed 4:2:2 [H]); 0x65000000 = streamed from SPICA (strip encode, run time) |
+| +0x44 | output base (128-aligned) |
+| +0x48 | output capacity |
+| +0x54 | strip encode only: per-strip table (0x600 bytes apart; one word per MCU row fits: 383 rows) [H] |
+| +0x5C | report (rpt) address |
+| +0x80 / +0xC0 | luma / chroma Q tables |
+| +0x110.. | extent lists (mode 3) |
+
+- The CPU writes the JPEG header itself (`438C1028`): 0x24B bytes **ending** at output + o for the plain encode.
+  - It contains DQT (2 tables), DHT (4 tables), SOF0 (3 components, Y sampling 2×1 = 4:2:2) and SOS.
+  - It starts with `FF DB`; there is no SOI, which the caller adds with its APPn.
+  - For the strip encoder the header sits at output − 0x280 of the first strip (o = 0) [V, run time].
+- The codec writes the entropy-coded scan from output + o.
+- The report (16 bytes, read uncached):
+
+  | Offset | Content |
+  |---|---|
+  | +4 | status: 1 or 2 = OK; 0x80 = buffer full; 0 or other = error |
+  | +8 | bytes written from the output base, so codeLength = rpt + 8 + 0x24B − o |
+
+- Status 0x80 is not fatal [V]. The strip callback `438C47C8` maps it to error 10. The SDF thunk (`43644B0C..`)
+  turns error 10 into "re-encode" (a flag read by `43644CA0`). The SDF loop `43636750` then re-runs the encode with
+  the next of 12 quality tables (`+0x1A4 + 4·i`). After 12 tries it fails with 0x6017 / 0x29C.
+
+### 2.3 Strip ("tanzaku") encoding of the main image [V, run time]
+
+A 16:9 L still (5456×3064) is encoded in three vertical strips:
+
+| Strip | MCU columns (+0x18) | Width | Output (bus) | Capacity | +0x54 |
+|---|---|---|---|---|---|
+| 1 | 0x78 | 1920 | 0x1AC60280 | 0x7EA800 | 0x1AC00600 |
+| 2 | 0x77 | 1904 | right after strip 1's output (128-aligned) | the rest | 0x1AC00C00 |
+| 3 | 0x66 | 1632 | right after strip 2 | the rest | … |
+
+- Each strip is a `tanz_ready` (0x18: 1 column, pitch 16) and a `tanz_encode` (0x19), on channels A and B.
+- Between them SPICA (§5) runs one job per stripe of input.
+- The CPU places strip k + 1 from strip k's report (+8).
+- `dgi_jpeg_tanz_sort` (`438C5118`) then sends 0x1A on channel C. Its command buffer (0x200 bytes, `43AB6A5E`):
+
+  | Offset | Content |
+  |---|---|
+  | +0x00 | u16 strip count (3) |
+  | +0x04 | 0x17F = MCU rows − 1 |
+  | +0x08 / +0x0C | lists of per-strip tables (bus) |
+  | +0x10 | output base = header + 0x24B (the CPU wrote the 0x24B header right before it) |
+  | +0x14 | capacity |
+  | +0x24 | report |
+
+- The client takes the report's +8 as the code length (`param + 0xFC`).
+- The real core merges the strips' row segments into one raster-order scan. How it fixes the DC predictors and bit
+  alignment across strip boundaries is not decoded.
+
+### 2.4 Decode (playback), `438C07D0` from `ddl_jpeg_decode` `43AB56C0`
+
+Command buffer (`43AB680E`; offsets confirmed at run time):
+
+| Offset | Content |
+|---|---|
+| +0x04 | bits 6:0 = offset of the scan within the input |
+| +0x18 / +0x1C / +0x20 | output MCU columns / lines / pitch (pixels) |
+| +0x34 / +0x38 | input base (128-aligned, the scan starts at + o) / size counted from the base |
+| +0x44 | output YC address |
+| +0x5C | report address (the static reading "+0x58" was wrong) |
+| +0x80 / +0xC0 | Q tables |
+
+- The input is the scan right after the file's SOS; the file's DQT/DHT/SOF/SOS lie right before it in memory.
+- The report status must be 1 or 2.
+- Without a status, playback shows "Cannot display." (seen before the decoder was modelled).
+
+Fill (0x13): +0x18 width (pixels), +0x1C lines, +0x20 pitch, +0x44 output, +0x68 32-bit value, report +0x5C.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 3. The HLE (`hw/misc/cxd90014_sa.c`, "ZIMA command doorbell") [H]
+
+- A write to `+0x00C` that sets a doorbell byte starts a command on that channel. After `delay-us` (100 µs) the model
+  does four things:
+  1. it performs the command;
+  2. it clears the doorbell byte;
+  3. it raises factor 0x01 on the channel's source;
+  4. it traces the command buffer (`cxd_sa_cbdump`, non-zero rows).
+- Bus addresses map as PA = 0x80000000 + (bus & 0x1FFFFFFF).
+- **Header lookup:**
+  - The model searches the 1 KiB below the output (or input) for a DQT that parses through SOS.
+  - The last header found is kept for later strips and for the sort, whose output follows other data.
+- **Encode (0x14 / 0x16):**
+  - It writes a baseline scan with the header's own Huffman and Q tables, then `FF D9`.
+  - The picture is synthetic: neutral chroma, a luma ramp from left to right, and a checker of 4×4-MCU tiles. Every
+    block is DC only (AC = EOB).
+  - Report: `{0, 1, o + n, 0}`, or status 0x80 if the scan does not fit.
+- **Estimate (0x1B):** the same size, nothing written.
+- **Strip encode (0x19):** reports the size of the strip's own scan (width = +0x18 × 16). Nothing is written.
+- **Strip sort (0x1A):** encodes the whole picture (the SOF's size) at +0x10 and reports n.
+- **Decode (0x11):** a baseline decoder:
+  - Huffman, dequantise, separable float IDCT, with a DC-only fast path;
+  - no restart markers;
+  - output YC 4:2:2 in the byte order Cb Y Cr Y [H: the fill value 0x00800080 read that way is black];
+  - a picture larger than the output is reduced by 2, 4 or 8 (point sampling);
+  - report status 1.
+- **Fill (0x13):** writes the value over the rectangle; report status 1.
+- **Other types:** completion only.
+- **Not modelled:**
+  - the strip encoder's per-row tables;
+  - extent-mode output split across pages;
+  - rotate;
+  - the abort request;
+  - the real run time.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 4. Results (eng build `3602478f…` for the capture, `30fa83c0…` with the decoder)
+
+Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
+
+| Step | Result |
+|---|---|
+| SPICA | about 1100 path-A jobs and some path-B jobs per still, all completed. No 0x7053 log. |
+| Strips | 3 × (0x18, 0x19): 1920×3064 → 158301 B, 1904×3064 → 157152 B, 1632×3064 → 135537 B (estimates). |
+| Preview / thumbnail | 0x16: 1920×1080 → 55799 B, 160×120 → 583 B. |
+| Sort | 0x1A: 5456×3064 → 414074 B at bus 0x1C00024B. |
+| Card | `DCIM/100MSDCF/_DSC6486.JPG` and `_DSC6486.ARW` (20316160 B). The guest `ls` shows both; the host reads both from the SD image. |
+| File structure | SOI, Exif APP1 (39752 B: ILCE-5000 v1.10, date, 160×120 thumbnail), MPF APP2, DQT/DHT/SOF0 5456×3064/SOS, scan, EOI at 0x6EFC3, MPF preview 1920×1080 at 0x6FC00. `ffmpeg -v error` decodes the main image and the preview with no error. |
+| Playback | the PLAY key shows the image view ("16:9 17M RAW+J", exposure, date, 1/1). It runs 0x11 (the 1920×1080 preview) → 0x9D400000 and 0x13 fills. The decoded buffer holds the expected ramp (Y 0x18 at the left edge, 0xE8 at the right). |
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 5. SPICA image accelerator (`hw/misc/cxd90014_spica.c`)
+
+| Item | Content |
+|---|---|
+| Units | 0xF3810000 (unit 0, IRQ 81) and 0xF3910000 (unit 1, IRQ 82), 4 KiB each. Descriptor `438DC05C` [V]. |
+| AIF channels | unit 0: 0x2F / 0x2D / 0x2E = group 0xF3811000; unit 1: 0x32 / 0x30 / 0x31 = group 0xF3911000 [V]. |
+| Driver | `ddl_spica`, log module 0x0205. Init `438DA818`: `ena_int(81, 82)`. Path A: `438DA7A4` → `438DAFC8` → kick `43ABC4E6`. Path B: `438DA6D0` → `438DAC00` → `43ABC35E` [V]. |
+| ISR | `43ABC22E` → `438DC46C`: reads `+0x10`, writes the value to `+0x14`, checks the AIF channels' error states (2 / 4). Bit 4 calls the path-A callback; bit 12 calls the path-B callback; bit 16 = error [V]. |
+| Registers | `+0x00` = 0xF and `+0x08` = 0x7F at open; `+0x14` ack (open writes 0x11111); `+0x18` enable (open writes 0x11010); `+0x20` run (path A writes 1 after starting its AIF channels); path B writes `+0x100` (mode), a 12-bit coefficient table `+0x104..+0x148` and `+0x038`, then starts one AIF channel without `+0x20` [V]. |
+| Model [H] | A `+0x20` write with bit 0 starts a path-A job; a `+0x038` write starts a path-B job. A job ends when the unit's AIF group completes (its "done" output), or after `fallback-us` (5 ms). The end sets bit 4 (A) or bit 12 (B); IRQ = `+0x10 & +0x18`; `+0x14` is W1C. No pixels are moved. |
+| Device evidence | `/proc/interrupts`: liro-81 = 790, liro-82 = 0 [V]. |
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 6. Open items
+
+1. **Playback display.**
+   - The YUV layer (VPH ch51) reads 0x9DC00000 (1920×1080, 3840 B per line). That buffer only receives the black
+     fill.
+   - The step that copies or resizes the decoded 0x9D400000 into it is not identified. No SA command does it, so it
+     is presumably the resizer family 0xF3850000 or the GPU.
+   - The screen therefore shows the info overlay on a flat layer, not the picture.
+2. **Auto review.** After the capture the camera returned to live view with no review image. Not yet checked whether
+   auto review is off in this NAND or whether the same display step is missing.
+3. **Orientation.** The Exif orientation is 3 (rotated 180°). The emulator's orientation sensor input reads
+   "upside down"; viewers rotate the image.
+4. **File length.** The JPG is 524288 B; the content ends at 514278 B, followed by zeros. Not yet compared with a
+   real ILCE-5000 file.
+5. **Strip semantics.** The real per-row tables (+0x54) and the sort's merge rule are not modelled. The model writes
+   the whole scan in the sort.
+6. **SA0 boot hang.** One of about 70 boots in this work hung in the stage-1 loader (`RE_ENGINE_START.md` §4).

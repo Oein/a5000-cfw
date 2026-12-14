@@ -312,6 +312,11 @@ would need either an SA ISA emulator or per-program HLE, which is not needed for
 
 ## 9. Implementation status (null SA, `hw/misc/cxd90014_sa.c`)
 
+> **Update 2026-12-14:** SA0 codec commands do not use GO/state 3. They use the doorbell at `+0x00C` with
+> mailboxes `+0x110/+0x150/+0x210`. The model now answers them (JPEG encode/strip/sort/decode/fill, [H] HLE that
+> writes guest RAM), and a mask-0x80 install arm completes with factor 0x80. See `RE_SA_JPEG.md`. The "guest RAM is
+> never read or written" statement below applies to the null-SA start path only.
+
 Implemented as specified in §5 (qemu branch `null-sa`, commit "cxd90014-sa: null SA DSP cores", on top of
 `0779785`). Four `cxd90014-sa` instances at 0xF34A0000 / 0xF34B0000 / 0xF34C0000 / 0xF35C0000 (0x1000 each, priority 0
 over `io-f0`), IRQs A/B/C = GIC 51–53, 54–56, 61–63, 64–66 (B/C wired, never raised). Properties: `index`, `base`

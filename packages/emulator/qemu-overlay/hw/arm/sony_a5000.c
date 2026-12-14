@@ -22,6 +22,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "trace.h"
 #include "qemu/units.h"
 #include "qemu/timer.h"
 #include "qemu/error-report.h"
@@ -67,8 +68,8 @@
  * hand-off (0x80000000+0x20000) and the wbimem page at 0x80021000 */
 #define A5K_ATAG_ADDR       0x80024000ULL
 #define A5K_STUB_ADDR       0x80025000ULL
-#define A5K_STUB_ENTRY      22  /* word: ldr pc literal (kernel entry) */
-#define A5K_STUB_TABLE      23  /* word: ITARGETSR table */
+#define A5K_STUB_ENTRY      26  /* word: ldr pc literal (kernel entry) */
+#define A5K_STUB_TABLE      27  /* word: ITARGETSR table */
 #define A5K_HANDOFF_RTC_LOST 0x800210E4ULL  /* docs/RE/emulator/RE_RTC.md section 2 */
 /* hand-off page (wbimem=0x1000@0x80021000), docs/RE/emulator/RE_WARM_RESUME.md 1.2 */
 #define A5K_HANDOFF_PAGE    0x80021000ULL
@@ -144,6 +145,17 @@ struct A5KMachineState {
     int submicro_step;
     bool submicro;
     uint8_t *submicro_frames;
+    /* CA (Darwin) side of the release handshake (a5k_ca_*) */
+    bool ca_s2req;                  /* p10.3, CPU output */
+    int ca_phase;                   /* A5K_CA_IDLE / _HDR / _DATA */
+    int ca_qn, ca_pos;
+    struct { uint8_t cmd, dir; uint16_t len; uint8_t data[128]; } ca_q[8];
+    QEMUTimer *ca_t, *ca_exp_t;
+    int ca_exp_step;
+    bool slot_b_due;                /* CPU sent slot A, waits for slot B */
+    bool ca_readout;                /* exposure ended, read-out not sent */
+    bool ca_req_pending;            /* S2REQ seen during a read-out */
+    uint8_t ca_setting[22];         /* last CaptureSettingNotfy */
     int adc_key[4];                 /* qcode holding each ADC key ladder */
     bool key_shift;                 /* host Shift held (zoom speed) */
     bool key_s2;                    /* shutter fully pressed */
@@ -337,21 +349,31 @@ static void a5k_write_stub(void)
      *    frame, so as a level input it re-entered and handed the body
      *    partial frames (header NG on every sync reply)
      *    (docs/RE/emulator/RE_ENGINE_START.md) [hypothesis];
+     *  - and for the sub-micro strobe p0.12 (IRQ 133, ICFGR8 bit 11) and
+     *    the CA "ExpBefore" line p0.16 (IRQ 144, ICFGR9 bit 1): the link
+     *    state machine counts one event 0 per p0.12 edge, 4369a978 one
+     *    callback per p0.16 edge; as level inputs held for the GPIO pulse
+     *    they re-entered ~30x per edge and raced the command exchange's
+     *    data phase (RE_ENGINE_START.md section 2.4) [hypothesis];
      *  - r0 = 0, r1 = machine id, r2 = tags, jump to the kernel.
      */
     uint32_t stub[A5K_STUB_TABLE + 56] = {
-        0xe59f3038,             /* ldr r3, =0xF8001820        */
-        0xe59f4038,             /* ldr r4, =0xF8001900        */
-        0xe28f604c,             /* add r6, pc, #0x4c (table)  */
+        0xe59f3048,             /* ldr r3, =0xF8001820        */
+        0xe59f4048,             /* ldr r4, =0xF8001900        */
+        0xe28f605c,             /* add r6, pc, #0x5c (table)  */
         0xe4965004,             /* 1: ldr r5, [r6], #4        */
         0xe4835004,             /* str r5, [r3], #4           */
         0xe1530004,             /* cmp r3, r4                 */
         0x3afffffb,             /* blo 1b                     */
-        0xe59f3024,             /* ldr r3, =0xF8001C18 (ICFGR6) */
-        0xe59f5024,             /* ldr r5, =0x28A0            */
+        0xe59f3034,             /* ldr r3, =0xF8001C18 (ICFGR6) */
+        0xe59f5034,             /* ldr r5, =0x28A0            */
         0xe5835000,             /* str r5, [r3]               */
         0xe3a055a0,             /* mov r5, #0x28000000        */
         0xe5835004,             /* str r5, [r3, #4] (ICFGR7)  */
+        0xe3a05b02,             /* mov r5, #0x800             */
+        0xe5835008,             /* str r5, [r3, #8] (ICFGR8)  */
+        0xe3a05002,             /* mov r5, #2                 */
+        0xe583500c,             /* str r5, [r3, #12] (ICFGR9) */
         0xe3a00000,             /* mov r0, #0                 */
         0xe59f1014,             /* ldr r1, =A5K_MACH_ID       */
         0xe59f2014,             /* ldr r2, =A5K_ATAG_ADDR     */
@@ -802,8 +824,336 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
     }
 }
 
+/*
+ * CA (camera adapter = the sub-micro's "Darwin" firmware) side of the CAIF
+ * release handshake (docs/RE/emulator/RE_ENGINE_START.md section 2).
+ *
+ * Transport (RE_SUBMICRO_LINK.md 1.3): p3.17 high + a p0.12 edge -> 8-byte
+ * header {x, cat, cmd, dir, len16, 0, 0} on SIO ch3; with len != 0 a second
+ * p0.12 edge starts the data phase.  dir = 2 is the micro polling for a
+ * command the CPU has queued (the CPU then sends the queued payload TX-only,
+ * whatever length the poll announces); otherwise micro -> CPU data follows.
+ *
+ * Category-3 commands [V, av-cam row table 0x43EA7534, allocators, SndEvent
+ * 0x43753224 and RcvEvent 0x43753340, which accepts only the cmd it waits
+ * for]:  micro -> CPU  0 CaptureStartRes (>=15 B, data[0] = 0 = accepted,
+ * bit 0 = retry), 2 FocalLengthNotify (>=0x53), 3 ExposureEndNotify (>=10),
+ * 5 CaptureDataComm, 6 PrefireStartNotify (>=0x18), 9 PrefireEnableNotify,
+ * 10 PupilPositionNotify (>=10), 12 EBCCalcNotify;  CPU -> micro  1
+ * CaptureSettingNotfy (22 B), 4 ExposureEndRes (2), 7 PrefireStartRes (4),
+ * 8 MainfireValueNotify (10), 11 DefocusValueNotify (0xD2, never sent on
+ * the a5000: its predicate 0x43A58EE2 returns 0).
+ * Lines [V]: S2REQ = p10.3 (CPU), ExposureReady = p7.15 (CPU, SndEvent 2/7),
+ * ImageRead = p7.13 (CPU, SndEvent 5/6), p0.16 = micro "ExpBefore" (high:
+ * 0x4369A978 runs the slot-0 callback, which the capture job sets to
+ * 0x43A8D776 = event flag 0x13 bit 0x40) / "ExpStartComp" (low, slot 1).
+ *
+ * Sequence of a non-flash still (capture job 0x43A89824 stages 0..7):
+ * S2REQ high -> cmd 0 -> poll for cmd 1 -> cmd 2, cmd 10 -> (CPU raises
+ * p7.15) -> p0.16 high, p0.16 low -> exposure -> cmd 3 -> S2REQ low ->
+ * (CPU raises p7.13 = ImageReadStart) -> cmd 5 (0x608 B), cmd 12.
+ * Order [V]; delays and payload contents (zero) are the HLE's [H].
+ */
+enum { A5K_CA_IDLE, A5K_CA_HDR, A5K_CA_DATA };
+
+static void a5k_ca_strobe(A5KMachineState *s)
+{
+    s->submicro_step ^= 1;
+    trace_a5k_ca_strobe(s->submicro_step, s->ca_phase);
+    qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 12), s->submicro_step);
+}
+
+/* queue a micro -> CPU command (dir 0) or a poll for a CPU command (dir 2) */
+/*
+ * Room for a micro -> CPU payload.  The link's receive allocator of each
+ * row (fn1, e.g. 4369A1E0 for cmd 0) asks the variable pool 0x43D684A0
+ * (4355DAA0) for max(len, minimum) bytes, but the driver writes the 8-byte
+ * CAIF header plus len bytes into the block [V]:
+ *   - a request of up to 20 bytes gets a 32-byte uipc block (osal_uipc
+ *     3F04BD6C/3F04DE58), 12-byte uipc header, so 12 bytes of room;
+ *   - a larger one gets exactly (size + 0x2B) & ~0x1F bytes from the
+ *     first-fit area (3F04BD48, 3F04E0C8), so that minus 0x14.
+ * A longer answer overruns the block.  With CaptureStartRes at its minimum
+ * (15 bytes) the SIO copy (43918FB8..FC2) cleared the low 3 bytes of the
+ * next free block's link, and the kernel faulted later in the pool or in a
+ * mailbox (about 1 capture in 3).  The real micro must keep within this
+ * room [V by the constraint]; the lengths themselves are H.
+ */
+static int a5k_ca_room(int min)
+{
+    return min <= 20 ? 12 : ((min + 0x2b) & ~0x1f) - 0x14;
+}
+
+static void a5k_ca_post(A5KMachineState *s, uint8_t cmd, uint8_t dir,
+                        uint16_t len, int64_t delay_ns)
+{
+    if (s->ca_qn >= ARRAY_SIZE(s->ca_q)) {
+        return;
+    }
+    s->ca_q[s->ca_qn].cmd = cmd;
+    s->ca_q[s->ca_qn].dir = dir;
+    s->ca_q[s->ca_qn].len = len;    /* payload: zeros [H] */
+    memset(s->ca_q[s->ca_qn].data, 0, sizeof(s->ca_q[0].data));
+    s->ca_qn++;
+    if (s->ca_phase == A5K_CA_IDLE && !timer_pending(s->ca_t)) {
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay_ns);
+    }
+}
+
+/* start the head of the queue, or (data phase) give the next strobe */
+static void a5k_ca_cb(void *opaque)
+{
+    A5KMachineState *s = opaque;
+
+    if (!s->gpio || !s->ca_qn) {
+        return;
+    }
+    if (s->ca_phase == A5K_CA_IDLE && !s->ca_s2req && s->slot_b_due) {
+        /*
+         * frame mode and the CPU has clocked slot A: an edge now is its
+         * slot B, and with p3.17 high it would abort it ("CamSioSnd InRel
+         * H", RE_SUBMICRO_LINK.md 1.2).  Give slot B first.
+         */
+        qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 0);
+        a5k_ca_strobe(s);
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  2 * SCALE_MS);
+        return;
+    }
+    if (s->ca_phase == A5K_CA_IDLE) {
+        s->ca_phase = A5K_CA_HDR;
+        qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 1);
+        /* header watchdog: strobe again if the CPU does not clock it */
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  5 * SCALE_MS);
+    } else if (s->ca_phase == A5K_CA_HDR) {
+        if (!s->ca_s2req && s->slot_b_due) {
+            /* the CPU ran slot A meanwhile: back off, give slot B */
+            s->ca_phase = A5K_CA_IDLE;
+            qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 0);
+            a5k_ca_strobe(s);
+            timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      2 * SCALE_MS);
+            return;
+        }
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  5 * SCALE_MS);
+    } else if (s->ca_phase == A5K_CA_DATA) {
+        /*
+         * strobe again until the data phase runs: the CPU starts it only
+         * once its header-done handler has run (gate byte 0x43E62C18 ==
+         * 3) and, for a poll, once the command is queued [H: retry period]
+         */
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  2 * SCALE_MS);
+    }
+    a5k_ca_strobe(s);
+}
+
+static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
+                            int len);
+
+static void a5k_ca_request(A5KMachineState *s);
+
+static void a5k_ca_done(A5KMachineState *s)
+{
+    uint8_t cmd = s->ca_q[0].cmd;
+
+    s->ca_qn--;
+    memmove(&s->ca_q[0], &s->ca_q[1], s->ca_qn * sizeof(s->ca_q[0]));
+    s->ca_phase = A5K_CA_IDLE;
+    s->ca_pos = 0;
+    timer_del(s->ca_t);
+    qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 0);
+    if (s->ca_qn) {
+        timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
+    }
+    if (cmd == 12 && s->ca_readout) {
+        /* read-out of the previous frame sent: now answer a waiting S2REQ */
+        s->ca_readout = false;
+        if (s->ca_req_pending && s->ca_s2req) {
+            a5k_ca_request(s);
+        }
+        s->ca_req_pending = false;
+    }
+}
+
+/* true when the transfer belonged to the CA exchange */
+static bool a5k_ca_xfer(A5KMachineState *s, int ch, uint8_t *buf, int len)
+{
+    if (ch != 3 || s->ca_phase == A5K_CA_IDLE || !s->ca_qn) {
+        return false;
+    }
+    if (s->ca_phase == A5K_CA_HDR && len == 8) {
+        uint16_t l = s->ca_q[0].dir == 2 ? 1 : s->ca_q[0].len;
+        memset(buf, 0, 8);
+        buf[1] = 3;
+        buf[2] = s->ca_q[0].cmd;
+        buf[3] = s->ca_q[0].dir;
+        buf[4] = l;
+        buf[5] = l >> 8;
+        trace_a5k_ca_msg(s->ca_q[0].cmd, s->ca_q[0].dir, s->ca_q[0].len);
+        if (l) {
+            s->ca_phase = A5K_CA_DATA;
+            s->ca_pos = 0;
+            /* the data phase starts on the next p0.12 edge */
+            timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      100 * SCALE_US);
+        } else {
+            a5k_ca_done(s);
+        }
+        return true;
+    }
+    if (s->ca_phase == A5K_CA_DATA && s->ca_q[0].dir == 2) {
+        /* the CPU's queued payload (TX-only) */
+        int cmd = s->ca_q[0].cmd;
+        uint8_t d[128];
+        int n = MIN(len, (int)sizeof(d));
+        memcpy(d, buf, n);
+        if (trace_event_get_state_backends(TRACE_A5K_CA_RX)) {
+            GString *hex = qemu_hexdump_line(NULL, d, MIN(n, 32), 1, 0);
+            trace_a5k_ca_rx(cmd, len, hex->str);
+            g_string_free(hex, true);
+        }
+        a5k_ca_done(s);
+        a5k_ca_received(s, cmd, d, n);
+        return true;
+    }
+    if (s->ca_phase == A5K_CA_DATA) {
+        int n = MIN(len, (int)sizeof(s->ca_q[0].data) - s->ca_pos);
+        timer_del(s->ca_t);         /* the data phase is running */
+        memset(buf, 0, len);
+        if (n > 0) {
+            memcpy(buf, s->ca_q[0].data + s->ca_pos, n);
+        }
+        s->ca_pos += len;
+        if (s->ca_pos >= s->ca_q[0].len) {
+            a5k_ca_done(s);
+        } else {
+            /* more segments: keep the strobe retry armed */
+            timer_mod(s->ca_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      2 * SCALE_MS);
+        }
+        return true;
+    }
+    return false;
+}
+
+/* a CPU -> micro command arrived: the micro's next step */
+static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
+                            int len)
+{
+    if (cmd == 1) {
+        memcpy(s->ca_setting, d, MIN(len, (int)sizeof(s->ca_setting)));
+        /* CaptureSettingNotfy -> FocalLengthNotify, PupilPositionNotify */
+        a5k_ca_post(s, 2, 0, a5k_ca_room(0x53), SCALE_MS);
+        a5k_ca_post(s, 10, 0, 10, SCALE_MS);
+    }
+}
+
+/* the exposure sequence the micro runs after ExposureReady */
+static void a5k_ca_exp_cb(void *opaque)
+{
+    A5KMachineState *s = opaque;
+
+    trace_a5k_ca_exp(s->ca_exp_step);
+    switch (s->ca_exp_step++) {
+    case 0:     /* shutter about to open: "ExpBefore" */
+        qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 16), 1);
+        timer_mod(s->ca_exp_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  2 * SCALE_MS);
+        break;
+    case 1:     /* exposure started: "ExpStartComp" */
+        qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 16), 0);
+        timer_mod(s->ca_exp_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  10 * SCALE_MS);
+        break;
+    case 2:     /* shutter closed */
+        s->ca_readout = true;
+        a5k_ca_post(s, 3, 0, 10, SCALE_US);
+        break;
+    }
+}
+
+/* p7.15 = ExposureReady, p7.13 = ImageRead (CPU outputs) */
+static void a5k_ca_line(void *opaque, int n, int level)
+{
+    A5KMachineState *s = opaque;
+
+    trace_a5k_ca_line(n, level);
+    if (n == 15 && level && s->ca_s2req) {
+        s->ca_exp_step = 0;
+        timer_mod(s->ca_exp_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  SCALE_MS);
+    }
+    if (n == 13 && level) {
+        /* image read-out started: CaptureDataComm, EBCCalcNotify */
+        a5k_ca_post(s, 5, 0, 0x608, SCALE_MS);
+        a5k_ca_post(s, 12, 0, a5k_ca_room(14), SCALE_MS);
+    }
+}
+
+/* p10.3 = S2REQ (CPU output, CAIF CaptureRequest) */
+static void a5k_ca_request(A5KMachineState *s)
+{
+    /*
+     * CaptureStartRes (accepted), then fetch CaptureSettingNotfy.
+     * Payload lengths: a5k_ca_room().
+     */
+    a5k_ca_post(s, 0, 0, a5k_ca_room(15), SCALE_MS);
+    a5k_ca_post(s, 1, 2, 22, SCALE_MS);
+}
+
+static void a5k_ca_s2req(void *opaque, int n, int level)
+{
+    A5KMachineState *s = opaque;
+
+    trace_a5k_ca_s2req(level, s->ca_s2req, s->ca_qn, s->ca_phase);
+    if (!!level == s->ca_s2req) {
+        return;
+    }
+    s->ca_s2req = level;
+    if (level) {
+        if (s->ca_readout) {
+            /*
+             * The next frame's request came before this frame's read-out
+             * data (a burst: the engine raises S2REQ again right after
+             * ExposureEndNotify).  Both capture jobs read one mailbox and
+             * RcvEvent() drops a command it does not expect, so the
+             * read-out job would get CaptureStartRes instead of
+             * CaptureDataComm and use a NULL data pointer (43A8B554 stage
+             * 6).  The micro answers the new request after the read-out.
+             */
+            s->ca_req_pending = true;
+        } else {
+            a5k_ca_request(s);
+        }
+    } else {
+        s->ca_req_pending = false;
+        if (s->ca_phase == A5K_CA_IDLE) {
+            /* request withdrawn: drop what was queued for it */
+            int j = 0;
+            for (int i = 0; i < s->ca_qn; i++) {
+                if (s->ca_q[i].cmd > 1) {
+                    s->ca_q[j++] = s->ca_q[i];
+                }
+            }
+            s->ca_qn = j;
+            if (!j) {
+                timer_del(s->ca_t);
+            }
+            if (!s->ca_readout) {
+                timer_del(s->ca_exp_t);
+            }
+        }
+    }
+}
+
 static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
 {
+    if (a5k_ca_xfer(opaque, ch, buf, len)) {
+        return;
+    }
     A5KMachineState *s = opaque;
     uint8_t out[256];
 
@@ -812,6 +1162,7 @@ static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
         return;
     }
     /* buf holds the CPU's TX packet(s) until it is overwritten below */
+    s->slot_b_due = len == 128 && buf[0] != 0x31;
     if (buf[0] == 0x31) {
         a5k_submicro_slot_b(s, buf, out);
     } else {
@@ -835,6 +1186,12 @@ static void a5k_submicro_tick(void *opaque)
      * skips its slot-A exchange ("FrtComSkip"): give a 1 ms strobe every
      * 50 ms (each edge is a link event 0; the trailing one is ignored in
      * the states it lands in). */
+    if (s->ca_s2req || s->ca_phase != A5K_CA_IDLE) {
+        /* command mode (S2REQ high): only the CA exchange strobes */
+        timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  50 * SCALE_MS);
+        return;
+    }
     qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 0); /* request low */
     s->submicro_step ^= 1;
     qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 12), s->submicro_step);
@@ -1477,6 +1834,14 @@ static void a5k_submicro_poff_reset(A5KMachineState *s)
     s->sa_tx_valid = s->sa_tx_boot_valid = false;
     if (s->poff_t) {
         timer_del(s->poff_t);
+    }
+    /* capture handshake (CA model): nothing survives a power-off */
+    s->ca_qn = 0;
+    s->ca_phase = A5K_CA_IDLE;
+    s->ca_readout = s->ca_req_pending = false;
+    if (s->ca_t) {
+        timer_del(s->ca_t);
+        timer_del(s->ca_exp_t);
     }
 }
 
@@ -2213,6 +2578,14 @@ static void a5k_init(MachineState *ms)
         a5k_submicro_front_key(s, A5K_LEVER_BIT, true);
         cxd90014_sio_attach(dev, 0, a5k_submicro_xfer, s);
         cxd90014_sio_attach(dev, 3, a5k_submicro_xfer, s);
+        s->ca_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, a5k_ca_cb, s);
+        s->ca_exp_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, a5k_ca_exp_cb, s);
+        qdev_connect_gpio_out_named(s->gpio, "out", 7 * 32 + 15,
+                                    qemu_allocate_irq(a5k_ca_line, s, 15));
+        qdev_connect_gpio_out_named(s->gpio, "out", 7 * 32 + 13,
+                                    qemu_allocate_irq(a5k_ca_line, s, 13));
+        qdev_connect_gpio_out_named(s->gpio, "out", 10 * 32 + 3,
+                                    qemu_allocate_irq(a5k_ca_s2req, s, 0));
     }
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF2405000);
     for (int c = 0; c < 5; c++) {
@@ -2316,6 +2689,19 @@ static void a5k_init(MachineState *ms)
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(72)]);
         qdev_connect_gpio_out_named(aif[3], "done", 0,
                                     qdev_get_gpio_in(dev, 0));
+        /* SPICA units 0xF3810000 (IRQ 81) / 0xF3910000 (IRQ 82): a job ends
+         * at the completion of the unit's AIF group 0xF3811000 = aif[13] /
+         * 0xF3911000 = aif[14].  docs/RE/emulator/RE_SA_JPEG.md §5 [H] */
+        for (int k = 0; k < 2; k++) {
+            dev = qdev_new("cxd90014-spica");
+            qdev_prop_set_uint64(dev, "base", 0xF3810000 + k * 0x100000);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3810000 + k * 0x100000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(81 + k)]);
+            assert(aifg[13 + k].base == 0xF3811000 + k * 0x100000);
+            qdev_connect_gpio_out_named(aif[13 + k], "done", 0,
+                                        qdev_get_gpio_in(dev, 0));
+        }
         dev = qdev_new("cxd90014-opd");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3030000);

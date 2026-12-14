@@ -11,7 +11,9 @@
  * as "done" until the ISR clears it (status reader 0x43918e60).
  *   +0x04  transfer mode word; on ch2 bit29 = TX, bit28 = RX [H]
  *          (docs/RE/emulator/RE_NFC.md section 1.2)
- * Model: a start completes immediately (done + IRQ).  Board-level slaves
+ * Model: a start completes immediately (done + IRQ), except on ch3 (the
+ * sub-micro link), whose IRQ follows after the transfer time (below).
+ * Board-level slaves
  * (sub-micro on ch0/ch3, NFC tag on ch2) exchange the FIFO bytes; a channel
  * without a slave transfers nothing (receive data stays as is).
  */
@@ -19,6 +21,7 @@
 #include "hw/sysbus.h"
 #include "hw/irq.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qemu/module.h"
 #include "qom/object.h"
 #include "trace.h"
@@ -37,6 +40,7 @@ struct SioState {
     CXDSioSlaveXfer slave[NCH];
     CXDSioSlaveXferDir slave_dir[NCH];
     void *slave_opaque[NCH];
+    QEMUTimer *done_t[NCH];
 };
 
 void cxd90014_sio_attach(DeviceState *dev, int ch, CXDSioSlaveXfer fn,
@@ -102,7 +106,21 @@ static void sio_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
                                          buf[i + 2] << 16 | buf[i + 3] << 24;
                 }
             }
-            qemu_set_irq(s->irq[ch], 1);        /* start -> done at once */
+            if (ch == 3) {
+                /*
+                 * sub-micro link: 8.25 MHz bit clock (RE_SUBMICRO_LINK.md
+                 * 1.1) [V], so the done IRQ comes len x 8 clocks after the
+                 * start, plus 2 us [H].  Raised inside the start write, it
+                 * could reach the link task on another CPU before the
+                 * driver had armed its wait, and the event was lost
+                 * (capture handshake stalls, RE_ENGINE_START.md 2.4).
+                 */
+                int len = (r[0x0C / 4] >> 24) + 1;
+                timer_mod(s->done_t[ch], qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)
+                          + 2000 + (int64_t)len * 8 * 1000 / 8250);
+            } else {
+                qemu_set_irq(s->irq[ch], 1);    /* start -> done at once */
+            }
         }
         return;
     }
@@ -118,12 +136,22 @@ static const MemoryRegionOps sio_ops = {
 
 static void sio_reset(DeviceState *dev)
 {
+    if (CXD_SIO(dev)->done_t[3]) {
+        timer_del(CXD_SIO(dev)->done_t[3]);
+    }
     memset(CXD_SIO(dev)->reg, 0, sizeof(CXD_SIO(dev)->reg));
+}
+
+static void sio_done(void *opaque)
+{
+    SioState *s = opaque;
+    qemu_set_irq(s->irq[3], 1);
 }
 
 static void sio_init(Object *obj)
 {
     SioState *s = CXD_SIO(obj);
+    s->done_t[3] = timer_new_ns(QEMU_CLOCK_VIRTUAL, sio_done, s);
     memory_region_init_io(&s->mr, obj, &sio_ops, s, "cxd-sio", 0x200 * NCH);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     for (int i = 0; i < NCH; i++) {
