@@ -600,6 +600,32 @@ int repairStillFormat(Engine *eng, ResyncLog log, unsigned char snap[][4], const
     }
     return n;
 }
+// ---- settings whose stock model caches the store only at boot (menu/0013 s7) ----------------------
+// setInitForRec re-initialises the shooting models, not every model that read its property at boot.
+// Measured (emulator, guarded card session): after the reload the store holds the card value of Folder
+// Name (0x01070021 = 01) while the stock Element (group 151) still answers the NAND boot value 0; the
+// file model reads 0x01070021 only in its init (libObj sub_4640EC) and on its own set (sub_463EAC).
+// Stock keeps the value across a power cycle (stock-only twin), so the group must follow the store:
+// when they differ, the store value is written through the stock Element (the path of our menu and the
+// stock menu; it stores the same byte again and hands the value to the model as the boot init does).
+struct Cached { short group; unsigned id; unsigned char max; const char *name; };
+const Cached kCached[] = {
+    { 151, 0x01070021, 1, "folder name" },
+};
+int repairModelCached(Engine *eng, ResyncLog log) {
+    int n = 0;
+    for (unsigned i = 0; i < sizeof kCached / sizeof kCached[0]; i++) {
+        const Cached &c = kCached[i];
+        unsigned char b[4]; int g = -1;
+        if (!bkReadN(eng, c.id, b) || b[0] > c.max || !eng->cvpdmGroupRead(c.group, &g) || g < 0) continue;
+        if (g == (int)b[0]) continue;
+        int rb = writeChecked(eng, c.group, b[0]);
+        log("resync: REPAIR %s: engine group %d reads %d, store 0x%08x = %d -> stock write %d, read-back %d",
+            c.name, c.group, g, c.id, b[0], b[0], rb);
+        n++;
+    }
+    return n;
+}
 }  // namespace
 
 int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails, bool wstate) {
@@ -658,6 +684,10 @@ int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails,
     if (r == RESYNC_OK && nch) {
         int nr = repairStillFormat(eng, log, snap, have, st0, st1, st2);
         if (nr) log("resync: %d stale write-back%s in the still-format group repaired", nr, nr == 1 ? "" : "s");
+    }
+    if (r == RESYNC_OK) {
+        int nc = repairModelCached(eng, log);
+        if (nc) log("resync: %d boot-cached model value%s re-applied from the store", nc, nc == 1 ? "" : "s");
     }
     if (r == RESYNC_OK) log("resync: watch done after %lu s; %d watched store propert%s changed since the watch began%s",
                             (monoMs() - tw) / 1000, nch, nch == 1 ? "y" : "ies",
