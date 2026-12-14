@@ -5,8 +5,10 @@
  *   +0x0C bit0 IRQ status, bit4 ack, bit8 IRQ enable   +0x10 bit0 busy
  *   +0x14 + 4*ch  result (u16, 10 bit), 12 channels
  *   +0x44 (div<<8)|n, +0x48 timing
- * All results read 1023: every resistor-ladder key released, zoom lever in
- * its neutral band (input.ko key table, docs/RE/emulator/RE_INPUT_I2C_POWER.md).
+ * At reset every channel reads its idle level: 1023 = every resistor-ladder
+ * key released, zoom lever in its neutral band (input.ko key table,
+ * docs/RE/emulator/RE_INPUT_I2C_POWER.md), unless the board set another idle
+ * level (cxd90014_adc_set_idle: the orientation sensor on unit 0 ch 6/7).
  * The board drives levels with cxd90014_adc_set() (key front end in
  * hw/arm/sony_a5000.c).
  */
@@ -26,6 +28,7 @@ struct AdcState {
     MemoryRegion mr;
     uint32_t reg[0x100 / 4];
     uint16_t result[12];
+    uint16_t idle[12];              /* level after reset */
     QEMUTimer *t;
     qemu_irq irq;
 };
@@ -89,12 +92,20 @@ void cxd90014_adc_set(DeviceState *dev, int ch, uint16_t level)
     }
 }
 
+void cxd90014_adc_set_idle(DeviceState *dev, int ch, uint16_t level)
+{
+    AdcState *s = CXD_ADC(dev);
+    if (ch >= 0 && ch < 12) {
+        s->idle[ch] = s->result[ch] = level & 0x3ff;
+    }
+}
+
 static void adc_reset(DeviceState *dev)
 {
     AdcState *s = CXD_ADC(dev);
     memset(s->reg, 0, sizeof(s->reg));
     for (int i = 0; i < 12; i++) {
-        s->result[i] = 1023;
+        s->result[i] = s->idle[i];
     }
     timer_del(s->t);
 }
@@ -106,6 +117,9 @@ static void adc_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
     s->t = timer_new_ns(QEMU_CLOCK_VIRTUAL, adc_done, s);
+    for (int i = 0; i < 12; i++) {
+        s->idle[i] = 1023;
+    }
 }
 
 static void adc_class_init(ObjectClass *klass, const void *data)

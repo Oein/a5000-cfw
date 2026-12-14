@@ -1145,14 +1145,30 @@ All addresses are fw 1.10 av-cam. Found with gdb and Ghidra; details in `RE_EMUL
   aperture at body[30..31] = the start of field 5. Field B (offset 77) echoes the body's Info1 body[21..22]. Fields
   C/D change between frames (counters or checksums).
 * Experiment (binary f33dbc2f…, not committed): 05/06 = the first frames of `nex7-sony-28-70mm-at-70mm.txt`
-  (FE 28–70 mm at 70 mm on a NEX-7), with the field-B echo.
-  * Effect on the shooting screen: the OSD now shows the exposure (**30″ F1.0**, EV −0.3, ISO 250) and a
-    SteadyShot "OFF !" icon. With zeros it shows no shutter or aperture and no EV.
-  * The capture still works, but every shot is a 30 s exposure. Presses 2 and 3 took more than 180 s each to
-    reach the card (zeros: 10 s).
-  * F1.0 is not this lens at 70 mm (F5.6). The body combines 05 with lens data from blocks 07/08, which the model
-    zero-fills, and/or it expects the lens to follow its aperture requests in Info1. A constant 05 from another
-    lens is therefore not a consistent lens state.
-* Reverted. Useful result: **block 05/06 contents drive the AE / exposure OSD**. The aperture field and its
+  (FE 28–70 mm at 70 mm on a NEX-7), with the field-B echo. Boot and capture worked. With a card in, the shooting
+  screen showed 30″ F1.0 EV −0.3 and every press took more than 180 s to reach the card.
+* **Not caused by 05/06.** The same screen (30″, F1.0, SteadyShot "OFF !") appears with zero-filled 05/06 when a
+  card is in (binary fab3a024…). The first comparison was against a boot without a card and was confounded.
+  So the experiment showed no visible effect of the 05/06 contents.
+* Reverted, because there is no evidence either way and the bytes come from another lens. The aperture field and its
   encoding, and the 07/08 lens-data blocks, are what a consistent kit-lens model needs (open, part of the AF/lens
   work).
+
+### 14.3 Half press: no AF traffic to the lens (2026-12-14, binary `a0fc601d…`)
+
+P mode, no card, lens kit. Traced `a5k_lens_frame` / `a5k_lens_block` over 10 s idle and a 7 s half press:
+
+| Window | Body frames |
+|---|---|
+| idle 10 s | type 1: 306 × block 03 (29 B), 306 × block 04 (22 B) |
+| half press 7 s | type 1: 322 × 03, 322 × 04; no type-2 request |
+| after release | 107 × 03, 107 × 04 |
+
+- The half press changes the screen (the half-press info layout) but sends the lens nothing new. There is no focus
+  drive and no other block request, and no focus indicator appears.
+- So AF stops in the body before the lens protocol. Candidates:
+  - the AF evaluation (contrast values from the image pipeline, not modelled);
+  - the 05/06 fields (focus position, zero-filled).
+- Not resolved here. The clean NAND's focus mode (AF-S / AF-C / DMF / MF) was not read.
+- Stills still release (the M-mode capture check in `RE_EMULATOR_FIDELITY.md` §11).
+

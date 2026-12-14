@@ -9,9 +9,13 @@
 #      (idle -> suspend -> system_wakeup -> shell answers, uptime continues = HOT)
 #   5. USB: `pmca-console info -d socket` over the virtual cable reports ILCE-5000
 #   6. SD card: card out / card in at run time (needs -s <image>), shell alive after
+#   7. capture -> file -> playback (-c, needs -s; lens kit, A5K_LENS=ekit; boots in M mode):
+#      card in (a card without an image database: the stock "create?" dialog is confirmed),
+#      full press, a new JPG on the card (size a multiple of 32 KiB, FFD8 at the start),
+#      PLAY shows a picture (the display buffer VPH ch51 reads is lit), half press = shooting
 #   and that the guest shell is alive at the end.
 #
-# Usage: tools/a5k_regress.sh [-n CYCLES] [-m mttcg|det] [-q QEMU] [-s SD.img] [-k]
+# Usage: tools/a5k_regress.sh [-n CYCLES] [-m mttcg|det] [-q QEMU] [-s SD.img] [-c] [-k]
 #   -m det   = deterministic SMP mode, A5K_DET=1 (default; docs/RE/emulator/RE_EMULATOR_FIDELITY.md
 #              section 4); -m mttcg = the multi-threaded TCG mode
 #   -k       = keep the work dir (NAND clone, logs, screendumps)
@@ -24,9 +28,11 @@
 # Exit status: number of failed checks. Never touches a real camera.
 set -u
 E="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$E/../.." && pwd)"
-N=5; MODE=det; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD=""; KEEP=0
-while getopts "n:m:q:s:k" o; do case $o in
-  n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; k) KEEP=1;; *) exit 64;; esac; done
+N=5; MODE=det; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD=""; KEEP=0; CAP=0
+while getopts "n:m:q:s:ck" o; do case $o in
+  n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; c) CAP=1;; k) KEEP=1;; *) exit 64;; esac; done
+[ $CAP = 1 ] && [ -z "$SD" ] && { echo "-c needs -s SD.img"; exit 64; }
+QEMU=$(realpath "$QEMU"); [ -n "$SD" ] && SD=$(realpath "$SD")   # the VM starts from the repo root
 MONP=${MONP:-55780}; SHP=${SHP:-55781}; USBP=${USBP:-55782}
 CLEAN=${NAND:-$E/state/a5000_clean.nand}; PMCA=${PMCA:-$R/packages/tools/Sony-PMCA-RE}
 W=$(mktemp -d "${TMPDIR:-/tmp}/a5k_regress.XXXXXX"); T0=$(date +%s); FAIL=0
@@ -74,6 +80,47 @@ shell_diag(){
   else echo "  => UART looks open and idle"; fi
   python3 -I "$E/tools/klog.py" $MONP 2>/dev/null | tail -6 | sed 's/^/  klog: /'
 }
+# JPGs in DCIM/*MSDCF of the SD image (host side; QEMU writes the image file through):
+# prints "count newest_name newest_size newest_starts_ffd8 avf_info_present arw_count"
+jpgs(){ python3 -I - "$1" <<'PY'
+import struct, sys
+f = open(sys.argv[1], 'rb'); mbr = f.read(512)
+base = struct.unpack_from('<I', mbr, 454)[0] * 512 if mbr[510:512] == b'\x55\xaa' and mbr[450] in (0xb, 0xc) else 0
+f.seek(base); bs = f.read(512)
+bps, spc = struct.unpack_from('<HB', bs, 11); rsv = struct.unpack_from('<H', bs, 14)[0]
+nf = bs[16]; fsz = struct.unpack_from('<I', bs, 36)[0]; root = struct.unpack_from('<I', bs, 44)[0]
+cs = bps * spc; data = base + (rsv + nf * fsz) * bps
+def nxt(c):
+    f.seek(base + rsv * bps + c * 4); return struct.unpack('<I', f.read(4))[0] & 0xfffffff
+def rd(c, lim=1 << 22):
+    b = b''
+    while 2 <= c < 0xffffff8 and len(b) < lim:
+        f.seek(data + (c - 2) * cs); b += f.read(cs); c = nxt(c)
+    return b
+def ls(c):
+    d = rd(c); r = []
+    for i in range(0, len(d), 32):
+        e = d[i:i + 32]
+        if e[0] == 0: break
+        if e[0] == 0xe5 or e[11] == 0xf: continue
+        r.append((e[0:8].decode('latin1').strip(), e[8:11].decode('latin1').strip(),
+                  struct.unpack_from('<H', e, 20)[0] << 16 | struct.unpack_from('<H', e, 26)[0],
+                  struct.unpack_from('<I', e, 28)[0], e[11]))
+    return r
+js = []; avf = 0; arw = 0
+for n, x, c, sz, at in ls(root):
+    avf |= n == 'AVF_INFO' and at & 0x10
+    if n == 'DCIM' and at & 0x10:
+        for n2, x2, c2, _, at2 in ls(c):
+            if n2.endswith('MSDCF') and at2 & 0x10:
+                e2 = ls(c2)
+                js += [(n3, c3, sz3) for n3, x3, c3, sz3, _ in e2 if x3 == 'JPG']
+                arw += sum(1 for e in e2 if e[1] == 'ARW')
+if not js: print('0 - 0 0', int(bool(avf)), arw); sys.exit()
+n, c, sz = sorted(js)[-1]
+print(len(js), n, sz, int(rd(c, 1)[:2] == b'\xff\xd8'), int(bool(avf)), arw)
+PY
+}
 jif(){ local w; w=$(mon 'xp /1wx 0x80360240' | awk '/:/{print $2}'); echo $((w)); }
 cleanup(){ mon quit >/dev/null 2>&1; sleep 1; [ $KEEP = 1 ] && echo "work dir: $W" || rm -rf "$W"; }
 trap cleanup EXIT
@@ -85,6 +132,9 @@ cp "$CLEAN" "$W/run.nand"
 ( cd "$R"; export A5K_QEMU="$QEMU" A5K_FW="${A5K_FW:-$R/packages/data/firmware}" A5K_NAND="$W/run.nand" A5K_SHELL=$SHP
   if [ -n "$SD" ]; then export A5K_SD="$W/sd.img"; else unset A5K_SD; fi
   SDM=(); [ -n "$SD" ] && SDM=(-M sd-card=off)
+  # -c: M mode.  AE metering is not modelled, so the auto modes settle on 30" (plus long
+  # exposure NR): one still then takes minutes; M keeps the NAND's manual shutter
+  [ $CAP = 1 ] && SDM+=(-M shoot-mode=m)
   nohup "$E/run.sh" -M usb-socket=127.0.0.1:$USBP "${SDM[@]}" -monitor tcp:127.0.0.1:$MONP,server,nowait -display none \
     "${XA[@]}" > "$W/qemu.log" 2>&1 & )
 echo "a5k_regress: mode $MODE, $N APO cycles, qemu $QEMU, work $W"
@@ -146,6 +196,48 @@ if [ -n "$SD" ]; then
   mon 'qom-get /machine sd-card' | grep -q false && T=10 gsh 'echo SHOK' | grep -q SHOK \
     && ok "sd: card in/out, shell alive (frames $hi $hc)" || bad "sd: card in/out"
 else echo "[$(el)s] SKIP sd: no -s image"; fi
+
+# 7. capture -> file -> playback
+# After check 4 the power-save time is 10 s, so the camera suspends during every idle wait
+# here; keys do not wake a suspended VM, so wake it (as the APO check does) before a key
+awake(){ case "$(mon 'info status')" in *suspended*) mon system_wakeup >/dev/null
+  echo "[$(el)s] note: woke from power save before $1"; shell_up 180 || bad "capture: no shell after wake"; sleep 5;; esac; }
+if [ $CAP = 1 ]; then
+  python3 -I "$E/tools/a5kkey.py" --mon $MONP card in "$W/sd.img" >/dev/null; sleep 20
+  read -r j0 _ _ _ avf a0 <<<"$(jpgs "$W/sd.img")"
+  # no image database (AVF_INFO) on the card: the stock "create image database?" dialog
+  # is up with OK selected (as on the camera); confirm it, wait for the build, then
+  # close the "Done." message (OK)
+  if [ "$avf" = 0 ]; then awake OK; key ok 300 45; key ok 300 10; read -r j0 _ _ _ avf <<<"$(jpgs "$W/sd.img")"
+    [ "$avf" = 1 ] && echo "[$(el)s] card: image database created" || echo "[$(el)s] note: no AVF_INFO after OK"; fi
+  awake "the shutter"; key half 300 6
+  key full 800 2; t=$(date +%s); j1=$j0   # S1 then S2: a shorter press ends before AF releases
+  while [ $(( $(date +%s) - t )) -lt 300 ]; do read -r j1 jn js jf _ <<<"$(jpgs "$W/sd.img")"
+    [ "$j1" -gt "$j0" ] && break; sleep 5; done
+  if [ "$j1" -gt "$j0" ] && [ $((js % 32768)) = 0 ] && [ "$jf" = 1 ]; then
+    ok "capture: $jn.JPG written after $(( $(date +%s) - t ))s ($js B, FFD8, 32 KiB multiple; $j1 JPGs)"
+  else bad "capture: JPGs $j0 -> $j1 in $(( $(date +%s) - t ))s (${jn:-} ${js:-} ffd8=${jf:-})"; fi
+  # PLAY is not taken while the camera still writes (the NAND's drive mode is continuous:
+  # one press = 2-3 RAW+JPEG pairs, 20 MB per ARW): wait until JPG = ARW count, unchanged
+  # over 20 s
+  t=$(date +%s); prev=""; n=0
+  while [ $(( $(date +%s) - t )) -lt 240 ]; do read -r c1 _ _ _ _ a1 <<<"$(jpgs "$W/sd.img")"
+    if [ "$c1" = "${a1:-0}" ] && [ "$prev" = "$c1" ]; then n=$((n+1)); [ $n -ge 2 ] && break; else n=0; fi
+    prev=$c1; sleep 10; done
+  echo "[$(el)s] card settled: $c1 JPG, ${a1:-0} ARW"
+  # PLAY moves VPH ch51 off the live-view buffer; a press taken during a late write is
+  # ignored, so try up to 3 times
+  lv=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
+  for k in 1 2 3; do awake PLAY; key play 300 25; a=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
+    [ "$a" != "$lv" ] && break; echo "[$(el)s] note: PLAY $k not taken (ch51 still $a)"; done
+  read -r hp _ <<<"$(frame play)"
+  mon "pmemsave $(( a + 0x80000000 * (a < 0x80000000) + 540 * 3840 )) 3840 \"$W/line.bin\"" >/dev/null; sleep 1
+  lit=$(python3 -I -c "import sys; d=open(sys.argv[1],'rb').read(); y=d[1::2]; print('%.2f' % (sum(1 for v in y if v > 8) / max(1, len(y))))" "$W/line.bin" 2>/dev/null)
+  awk -v l=${lit:-0} 'BEGIN{exit !(l > 0.5)}' && ok "playback: display buffer $a middle line $lit lit (frame $hp)" \
+    || bad "playback: display buffer ${a:-?} middle line ${lit:-?} lit"
+  [ "$a" = "$lv" ] && [ "$N" -gt 0 ] && echo "[$(el)s] note: known open: PLAY is not taken after an APO HOT resume (RE_EMULATOR_FIDELITY.md §11); run -c with -n 0 for the playback check"
+  key half 300 8
+fi
 
 T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || { bad "end: shell dead"; shell_diag end; }
 grep -q "Unhandled fault\|Internal error" "$W/qemu.log" && bad "kernel fault in the board log"

@@ -353,6 +353,32 @@ suspend → `system_wakeup` cycles (HOT: uptime must continue), (5) `pmca-consol
 over the virtual cable (needs a Sony-PMCA-RE checkout and a Python with its requirements, `PMCA_PY`), (6) SD card in
 and out at run time (`-s`; boots with `-M sd-card=off`), shell alive at the end, no kernel fault in the board log.
 
+(7, `-c`, needs `-s` and `A5K_LENS=ekit`; 2026-12-14) **capture → file → playback**. The VM boots with
+`-M shoot-mode=m`. The card is inserted. A card without `AVF_INFO` opens the stock "Image database file not found.
+Create?" dialog; the script confirms it, waits for the build and closes "Done.". Then:
+- a full press (800 ms: S1 then S2; a 300 ms press ends before the release) must add a JPG to `DCIM/*MSDCF`
+  (read host-side from the SD image). The JPG's size must be a multiple of 32 KiB and it must start with FFD8;
+- the script waits until the card settles (JPG = ARW count, unchanged for 20 s): PLAY is not taken while the
+  camera writes, and the NAND's continuous drive writes 2–3 pairs per press;
+- PLAY (retried up to 3 times while VPH ch51 still reads the live-view buffer), then the middle line of the buffer VPH ch51 reads (`0xF3441220`) must be lit (> 50 % luma > 8);
+- a half press returns to shooting.
+
+With APO cycles (`-n` > 0) the power-save time is 10 s from check 4 on. A key does not wake a suspended VM, so
+before OK, the shutter and PLAY the script wakes the camera (`system_wakeup`) if it is suspended, as check 4 does.
+
+**Open (found 2026-12-14): PLAY is not taken after an APO HOT resume.** With `-n 3` and `-n 10` the capture
+passes, but all three PLAY presses leave ch51 on the live-view buffer; with `-n 0` the check passes. Isolated with
+one VM and a card holding stills:
+- PLAY works at first, and still works after the power-save menu edit;
+- after one suspend and `system_wakeup`, PLAY does nothing (ch51 stays on live view; the screen stays in shooting);
+- the same happens with a build from before the playback work (scratch `qemu-t5`), so the bug predates it.
+Cause not investigated. Candidates: the resume path re-arms only part of the key input; PLAY is also a power-on
+key (`Play(Hot)` in `RE_WARM_RESUME.md`). Until it is fixed, run `-c` with `-n 0` for the playback check.
+
+Why M: AE metering is not modelled. The auto modes and P settle on 30″ (with long-exposure NR), so one still takes
+minutes. The NAND's M setting (1/640) writes the JPG about 5 s after the press. Results (0 failed checks with a
+blank card and with a card holding captures): `RE_SA_JPEG.md` §7.6.
+
 Measured on this host (load 5–7): MTTCG, 3 cycles, with SD: all checks pass except USB (that run had no PMCA Python),
 234 s. Deterministic mode with USB: boot, jiffies 1.000, keys and USB pass in 92 s; the APO cycles take 14–20 s
 each. Expected total: about 4 min + 20 s per cycle (5 cycles ≈ 6 min).
@@ -366,9 +392,9 @@ Only the items marked "this work" changed here; the rest is the state recorded i
 | Lens SELP1650 | **this work**: the startup sequence (01 07 0B 08 09 0D 10 0A) completes again after the exact-timer regression (§16). 8.6 s later the body cuts the supply and retries (`DETACH RETRY debug:0`, BL 0xF2 after 4); no type-1 periodic frame is ever requested. AF drive, OSS, power zoom, lens comp. not reachable; shutter and MOVIE show "check the lens" | §16, `RE_LENS_EMOUNT.md` §9–11 |
 | Sensor / live view | front end + YC to VPH ch51; synthetic content; AE loop partial | `RE_LIVEVIEW_PIPELINE.md`, `RE_SENSOR_ISP.md` |
 | Half press AF/AE | key path works; AF needs the lens AF drive (open) | `RE_ENGINE_TICK.md` §12 |
-| Still capture | **Update 2026-12-14 (`RE_SA_JPEG.md`):** with `lens=ekit`, a full press runs the release handshake, exposure, read-out, develop, SPICA and the SA0 JPEG codec. It writes `DSC0xxxx.JPG` (synthetic picture, [H] HLE codec) and `.ARW` to the card. The Exif orientation is 3 (180°, orientation input not modelled). Before that (`RE_ENGINE_START.md` §2), it stopped in the SA DSP stage. Earlier: the task-74 trap is gone (OPD result block, §13). With no lens the full press shows "check the lens" (stock behaviour); with a card the repair model switch stalls (`RE_SD_MEDIA_SERVICE.md` §10), so no file is written yet | §13 |
-| Playback / movie | MOVIE with no lens shows the stock "check the lens / allow movie without lens" dialog; MENU works after it (p2b). Recording itself needs a lens or the "release w/o lens" setting (not exercised) | p2b |
-| Flash pop-up | **this work**: key F flips CAkey1 bit 9 (FLASH_POPUP, active low) in the sub-micro frame. No visible OSD change seen with no lens; charge is not modelled (the power sub-board path is unknown; engine events 0x201D–0x201F) | `a5kkey.py flash` |
+| Still capture | **Update 2026-12-14 (`RE_SA_JPEG.md`):** with `lens=ekit`, a full press runs the release handshake, exposure, read-out, develop, SPICA and the SA0 JPEG codec. It writes `DSC0xxxx.JPG` (synthetic picture, [H] HLE codec) and `.ARW` to the card. The Exif orientation was 3 (180°): the orientation ADC read full scale. Since `eng` 8756347 it reads level and the Exif orientation is 1 (`RE_SA_JPEG.md` §6). Before that (`RE_ENGINE_START.md` §2), it stopped in the SA DSP stage. Earlier: the task-74 trap is gone (OPD result block, §13). With no lens the full press shows "check the lens" (stock behaviour); with a card the repair model switch stalls (`RE_SD_MEDIA_SERVICE.md` §10), so no file is written yet | §13 |
+| Playback / movie | **2026-12-14:** playback shows the picture. Next/previous, index cursor, zoom, delete dialog and back to shooting all work; the index thumbnails stay black (`RE_SA_JPEG.md` §7). MOVIE with no lens shows the stock "check the lens / allow movie without lens" dialog; MENU works after it (p2b). Recording itself needs a lens or the "release w/o lens" setting. **2026-12-14, lens kit, M mode:** MOVIE switches the screen to the movie layout (movie-M icon, red REC). The second MOVIE press 16 s later returns. `PRIVATE/AVCHD/BDMV/STREAM` stays empty, so no clip is written. No recording counter was seen; the cause is not investigated (open) | p2b |
+| Flash pop-up | **this work**: key F flips CAkey1 bit 9 (FLASH_POPUP, active low) in the sub-micro frame. No visible OSD change seen with no lens, nor with the lens kit after a movie attempt (2026-12-14; the 800 ms full press after it wrote no file); charge is not modelled (the power sub-board path is unknown; engine events 0x201D–0x201F) | `a5kkey.py flash` |
 | Wi-Fi / NFC | NFC tag + host phone protocol work; Wi-Fi scan lists the model's "QEMU-AP"; peer partial | `RE_NFC.md`, `RE_WIFI.md` |
 | HDMI | hot-pluggable TX + CEC, UI on console 1. **This work** (p2b): plugging switches the camera to playback ("no memory card" with no card), as the real camera does | `RE_HDMI.md` |
 | USB / charging / battery | USB MTP, app install, updater; charging and battery level not modelled beyond the fixed 98 % | `RE_USB*.md` |

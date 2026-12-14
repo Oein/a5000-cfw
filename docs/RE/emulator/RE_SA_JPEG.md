@@ -22,7 +22,7 @@ Tags: `[V]` = read from the code or seen at run time, `[H]` = inference, or a ch
 | Who encodes the still JPEG? | The JPEG driver task `tsk_jpeg` (loop `438C5790`, queue 0x640100), through the SA manager (task 44, queue 0x101), on SA0 ("ZMA0"). The main image is encoded in **vertical strips** ("tanzaku": `dgi_jpeg_tanz_ready` / `_tanz_encode` / `_tanz_sort`). The input is streamed from the SPICA accelerator. The 1920×1080 preview and the 160×120 thumbnail use the plain encode. [V] |
 | Why was SA0 booted three times with no file? | Two blockers in a row. (1) **SPICA was not modelled.** The SDF step `43A1B196` → `ddl_spica` `438DA7A4` waited 20 s for its callback flag (log 0x7053 / 0xEE). The module failed (0x6017 / 0x658), and SDF closed the JPEG driver and retried the whole module, which re-opens the driver and reboots SA0 [V]. (2) **Nothing answered the command doorbell** at SA `+0x00C` [V]. |
 | What does the HLE do? | SPICA: completes jobs (status bit 4 / bit 12, IRQ 81). SA0/SA2: answers the doorbell. Encode writes a baseline scan that matches the header the CPU wrote. Strip encode reports sizes, and the strip sort writes the whole scan. Decode runs a real baseline decoder. Fill fills. All **[H] HLE**: the picture is synthetic, not the camera image. |
-| Result | A full press writes `DCIM/100MSDCF/_DSC6486.JPG` and `_DSC6486.ARW` through the firmware's own file path. The JPG decodes on the host. Playback shows the image's info view and decodes the preview. The display path after decode is still open (§6). |
+| Result | A full press writes `DCIM/100MSDCF/_DSC6486.JPG` and `_DSC6486.ARW` through the firmware's own file path. The JPG decodes on the host. Playback decodes the preview and shows the picture: the resize/rotate unit copies it into the display buffer in two strips (§7). |
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -244,18 +244,136 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
 
 ## 6. Open items
 
-1. **Playback display.**
-   - The YUV layer (VPH ch51) reads 0x9DC00000 (1920×1080, 3840 B per line). That buffer only receives the black
-     fill.
-   - The step that copies or resizes the decoded 0x9D400000 into it is not identified. No SA command does it, so it
-     is presumably the resizer family 0xF3850000 or the GPU.
-   - The screen therefore shows the info overlay on a flat layer, not the picture.
-2. **Auto review.** After the capture the camera returned to live view with no review image. Not yet checked whether
-   auto review is off in this NAND or whether the same display step is missing.
-3. **Orientation.** The Exif orientation is 3 (rotated 180°). The emulator's orientation sensor input reads
-   "upside down"; viewers rotate the image.
-4. **File length.** The JPG is 524288 B; the content ends at 514278 B, followed by zeros. Not yet compared with a
-   real ILCE-5000 file.
+1. **Playback display.** Solved (§7): the picture is shown. The index view's thumbnails are decoded, scaled and
+   written to a canvas at 0x8CA00000, but they do not appear on the screen (§7.5).
+2. **Auto review.** Still not settled. The clean NAND's drive mode is continuous, and the camera shows no auto
+   review in continuous drive. The screenshots 1–3 s after a press show the shooting screen. The device reads
+   SDCom param 288 (aViewTime) = 0 = Off. The review path itself would use the same resize/rotate unit (§7).
+3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
+   channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
+   (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
+   quadrant 2 → 3). Ch 6/7 now idle at 384, below the band = quadrant 0 = Exif 1 [H: the real level for a level
+   camera is not known]. New stills carry orientation 1, and playback shows them unrotated (no resize/rotate job;
+   the picture shown is the decode, dark left / bright right).
+4. **File length.** The JPG is 524288 B; the content ends at 514278 B, followed by zeros. This matches the camera
+   family: 29 of 29 real ILCE-6000 JPGs have a length that is a multiple of 32 KiB, with zeros after EOI.
 5. **Strip semantics.** The real per-row tables (+0x54) and the sort's merge rule are not modelled. The model writes
    the whole scan in the sort.
 6. **SA0 boot hang.** One of about 70 boots in this work hung in the stage-1 loader (`RE_ENGINE_START.md` §4).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 7. Playback display: the resize/rotate unit 0xF30B0000 (2026-12-14, inner `eng` ec36bf0..528f542)
+
+Before: PLAY showed the info overlay on a black layer. After: the picture is shown, rotated as its Exif orientation
+asks (3 = 180°).
+
+### 7.1 The path [V: run]
+
+1. SA0 decode 0x11: the 1920×1080 MPF preview → 0x9D400000 (packed Cb Y Cr Y, 3840 B per line).
+2. SA0 fill 0x13: the display buffer 0x9D800000 (or 0x9DC00000, the second buffer) → black.
+3. The resize/rotate unit 0xF30B0000 copies the decode into the display buffer. Its AIF group is 0xF30B1000 (GIC 47):
+   - ch0 reads 964 pixels per line (0x788 B, skip 0x778);
+   - ch1 writes 960 pixels per line with ctrl bit 3 = the address decrements; it starts at the buffer's last pixel
+     and the skip is negative (0xFFFFF880), which gives the 180° rotation.
+4. VPH ch51 (panel YUV) reads the display buffer, 0xF00 B per line, 1080 lines. VPH +0x420 = input height << 16 |
+   width (playback 0x04380780; live view 0x02040400). +0x144 bits 31:24 = 2 in playback, 1 in live view.
+
+The unit's object (av-cam): `{0x00100119, 0xF30B0000, 0xF30B2000, 0xF30B0044, 0xF30B2050, 0xF30B1000, 0xF30B4000,
+0xF30B5000, 0xF30B7000, 0xF30B8000, 0xF30B9000, 0xF30BD000, ...}`. The AIF group is at +0x14, the input channel
+index at +0x3C, the output channel index at +0x40, and the mdma channel at +0x4C (12 = unit 1 ch 4).
+
+### 7.2 Registers used by the model
+
+| Register | Meaning | Tag |
+|---|---|---|
+| unit +0x2018 / +0x201C | horizontal / vertical input step per output pixel, 1/4096 px (0x1000) | [H] |
+| unit +0x2020 / +0x2024 | horizontal / vertical input start, same units (strip 1: 0x4000 = skip the 4 overlap pixels) | [H] |
+| unit +0x2028 / +0x202C | input / output width << 16 \| height | [V] |
+| unit +0x200C / +0x2010 | 0x01000100 in every job seen; not used | — |
+| ch +0x00 bit 3 | the address decrements | [V] |
+| ch +0x20 / +0x24 / +0x28 / +0x2C | bus address / bytes per line / signed skip / lines − 1 | [V] |
+
+The step and start meanings fit every job seen. Both strips give the rotated image with no seam. The index
+thumbnails use 160×94 → 134×96 with a non-unit step.
+
+### 7.3 Two strips: the strip loader (+0x9000)
+
+av-cam keeps one 30-word block per strip (0x78 B; strip n at +0x1A80 + n·0x78 of its job memory). It programs
+strip 0 through the registers. The later blocks go on an **mdma linked list** (unit 1 ch 4; items `{src, dst, next,
+cfg}`, `43917798` loads item 0 and puts "next" in ch +0x08): one word to unit +0x044, then the 30 words to unit
++0x9000.
+
+The completion handler `438D3420` (vtable at 0x43E8E388) is called through `43AB9F50`. In job mode 1 (+0x114 = 1,
+seen here) it returns "finished" on the **first** channel 1 interrupt. Mode 2 counts strips itself (+0x104 strip
+index, +0x108 strip count = 2 here). So the unit must run the queued strip before it interrupts.
+
+Block layout (dump compared with strip 0's register writes) [V]:
+
+| Words | Content |
+|---|---|
+| w0..4 | ch0 ctrl, bus address, bytes per line, skip, lines − 1 |
+| w5..9 | ch1 the same |
+| w10..12 | unit +0x2004 (0x20C80000 / 0x20C00000), +0x200C, +0x2010 |
+| w13..18 | unit +0x2018 .. +0x202C |
+| w24..28 | 0xF30BD024..D034 (1, 0x3C4, 0x438, 0, 0) |
+
+Strip 1's ctrl words carry bit 0 (start): ch0 0x2003, ch1 0x000B. Strip 0's ch1 ctrl has bit 13 set (0x2009) and
+strip 1's does not. Whether bit 13 holds the interrupt is not known.
+
+Model [H] (`hw/dma/cxd90014_aif.c` `aif_ld_next`, `hw/dma/cxd90014_mdma.c`):
+- mdma walks the list at start (no flow control).
+- The unit holds one block in the window. When a strip ends with a whole block waiting, it applies w0..9 and
+  w13..18 and starts the channels whose ctrl has bit 0. The finished strip sets no status and raises no interrupt.
+
+### 7.4 Results (binary `a0fc601d…`, capture card with three 16:9 JPG+ARW)
+
+| Check | Result |
+|---|---|
+| PLAY | two strips. The display buffer equals the decode rotated by 180° in all 691200 luma samples compared. The screen shows the whole picture with the info overlay. |
+| left / left / right | 2/3, 1/3, 2/3, each with a new decode and two strips. |
+| W (index) | the index screen with the frame cursor; right moves the cursor; OK returns to the single image. |
+| T (zoom) | zoomed view with the navigator. Up scrolls. |
+| DELETE | the "Delete / Cancel" dialog. MENU closes it. |
+| half press | back to shooting. |
+
+YC is decoded in VPH (`cxd90014_vph.c`): a YUV layer with 2 B per +0x420 pixel is shown as packed 4:2:2 with
+full-range BT.601 [H: range and matrix]. Live view (1 B per pixel) is unchanged.
+
+### 7.5 Open
+
+- **Index thumbnails.** For each image: decode 0x11 160×120 (the Exif thumbnail) → 0x92000000, fill 136×120 at
+  0x8CA00000 + n·0x110, and a unit job 160×94 → 134×96 into that canvas. The canvas holds the thumbnails. The
+  screen's YUV layer still reads 0x9D800000 and the OSD 0x9FD91000. The step that puts the canvas on the screen
+  (GPU texture or OSD blit) is not found, so the tiles are black.
+- The unit's other registers (+0x2004, +0x200C/+0x2010, 0xF30BD0xx) and the filter are not decoded. The model is
+  nearest-neighbour.
+
+### 7.6 Capture → file → playback, measured (binary `a0fc601d…`, `A5K_DET=1`, `A5K_LENS=ekit`)
+
+| Run | Result |
+|---|---|
+| `a5k_regress.sh -c -s <cc card> -n 10` | APO 10/10 HOT, USB, card in/out, capture pass. Playback failed. This was first put down to PLAY during the burst write. The later runs show the real cause: PLAY is not taken after an APO HOT resume (`RE_EMULATOR_FIDELITY.md` §11, open). |
+| `a5k_regress.sh -c -s <cc card>` (with the "settled" wait) | **0 failed checks**. `_DSC6489.JPG` came 5 s after the press. The card settled at 5 JPG / 5 ARW. PLAY: ch51 reads 0x9D800000, middle line 100 % lit. |
+| `a5k_regress.sh -c -s <blank mksd card>` | **0 failed checks**. The DB dialog was confirmed, `_DSC6486.JPG` came 5 s after the press, the card settled at 2 / 2, and PLAY showed the picture. |
+| Capture loop: card at boot, M mode, 10 presses of 800 ms | 10/10 presses wrote files within 3–6 s; 3 → 27 JPG + 27 ARW. Every JPG is 524288 B and starts with FFD8. The shell is alive. |
+
+Findings from these runs:
+- **Drive mode.** The clean NAND's drive mode is "Speed Priority Continuous". An 800 ms press writes 2–3 RAW+JPEG
+  pairs. The LEFT key opened the drive-mode menu, which shows this.
+- **PLAY while writing.** PLAY is not taken while the camera is still writing. Pressed 15 s after a single press
+  (the burst done), it enters playback.
+- **Exposure in the auto modes.** The NAND's default mode (SCN/auto) and P settle on 30″ F1.0. A press there gives
+  no file in 240 s. The cause is that AE metering (OPD statistics) is not modelled. The check therefore uses M.
+- **Short presses.** A 300 ms full press writes nothing: the press ends before the release.
+
+After the orientation fix (`eng` 8756347, binary `58248166…`):
+
+| Run | Result |
+|---|---|
+| `orcap` (cc card, M mode, 1 press) | The tilt quadrant byte (0x43E75216) is 0. Two new JPGs have Exif orientation 1 (the three older ones on the card have 3). PLAY shows the picture unrotated; no resize/rotate job ran. |
+| `a5k_regress.sh -c -s <blank card>` | Capture (5 s), card settled 2 / 2, playback pass (ch51 reads 0x9D400000 = the decode buffer itself, 100 % lit). `jiffies/real 1.205` failed on that run (host load; 0.995–1.000 on the runs before and after). |
+| `a5k_regress.sh -c -s <cc card>` (final script) | **0 failed checks**. Capture 5 s, settled 5 / 5, PLAY: ch51 0x9D400000, 100 % lit. |
+| `a5k_regress.sh -n 5` (no card, lens kit) | **0 failed checks**, APO 5/5 HOT. |
+| `a5k_regress.sh -c -s <cc card> -n 10` and `-n 3` (×3) | APO, USB, card in/out pass; capture passes in 2 of the 3 `-n 3` runs and in the `-n 10` run. The run where it failed had no wake guard; whether the camera was suspended then was not recorded. PLAY is not taken after the APO cycles (open, above). |
+

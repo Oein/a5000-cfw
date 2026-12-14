@@ -2560,6 +2560,19 @@ static void a5k_init(MachineState *ms)
                                          0xF2406000 + u * 0x1000,
                                          pic[GIC_ID(215 + u)]);
     }
+    /*
+     * Orientation sensor = ADC unit 0 ch 6 and 7 (av-cam 43989958 reads
+     * (unit, ch) from 0x43E1F530/38 and 0x43E1F52C/40 = (0, 6), (0, 7)
+     * [V: run]).  Each channel sets one state bit with hysteresis: it stays
+     * set while the level is above the band 465..528 (0x43E57954/56) and is
+     * cleared below it.  The two bits index {0, 1, 3, 2} (0x43E7521D) ->
+     * quadrant (0x43E75216) -> Exif orientation {1, 6, 3, 8} (0x43C0345F)
+     * [V: run, both bits set with 1023 -> quadrant 2 -> Exif 3].  Both
+     * channels below the band = quadrant 0 = level camera, Exif 1.  The level
+     * 384 is [H] (the real sensor's output for a level camera is not known).
+     */
+    cxd90014_adc_set_idle(s->adc[0], 6, 384);
+    cxd90014_adc_set_idle(s->adc[0], 7, 384);
 
     /* control-wheel TPU counter (docs/RE/emulator/RE_WHEEL_ZOOM_DATE.md 1) */
     s->jog = qdev_new(TYPE_CXD90014_JOG);

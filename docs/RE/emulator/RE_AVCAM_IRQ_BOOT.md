@@ -316,6 +316,9 @@ capture or a deeper decode of the TLV tables (`43ED9E1D`/`43EDA0DD`).
 
 * **ADC unit u at 0xF2406000 + 0x1000·u**:
 
+  Unit 0 ch 6/7 = the **orientation sensor** (tilt function `43989958`, 2026-12-14). The emulator idles them at
+  384 = a level camera, Exif orientation 1 [H level] (`RE_SA_JPEG.md` §6 item 3). The other channels idle at 1023.
+
   | off | use |
   |---|---|
   | `+0x00` | channel mask (0xFFF) |
