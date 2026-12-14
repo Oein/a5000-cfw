@@ -600,28 +600,50 @@ int repairStillFormat(Engine *eng, ResyncLog log, unsigned char snap[][4], const
     }
     return n;
 }
-// ---- settings whose stock model caches the store only at boot (menu/0013 s7) ----------------------
+// ---- settings whose stock model caches the store only at boot (menu/0013 s7, s9) ------------------
 // setInitForRec re-initialises the shooting models, not every model that read its property at boot.
-// Measured (emulator, guarded card session): after the reload the store holds the card value of Folder
-// Name (0x01070021 = 01) while the stock Element (group 151) still answers the NAND boot value 0; the
-// file model reads 0x01070021 only in its init (libObj sub_4640EC) and on its own set (sub_463EAC).
-// Stock keeps the value across a power cycle (stock-only twin), so the group must follow the store:
-// when they differ, the store value is written through the stock Element (the path of our menu and the
-// stock menu; it stores the same byte again and hands the value to the model as the boot init does).
-struct Cached { short group; unsigned id; unsigned char max; const char *name; };
+// Measured (emulator, guarded card sessions, sweep of every wired value row, menu/0013 s9): after the
+// reload the store holds the card value while these stock Elements still answer the NAND boot value:
+// Folder Name, File Number (file model: libObj sub_4640EC reads 0x01070020/21 only in its init),
+// HDMI Resolution, CTRL FOR HDMI, Language. Stock keeps them across a power cycle (stock-only twin,
+// FN1), so the Element must follow the store: when the store bytes map to a different option than the
+// Element reads, that option is written through the stock Element (the path of our menu and the stock
+// menu; it stores the same bytes again and hands the value to the model, as the boot init does).
+// The value <-> bytes maps are MEASURED (run m1: every option applied through the stock Element, store
+// read back) and keyed by the group's RAW value (what cvpdmGroupRead returns and writeChecked writes),
+// not by the row index of our option list. Store bytes outside a map are left alone (logged).
+struct OptBytes { short opt; unsigned char b[4]; };
+struct Cached { short group; unsigned id; unsigned char len; const char *name; const OptBytes *map; unsigned char n; };
+const OptBytes kMapFile01[]   = { { 0, { 0x00 } }, { 1, { 0x01 } } };                       // 0x01070020 / 0x01070021
+const OptBytes kMapHdmiRes[]  = { { 0, { 0x00 } }, { 1, { 0x05 } }, { 2, { 0x03 } } };     // 0x010700B1 (4 B)
+const OptBytes kMapHdmiCtl[]  = { { 0, { 0x01 } }, { 1, { 0x00 } } };                      // 0x01070046 (4 B)
+// Language: the group raw value is the stock language code (1 English, 2 French, 3 Spanish, 8 Portuguese,
+// 6 Chinese Traditional, 19 Arabic, 18 Korean, ...), not the row index of our list; the store byte is
+// a different code again. Measured pairs (m1 by option, sw2 for English):
+const OptBytes kMapLanguage[] = { { 1, { 0x00 } }, { 2, { 0x02 } }, { 3, { 0x04 } }, { 8, { 0x06 } },
+                                  { 6, { 0x08 } }, { 19, { 0x09 } }, { 18, { 0x0A } } };   // 0x01070076
+#define A5K_N(a) (unsigned char)(sizeof a / sizeof a[0])
 const Cached kCached[] = {
-    { 151, 0x01070021, 1, "folder name" },
+    { 151, 0x01070021, 1, "folder name",     kMapFile01,   A5K_N(kMapFile01) },
+    { 146, 0x01070020, 1, "file number",     kMapFile01,   A5K_N(kMapFile01) },
+    { 136, 0x010700B1, 4, "HDMI resolution", kMapHdmiRes,  A5K_N(kMapHdmiRes) },
+    { 137, 0x01070046, 4, "CTRL FOR HDMI",   kMapHdmiCtl,  A5K_N(kMapHdmiCtl) },
+    { 142, 0x01070076, 1, "language",        kMapLanguage, A5K_N(kMapLanguage) },
 };
+#undef A5K_N
 int repairModelCached(Engine *eng, ResyncLog log) {
     int n = 0;
     for (unsigned i = 0; i < sizeof kCached / sizeof kCached[0]; i++) {
         const Cached &c = kCached[i];
-        unsigned char b[4]; int g = -1;
-        if (!bkReadN(eng, c.id, b) || b[0] > c.max || !eng->cvpdmGroupRead(c.group, &g) || g < 0) continue;
-        if (g == (int)b[0]) continue;
-        int rb = writeChecked(eng, c.group, b[0]);
-        log("resync: REPAIR %s: engine group %d reads %d, store 0x%08x = %d -> stock write %d, read-back %d",
-            c.name, c.group, g, c.id, b[0], b[0], rb);
+        unsigned char b[4]; int g = -1, want = -1;
+        if (!bkReadN(eng, c.id, b) || !eng->cvpdmGroupRead(c.group, &g)) continue;
+        for (unsigned k = 0; k < c.n; k++) if (!memcmp(c.map[k].b, b, c.len)) { want = c.map[k].opt; break; }
+        if (want < 0) { log("resync: %s: store 0x%08x = %02x%02x%02x%02x not in the measured map -> left alone",
+                            c.name, c.id, b[0], b[1], b[2], b[3]); continue; }
+        if (g == want) continue;
+        int rb = writeChecked(eng, c.group, want);
+        log("resync: REPAIR %s: engine group %d reads %d, store 0x%08x -> option %d -> stock write, read-back %d",
+            c.name, c.group, g, c.id, want, rb);
         n++;
     }
     return n;

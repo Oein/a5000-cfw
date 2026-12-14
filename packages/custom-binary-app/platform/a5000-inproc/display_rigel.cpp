@@ -1416,14 +1416,30 @@ void handToStock_poll() {
     // "came up" is any funcMode change from the one at begin(), and "closed" is leaving the funcMode the
     // item ran in for a non-view one (a mode change may land in another shooting funcMode).
     int  m = g_funcMode;
-    bool stockView = funcModeIsStockView(m) || (g_hts.eng && g_hts.eng->ok() && !g_hts.eng->viewIsNative());
+    int  native = (g_hts.eng && g_hts.eng->ok()) ? (g_hts.eng->viewIsNative() ? 1 : 0) : -1;
+    bool stockView = funcModeIsStockView(m) || native == 0;
     static int viewFm = -1;
     if (!g_hts.sawChange && (cur != g_hts.preOpen || stockView || (m >= 0 && g_hts.preFm >= 0 && m != g_hts.preFm))) {
         g_hts.sawChange = 1;                                         // the stock view actually came up
         viewFm = m;
+        uicore::logf("hts: stock view up (funcMode %d, view %s, cur %s)", m, stockView ? "stock" : "native",
+                     cur != g_hts.preOpen ? "moved" : "same");
     }
     static long backSince = 0;
     bool back = g_hts.sawChange && !stockView && cur == g_hts.preOpen && m >= 0 && m != viewFm;
+    {   // state-change trace of the resume inputs (one line per change, not per poll)
+        static int lastKey = -1;
+        int key = ((m & 0xff) << 8) | ((native & 3) << 4) | ((cur == g_hts.preOpen) << 2) | (back << 1) | g_hts.sawChange;
+#ifdef A5K_DEBUG
+        static long lastHb = 0;
+        if (now - lastHb >= 2000) { lastHb = now; uicore::logf("hts: alive funcMode %d age %ld", m, age); }
+#endif
+        if (key != lastKey) {
+            lastKey = key;
+            uicore::logf("hts: poll funcMode %d (item %d) native %d cur %s sawChange %d -> back %d",
+                         m, viewFm, native, cur == g_hts.preOpen ? "pre" : "moved", g_hts.sawChange, back);
+        }
+    }
     if (!back) backSince = 0; else if (!backSince) backSince = now;
     bool reverted = back && now - backSince >= 400;                 // debounce view-to-view transitions
     bool nothing  = !g_hts.sawChange && age >= 4000;                // the item opened no screen
