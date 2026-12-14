@@ -144,6 +144,16 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
         uint32_t base = R(AIF(ky) + 0x20), lb = R(AIF(ky) + 0x24);
         uint32_t pitch = lb + R(AIF(ky) + 0x28);
         uint32_t lines = R(AIF(ky) + 0x2C) + 1;
+        /*
+         * Playback: the layer is 2 bytes per pixel.  +0x420 = input
+         * height << 16 | width (live view 516 x 1024 with 1024 B per line,
+         * playback 1080 x 1920 with 3840 B per line; +0x144 bits 31:24
+         * read 1 resp. 2 then [V: run]).  Two bytes per pixel = YC 4:2:2,
+         * Cb Y Cr Y (layer descriptor +32 fmt 0, RE_DISPLAY_SCANOUT.md 3),
+         * converted with full-range BT.601 [H: range and matrix].
+         */
+        uint32_t yw = ky == 0 ? (R(0x420) & 0xfff) : 0;
+        bool yc = yw && lb >= 2 * yw;
         if (base && lb && lb <= 8192 && lines < 4096) {
             g_autofree uint8_t *row = g_malloc(lb);
             for (uint32_t y = 0; y < H; y++) {
@@ -152,8 +162,21 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
                                    base + (uint64_t)sy * pitch,
                                    MEMTXATTRS_UNSPECIFIED, row, lb);
                 for (uint32_t x = 0; x < W; x++) {
-                    uint8_t l = row[(uint64_t)x * lb / W];
-                    dst[y * W + x] = 0xff000000u | l << 16 | l << 8 | l;
+                    if (yc) {
+                        uint32_t px = (uint64_t)x * yw / W, p = px & ~1u;
+                        int l = row[px * 2 + 1];
+                        int cb = row[p * 2] - 128, cr = row[p * 2 + 2] - 128;
+                        int r = l + (1402 * cr) / 1000;
+                        int g = l - (344 * cb + 714 * cr) / 1000;
+                        int b = l + (1772 * cb) / 1000;
+                        r = r < 0 ? 0 : r > 255 ? 255 : r;
+                        g = g < 0 ? 0 : g > 255 ? 255 : g;
+                        b = b < 0 ? 0 : b > 255 ? 255 : b;
+                        dst[y * W + x] = 0xff000000u | r << 16 | g << 8 | b;
+                    } else {
+                        uint8_t l = row[(uint64_t)x * lb / W];
+                        dst[y * W + x] = 0xff000000u | l << 16 | l << 8 | l;
+                    }
                 }
             }
         }

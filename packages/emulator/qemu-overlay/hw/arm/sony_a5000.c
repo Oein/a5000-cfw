@@ -2680,8 +2680,16 @@ static void a5k_init(MachineState *ms)
                  * (docs/RE/emulator/RE_LIVEVIEW_IMAGE.md §2.1, §4) */
                 qdev_prop_set_int32(aif[i], "lv-ch", 3);
             }
+            if (aifg[i].base == 0xF30B1000) {
+                /* playback resize/rotate unit (RE_SA_JPEG.md 7) */
+                qdev_prop_set_uint64(aif[i], "rot-unit", 0xF30B0000);
+            }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 0, aifg[i].base);
+            if (aifg[i].base == 0xF30B1000) {
+                /* its strip loader window, unit +0x9000 (RE_SA_JPEG.md 7.3) */
+                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, 0xF30B9000);
+            }
             if (aifg[i].irq1) {
                 sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), 1,
                                    pic[GIC_ID(aifg[i].irq1)]);

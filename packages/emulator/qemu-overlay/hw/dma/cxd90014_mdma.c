@@ -164,17 +164,45 @@ void cxd90014_mdma_set_periph(DeviceState *dev, uint32_t fifo,
     }
 }
 
+/*
+ * Linked list: ch +0x08 = PA of the next item {src, dst, next, cfg} (av-cam
+ * 43917798 loads item 0 into +0x00/+0x04/+0x0C and item 0's "next" into
+ * +0x08), 0 = last.  Used by the resize/rotate unit's strip loader
+ * (cxd90014_aif.c aif_ld_next): items alternate one word to unit +0x044
+ * and 30 words to unit +0x9000 [V: dump].  The whole list is copied at
+ * start, done after the last item [H: no flow control from the unit;
+ * the unit model holds the block until its strip ends].
+ */
 static void mdma_run(MdmaState *s, int k)
 {
     uint32_t *c = mdma_ch(s, k);
-    uint32_t words = c[3] & 0xfff;
-    size_t len = (size_t)(words ? words : 4096) * 4;
-    g_autofree uint8_t *buf = g_malloc(len);
-    address_space_read(&address_space_memory, c[0], MEMTXATTRS_UNSPECIFIED,
-                       buf, len);
-    address_space_write(&address_space_memory, c[1], MEMTXATTRS_UNSPECIFIED,
-                        buf, len);
-    trace_cxd_mdma_copy(k, c[0], c[1], len);
+
+    for (int n = 0; ; n++) {
+        uint32_t words = c[3] & 0xfff;
+        size_t len = (size_t)(words ? words : 4096) * 4;
+        g_autofree uint8_t *buf = g_malloc(len);
+        uint32_t item[4];
+
+        address_space_read(&address_space_memory, c[0],
+                           MEMTXATTRS_UNSPECIFIED, buf, len);
+        address_space_write(&address_space_memory, c[1],
+                            MEMTXATTRS_UNSPECIFIED, buf, len);
+        trace_cxd_mdma_copy(k, c[0], c[1], len);
+        if (!c[2]) {
+            break;
+        }
+        if (n >= 64 || (c[2] & 3)) {
+            qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-mdma: ch%d list item "
+                          "0x%08x not followed\n", k, c[2]);
+            break;
+        }
+        address_space_read(&address_space_memory, c[2],
+                           MEMTXATTRS_UNSPECIFIED, item, sizeof(item));
+        c[0] = le32_to_cpu(item[0]);
+        c[1] = le32_to_cpu(item[1]);
+        c[2] = le32_to_cpu(item[2]);
+        c[3] = le32_to_cpu(item[3]);
+    }
     c[4] &= ~1u;
     s->status |= 1u << k;
     mdma_update(s);

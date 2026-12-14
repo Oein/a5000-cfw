@@ -74,6 +74,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(AifState, CXD_AIF)
 #define CH(k)     (0x200 + 0x80 * (k))
 #define AIF_SIZE  CH(AIF_MAXCH)
 
+#define AIF_LD_WORDS 30
+
 struct AifState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
@@ -94,6 +96,11 @@ struct AifState {
     uint32_t lv_w, lv_h;
     uint32_t lv_frame;
     bool lv_c_warned;
+    uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
+    uint32_t rot_wait;              /* delays waited for the channel pair */
+    MemoryRegion ld_mr;             /* rot unit +0x9000 strip loader window */
+    uint32_t ld[AIF_LD_WORDS];      /* next strip's parameter block */
+    uint32_t ld_mask;               /* words of it written */
 };
 
 enum { LV_NONE, LV_BARS, LV_RAMP, LV_FILE };
@@ -181,6 +188,183 @@ static void aif_lv_inject(AifState *s, int k)
     s->lv_frame++;
 }
 
+/*
+ * Resize / rotate unit data move [H], groups with rot-unit set (the board:
+ * 0xF30B1000 = unit 0xF30B0000, GIC 47).  Seen in playback
+ * (docs/RE/emulator/RE_SA_JPEG.md 7): the unit reads the decoded
+ * 1920 x 1080 YC 4:2:2 image (packed Cb Y Cr Y, 2 bytes per pixel) through
+ * channel 0 and writes the display buffer through channel 1, one vertical
+ * strip per channel run (a 1920-pixel image takes two, see aif_ld_next):
+ *   unit +0x2028  input  width << 16 | height (pixels / lines)
+ *   unit +0x202C  output width << 16 | height
+ *   unit +0x2018 / +0x201C  horizontal / vertical input step per output
+ *                   pixel, 1/4096 units (0x1000 in the jobs seen)
+ *   unit +0x2020 / +0x2024  horizontal / vertical input start, same units
+ *                   (strip 1: 0x4000 = skips the 4 overlap pixels)
+ *   unit +0x200C / +0x2010  0x01000100 in the jobs seen (not used)
+ *   ch +0x00 bit 3  address decrements (180 degree rotation: the write
+ *                   starts at the last pixel and the line skip is negative)
+ *   ch +0x20 bus address, +0x24 bytes per line, +0x28 signed skip added
+ *   after each line, +0x2C lines - 1
+ * The step / start meaning is [H] (fits both strips: the output is the
+ * decoded image rotated with no seam).  The model samples nearest-neighbour
+ * at start + n * step, keeps chroma pairs (Cb on even, Cr on odd memory
+ * pixels) and writes the pixels in the channel's address order.  No data
+ * moved before this.  Unit registers are read from the bus (register file).
+ * The move happens when both channels complete (aif_timer).
+ * Not decoded: filter taps, steps other than 1.0, other pixel formats.
+ */
+static uint32_t aif_bus_rd(uint64_t a)
+{
+    uint32_t v = 0;
+    address_space_read(&address_space_memory, a, MEMTXATTRS_UNSPECIFIED,
+                       &v, 4);
+    return le32_to_cpu(v);
+}
+
+static void aif_rot_move(AifState *s)
+{
+    uint32_t c0 = R(CH(0)), c1 = R(CH(1));
+    uint32_t a0 = R(CH(0) + 0x20), lb0 = R(CH(0) + 0x24);
+    int32_t sk0 = R(CH(0) + 0x28);
+    uint32_t n0 = R(CH(0) + 0x2C) + 1;
+    uint32_t a1 = R(CH(1) + 0x20), lb1 = R(CH(1) + 0x24);
+    int32_t sk1 = R(CH(1) + 0x28);
+    uint32_t n1 = R(CH(1) + 0x2C) + 1;
+    uint32_t in = aif_bus_rd(s->rot_unit + 0x2028);
+    uint32_t out = aif_bus_rd(s->rot_unit + 0x202C);
+    uint32_t iw = in >> 16, ih = in & 0xffff, ow = out >> 16, oh = out & 0xffff;
+    uint32_t hs = aif_bus_rd(s->rot_unit + 0x2018);
+    uint32_t vs = aif_bus_rd(s->rot_unit + 0x201C);
+    uint32_t ho = aif_bus_rd(s->rot_unit + 0x2020);
+    uint32_t vo = aif_bus_rd(s->rot_unit + 0x2024);
+    bool d0 = c0 & 8, d1 = c1 & 8;
+
+    if ((c0 & 0x800) || (c1 & 0x800) || a0 >= 0x20000000 || a1 >= 0x20000000 ||
+        !iw || !ih || !ow || !oh || iw * 2 > lb0 || ow * 2 > lb1 ||
+        lb0 > 16384 || lb1 > 16384 || n0 < ih || n1 < oh || d0 || iw < 2 ||
+        !hs || !vs) {
+        qemu_log_mask(LOG_UNIMP, "cxd90014-aif: 0x%08" PRIx64 " rotate unit "
+                      "job not moved (in %ux%u out %ux%u ch0 0x%x/0x%x ch1 "
+                      "0x%x/0x%x)\n", s->base, iw, ih, ow, oh, c0, lb0, c1,
+                      lb1);
+        return;
+    }
+    trace_cxd_aif_rot(s->base, iw, ih, ow, oh, a0, a1, d1);
+    g_autofree uint8_t *src = g_malloc(lb0);
+    g_autofree uint8_t *yv = g_malloc(ow), *cb = g_malloc(ow), *cr = g_malloc(ow);
+    g_autofree uint8_t *line = g_malloc(ow * 2);
+    int64_t da = 0x80000000ll + a1;
+    int64_t sy_last = -1;
+
+    for (uint32_t y = 0; y < oh; y++) {
+        uint32_t sy = MIN((vo + (uint64_t)y * vs) >> 12, ih - 1);
+        if (sy != sy_last) {
+            int64_t la = 0x80000000ll + a0 + (int64_t)sy * ((int64_t)lb0 + sk0);
+            address_space_read(&address_space_memory, la,
+                               MEMTXATTRS_UNSPECIFIED, src, iw * 2);
+            for (uint32_t x = 0; x < ow; x++) {
+                uint32_t sx = MIN((ho + (uint64_t)x * hs) >> 12, iw - 1);
+                uint32_t p = MIN(sx & ~1u, iw - 2);
+                yv[x] = src[sx * 2 + 1];
+                cb[x] = src[p * 2];
+                cr[x] = src[p * 2 + 2];
+            }
+            sy_last = sy;
+        }
+        /* memory pixel m (from the low address of the line) = output
+         * pixel m, or ow - 1 - m when the channel decrements */
+        for (uint32_t m = 0; m < ow; m++) {
+            uint32_t x = d1 ? ow - 1 - m : m;
+            line[m * 2] = (m & 1) ? cr[x] : cb[x];
+            line[m * 2 + 1] = yv[x];
+        }
+        int64_t lo = d1 ? da - (int64_t)ow * 2 + 2 : da;
+        address_space_write(&address_space_memory, lo, MEMTXATTRS_UNSPECIFIED,
+                            line, ow * 2);
+        da += (d1 ? -(int64_t)lb1 : (int64_t)lb1) + sk1;
+    }
+}
+
+/*
+ * Strip loader [H] (docs/RE/emulator/RE_SA_JPEG.md 7.3).  av-cam keeps one
+ * 30-word parameter block per strip (0x78 bytes; strip n at +0x1A80 +
+ * n * 0x78 of its job memory).  It programs strip 0 through the registers
+ * and hands the later blocks to a memory DMA linked list (mdma unit 1 ch 4,
+ * items {src, dst, next, cfg}): one word to unit +0x044, then the 30 words
+ * to unit +0x9000.  Its completion handler (438D3420) treats the first
+ * channel 1 interrupt as the end of the whole job (job mode +0x114 = 1),
+ * so the unit itself must run the queued strips before it interrupts.
+ * Block layout [V: dump compared with the register writes of strip 0]:
+ *   w0..4  ch0 ctrl, bus address, bytes per line, skip, lines - 1
+ *   w5..9  ch1 the same
+ *   w13..18  unit +0x2018 .. +0x202C (steps, starts, input / output size)
+ *   w10..12, w19..29  other unit registers (+0x2004.., 0xF30BD024..), not
+ *   applied
+ * The later blocks' ctrl words carry bit 0 (start), and channel 1 of every
+ * strip but the last has ctrl bit 13 set [V: run]; whether bit 13 is the
+ * interrupt hold is not known.  Model: the window holds one block; when a
+ * strip completes with a whole block waiting, the block is applied and its
+ * channels start, and that strip raises no status/interrupt.
+ */
+static bool aif_ld_next(AifState *s)
+{
+    uint32_t *w = s->ld;
+
+    if (s->ld_mask != (1u << AIF_LD_WORDS) - 1) {
+        return false;
+    }
+    s->ld_mask = 0;
+    for (int k = 0; k < 2; k++) {
+        R(CH(k)) &= ~1u;
+        R(CH(k) + 4) &= ~0x80000000u;
+    }
+    s->busy = 0;
+    for (int i = 13; i <= 18; i++) {
+        uint32_t v = cpu_to_le32(w[i]);
+        address_space_write(&address_space_memory,
+                            s->rot_unit + 0x2018 + 4 * (i - 13),
+                            MEMTXATTRS_UNSPECIFIED, &v, 4);
+    }
+    for (int k = 0; k < 2; k++) {
+        uint32_t *b = w + 5 * k;
+        R(CH(k) + 0x20) = b[1];
+        R(CH(k) + 0x24) = b[2];
+        R(CH(k) + 0x28) = b[3];
+        R(CH(k) + 0x2C) = b[4];
+        R(CH(k)) = b[0];
+        if (b[0] & 1) {
+            trace_cxd_aif_start(s->base, k, b[0], b[1], b[2]);
+            s->busy |= 1u << k;
+            R(CH(k) + 4) |= 0x80000000u;
+        }
+    }
+    if (s->busy) {
+        timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  (int64_t)s->delay_us * SCALE_US);
+    }
+    return true;
+}
+
+static uint64_t aif_ld_read(void *opaque, hwaddr off, unsigned size)
+{
+    AifState *s = opaque;
+    return s->ld[off / 4];
+}
+
+static void aif_ld_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
+{
+    AifState *s = opaque;
+    s->ld[off / 4] = v;
+    s->ld_mask |= 1u << (off / 4);
+}
+
+static const MemoryRegionOps aif_ld_ops = {
+    .read = aif_ld_read, .write = aif_ld_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 static void aif_complete(AifState *s)
 {
     if (!s->busy) {
@@ -200,6 +384,12 @@ static void aif_complete(AifState *s)
         }
         aif_lv_inject(s, s->lv_ch);
     }
+    if (s->rot_unit && (s->busy & 3) == 3) {
+        aif_rot_move(s);
+        if (aif_ld_next(s)) {
+            return;
+        }
+    }
     for (int k = 0; k < s->nch; k++) {
         if (s->busy & (1u << k)) {
             R(CH(k)) &= ~1u;
@@ -214,7 +404,23 @@ static void aif_complete(AifState *s)
 
 static void aif_timer(void *opaque)
 {
-    aif_complete(opaque);
+    AifState *s = opaque;
+
+    /*
+     * A resize/rotate job needs its input and output channel: the driver
+     * starts ch1, then ch0 (then writes the unit's +0x000 = 0x303, seen
+     * after the completion IRQ too, so not a start).  Wait for the pair
+     * [H] so that a vCPU switch between the two starts cannot complete
+     * ch1 alone; at most 50 delays, then complete what is running.
+     */
+    if (s->rot_unit && s->busy && (s->busy & 3) != 3 && s->rot_wait < 50) {
+        s->rot_wait++;
+        timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  (int64_t)s->delay_us * SCALE_US);
+        return;
+    }
+    s->rot_wait = 0;
+    aif_complete(s);
 }
 
 static void aif_frame(void *opaque, int n, int level)
@@ -297,6 +503,8 @@ static void aif_reset(DeviceState *dev)
     AifState *s = CXD_AIF(dev);
     memset(s->r, 0, sizeof(s->r));
     s->busy = 0;
+    s->rot_wait = 0;
+    s->ld_mask = 0;
     timer_del(s->done);
     aif_update(s);
 }
@@ -402,6 +610,11 @@ static void aif_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->mr, OBJECT(dev), &aif_ops, s, "aif",
                           CH(s->nch));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mr);
+    if (s->rot_unit) {
+        memory_region_init_io(&s->ld_mr, OBJECT(dev), &aif_ld_ops, s,
+                              "aif-rot-loader", AIF_LD_WORDS * 4);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ld_mr);
+    }
     for (int k = 0; k < AIF_MAXCH; k++) {
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[k]);
     }
@@ -423,6 +636,7 @@ static const Property aif_props[] = {
     /* debug, not hardware: live-view frame source (see header) */
     DEFINE_PROP_STRING("lv-source", AifState, lv_source),
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
+    DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */
 };
 
 static void aif_class_init(ObjectClass *klass, const void *data)
