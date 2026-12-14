@@ -86,6 +86,7 @@ class _Connection(object):
  def __init__(self, addr):
   self.sock = socket.create_connection(addr, timeout=2)
   self.sock.settimeout(None)
+  self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
   self.lock = threading.Lock()
   self.cond = threading.Condition()
   self.pending = {}
@@ -115,13 +116,13 @@ class _Connection(object):
   self.sock.close()
 
  def _recvall(self, n):
-  b = b''
+  b = bytearray()
   while len(b) < n:
-   c = self.sock.recv(n - len(b))
+   c = self.sock.recv(min(n - len(b), 1 << 20))
    if not c:
     raise EOFError()
    b += c
-  return b
+  return bytes(b)
 
  def _reader(self):
   try:
@@ -187,6 +188,11 @@ class _Connection(object):
     end = time.time() + 2
     while self.pending[id] is None and not self.closed and time.time() < end:
      self.cond.wait(end - time.time())
+    # a completion that crossed the CANCEL on the wire is the real result
+    # (the device ignores a CANCEL for a finished request)
+    late = self.pending[id]
+    if late is not None and late[0] != ST_CANCELLED:
+     return late
    raise GenericUsbException('USB timeout')
   finally:
    with self.cond:

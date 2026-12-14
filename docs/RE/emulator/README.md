@@ -24,7 +24,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_AUTOSTART_ENV.md](RE_AUTOSTART_ENV.md) | Clean-boot LD_PRELOAD autostart (`env.txt` / `dmode`) |
 | [RE_UART_RESUME.md](RE_UART_RESUME.md) | UART2 debug console after HOT resume: the `amba2:1:TXRIS` deadlock |
 | [RE_LIRO_SUSPEND_RACE.md](RE_LIRO_SUSPEND_RACE.md) | Suspend hang `external abort at 0xf3881f28` = `liro.ko` waker/waiter stack race exposed by MTTCG timing (not AIF, not the UI) |
-| [RE_EMULATOR_FIDELITY.md](RE_EMULATOR_FIDELITY.md) | Timing fidelity: lost ticks (jiffies 0.63 → 1.00), deterministic SMP mode closing the `liro.ko` / av-cam races, SCTLR fetch-delay under icount, HOT/SS/COLD decision, run-time SD card, USB model review; open: off-sequence stall after the sub-micro ack |
+| [RE_EMULATOR_FIDELITY.md](RE_EMULATOR_FIDELITY.md) | Timing fidelity: lost ticks (jiffies 0.63 → 1.00), deterministic SMP mode (recommended, `A5K_DET=1`), off stall = backwards virtual clock (fixed; 40/40 APO, 16/16 lever), HOT/SS/COLD (SS after stage 1 reaches the UI), USB model fixes + stress, lens-line regression (P0.5 delay line, UART1 receive timeout); open: lens detach 8.6 s after init, USB→shooting mode switch stall |
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |

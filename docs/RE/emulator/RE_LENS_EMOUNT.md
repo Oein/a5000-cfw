@@ -1071,3 +1071,15 @@ runs). "NOT pixel-gated" **high** (lv-source bars visibly displayed, still 0). "
 **high** (REG_init boot hit + 0 handler hits). "lens=ekit stuck in mode-switch here" **high** (screendump +
 EE/meter 0 vs AEfloat spinning); its causal link to AE-control start **[?]** (the live lead). Exact
 `4385BDB8` trigger **not pinned**.
+
+## 12. 2026-12-14: the startup regression under exact timers, and the RX poll trigger
+
+Details in `RE_EMULATOR_FIDELITY.md` §16. In short:
+* The RX poll `43993840` is called only from `43a4a730`, in the handler of **Linux IRQ 126 = GPIO P0.5** (gdb: the
+  `irq_desc` passed is 0x403652A0, irq 0x7E). This answers §9.3 step 4 "[?: registered at run time, most likely on
+  the VD interrupt]". It is not VD: the lens' P0.5 line drives the body's receive polling.
+* §10's "P0.5 = P5.4 after 1 ms" swallowed short P5.4 pulses once the timer model kept exact time. Init then stopped
+  after block 07. P0.5 is now a delay line, the reply streams at the line rate, and the tail goes through the UART1
+  FIFO with a receive timeout. All 8 startup blocks are answered.
+* New open point: 8.6 s after block 0A the body cuts the lens supply and retries (`DETACH RETRY debug:0`), and after
+  4 tries it forces a detach (BL 0xF2). No type-1 frame is requested in between.

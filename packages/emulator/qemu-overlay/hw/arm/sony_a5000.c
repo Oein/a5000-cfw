@@ -34,6 +34,8 @@
 #include "hw/boards.h"
 #include "hw/loader.h"
 #include "hw/char/pl011.h"
+#include "hw/clock.h"
+#include "hw/qdev-clock.h"
 #include "hw/cpu/a9mpcore.h"
 #include "hw/misc/unimp.h"
 #include "hw/arm/boot.h"
@@ -160,6 +162,7 @@ struct A5KMachineState {
     bool lens_ekit;
     bool lens_pwr_req;              /* slot-B TX TLV 0x0A data[1] bit0 */
     DeviceState *lens_dev;          /* a5k-lens (lens=ekit) */
+    Chardev *lens_uart;             /* UART1's chardev: the lens' wire */
     /* sub-micro power-off (docs/RE/emulator/RE_REBOOT.md section A.5, 4.4) */
     uint8_t poff_req;               /* slot-B TX TLV 0x0A data[1] & 0x42 */
     bool poff_ack_logged;
@@ -204,6 +207,8 @@ struct A5KMachineState {
     uint32_t hot_entry;             /* resume vector for the HOT reset */
     uint8_t *handoff_pristine;      /* factory hand-off ROM blob copy */
     bool handoff_live;              /* blob holds a live page copy */
+    bool ss_after_stage1;           /* SS chosen: snapshot after stage 1 */
+    bool flash_up;                  /* flash head popped up (key F) */
     char *cmdline;
     uint8_t *kernel, *initrd;
     size_t kernel_len, initrd_len;
@@ -479,15 +484,23 @@ static void a5k_submicro_card_inserted(uint8_t *frames)
  * word is 0x0201.
  */
 #define A5K_LEVER_BIT       0
+/*
+ * bit 9 (byte 29 bit 1) = FLASH_POPUP, active low: 1 = flash down
+ * (input.ko key 0x7094, docs/RE/emulator/RE_ENGINE_TICK.md "CAkey1"; the
+ * snapshot word 0x0201 has it set).  V: bit position from input.ko's key
+ * table; H: the switch closes when the head is down.
+ */
+#define A5K_FLASH_DOWN_BIT  9
 static void a5k_submicro_front_key(A5KMachineState *s, int bit, bool down)
 {
     if (!s->submicro_frames) {
         return;
     }
+    uint8_t *b = &s->submicro_frames[28 + bit / 8];
     if (down) {
-        s->submicro_frames[28] |= 1 << bit;
+        *b |= 1 << (bit % 8);
     } else {
-        s->submicro_frames[28] &= ~(1 << bit);
+        *b &= ~(1 << (bit % 8));
     }
     a5k_submicro_crc(s->submicro_frames);
 }
@@ -995,6 +1008,14 @@ static void a5k_key_event(DeviceState *dev, QemuConsole *src,
         break;
     case Q_KEY_CODE_P:
         a5k_submicro_front_key(s, 1, down);
+        break;
+    case Q_KEY_CODE_F:
+        /* flash head: each key-down flips it up / down (a slide-like switch) */
+        if (down) {
+            s->flash_up = !s->flash_up;
+            a5k_submicro_front_key(s, A5K_FLASH_DOWN_BIT, !s->flash_up);
+            info_report("sony-a5000: flash %s", s->flash_up ? "up" : "down");
+        }
         break;
     case Q_KEY_CODE_R:
         if (s->gpio) {
@@ -1547,48 +1568,11 @@ static void a5k_ssboot_load(A5KMachineState *s)
                 s->wbi_snapshot);
 
     /*
-     * The WBI snapshot deliberately omits the MUMIN FTL hand-off at
-     * 0x80000000..0x80021000 (memrsv 0x28000@0x80000000).  On the real camera
-     * the bootloader does the NAND duties and leaves this region; on a cold
-     * boot the emulator's stage-1 nand.ko (boot_mode=1) rebuilds it from the
-     * NAND (docs/RE/emulator/RE_REBOOT.md, header magic "iMuM").  SS skips stage 1, so
-     * without it mumindrv_resume fails ("mumin_register_devctrl_info ...
-     * stat 0") and the UDIF resume chain aborts before liro/display.
-     *
-     * The region is NAND-content-dependent (block translation tables), not a
-     * small static structure, so it is not reproduced in C (that would mean
-     * reimplementing the MUMIN FTL).  Like ram.bin/map.tsv it is supplied as a
-     * device-private runtime artifact next to the snapshot
-     * ("nand_lowmem.bin", bytes never committed), captured once from a cold
-     * boot (pmemsave 0x80000000 0x21000); A5K_SS_LOWMEM overrides the path.
-     * Loaded last so the snapshot's own 0x80021000 hand-off page is intact.
-     * This is the board standing in for the bootloader's NAND hand-off on SS.
+     * The NAND/MUMIN hand-off at 0x80000000 (and the Backup.bin RAM copy at
+     * 0x82EC0000) are not in the snapshot: the bootloader builds them from
+     * the NAND.  Here stage 1 has already done so (a5k_boot_reset runs the
+     * snapshot at stage 1's hand-over), so nothing else is loaded.
      */
-    const char *env = getenv("A5K_SS_LOWMEM");
-    g_autofree char *dflt = g_build_filename(s->wbi_snapshot, "nand_lowmem.bin",
-                                             NULL);
-    const char *low = (env && *env) ? env : dflt;
-    g_autofree char *ldata = NULL;
-    gsize llen;
-    g_autoptr(GError) lerr = NULL;
-
-    if (g_file_get_contents(low, &ldata, &llen, &lerr)) {
-        if (llen > 0x21000) {
-            llen = 0x21000;         /* do not cross into the snapshot page */
-        }
-        address_space_write(as, A5K_DDR_BASE, MEMTXATTRS_UNSPECIFIED, ldata,
-                            llen);
-        info_report("sony-a5000: SS NAND/MUMIN hand-off: %zu B to 0x80000000 "
-                    "from %s", (size_t)llen, low);
-    } else if (env && *env) {
-        error_report("sony-a5000: A5K_SS_LOWMEM: %s", lerr->message);
-        exit(1);
-    } else {
-        warn_report("sony-a5000: SS NAND/MUMIN hand-off missing (%s): "
-                    "mumindrv will not resume and the UI will not come up; "
-                    "capture it once with 'pmemsave 0x80000000 0x21000 ...' "
-                    "from a cold boot (docs/RE/emulator/RE_WARM_RESUME.md)", low);
-    }
 }
 
 static void a5k_boot_reset(void *opaque)
@@ -1622,12 +1606,26 @@ static void a5k_boot_reset(void *opaque)
      * [inferred, RE_WARM_RESUME.md 2.1 (e)].
      */
     uint32_t prev_sus_error = ldl_le_phys(as, A5K_HANDOFF_SUS_ERR);
-    bool ss = !hot && s->wbi_snapshot && s->wbi_snapshot[0] &&
-              prev_sus_error == 0;
-
-    if (!hot && s->wbi_snapshot && s->wbi_snapshot[0] && !ss) {
-        info_report("sony-a5000: power-on: pm.sus_error %u vetoes the SS "
-                    "boot, cold boot", prev_sus_error);
+    bool stage2 = ldl_le_phys(as, A5K_LOADER_DESC) == A5K_DESC_MAGIC;
+    /*
+     * The SS boot runs in two steps, like the bootloader's own work: first
+     * the NAND duties (stage 1: MUMIN hand-off at 0x80000000, the RAM copy
+     * of Backup.bin at its header PA 0x82EC0000, the wbimem preloads), all
+     * built from the CURRENT NAND -- the WBI snapshot leaves exactly those
+     * regions out (map.tsv has no section over 0x82EC0000 or below
+     * 0x80028000) -- then, at stage 1's hand-over, the snapshot sections
+     * and the SS resume vector instead of vmlinux + initrd.  Without the
+     * Backup copy backup.ko serves nothing after the resume and im.elf's
+     * SystemImpl::initialize_setting asserts (Backup_nread(0x01700000) != 4,
+     * RE_WARM_RESUME.md section 8 blocker 2).
+     */
+    if (!hot && !stage2) {
+        s->ss_after_stage1 = s->wbi_snapshot && s->wbi_snapshot[0] &&
+                             prev_sus_error == 0;
+        if (s->wbi_snapshot && s->wbi_snapshot[0] && !s->ss_after_stage1) {
+            info_report("sony-a5000: power-on: pm.sus_error %u vetoes the "
+                        "SS boot, cold boot", prev_sus_error);
+        }
     }
 
     if (hot) {
@@ -1647,27 +1645,7 @@ static void a5k_boot_reset(void *opaque)
     } else {
         a5k_handoff_restore(s);             /* factory page for this boot */
     }
-    if (ss) {
-        /*
-         * Cold power-on with a valid WBI (docs/RE/emulator/RE_WARM_RESUME.md 2.3): DDR
-         * and IRAM were lost, so clear both as for a power cycle, then the
-         * bootloader restores the factory snapshot into DDR.  The hand-off
-         * page (0x80021000) is a ROM blob restored by rom_reset after this
-         * handler (factory +0x54 = resume vector, matching the snapshot), so
-         * loading the snapshot over it is harmless.  Enter at the header SS
-         * resume vector; the saved CPU context (sleep_save_sp, page tables)
-         * comes from the snapshot, exactly like a HOT resume.
-         */
-        address_space_set(as, A5K_DDR_BASE, 0, A5K_DDR_SIZE,
-                          MEMTXATTRS_UNSPECIFIED);
-        address_space_set(as, A5K_IRAM_BASE, 0, A5K_IRAM_SIZE,
-                          MEMTXATTRS_UNSPECIFIED);
-        a5k_ssboot_load(s);
-        a5k_backup_bootmode(A5K_LDR_BOOT_MODE_SS, "SS");
-        info_report("sony-a5000: power-on, SS WBI-snapshot boot -> 0x%08x",
-                    A5K_SSBOOT_RESUME);
-        s->off_info_valid = false;          /* micro: off data consumed */
-    } else if (s->reset_kind == A5K_RESET_POWER) {
+    if (s->reset_kind == A5K_RESET_POWER) {
         /* power loss: DDR and IRAM content gone, ROM blobs come back next */
         address_space_set(as, A5K_DDR_BASE, 0, A5K_DDR_SIZE,
                           MEMTXATTRS_UNSPECIFIED);
@@ -1699,13 +1677,12 @@ static void a5k_boot_reset(void *opaque)
     address_space_write(as, A5K_SMP_MBOX, MEMTXATTRS_UNSPECIFIED, mbox,
                         sizeof(mbox));
 
-    uint32_t entry = cpu_to_le32(hot ? s->hot_entry :
-                                 ss ? A5K_SSBOOT_RESUME : A5K_KERNEL_ADDR);
+    uint32_t entry = cpu_to_le32(hot ? s->hot_entry : A5K_KERNEL_ADDR);
     address_space_write(as, A5K_STUB_ENTRY_LIT, MEMTXATTRS_UNSPECIFIED,
                         &entry, 4);
-    if (hot || ss) {
+    if (hot) {
         /*
-         * HOT and SS both enter a kernel resume vector with the MMU off; the
+         * HOT (and SS, below) both enter a kernel resume vector with the MMU off; the
          * stub still programs the GIC (ITARGETSR, ICFGR); r0..r2 are not used.
          * cxd90014_cpu_resume calls pl310_init and cxd90014_smp_init before
          * it restores the saved sp, so it runs on the bootloader's stack:
@@ -1726,6 +1703,24 @@ static void a5k_boot_reset(void *opaque)
     if (d[0] == A5K_DESC_MAGIC && d[2] &&
         (ext || (d[2] <= A5K_INITRD_ADDR - A5K_KERNEL_ADDR &&
                  d[4] <= 8 * MiB))) {
+        if (s->ss_after_stage1 && !ext) {
+            uint32_t zero[6] = { 0 };
+
+            s->ss_after_stage1 = false;
+            address_space_write(as, A5K_LOADER_DESC, MEMTXATTRS_UNSPECIFIED,
+                                zero, sizeof(zero));
+            address_space_set(as, A5K_IRAM_BASE, 0, A5K_IRAM_SIZE,
+                              MEMTXATTRS_UNSPECIFIED);
+            a5k_ssboot_load(s);
+            a5k_backup_bootmode(A5K_LDR_BOOT_MODE_SS, "SS");
+            info_report("sony-a5000: power-on, SS WBI-snapshot boot after "
+                        "the NAND work -> 0x%08x", A5K_SSBOOT_RESUME);
+            entry = cpu_to_le32(A5K_SSBOOT_RESUME);
+            address_space_write(as, A5K_STUB_ENTRY_LIT,
+                                MEMTXATTRS_UNSPECIFIED, &entry, 4);
+            s->cpu[0]->env.regs[13] = A5K_HOT_SP;
+            goto out;
+        }
         /* stage 2: kernel + initrd read from NAND by stage 1 */
         uint32_t kdst = ext ? d[6] : A5K_KERNEL_ADDR;
         uint32_t idst = ext ? d[7] : A5K_INITRD_ADDR;
@@ -2004,6 +1999,30 @@ static void a5k_init(MachineState *ms)
                              s->shell_socket);
                 exit(1);
             }
+        }
+        if (i == 1 && s->lens && strcmp(s->lens, "none")) {
+            /*
+             * UART1 = the lens line (docs/RE/emulator/RE_LENS_EMOUNT.md 9.3).
+             * The lens model writes the reply bytes the RX DMA leaves in the
+             * FIFO into this chardev; av-cam takes them in its UART1 receive
+             * timeout interrupt (liro-151 -> 43993840).  UARTCLK 48 MHz
+             * [inferred: IBRD 4 / FBRD 0 is av-cam's 750 000 baud setting].
+             */
+            Clock *uclk = clock_new(OBJECT(ms), "uart1-clk");
+            DeviceState *u = qdev_new(TYPE_PL011);
+
+            clock_set_hz(uclk, 48000000);
+            if (!chr) {
+                chr = qemu_chr_new("a5k-lens-line", "null", NULL);
+            }
+            s->lens_uart = chr;
+            qdev_prop_set_chr(u, "chardev", chr);
+            qdev_prop_set_bit(u, "rx-timeout", true);
+            qdev_connect_clock_in(u, "clk", uclk);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(u), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(u), 0, A5K_UART_BASE + i * 0x1000);
+            sysbus_connect_irq(SYS_BUS_DEVICE(u), 0, pic[GIC_ID(150 + i)]);
+            continue;
         }
         pl011_create(A5K_UART_BASE + i * 0x1000, pic[GIC_ID(150 + i)], chr);
     }
@@ -2316,6 +2335,8 @@ static void a5k_init(MachineState *ms)
             s->lens_dev = qdev_new("a5k-lens");
             object_property_set_link(OBJECT(s->lens_dev), "mdma", OBJECT(mdma),
                                      &error_fatal);
+            object_property_set_link(OBJECT(s->lens_dev), "uart",
+                                     OBJECT(s->lens_uart), &error_fatal);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(s->lens_dev), &error_fatal);
             qdev_connect_gpio_out_named(s->gpio, "out", 5 * 32 + 4,
                                         qdev_get_gpio_in(s->lens_dev, 0));
@@ -2370,7 +2391,7 @@ static void a5k_init(MachineState *ms)
     object_property_add_child(OBJECT(ms), "usbhdc", OBJECT(dev));
     if (s->usb_socket) {
         g_autofree char *spec = g_strdup_printf(
-            "tcp:%s,server=on,wait=off", s->usb_socket);
+            "tcp:%s,server=on,wait=off,nodelay=on", s->usb_socket);
         Chardev *chr = qemu_chr_new("a5k-usb", spec, NULL);
         if (!chr) {
             error_report("usb-socket=%s: cannot create the chardev",

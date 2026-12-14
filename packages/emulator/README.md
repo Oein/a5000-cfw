@@ -45,6 +45,7 @@ Machine options, appended to `run.sh` as extra `-M` arguments (e.g. `./run.sh -M
 | Delete / Backspace (Mac: ⌫) | DELETE (trash) | ADC unit 1 ch 0 (ch 0x0C) ladder, level 45 |
 | `M` | MENU | sub-micro slot A frame byte 28 bit 2 |
 | `P` | PLAY (playback) | sub-micro slot A frame byte 28 bit 1 |
+| `F` | flash head: each press flips it up / down | sub-micro slot A frame byte 29 bit 1 (FLASH_POPUP, active low) |
 | `R` | MOVIE (record) | GPIO P10.10, active low |
 | `O` | power lever (slide switch: each press flips OFF / ON; starts ON) | sub-micro slot A frame byte 28 bit 0 (1 = ON); while the camera is off, lever ON powers it up |
 | `S` | shutter half press (S1, key 0x1F1) | GPIO P0.1 + P0.11 low (active low) |

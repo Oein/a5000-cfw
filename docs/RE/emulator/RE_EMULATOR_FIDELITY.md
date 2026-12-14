@@ -28,7 +28,12 @@ Evidence:
 | `kliro_113` / `kliro_10` / `kliro_101` oopses with `thread=single` | Round-robin TCG runs one vCPU at a time; with `-icount shift=auto` the guest is CPU-starved and vCPU0 falls behind its siblings by whole slices, which re-opens the av-cam relative-progress races (`RE_ENGINE_OOPS.md` §3.2). | Parallel rounds (all vCPUs start a round at the same virtual time) + fixed shift + IRQs-off grace, §4. | 0 oopses in the stress runs of §4.4. |
 | SCTLR fetch-delay disabled under icount | `translate.c` excluded `-icount` from the "MMU on takes effect for fetch at the next branch" rule, so every HOT resume in icount mode took a prefetch abort on the XN identity section (run p2: CPU0 in abort mode at 0xFFFF0010, SP 0). | Rule applied under icount too (§6). | HOT resume works in icount mode (p3). |
 | Dead guest shell after boot | Not reproduced (§7) | — | 30/30 boots with a live shell (MTTCG), 0 dead shells in about 55 boots in total |
-| SS power-on from the factory WBI | The `wbi-snapshot` machine option had been dropped by an overlay export (outer commit 67a19df). | Restored, and the HOT / SS / COLD choice now uses pm.sus_error (§5). | §5 |
+| SS power-on from the factory WBI | The `wbi-snapshot` machine option had been dropped by an overlay export (outer commit 67a19df); once restored, SS skipped stage 1, so the RAM copy of Backup.bin was missing and `im.elf` asserted. | Restored; the HOT / SS / COLD choice uses pm.sus_error; SS now runs stage 1 (NAND work) first and loads the snapshot at its hand-over (§5). | Shooting screen by 40 s, MENU works, power save → HOT works after SS (3 runs). |
+| Power-off stall after the sub-micro ack (det mode) | QEMU_CLOCK_VIRTUAL ran backwards across vCPUs in parallel rounds; a 1 ms utimer sleeper was scheduled 21 min ahead (§4.5). | Virtual clock monotonic for device models; `cxd4115` guards against a clock behind its time base. | 40/40 APO cycles, 16/16 lever cycles. |
+| Lever-off power-off: task 74 divide-by-zero | OPD capture-mode result block missing (§13). | OPD result block. | Lever off works; still capture passes task 74. |
+| USB model findings (§10) | See §10. | §15. | 0 transport stalls; a 2nd session right after a clean one waits on the firmware's mode switch (open, §15). |
+| Lens init stopped after block 07 | With exact timers, a short body frame holds P5.4 high < 1 ms; the lens model's P0.5 "echo after 1 ms" swallowed the pulse, and av-cam polls its RX ring only on P0.5 edges (§16). | P0.5 delay line; reply streamed at 750 kbaud; FIFO tail + PL011 receive timeout on UART1. | All 8 startup blocks answered; next wall: detach 8.6 s later (§16). |
+| HMP `xp` of the GIC distributor segfaulted QEMU | upstream `gic_get_current_cpu` with no current CPU | debug reads answer as CPU 0 (§14) | — |
 
 ---------------------------------------------------------------------------------------------------------------------
 
@@ -157,20 +162,54 @@ All runs: load average 5–14 from four other 4-vCPU VMs on the 8-core host.
   33 cycle attempts). It is not the `liro.ko` signature: the kernel is healthy and the shell answers.
 * Boot time: shell at 8.7–10.9 s in both modes (MTTCG 8.5–10.6 s). The deterministic mode costs no boot time.
 
-### 4.5 Open: the power-off sequence sometimes stops after the sub-micro ack
+### 4.5 Resolved: the power-off stall after the sub-micro ack was a backwards virtual clock
 
-* Seen three times in the deterministic mode (p3 cycle 25, p7 cycle 4, the first APO of a final regression run):
-  3 in 33 APO attempts. Under MTTCG only 4 APOs were tried in this work (one `liro.ko` hang, three clean), so
-  whether the stall is specific to the deterministic mode is open.
-* Board log: `sub-micro off data: factor 8, next 0x21 (off), warm` → `power-off request acknowledged (TLV 0x0a
-  data[1] = 0x40)`, then nothing: no `UDIF: suspend start`, no p0.10 drop. The panel is black, the shell answers,
-  `dmesg` ends with the previous resume, all four CPUs idle.
-* gdb on the board state (p7): `poff_req` = 0x40 and the micro still acknowledges in every slot-B frame, so the ack
-  is not lost; the CPU keeps requesting. The sub-micro link IRQs keep running; `liro-98` (VD) has stopped, as it
-  does in a normal off sequence.
-* So av-cam (or upm) stops between "micro acknowledged mode 0x0D20" and asking the kernel to suspend. Which task
-  waits for what is not established [?]; a process/wchan snapshot of p3's stall is kept with the run data. The
-  harness can recover with HMP `system_reset` (cold boot).
+* **Symptom.** Deterministic mode only, 1 in 4–25 APO cycles (p3 cycle 25, p7 cycle 4, acc1 cycle 4, s1 cycle 14).
+  The board log reaches `power-off request acknowledged (TLV 0x0a data[1] = 0x40)` and stops. The shell still
+  answers and all CPUs are idle.
+* **Which task, waiting on what (s1, gdb + upm trace).** A gdb breakpoint on upm.ko's time-tag logger `sub_E1E4`
+  (0x3F3281E4) shows the chain stopping at `OFF_CMP do liro_sus(inact)`: upm sent `UPM_CMD_OFF` (0x920143) to av-cam's
+  LIRO_PMCB queue 0x920195 and got no `LIRO OFF_CMP`. Inside av-cam:
+  * the PMCB callback `4358C548` starts task 8 (`act_tsk(8)` through liro.ko);
+  * task 8 (`439B1A86`) stops its part and sets flag 0x10 bit 1, starts task 9, and waits in
+    `twai_flg(0x10, 3, TWF_ANDW)`;
+  * task 9 (`439BD6E2` → `439be886`) is a list of subsystem stops with progress records
+    (`4358c6d4(1, 2, 0, line, id)`, last record at VA 0x43D3B018). Bit 2 is set only after the list returns.
+
+  At the stall the last record was line 0x71 / id 0x126. Task 9 was inside the next step, the vfunc +0x20 of the
+  singleton `4358fc58` (`43591554`), in its 1 ms poll `4358fca4` (OSAL delay service 0x910041, 1000 µs, poll counter
+  6 at object +0x5C8). ps showed it in `utimer_res_sleep`.
+* **Why it slept for 21 minutes.** Walking utimer.ko's sorted alarm list (`.data` + 0x8 in the live module) found
+  task 9's wake-up 692 s in the future, behind entries a few ms ahead. utimer's clock is `base + hwtimer0 COUNT`
+  (cxd4115 ch5 +0xC, 1 MHz, read through `hwtimer_read_clock_cpu(0)`). The 1 ms delay had been added to a COUNT read
+  ≈ 1271 s ahead. That figure is the signature of a negative delta through `muldiv64`: (2^64 − d) · 10^6 / 10^9
+  mod 2^32 = 0x4BC6A7EF ≈ 1271.3 s.
+* **Root cause.** In parallel rounds (§4.3) a running vCPU read *its own* position as QEMU_CLOCK_VIRTUAL. A vCPU
+  behind the one that had last written ch5 CTRL (`hwtimer_on` re-arms it on every alarm) read a "now" earlier than
+  `base_ns`. On the camera all cores read one monotonic counter. Confirmed on the stalled VM: when the bogus wake-up
+  time came, the off sequence finished by itself (`sub-micro power off (factor 8, warm)`, about 16 min after the
+  stall).
+* **Fix (accel, emulator-only).**
+  * `icount_get_raw_locked` returns the published clock, i.e. the furthest vCPU, to every reader, so the clock never
+    runs backwards.
+  * `cxd4115_timer.c` refuses a backwards delta and warns once (`virtual clock behind channel`); it has never
+    fired since.
+  * The idle wait (§4.3 item 3) advances at most to the next timer deadline (`icount_parallel_lag`).
+
+  Inner commit `fbc5fef`.
+* **Only in det mode.** Under MTTCG QEMU_CLOCK_VIRTUAL is the host monotonic clock, so this stall cannot happen
+  there. The MTTCG `liro.ko` hang (m4) is the different mechanism of §4.1.
+* **Other symptoms.** Any utimer sleeper could be hit: input repeat, av-cam polls, the VD task. So "keys dead for
+  minutes" in det mode had the same cause; it recovers when the bogus wake-up time passes. The lever-off failure
+  was the different OPD defect of §13.
+* **Acceptance (det mode, `A5K_DET=1`, load 5–9).**
+  * a3: **40/40 APO suspend → HOT wake cycles**. Suspend 12–18 s after the last input, shell 2–3 s after the wake,
+    uptime continuous. 0 clock warnings.
+  * l3: **16/16 lever OFF → ON cycles** on a fresh VM. Off 4–5 s after the lever (factor 7, warm), HOT on, shell
+    15–16 s after the lever, MENU opens afterwards. Needs the OPD fix of §13.
+  * Real-time ratio (jiffies / host time, `jrate`): 1.000 in steady state (m6, m7: 4 × 25 s). During the first
+    30 s after the UI comes up it is 1.07–1.14: virtual time catches up after falling behind during boot.
+  * Boot: shell at 10.7–11.5 s, MENU responds at about 36 s.
 
 ## 5. Power-on kind: HOT / SS / COLD (`hw/arm/sony_a5000.c`)
 
@@ -193,15 +232,27 @@ All runs: load average 5–14 from four other 4-vCPU VMs on the 8-core host.
   of Backup.bin (HOT 2, now also SS 11; COLD 1 is written by the stage-1 loader) [inferred, `RE_WARM_RESUME.md`
   §2.1 (e)]. The value stored in NAND is not read by any modelled decision; whether the real bootloader reads it
   (e.g. to force COLD after an update) is unknown.
-* Run ss1 (MTTCG, `A5K_WBI_SNAPSHOT=packages/data/re/wbi`): 1073 sections / 127 MB restored, MUMIN hand-off loaded,
-  SS entry at 0x800523BC, `PM: resume of devices complete`, `Restarting tasks ... done.`, then the exception monitor
-  (`vector exception (0x000)` = the `im.elf` abort of `RE_WARM_RESUME.md` §8 Blocker 2). The board could not
-  present boot mode 11: no `BK4`/`BK2` RAM copy at a 64 KiB-aligned self-addressed page in the restored snapshot
-  ("Backup RAM copy not found"); where the snapshot keeps it is not established [?].
+* Run ss1 (MTTCG, `A5K_WBI_SNAPSHOT=packages/data/re/wbi`, direct SS without stage 1): 1073 sections / 127 MB
+  restored, MUMIN hand-off loaded, SS entry at 0x800523BC, `PM: resume of devices complete`, `Restarting tasks ...
+  done.`, then the exception monitor (`vector exception (0x000)` = the `im.elf` abort of `RE_WARM_RESUME.md` §8
+  Blocker 2). The board could not present boot mode 11: there is no Backup RAM copy in the restored snapshot.
+* **Why (static, map.tsv).** The snapshot leaves out exactly the regions the bootloader builds from the NAND: no
+  section covers 0x80000000–0x80028000 (MUMIN hand-off) or the RAM copy of Backup.bin at PA 0x82EC0000. Without
+  that copy, `backup.ko` has nothing to serve after the resume, so `Backup_nread(0x01700000)` returns short and
+  `SystemImpl::initialize_setting` asserts.
+* **Fix: SS after stage 1** (inner commit b58f602). On an SS power-on the board runs stage 1 (the loader does the NAND
+  work from the current NAND: MUMIN hand-off, Backup RAM copy, wbimem preloads), and at stage 1's hand-over it loads
+  the snapshot sections and enters the SS resume vector instead of vmlinux + initrd. The boot mode 11 is written
+  into the RAM copy that stage 1 built (`SS: Backup 0x0051000f (loader boot mode) 1 -> 11`). `nand_lowmem.bin` is no
+  longer needed (the direct path and `A5K_SS_LOWMEM` were removed).
+* Runs ss2 / ss3 (det, fresh NAND, no card): shooting screen by 40 s (at 20 s it shows the "Shooting mode switch"
+  overlay), MENU opens, half press works, no exception. ss1 with the new path: the camera ran 317 s, powered itself
+  off (power save, factor 8, warm) and a MENU press made a HOT resume. SS has no ttyAM1 shell (the snapshot's
+  `console=ttynull` and its init stand), so checks use screendumps.
 * Not modelled: the WBI header/CRC check itself, re-creation of the WBI (Backup 0x510023 semantics), boot modes 10
   (WARM), 4/5/6/12.
-* **How far SS gets**: unchanged from `RE_WARM_RESUME.md` §8 — kernel and the whole UDIF resume complete, then
-  `im.elf` asserts in `SystemImpl::initialize_setting` (Backup 0x01700000 read short); the UI does not come up.
+* **How far SS gets**: to the shooting UI (above). The snapshot is a foreign camera's RAM, so anything it holds that
+  does not match this NAND (settings, the image database) is the snapshot's. COLD stays the default.
 
 ## 6. SCTLR fetch-delay under `-icount` (`target/arm/tcg/translate.c`)
 
@@ -232,6 +283,13 @@ All runs: load average 5–14 from four other 4-vCPU VMs on the 8-core host.
      in `rt_spin_trylock` under `pl011_console_write`.
 * For the next occurrence, save `info registers -a`, `tools/klog.py` and a screendump before quitting the VM; that
   is enough to tell the two apart (`tools/a5k_regress.sh -k` keeps the board log and screendumps).
+* **Detector** (`tools/a5k_regress.sh`, `shell_diag`): when the shell does not answer, the script records the VM run
+  state, the shell chardev and host socket state, UART2's FR / CR / IMSC / RIS (read over HMP `xp`), the last
+  `klog.py` lines, and classifies the UART side: UART disabled, receiver disabled, RX interrupt masked (nobody
+  reads ttyAM1), RX data unread (reader not scheduled, guest hang), TX FIFO full (printk under the port lock), or
+  open and idle.
+* **Det mode and the timer fix**: no dead shell in about 120 det boots and wake-ups in this work (acceptance runs a3,
+  l3, m9–m11, us1, p2b, ln1–ln21, r1/r2). The first shell answer after a HOT wake takes 2–3 s.
 
 ## 8. SD card remove / insert at run time
 
@@ -301,16 +359,146 @@ Only the items marked "this work" changed here; the rest is the state recorded i
 
 | Item | State | Where |
 |---|---|---|
-| Lens SELP1650 | `lens=ekit`: power, mount handshake, capability / lens-info / startup blocks, BL state 0x05, no detach. Periodic Info1/2 frames, AF drive, OSS, power zoom **not modelled**; F-number shows "F--" | `RE_LENS_EMOUNT.md` §9 |
+| Lens SELP1650 | **this work**: the startup sequence (01 07 0B 08 09 0D 10 0A) completes again after the exact-timer regression (§16). 8.6 s later the body cuts the supply and retries (`DETACH RETRY debug:0`, BL 0xF2 after 4); no type-1 periodic frame is ever requested. AF drive, OSS, power zoom, lens comp. not reachable; shutter and MOVIE show "check the lens" | §16, `RE_LENS_EMOUNT.md` §9–11 |
 | Sensor / live view | front end + YC to VPH ch51; synthetic content; AE loop partial | `RE_LIVEVIEW_PIPELINE.md`, `RE_SENSOR_ISP.md` |
 | Half press AF/AE | key path works; AF needs the lens AF drive (open) | `RE_ENGINE_TICK.md` §12 |
-| Still capture | RAW pass and OPD pass complete, stops at a trap in task 74 (result handling) | `RE_RAW_DEVELOP.md`, `RE_STILL_CAPTURE.md` |
-| Playback / movie | playback switch analysed; movie start/stop not verified | `RE_PLAYBACK_SWITCH.md` |
-| Flash pop-up | not modelled (open) | — |
-| Wi-Fi / NFC | NFC tag + host phone protocol work; Wi-Fi peer partial | `RE_NFC.md`, `RE_WIFI.md` |
-| HDMI | hot-pluggable TX + CEC, UI on console 1 | `RE_HDMI.md` |
+| Still capture | **this work**: the task-74 trap is gone (OPD result block, §13). With no lens the full press shows "check the lens" (stock behaviour); with a card the repair model switch stalls (`RE_SD_MEDIA_SERVICE.md` §10), so no file is written yet | §13 |
+| Playback / movie | MOVIE with no lens shows the stock "check the lens / allow movie without lens" dialog; MENU works after it (p2b). Recording itself needs a lens or the "release w/o lens" setting (not exercised) | p2b |
+| Flash pop-up | **this work**: key F flips CAkey1 bit 9 (FLASH_POPUP, active low) in the sub-micro frame. No visible OSD change seen with no lens; charge is not modelled (the power sub-board path is unknown; engine events 0x201D–0x201F) | `a5kkey.py flash` |
+| Wi-Fi / NFC | NFC tag + host phone protocol work; Wi-Fi scan lists the model's "QEMU-AP"; peer partial | `RE_NFC.md`, `RE_WIFI.md` |
+| HDMI | hot-pluggable TX + CEC, UI on console 1. **This work** (p2b): plugging switches the camera to playback ("no memory card" with no card), as the real camera does | `RE_HDMI.md` |
 | USB / charging / battery | USB MTP, app install, updater; charging and battery level not modelled beyond the fixed 98 % | `RE_USB*.md` |
-| SD remove / insert | **this work**: run-time switch, NO CARD and the database dialog appear (§8) | §8 |
+| SD remove / insert | **this work**: run-time switch, NO CARD and the database dialog appear (§8). Answering the dialog ends in the stuck repair model switch (`RE_SD_MEDIA_SERVICE.md` §10, open) | §8 |
 | RTC | host time via `-rtc`, menu date kept for the session | `RE_RTC.md` |
 | Demo mode | greyed out in Setup page 2 when booted without a card (seen while setting the power save); not exercised | — |
 | Inputs | **this work**: `tools/a5kkey.py` map + helper (§9); every modelled control reachable by HMP `sendkey` | §9 |
+
+## 13. OPD capture-mode result block: the lever-off power-off (`hw/misc/cxd90014_opd.c`)
+
+* **Symptom.** In the first lever-off of a deterministic-mode run (q1L) the camera never powered off. Board log:
+  av-cam oops `liro-kliro_74 PC 0x439b193e` (the divide-by-zero assert at 0x439B193C). This is the Gate-3 trap of
+  `RE_CAPTURE_COMPLETION.md` §0.2–§0.3: the lever-off runs a RAW develop pass (task 74, `43973F50`, two frames).
+  Its marshaller `437904F8` divides each zone's sumA by its count, and the counts were all 0.
+* **Registers (V, gdb on the live pass):**
+
+  | Register | Meaning |
+  |---|---|
+  | 0xF3031084 | mode: 0 in live view (START from lr 0x439758B3), 0x1100 in the capture pass `43973F50` |
+  | 0xF3031098 | bus address of the zone descriptor: column bounds at +0x10 (12 bytes), row bounds at +0x1C (10 bytes). Live view double-buffers it at 0x11D49E80 / 0x11D49F00 |
+  | 0xF303109C | bus address of the result block (0x11D4A000, also in the av-cam global 0x43E33058) |
+
+  The CPU address is the bus address | 0x80000000.
+* **Result block layout (V, from the consumers):**
+
+  | Offset | Contents | Consumer |
+  |---|---|---|
+  | +0x000 | 99 cells `{u16 count, u16 pad, u32 sumA, u32 sumB}` (0x4A4 bytes) | memcpy'd into the capture grid by `439abe9c` |
+  | +0x4A8 | 0x90 bytes | copied raw |
+  | +0x538 | 99 × u16 | — |
+  | +0x600 | 99 × u32 | — |
+  | +0x78C | 99 × `{u32, s32 a, u32 n, s32 b}` | `439ac034` stores a·0x2000/n at +0xDBC |
+  | +0xF48 | u16 kind | `439ac010` returns it; the grid is filled only when it is 0x1000 |
+
+  Before this work the model wrote nothing: kind ≠ 0x1000 meant `4396a7c0` returned early, so the grid stayed as the
+  per-frame memset left it (all 0), and the divide trapped.
+* **Model.** When a pass ends with mode & 0x1000, the model writes the block through the system address space.
+  For each zone: count = zone pixels / 64 (zone size from the descriptor; fallback 4 × 3), sumA = sumB = count ·
+  0x200 (a uniform mid grey), +0x538 = 0x200, record `{count·0x200, count, count, count}`, kind = 0x1000.
+  Provenance: the layout and the kind gate are V (consumers plus a gdb trace of the pass). The values are H: a flat
+  scene, chosen so that no divide is by 0 and AE sees mid grey. Inner commit `12b3f37`.
+* **Result.** l1: 3/3 lever OFF → ON cycles. Each powered off after 4–10 s (factor 7, warm), came back HOT, and
+  MENU worked afterwards. The q1L oops is gone. The longer acceptance run is in §4.5.
+
+## 14. USB after a HOT resume, and two harness traps
+
+* **The kernel side (V, objdump + gdb).** `fusb_otg` keeps a control state at `g_fusb + 0x80`: 1 = stopped,
+  2 = started.
+  * `fusb_stop_control` (0x401D9884, ioctl from userland's `UsbControl` thread) disables GIC 232/233 and sets
+    state 1. It runs early in every off sequence.
+  * `fusb_otg_suspend` / `_resume` (UDIF channels 0–7) do nothing while the state is 1. So after a HOT resume the
+    VBUS interrupt stays disabled until `UsbControl` calls `fusb_start_control` (0x401D9918) again.
+  * Measured: about 1 s after the wake, `start_control` re-enables both IRQs and **samples otg+0x10 directly**
+    (`fusb_notify_vbus(level)`). A cable that was plugged in meanwhile is therefore still seen.
+* **Result (u6, det mode).** An APO HOT resume, then `pmca-console info` 3 s after the wake: `start_control` →
+  `notify_vbus(present)` → enumeration → "ILCE-5000". USB works after HOT resume.
+* **Harness trap 1: a 10 s power save racing a USB session.** With a 10 s power-save time, a USB session started
+  ≥ 10 s after the last key lands in the off sequence (`stop_control` → VBUS IRQ disabled → the camera powers off
+  under the client). That was every "USB after HOT" failure seen in this work (m8). Connect right after the wake,
+  or use a longer power-save time.
+* **HMP `xp` of the GIC distributor used to kill QEMU.** `xp` on 0xF8001000–0xF8001FFF segfaulted QEMU in upstream
+  `gic_get_current_cpu`: the monitor thread has no `current_cpu` (core u1). Fixed: such debug reads now answer as
+  CPU 0 (`hw/intc/arm_gic.c`).
+* **gdb stub and `system_wakeup`.** Attaching gdb to a *suspended* VM makes HMP `system_wakeup` a no-op: the run
+  state becomes debug. Attach after the wake.
+
+## 15. USB model fixes (§10 findings) and the stress run
+
+**Changes** (`hw/usb/cxd90014_usbhdc.c`, `tools/pmca-socket/socket.py`, chardev `nodelay=on`):
+
+| §10 # | Fix |
+|---|---|
+| 1 | `socket.py`: after a CANCEL, a completion that crossed it on the wire with a status other than CANCELLED is returned as the result. |
+| 2 | `au_send` queues the frame and writes it non-blocking. The rest goes out from a chardev watch (`G_IO_OUT`), so no write blocks the BQL. `_recvall` takes 1 MiB chunks into a bytearray. |
+| 3 | `TCP_NODELAY` on both ends. |
+| 4 | BUFWR on an IN endpoint clears status bit 27 (endpoint empty). |
+| 5 | EPCMD INIT and STALL-clear drop the leftover IN bytes (`left`). |
+| 6 | DMA OUT overflow: the rest of the packet stays in the endpoint buffer (full, ST26) instead of being dropped. |
+| 7 | The kick guard logs when it is hit (0 times in the stress run). |
+| 8 | A bad A5KU header is reported and the connection is dropped (the client reconnects in sync) instead of reading garbage. |
+| H1 | A reconnect within 500 ms of guest time keeps VBUS off for that long, so the firmware's level-sampling VBUS handler sees the unplug. |
+
+**Stress run us1** (det, `tools/…/usbstress.sh`, 5 rounds). Each round runs `info`, then `install -f` of a 0.3 MB APK,
+then an install killed after 3–8 s (unplug mid-transfer), then `info` again.
+* Transport: 0 bad headers, 0 kick-guard hits, no stall inside a session. Every session that the camera accepted
+  completed. After every mid-transfer unplug, the next `info` succeeded (5/5).
+* **Failures: the camera does not accept a second connection soon after a clean session** (round 1 install, rounds
+  2–5 `info`).
+  * Trace: VBUS on, the A5KU hello is answered, but the gadget never pulls up (`attached` never comes) for
+    60–180 s.
+  * The screen meanwhile shows "촬영 모드 전환" (*switching shooting mode*) or a half-drawn shooting OSD, and the
+    power-save timer does not run (m11: no APO within 240 s after a USB session).
+  * A session cut mid-transfer does not leave the camera in that state.
+* **Diagnosis (not a USB-model defect).** Leaving USB mode makes the ModelManager switch from ModelUsbMtp back to
+  the shooting tree. That switch needs the camera engine's mode change (`EE_STOP` / camera-mode sequencer,
+  `RE_SD_MEDIA_SERVICE.md` §2, §10), which completes late or not at all in the emulator. The same stall blocks
+  inserting a card without a database (repair model) and the power save after USB. **This is the largest open
+  fidelity gap** found in this work. Next step: time the `EE_STOP_CMD` → `EE_STOP_CMP` path after a USB detach with
+  the probe set of `RE_SD_MEDIA_SERVICE.md` §8.
+
+## 16. Lens line: the startup handshake regression and the next wall
+
+Files: `hw/misc/cxd90014_lens.c`, `hw/char/pl011.c` (`rx-timeout`), `hw/arm/sony_a5000.c` (UART1 wiring).
+Run with `A5K_LENS=ekit` (det mode).
+
+* **Symptom.** The body sent block 01 and block 07, got the 01 answer, and never took the 07 answer. After the sync
+  timeout (about 1.9 s) it logged `[BL]DETACH RETRY count:1..4` and `FORCE LENS DETACH`, ending in BL state 0xF2
+  (`xp 0x83D707C8`). The same happened in MTTCG mode, so it was not a det-mode effect.
+* **Who reads the RX ring (gdb hbreak, ln14 / ln17).** `43993840` (RX poll: ch0 `+0x04` progress plus up to 16
+  bytes read from the UART1 FIFO by PIO) is called only from `43a4a730`. That runs in the IRQ handler of
+  **Linux IRQ 126**: the `irq_desc` at 0x403652A0 starts with 0x7E. IRQ 126 = GPIO P0.5 = the lens' "H1 echo"
+  line (121 + 5, `RE_LENS_EMOUNT.md` §2). The GPIO model holds an edge interrupt for 1 ms, so each P0.5 edge gives
+  about 1 ms of repeated polls.
+* **Root cause.** The model drove P0.5 as "the level of P5.4 sampled 1 ms after its last edge". Before the timer fix,
+  late one-shots kept P5.4 high for 2–3 ms per frame. With exact timers a short frame holds P5.4 high for its TX plus
+  450 µs (block 07: 0.66 ms). The pulse was swallowed, P0.5 never moved, and nothing polled the ring.
+* **Model now** (all delays `[hypothesis]`):
+  * P0.5 is a delay line of P5.4 edges: 1 ms in the handshake, 50 µs in UART mode.
+  * In UART mode the falling edge also waits until the reply and the UART receive timeout are over. An edge during a
+    long reply (block 08: 210 bytes, 2.8 ms) handed the body a partial packet (DATASIZE_NG class).
+  * The reply streams at 750 kbaud from 50 µs after P5.4 falls.
+  * The RX DMA takes it in bursts of 8 bytes (UART1 IFLS = 0x12, RX 1/2), handed over at the body's `+0x04` reads.
+    The last `len % 8` bytes go into the UART1 RX FIFO through its chardev.
+  * UART1 is a PL011 with the new `rx-timeout=on` option and a 48 MHz UARTCLK (IBRD 4 / FBRD 0 is av-cam's 750 000
+    baud setting). It raises RTIS 32 bit periods later. av-cam's `liro-151` handler clears it, and the poll reads
+    the tail by PIO.
+* **Result** (ln19–ln21): 01, 07, 0B, 08, 09, 0D, 10 and 0A are all answered first try, every power-up.
+* **Next wall (open).** 8.6 s after block 0A, with no traffic in between, the body drops P2.11 and the lens supply
+  (sub-micro TLV 0x0A data[1] 0x21 → 0x20) and starts again: `[BL]DETACH RETRY count:1 debug:0`, no SYNC TIMEOUT.
+  After four tries: `FORCE LENS DETACH`, BL 0xF2. No type-1 frame (the periodic Info 5/6 traffic of §11.8) is ever
+  requested.
+  * So after the init the body waits for something the emulator does not produce. Candidates: the live-view VD-driven
+    lens sync (`RE_LENS_EMOUNT.md` §11.8–11.10, AE control never started), or a lens-side line state after init (P0.5
+    idle level) [?].
+  * The screen keeps the shooting OSD. Shutter and MOVIE show the stock "check the lens" dialogs, as with no lens.
+* **Regression checks.** No lens: shell 9.0 s, MENU, shell alive (r1). Lens: shell 9.2 s, shell alive (r2).
+  UART0 / UART2 do not use `rx-timeout`.

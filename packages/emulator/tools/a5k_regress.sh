@@ -12,7 +12,8 @@
 #   and that the guest shell is alive at the end.
 #
 # Usage: tools/a5k_regress.sh [-n CYCLES] [-m mttcg|det] [-q QEMU] [-s SD.img] [-k]
-#   -m det   = deterministic SMP mode (docs/RE/emulator/RE_EMULATOR_FIDELITY.md section 4)
+#   -m det   = deterministic SMP mode, A5K_DET=1 (default; docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+#              section 4); -m mttcg = the multi-threaded TCG mode
 #   -k       = keep the work dir (NAND clone, logs, screendumps)
 # Env: MONP / SHP / USBP ports (default 55780 / 55781 / 55782), A5K_FW (firmware dir),
 #      NAND (clean NAND, default state/a5000_clean.nand), PMCA (Sony-PMCA-RE checkout),
@@ -23,16 +24,15 @@
 # Exit status: number of failed checks. Never touches a real camera.
 set -u
 E="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$E/../.." && pwd)"
-N=5; MODE=mttcg; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD=""; KEEP=0
+N=5; MODE=det; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD=""; KEEP=0
 while getopts "n:m:q:s:k" o; do case $o in
   n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; k) KEEP=1;; *) exit 64;; esac; done
 MONP=${MONP:-55780}; SHP=${SHP:-55781}; USBP=${USBP:-55782}
 CLEAN=${NAND:-$E/state/a5000_clean.nand}; PMCA=${PMCA:-$R/packages/tools/Sony-PMCA-RE}
 W=$(mktemp -d "${TMPDIR:-/tmp}/a5k_regress.XXXXXX"); T0=$(date +%s); FAIL=0
 case $MODE in
-  mttcg) XA=();;
-  det) XA=(-accel tcg,thread=single,rr-parallel=on,rr-quantum=100000,rr-irqoff-grace=4096,rr-shift-min=1,rr-shift-max=4
-           -icount shift=auto,sleep=on);;
+  mttcg) XA=(); export A5K_DET=0;;
+  det) XA=(); export A5K_DET=1;;       # flag bundle lives in run.sh (DET_ARGS)
   *) echo "mode mttcg|det"; exit 64;;
 esac
 mon(){ timeout 20 python3 -I "$E/tools/mon.py" $MONP "$1" 2>&1; }
@@ -52,6 +52,27 @@ nz = sum(1 for b in p[::97] if b > 16) / max(1, len(p[::97]))
 print("%s %.3f" % (hashlib.md5(p).hexdigest()[:12], nz))
 PY
 }
+# shell-dead auto-diagnosis (RE_EMULATOR_FIDELITY.md section 7): what is down -- the VM,
+# the host socket, the guest UART (PL011 UART2 0xF2002000: FR/CR/IMSC/RIS, side-effect free
+# reads; DR is never read), or the guest itself (kernel log tail via the monitor)
+shell_diag(){
+  echo "  --- shell diagnosis ($1)"
+  echo "  vm: $(mon 'info status' | tr -d '\r' | grep -o 'VM status: .*')"
+  echo "  chardev: $(mon 'info chardev' | tr -d '\r' | grep -i "$SHP" | head -1)"
+  echo "  host socket: $(ss -tnH state all "( sport = :$SHP )" 2>/dev/null | awk '{printf "%s ", $1}')"
+  local fr cr im ri
+  fr=$(mon 'xp /1wx 0xF2002018' | awk '/:/{print $2}'); cr=$(mon 'xp /1wx 0xF2002030' | awk '/:/{print $2}')
+  im=$(mon 'xp /1wx 0xF2002038' | awk '/:/{print $2}'); ri=$(mon 'xp /1wx 0xF200203C' | awk '/:/{print $2}')
+  echo "  uart2: FR=$fr (TXFF bit5, RXFE bit4, BUSY bit3) CR=$cr IMSC=$im RIS=$ri"
+  awk -v f=$((fr)) -v c=$((cr)) -v m=$((im)) -v r=$((ri)) 'BEGIN{
+    if (!and(c,1)) print "  => UART disabled (CR.UARTEN=0): the guest closed or never opened ttyAM1";
+    else if (!and(c,0x200)) print "  => receiver disabled (CR.RXE=0)";
+    else if (!and(m,0x10)) print "  => RX interrupt masked (IMSC.RXIM=0): no getty/shell reading ttyAM1";
+    else if (!and(f,0x10)) print "  => RX FIFO holds unread data: the reader is not scheduled (guest hang?)";
+    else if (and(f,0x20)) print "  => TX FIFO full: output stalled (printk under port lock?)";
+    else print "  => UART looks open and idle" }'
+  python3 -I "$E/tools/klog.py" $MONP 2>/dev/null | tail -6 | sed 's/^/  klog: /'
+}
 jif(){ local w; w=$(mon 'xp /1wx 0x80360240' | awk '/:/{print $2}'); echo $((w)); }
 cleanup(){ mon quit >/dev/null 2>&1; sleep 1; [ $KEEP = 1 ] && echo "work dir: $W" || rm -rf "$W"; }
 trap cleanup EXIT
@@ -68,7 +89,7 @@ cp "$CLEAN" "$W/run.nand"
 echo "a5k_regress: mode $MODE, $N APO cycles, qemu $QEMU, work $W"
 
 # 1. boot
-if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; exit $FAIL; fi
+if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; shell_diag boot; exit $FAIL; fi
 sleep 45
 read -r h0 nz0 <<<"$(frame shoot)"
 awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && ok "boot: panel not black ($nz0 lit)" || bad "boot: panel black ($nz0 lit)"
@@ -95,7 +116,7 @@ if [ "$N" -gt 0 ]; then
     while [ $(( $(date +%s) - t )) -lt 600 ]; do st=$(mon 'info status'); case "$st" in *suspended*) break;; esac; sleep 2; done
     case "$st" in *suspended*) ;; *) bad "apo: cycle $c did not suspend in 600 s"; break;; esac
     sleep 2; mon system_wakeup >/dev/null
-    if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; break; fi
+    if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; shell_diag "apo $c"; break; fi
     u=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
     if [ "${u:-0}" -lt "$pu" ]; then bad "apo: cycle $c uptime went back (cold boot)"; break; fi
     pu=${u:-0}; echo "[$(el)s] apo cycle $c: suspended after $(( $(date +%s) - t ))s, HOT resume, uptime $u"
@@ -121,7 +142,7 @@ if [ -n "$SD" ]; then
     && ok "sd: card in/out, shell alive (frames $hi $hc)" || bad "sd: card in/out"
 else echo "[$(el)s] SKIP sd: no -s image"; fi
 
-T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || bad "end: shell dead"
+T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || { bad "end: shell dead"; shell_diag end; }
 grep -q "Unhandled fault\|Internal error" "$W/qemu.log" && bad "kernel fault in the board log"
 echo "a5k_regress: $FAIL failed check(s), runtime $(el) s"
 exit $FAIL

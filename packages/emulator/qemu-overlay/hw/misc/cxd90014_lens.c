@@ -11,7 +11,15 @@
  *              body transmits; av-cam 43993AD4)
  *   in  1  P2.11 output latch, body "H2" (handshake; later UART1 TXD)
  *   in  2  lens supply (sub-micro slot-B power ack, TLV 0x03 data[3] bit0)
- *   out 0  P0.5  "H1 echo" = P5.4 after 1 ms [hypothesis: delay]
+ *   out 0  P0.5  "H1 echo" = every P5.4 edge, 1 ms later in the
+ *              handshake, LENS_TURN_NS later in UART mode, where the
+ *              falling edge also waits until the reply has left the lens
+ *              [hypothesis: delays].  A delay line, not a level sampled
+ *              after 1 ms: a short body frame holds P5.4 high for less
+ *              than 1 ms, and av-cam polls its RX ring on the P0.5 edge
+ *              interrupt (GIC 126 -> 43a4a730 -> 43993840); a swallowed
+ *              pulse left the reply unread and the body gave up after
+ *              block 07
  *   out 1  P2.10 "H2 echo" = P2.11 after 1 ms, only in the handshake
  *              (9.2); in UART mode the pin is UART1 RXD and idles high
  * Serial side: a cxd90014-mdma peer (cxd90014_mdma_set_periph): body frames
@@ -42,11 +50,11 @@
  *   10 (2 B): [1] bit0 = 0 (436B7C60).
  *   all others (08, 0A, 0B, 0D, any later id): zero-filled [hypothesis:
  *      only presence is checked, 9.5].
- * Timing: the reply is due ~0.6 ms after the body's P5.4 falls (the body
- * holds it high for its TX + 450 us, 9.3) [hypothesis, 9.7: 0.5-1 ms is
- * a safe target]; never while P5.4 is high (P5.4 acts as the body's
- * "request to send" [hypothesis]).  A due reply is copied into the ring
- * at the body's next read of the RX channel's +0x04 (lens_rx_pull).
+ * Timing: the reply starts ~50 us after the body's P5.4 falls (the body
+ * holds it high for its TX + 450 us, 9.3) [hypothesis] and streams at the
+ * line rate; never while P5.4 is high (P5.4 acts as the body's "request
+ * to send" [hypothesis]).  The bytes that have arrived are copied into
+ * the ring at the body's reads of the RX channel's +0x04 (lens_rx_pull).
  * A new body frame replaces a reply that was never taken.
  *
  * Open: periodic type-1 traffic (blocks 5/6, focus/zoom/aperture state),
@@ -90,6 +98,7 @@
 #include "qemu/timer.h"
 #include "qom/object.h"
 #include "hw/dma/cxd90014_mdma.h"
+#include "chardev/char.h"
 #include "trace.h"
 
 #define TYPE_A5K_LENS "a5k-lens"
@@ -98,7 +107,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
 #define LENS_UART_DR        0xF2001000u     /* UART1 DR (1.2) */
 #define LENS_NS_PER_BYTE    13333           /* 10 bits at 750 kbaud */
 #define LENS_ECHO_NS        (1 * SCALE_MS)  /* hypothesis */
-#define LENS_REPLY_NS       (600 * SCALE_US) /* after P5.4 falls, hyp. */
+#define LENS_TURN_NS        (50 * SCALE_US) /* P5.4 fall -> start bit, hyp. */
+#define LENS_RX_BURST       8               /* UART1 IFLS RX 1/2 = 8 B */
 #define LENS_MAXF           1024
 
 enum { LENS_OFF, LENS_HS, LENS_UART };
@@ -112,11 +122,18 @@ struct LensState {
     int state;
     bool h2_seen;               /* P2.10 echoed high in this handshake */
     QEMUTimer *echo_t;
-    QEMUTimer *reply_t;
+    QEMUTimer *p05_t;           /* P0.5 delay line */
+    int64_t p05_at[8];
+    int p05_lv[8];
+    int p05_n;
     uint8_t reply[LENS_MAXF];
     size_t reply_len;
     size_t reply_pos;
-    bool reply_due;
+    int64_t reply_start;        /* first byte's start bit (0 = not yet) */
+    size_t reply_dma;           /* bytes the RX DMA moves; rest stay in FIFO */
+    bool tail_sent;             /* FIFO residue written to the UART */
+    QEMUTimer *tail_t;
+    Chardev *uart;              /* UART1's chardev (machine) */
     uint32_t frames;
     uint8_t power_class;        /* property: block 7 [1] bits1:0 */
     uint8_t drive_mode;         /* property: block 9 [1] bits1:0 */
@@ -166,7 +183,6 @@ static const uint8_t lens_caps[] = {
 static void lens_echo_cb(void *opaque)
 {
     LensState *s = opaque;
-    int e0 = s->state != LENS_OFF && s->in[0];
     int e1;
 
     if (s->state == LENS_HS) {
@@ -177,14 +193,47 @@ static void lens_echo_cb(void *opaque)
     } else {
         e1 = s->state == LENS_UART;     /* UART line idles high */
     }
-    if (e0 != s->echo[0]) {
-        s->echo[0] = e0;
-        qemu_set_irq(s->out[0], e0);
-    }
     if (e1 != s->echo[1]) {
         s->echo[1] = e1;
         qemu_set_irq(s->out[1], e1);
     }
+}
+
+static void lens_p05_cb(void *opaque)
+{
+    LensState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    while (s->p05_n && s->p05_at[0] <= now) {
+        int e0 = s->state != LENS_OFF && s->p05_lv[0];
+
+        if (e0 != s->echo[0]) {
+            s->echo[0] = e0;
+            qemu_set_irq(s->out[0], e0);
+        }
+        s->p05_n--;
+        memmove(s->p05_at, s->p05_at + 1, s->p05_n * sizeof(s->p05_at[0]));
+        memmove(s->p05_lv, s->p05_lv + 1, s->p05_n * sizeof(s->p05_lv[0]));
+    }
+    if (s->p05_n) {
+        timer_mod(s->p05_t, s->p05_at[0]);
+    }
+}
+
+static void lens_p05_push(LensState *s, int64_t at, int level)
+{
+    if (s->p05_n == ARRAY_SIZE(s->p05_at)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "a5k-lens: P5.4 toggles faster than "
+                      "the P0.5 delay line holds\n");
+        return;
+    }
+    if (s->p05_n && at < s->p05_at[s->p05_n - 1]) {
+        at = s->p05_at[s->p05_n - 1];
+    }
+    s->p05_at[s->p05_n] = at;
+    s->p05_lv[s->p05_n] = level;
+    s->p05_n++;
+    timer_mod(s->p05_t, s->p05_at[0]);
 }
 
 static void lens_set_state(LensState *s, int st)
@@ -196,39 +245,73 @@ static void lens_set_state(LensState *s, int st)
 }
 
 /*
- * The reply is due (its last byte has arrived at the body's UART).  The
- * bytes are handed to the RX ring when the body next reads ch0 +0x04
- * (lens_rx_pull), i.e. in the vCPU's own MMIO order: the RX poll 43993840
- * reads +0x04, then stops and re-arms ch0, so bytes written between that
- * read and the stop from the timer thread would be lost (observed as
- * "[BL]SYNC TIMEOUT" at random init steps).  On the real chip that window
- * is a few bus cycles.
+ * The reply goes out on the wire from LENS_TURN_NS after the body's P5.4
+ * falls, one byte per LENS_NS_PER_BYTE, into UART1 (RX FIFO trigger 1/2 =
+ * 8 bytes, DMACR RXDMAE).  The RX DMA takes the bytes in bursts of
+ * LENS_RX_BURST; the last len % 8 stay in the FIFO, and the UART raises its
+ * receive timeout 32 bit periods after the last byte.  av-cam's UART1
+ * interrupt (liro-151) then runs the RX poll 43993840: received = ch0 +0x04
+ * progress + up to 16 bytes read from the FIFO by PIO (RE_LENS_EMOUNT.md
+ * 9.3 step 4).  [hypothesis: a reply of a multiple of 8 bytes would leave
+ * the FIFO empty and raise no timeout; the last burst is kept in the FIFO
+ * then, no startup reply has that length.]
+ *
+ * The DMA part is handed to the RX ring when the body reads ch0 +0x04
+ * (lens_rx_pull), in the vCPU's own MMIO order: 43993840 reads +0x04 and
+ * then stops and re-arms ch0, so bytes written in between from a timer
+ * would be lost ("[BL]SYNC TIMEOUT" at random init steps).
+ *
+ * Before (reply copied at the first +0x04 read 0.6 ms after P5.4 fell, no
+ * UART interrupt) the body only saw a reply when some unrelated poll
+ * happened to read +0x04 late enough; once the timers kept exact time it
+ * gave up after block 07.
  */
-static void lens_reply_cb(void *opaque)
-{
-    LensState *s = opaque;
-
-    if (s->reply_len && s->state == LENS_UART) {
-        s->reply_due = true;
-    }
-}
-
 static void lens_rx_pull(void *opaque)
 {
     LensState *s = opaque;
-    size_t n;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    size_t arrived, n;
 
-    if (!s->reply_due || !s->reply_len || s->state != LENS_UART) {
+    if (!s->reply_start || !s->reply_len || s->state != LENS_UART ||
+        now < s->reply_start) {
+        return;
+    }
+    arrived = (now - s->reply_start) / LENS_NS_PER_BYTE;
+    arrived = MIN(s->reply_dma, arrived - arrived % LENS_RX_BURST);
+    if (arrived <= s->reply_pos) {
         return;
     }
     n = cxd90014_mdma_periph_rx(s->mdma, s->reply + s->reply_pos,
-                                s->reply_len - s->reply_pos);
+                                arrived - s->reply_pos);
     trace_a5k_lens_reply(s->reply_len, s->reply_pos, n, s->reply[5],
                          qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
     s->reply_pos += n;
-    if (s->reply_pos >= s->reply_len) {
+    if (s->reply_pos >= s->reply_dma && s->tail_sent) {
         s->reply_len = 0;
-        s->reply_due = false;
+        s->reply_start = 0;
+    }
+}
+
+/* the last byte is on the wire: the FIFO residue goes into UART1 */
+static void lens_tail_cb(void *opaque)
+{
+    LensState *s = opaque;
+    size_t r;
+
+    if (!s->reply_len || s->state != LENS_UART || s->tail_sent) {
+        return;
+    }
+    r = s->reply_len - s->reply_dma;
+    if (s->uart && qemu_chr_be_can_write(s->uart) >= r) {
+        qemu_chr_be_write(s->uart, s->reply + s->reply_dma, r);
+    } else {
+        qemu_log_mask(LOG_GUEST_ERROR, "a5k-lens: UART1 cannot take the "
+                      "%zu-byte reply tail\n", r);
+    }
+    s->tail_sent = true;
+    if (s->reply_pos >= s->reply_dma) {
+        s->reply_len = 0;
+        s->reply_start = 0;
     }
 }
 
@@ -251,16 +334,46 @@ static void lens_in(void *opaque, int n, int level)
         } else if (!level) {
             lens_set_state(s, LENS_OFF);
             s->reply_len = 0;
-            s->reply_due = false;
-            timer_del(s->reply_t);
+            s->reply_start = 0;
+            timer_del(s->tail_t);
+            s->p05_n = 0;
+            timer_del(s->p05_t);
+            if (s->echo[0]) {
+                s->echo[0] = 0;
+                qemu_set_irq(s->out[0], 0);
+            }
         }
     } else if (n == 0 && old && !level) {
         /* P5.4 falls: end of handshake step 2, or end of a body frame */
         if (s->state == LENS_HS && s->h2_seen) {
             lens_set_state(s, LENS_UART);
         } else if (s->state == LENS_UART && s->reply_len) {
-            timer_mod(s->reply_t, now + LENS_REPLY_NS);
+            s->reply_start = now + LENS_TURN_NS;
+            /* last stop bit, then the UART's own 32-bit timeout follows */
+            timer_mod(s->tail_t, s->reply_start +
+                      (int64_t)s->reply_len * LENS_NS_PER_BYTE);
         }
+    }
+    if (n == 0) {
+        int64_t at = now + LENS_ECHO_NS;
+
+        if (s->state == LENS_UART) {
+            /*
+             * UART mode: P0.5 follows P5.4 after the lens' turnaround, and
+             * its fall waits for the reply plus the UART's receive timeout
+             * (32 bits) [hypothesis].  Every P0.5 edge makes av-cam poll
+             * its RX ring for ~1 ms (GIC 126, held by the GPIO model), so
+             * an edge while the reply is still on the wire hands the body
+             * a partial packet (DATASIZE_NG); the 1 ms handshake echo did
+             * exactly that on block 08 (202 bytes, 2.8 ms).
+             */
+            at = now + LENS_TURN_NS;
+            if (!level && s->reply_len && s->reply_start) {
+                at = MAX(at, s->reply_start +
+                             (int64_t)(s->reply_len + 4) * LENS_NS_PER_BYTE);
+            }
+        }
+        lens_p05_push(s, at, level);
     }
     timer_mod(s->echo_t, now + LENS_ECHO_NS);
 }
@@ -365,13 +478,14 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
     r[o - 1] = 0x55;
     s->reply_len = o;
     s->reply_pos = 0;
-    s->reply_due = false;
+    s->reply_start = 0;
+    s->reply_dma = o - (o % LENS_RX_BURST ? o % LENS_RX_BURST : LENS_RX_BURST);
+    s->tail_sent = false;
+    timer_del(s->tail_t);
     /*
-     * Sent LENS_REPLY_NS after P5.4 falls (lens_in).  No fixed-delay
-     * fallback: the body holds P5.4 for its TX + 450 us + timer latency
-     * (observed 2.6 ms after TX done under TCG), and a reply that arrives
-     * while P5.4 is still high is not taken as the answer (the body then
-     * stalls into "[BL]SYNC TIMEOUT").
+     * Sent from LENS_TURN_NS after P5.4 falls (lens_in): P5.4 is the
+     * body's "request to send" [hypothesis]; the body holds it for its TX
+     * + 450 us.
      */
 }
 
@@ -394,9 +508,11 @@ static void lens_reset(DeviceState *dev)
     s->state = LENS_OFF;
     s->h2_seen = false;
     s->reply_len = 0;
-    s->reply_due = false;
+    s->reply_start = 0;
     timer_del(s->echo_t);
-    timer_del(s->reply_t);
+    timer_del(s->tail_t);
+    timer_del(s->p05_t);
+    s->p05_n = 0;
 }
 
 static void lens_init(Object *obj)
@@ -406,11 +522,13 @@ static void lens_init(Object *obj)
     qdev_init_gpio_in(DEVICE(obj), lens_in, 3);
     qdev_init_gpio_out(DEVICE(obj), s->out, 2);
     s->echo_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_echo_cb, s);
-    s->reply_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_reply_cb, s);
+    s->tail_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_tail_cb, s);
+    s->p05_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_p05_cb, s);
 }
 
 static const Property lens_props[] = {
     DEFINE_PROP_LINK("mdma", LensState, mdma, TYPE_DEVICE, DeviceState *),
+    DEFINE_PROP_LINK("uart", LensState, uart, TYPE_CHARDEV, Chardev *),
     DEFINE_PROP_UINT8("power-class", LensState, power_class, 1),
     DEFINE_PROP_UINT8("drive-mode", LensState, drive_mode, 0),
     /*

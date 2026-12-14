@@ -32,6 +32,7 @@
 #include "migration/vmstate.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qom/object.h"
 #include "system/runstate.h"
@@ -86,6 +87,17 @@ static uint32_t chan_count(CXDChan *c)
         return c->base_count;
     }
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (now < c->base_ns) {
+        /*
+         * QEMU_CLOCK_VIRTUAL went backwards (an accel bug, see
+         * icount-common.c): muldiv64 would turn the negative delta into a
+         * count ~1271 s ahead.  The hardware counter never runs backwards.
+         */
+        warn_report_once("cxd4115-timer: virtual clock behind channel %d "
+                         "time base by %" PRId64 " ns", c->idx,
+                         c->base_ns - now);
+        return c->base_count;
+    }
     uint64_t ticks = muldiv64(now - c->base_ns, chan_hz(c),
                               NANOSECONDS_PER_SECOND);
     return c->base_count + (uint32_t)ticks;

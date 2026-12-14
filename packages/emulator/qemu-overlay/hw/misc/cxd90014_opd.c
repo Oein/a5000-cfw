@@ -27,7 +27,28 @@
  *               436ADB7A clears 512 words at 0xF3031000) and +0x17C0..
  *               +0x17FC (FOPD output address 0x9EC00000 at +0x17C0,
  *               439739F0): read back as written.
- * No data is moved (the OPD tables / results are not written).
+ *   +0x1098     descriptor bus address (zone layout: column boundaries at
+ *               +0x10, 12 bytes = 11 columns, row boundaries at +0x1C, 10
+ *               bytes = 9 rows; firmware-built, double-buffered per frame).
+ *   +0x109C     result block bus address (CPU address = bus | 0x80000000;
+ *               the firmware keeps the same block in global 0x43E33058).
+ *   +0x1084     pass mode: 0 in the live-view passes (439758B2), 0x1100 in
+ *               the synchronous capture pass 43973F50.
+ *
+ * Result block (docs/RE/emulator/RE_EMULATOR_FIDELITY.md section 13; layout
+ * inferred from the consumers 439AC010, 439ABE9C, 439AC0C8, 439AC034):
+ *   +0x000  99 cells {u16 count, u16 pad, u32 sumA, u32 sumB} (copied whole
+ *           into the capture record grid, 0x4A4 bytes; the RAW develop's
+ *           marshaller 437904F8 divides sumA by count and asserts on 0)
+ *   +0x4A8  0x90 bytes, +0x600 99 x u32: copied raw, meaning unknown (0)
+ *   +0x538  99 x u16, +0x78C 99 x {u32, s32 a, u32 n, s32 b} (the firmware
+ *           derives a*0x2000/n and b*0x2000/n per zone = colour ratios)
+ *   +0xF48  u16 pass kind; 0x1000 = 99-zone result present (439AC010)
+ * On a capture-mode completion (+0x1084 bit 12) the model writes a flat
+ * mid-grey result: count = zone area from the descriptor, sumA = sumB =
+ * count * 0x200, unity colour ratios.  hypothesis: real values come from
+ * the sensor; the scale of count and of the sums is not known.  The
+ * live-view passes are left without results as before.
  */
 
 #include "qemu/osdep.h"
@@ -38,6 +59,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qom/object.h"
+#include "system/address-spaces.h"
 #include "trace.h"
 
 #define TYPE_CXD_OPD "cxd90014-opd"
@@ -70,10 +92,65 @@ static void opd_update(CxdOpdState *s)
     }
 }
 
+#define OPD_MODE        0x1084
+#define OPD_DESC        0x1098
+#define OPD_RESULT      0x109C
+#define OPD_MODE_ZONES  0x1000u
+#define OPD_RES_KIND    0xF48
+#define OPD_ZCOLS       11
+#define OPD_ZROWS       9
+#define OPD_MIDGREY     0x200       /* hypothesis: per-pixel mean */
+
+static hwaddr opd_bus_to_pa(uint32_t bus)
+{
+    return bus < 0x20000000 ? (hwaddr)bus | 0x80000000 : 0;
+}
+
+static void opd_write_result(CxdOpdState *s)
+{
+    hwaddr res = opd_bus_to_pa(R(OPD_RESULT));
+    hwaddr desc = opd_bus_to_pa(R(OPD_DESC));
+    uint8_t cb[OPD_ZCOLS + 1] = { 0 }, rb[OPD_ZROWS + 1] = { 0 };
+    g_autofree uint8_t *b = g_malloc0(OPD_RES_KIND + 2);
+
+    if (!res) {
+        return;
+    }
+    if (desc) {
+        address_space_read(&address_space_memory, desc + 0x10,
+                           MEMTXATTRS_UNSPECIFIED, cb, sizeof(cb));
+        address_space_read(&address_space_memory, desc + 0x1C,
+                           MEMTXATTRS_UNSPECIFIED, rb, sizeof(rb));
+    }
+    for (int z = 0; z < OPD_ZCOLS * OPD_ZROWS; z++) {
+        int c = z % OPD_ZCOLS, r = z / OPD_ZCOLS;
+        int dx = cb[c + 1] > cb[c] ? cb[c + 1] - cb[c] : 4;
+        int dy = rb[r + 1] > rb[r] ? rb[r + 1] - rb[r] : 3;
+        uint32_t n = MIN(dx * dy * 64, 0xFFFF);  /* hypothesis: scale */
+        uint8_t *cell = b + z * 12, *rec = b + 0x78C + z * 16;
+
+        stw_le_p(cell, n);
+        stl_le_p(cell + 4, n * OPD_MIDGREY);
+        stl_le_p(cell + 8, n * OPD_MIDGREY);
+        stw_le_p(b + 0x538 + z * 2, OPD_MIDGREY);
+        stl_le_p(rec, n * OPD_MIDGREY);
+        stl_le_p(rec + 4, n);                   /* ratio a/n = 1.0 */
+        stl_le_p(rec + 8, n);
+        stl_le_p(rec + 12, n);                  /* ratio b/n = 1.0 */
+    }
+    stw_le_p(b + OPD_RES_KIND, OPD_MODE_ZONES);
+    address_space_write(&address_space_memory, res, MEMTXATTRS_UNSPECIFIED,
+                        b, OPD_RES_KIND + 2);
+}
+
 static void opd_done(void *opaque)
 {
     CxdOpdState *s = opaque;
     uint32_t units = 0;
+
+    if (R(OPD_MODE) & OPD_MODE_ZONES) {
+        opd_write_result(s);
+    }
 
     for (int k = 0; k < OPD_NUNIT; k++) {
         if (R(opd_unit[k] + 8) & 0xFF) {

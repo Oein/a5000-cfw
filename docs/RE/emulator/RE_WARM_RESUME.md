@@ -484,3 +484,12 @@ Fix (`qemu-overlay/hw/arm/sony_a5000.c`, `a5k_hot_backup_bootmode()`): on the HO
 Still open: about one suspend in three crashes before the power-off line drops (abort storm; `tsk_thread_helper` in `liro.ko` unlocks a waiter object after waking its owner, whose stack frame is gone). It is independent of HOT, also happens on a stock boot, and looks like a guest SMP race exposed by emulator timing. Retry the boot when it happens. (Root-caused in RE_LIRO_SUSPEND_RACE.) Only `system_wakeup` was tested, not the lever or S key.
 
 Harness note: HMP `sendkey down 300` as a keep-alive opens the "Scene Selection" dialog, which blocks the auto power off; send no keys while waiting for it.
+
+## 2026-12-14 — SS after stage 1: Blocker 2 resolved, the UI comes up
+
+The snapshot has no section over the RAM copy of Backup.bin (PA 0x82EC0000) or the MUMIN hand-off (below
+0x80028000): the bootloader builds both from the NAND. The board now runs stage 1 first on an SS power-on and
+loads the snapshot at stage 1's hand-over. `backup.ko` then serves Backup reads after the resume,
+`initialize_setting` no longer asserts, and the shooting UI comes up (by 40 s; MENU, half press, power save →
+HOT all work). `nand_lowmem.bin` is no longer used. The "quiescent, black panel" result of the one-off probe above
+came from the missing Backup copy, not from a missing engine handshake. `RE_EMULATOR_FIDELITY.md` §5.

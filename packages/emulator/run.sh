@@ -28,16 +28,22 @@
 #      A5K_QEMU=<binary>     qemu-system-arm to run (default qemu/build/qemu-system-arm)
 #      A5K_LOADER=<cpio>     stage-1 loader initramfs (default provision/loader.cpio)
 #      A5K_HANDOFF=<file>    bootloader hand-off page (default data/handoff_80021000.bin)
-#      A5K_WBI_SNAPSHOT=<dir> SS warm boot: restore the factory WBI RAM
-#                            snapshot (dir with ram.bin + map.tsv, device-
-#                            private) into DDR on a cold power-on and resume
-#                            it (~1 s) like the real camera, instead of a full
-#                            cold boot. ../../docs/RE/emulator/RE_WARM_RESUME.md
-#      A5K_SS_LOWMEM=<file>  override for the SS NAND/MUMIN hand-off at
-#                            0x80000000 (default: <A5K_WBI_SNAPSHOT>/nand_lowmem
-#                            .bin, captured once from a cold boot with
-#                            'pmemsave 0x80000000 0x21000 ...'); needed for
-#                            mumindrv to resume on SS (see RE_WARM_RESUME.md)
+#      A5K_WBI_SNAPSHOT=<dir> SS warm boot: on a cold power-on, run stage 1
+#                            (NAND work: MUMIN hand-off, Backup.bin RAM copy)
+#                            and then restore the factory WBI RAM snapshot (dir
+#                            with ram.bin + map.tsv, device-private) into DDR
+#                            and resume it like the real camera, instead of
+#                            vmlinux + initrd.  No ttyAM1 shell on SS.
+#                            ../../docs/RE/emulator/RE_WARM_RESUME.md
+#      A5K_DET=1             deterministic timing mode (single-thread round-robin
+#                            with parallel icount rounds, IRQs-off grace, idle
+#                            wait on the virtual-clock deadline; flag bundle in
+#                            DET_ARGS below, docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+#                            section 4).  RECOMMENDED for every fidelity run:
+#                            guest time = real time (auto shift 1..4), 0
+#                            liro.ko hangs / av-cam oopses / off stalls in the
+#                            acceptance runs.  Default 0 = MTTCG (faster under
+#                            no load, but host-timing dependent).
 E="$(cd "$(dirname "$0")" && pwd)"
 R="$(dirname "$E")"   # optional parent checkout (firmware/, backup/ next to this repo)
 # unpacked official updater: $A5K_FW, else ./firmware, else ../firmware
@@ -69,7 +75,12 @@ fi
 [ -f "$NAND" ] || { echo "run.sh: $NAND missing — run emulator/provision.sh first" >&2; exit 1; }
 [ -n "${A5K_LOADER:-}" ] || [ -f "$LOADER" ] || python3 -I "$E/provision/mkinitramfs.py" "$E/provision/loader.cpio" loader.sh >/dev/null
 WBISNAP="${A5K_WBI_SNAPSHOT:+,wbi-snapshot=$A5K_WBI_SNAPSHOT}"
-exec "$QEMU" \
+DET_ARGS=()
+if [ "${A5K_DET:-0}" = 1 ]; then
+  DET_ARGS=(-accel tcg,thread=single,rr-parallel=on,rr-quantum=100000,rr-irqoff-grace=4096,rr-shift-min=1,rr-shift-max=4
+            -icount shift=auto,sleep=on)
+fi
+exec "$QEMU" ${DET_ARGS[@]+"${DET_ARGS[@]}"} \
   -M "$M,submicro=on,submicro-frames=${A5K_SMFRAMES:-$E/data/submicro_frames.bin},nand=$NAND,loader=$LOADER,preload=${A5K_HANDOFF:-$E/data/handoff_80021000.bin}@0x80021000$WBISNAP${A5K_LENS:+,lens=$A5K_LENS}" \
   -m 512M -kernel "$F/vmlinux.bin" \
   ${A5K_SD:+-drive if=sd,file=$A5K_SD,format=raw} ${SER[@]+"${SER[@]}"} "$@"

@@ -46,6 +46,7 @@ CONTROLS = {
     "play":      ("p", "PLAY (playback)"),
     "movie":     ("r", "MOVIE (record start / stop)"),
     "lever":     ("o", "power lever (each press flips OFF / ON)"),
+    "flash":     ("f", "flash head (each press flips it up / down)"),
     "half":      ("s", "shutter half press (S1)"),
     "full":      ("shift-s", "shutter full press (S1 + S2)"),
     "tele":      ("t", "zoom lever tele (slow)"),

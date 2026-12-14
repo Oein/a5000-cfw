@@ -78,6 +78,7 @@
 #include "qemu/module.h"
 #include "qemu/queue.h"
 #include "qemu/timer.h"
+#include "qemu/error-report.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
 #include "trace.h"
@@ -174,6 +175,10 @@ struct CXDUsbHdcState {
     MemoryRegion mr_hdc, mr_hdmac, mr_otg;
     qemu_irq irq_hdc, irq_dma[2], irq_vbus, irq_id;
     CharBackend chr;
+    GByteArray *txq;        /* A5KU output not yet taken by the socket */
+    QEMUTimer *replug;      /* VBUS back on after a quick reconnect */
+    int64_t unplug_ns;
+    guint tx_watch;
 
     /* hdc */
     uint32_t regs[0x200];   /* 0x000-0x7FF plain storage */
@@ -316,6 +321,51 @@ static uint32_t cur_speed(CXDUsbHdcState *s)
 
 /* ----------------------------------------------------------- A5KU output */
 
+/*
+ * Output is queued and written without blocking: a whole IN transfer used to
+ * be written with qemu_chr_fe_write_all from the guest's MMIO write, which
+ * sleeps and retries on EAGAIN while holding the BQL, so a slow host reader
+ * froze the guest (docs/RE/emulator/RE_EMULATOR_FIDELITY.md section 10).
+ * Header and payload go out as one buffer (no Nagle/delayed-ACK gap).
+ */
+static gboolean au_tx_ready(void *do_not_use, GIOCondition cond, void *opaque);
+
+static void au_flush(CXDUsbHdcState *s)
+{
+    while (s->txq->len) {
+        int n = qemu_chr_fe_write(&s->chr, s->txq->data, s->txq->len);
+        if (n <= 0) {
+            break;
+        }
+        g_byte_array_remove_range(s->txq, 0, n);
+    }
+    if (s->txq->len && !s->tx_watch) {
+        s->tx_watch = qemu_chr_fe_add_watch(&s->chr, G_IO_OUT | G_IO_HUP,
+                                            au_tx_ready, s);
+        if (!s->tx_watch) {
+            g_byte_array_set_size(s->txq, 0);   /* backend gone */
+        }
+    }
+}
+
+static gboolean au_tx_ready(void *do_not_use, GIOCondition cond, void *opaque)
+{
+    CXDUsbHdcState *s = opaque;
+
+    s->tx_watch = 0;
+    au_flush(s);
+    return G_SOURCE_REMOVE;
+}
+
+static void au_tx_drop(CXDUsbHdcState *s)
+{
+    if (s->tx_watch) {
+        g_source_remove(s->tx_watch);
+        s->tx_watch = 0;
+    }
+    g_byte_array_set_size(s->txq, 0);
+}
+
 static void au_send(CXDUsbHdcState *s, uint8_t type, uint8_t ep, uint32_t id,
                     uint32_t arg, const uint8_t *p, uint32_t len)
 {
@@ -330,10 +380,11 @@ static void au_send(CXDUsbHdcState *s, uint8_t type, uint8_t ep, uint32_t id,
     stl_le_p(h + 8, len);
     stl_le_p(h + 12, arg);
     trace_cxd_usbhdc_au_tx(type, ep, id, arg, len);
-    qemu_chr_fe_write_all(&s->chr, h, AU_HDR);
+    g_byte_array_append(s->txq, h, AU_HDR);
     if (len) {
-        qemu_chr_fe_write_all(&s->chr, p, len);
+        g_byte_array_append(s->txq, p, len);
     }
+    au_flush(s);
 }
 
 static void au_send_words(CXDUsbHdcState *s, uint8_t type, uint32_t arg,
@@ -583,13 +634,23 @@ static void ep_out_put(CXDUsbHdcState *s, int n, uint8_t *p, uint32_t len)
         int k = ep_dma_ch(n);
         uint32_t rem = s->dmatci[k] - s->dmatc[k];
         uint32_t l = MIN(len, rem);
-        if (l < len) {
-            qemu_log_mask(LOG_UNIMP, "usbhdc: EP%d OUT packet of %u bytes "
-                          "overflows the DMA chunk (%u left), excess dropped\n",
-                          n, len, rem);
-        }
         dma_mem(s, k, true, p, l);
         s->dmatc[k] += l;
+        if (l < len) {
+            /*
+             * The packet is larger than what is left of the DMA chunk: the
+             * chunk ends full and the rest of the packet stays in the
+             * endpoint buffer for the driver's next DMA or PIO read
+             * [inferred: a FIFO does not discard data].
+             */
+            dma_end(s, k);
+            ram_rw(s, ep_bufaddr(s, n, e->usb), p + l, len - l, true);
+            e->cnt_hi[e->usb] = len - l;
+            e->full[e->usb] = true;
+            e->usb = (e->usb + 1) % ep_nbuf(e);
+            e->ctrl |= EPC_ST26;
+            return;
+        }
         if (len < ep_mps(e)) {
             s->dmas[k] |= 3;                    /* short packet / ZLP */
             if (len == 0) {
@@ -873,6 +934,10 @@ static void kick(CXDUsbHdcState *s)
             prog |= run_in(s, n);
         }
     } while (prog && ++guard < 100000);
+    if (prog) {
+        qemu_log_mask(LOG_GUEST_ERROR, "usbhdc: kick made progress 100000 "
+                      "times in a row, deferring the rest\n");
+    }
     s->kicking = false;
     hdc_update_irq(s);
 }
@@ -934,6 +999,8 @@ static void epcmd_write(CXDUsbHdcState *s, int n, uint32_t v)
         memset(e->cnt_lo, 0, sizeof(e->cnt_lo));
         memset(e->cnt_hi, 0, sizeof(e->cnt_hi));
         e->cpu = e->usb = 0;
+        /* data of a cancelled host IN must not leak into the next one */
+        g_byte_array_set_size(e->left, 0);
     }
     if (v & (1u << 0)) {                        /* START */
         e->ctrl |= EPC_EN;
@@ -943,6 +1010,7 @@ static void epcmd_write(CXDUsbHdcState *s, int n, uint32_t v)
     }
     if (v & (1u << 6)) {                        /* STALL clear */
         e->ctrl &= ~EPC_STALL;
+        g_byte_array_set_size(e->left, 0);
     }
     if (v & (1u << 7)) {
         qemu_log_mask(LOG_UNIMP, "usbhdc: EPCMD%d bit7 strobe\n", n);
@@ -956,6 +1024,9 @@ static void epcmd_write(CXDUsbHdcState *s, int n, uint32_t v)
             e->full[e->cpu] = true;
             e->len[e->cpu] = e->cnt_lo[e->cpu] & 0x7FF;
             e->cpu = (e->cpu + 1) % ep_nbuf(e);
+            if (e->ctrl & EPC_DIR_IN) {
+                e->ctrl &= ~EPC_ST27;           /* no longer empty (level) */
+            }
         }
     }
     if (v & (1u << 4)) {                        /* BUFRD */
@@ -1351,9 +1422,15 @@ static void au_receive(void *opaque, const uint8_t *buf, int size)
         const uint8_t *h = s->rx->data;
         uint32_t len = ldl_le_p(h + 8);
         if (lduw_le_p(h) != AU_MAGIC || len > AU_MAXLEN) {
-            qemu_log_mask(LOG_GUEST_ERROR, "usbhdc: bad A5KU header, "
-                          "dropping %u buffered bytes\n", s->rx->len);
+            /*
+             * The stream has no resync marker: dropping the buffer would
+             * leave the next read in the middle of a payload.  Drop the
+             * connection instead (= cable pulled); the client reconnects.
+             */
+            error_report("usbhdc: bad A5KU header (magic 0x%04x, len %u), "
+                         "closing the connection", lduw_le_p(h), len);
             g_byte_array_set_size(s->rx, 0);
+            qemu_chr_fe_disconnect(&s->chr);
             return;
         }
         if (s->rx->len < AU_HDR + len) {
@@ -1369,6 +1446,17 @@ static void au_receive(void *opaque, const uint8_t *buf, int size)
     }
 }
 
+#define AU_REPLUG_MIN_NS    (500 * SCALE_MS)
+
+static void au_replug(void *opaque)
+{
+    CXDUsbHdcState *s = opaque;
+
+    if (s->connected) {
+        set_vbus(s, true);
+    }
+}
+
 static void au_chr_event(void *opaque, QEMUChrEvent event)
 {
     CXDUsbHdcState *s = opaque;
@@ -1377,14 +1465,32 @@ static void au_chr_event(void *opaque, QEMUChrEvent event)
     case CHR_EVENT_OPENED:
         s->connected = true;
         s->hello = false;
+        au_tx_drop(s);
         g_byte_array_set_size(s->rx, 0);
-        set_vbus(s, true);                      /* cable plugged */
+        /*
+         * VBUS is reported to the guest by an edge interrupt whose handler
+         * samples the level: a reconnect within the handler's latency would
+         * hide the unplug.  Keep the cable out for at least
+         * AU_REPLUG_MIN_NS of guest time (hypothesis: a person cannot
+         * re-plug faster; the gadget stack sees a clean detach/attach).
+         */
+        if (s->unplug_ns && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) <
+            s->unplug_ns + AU_REPLUG_MIN_NS) {
+            timer_mod(s->replug, s->unplug_ns + AU_REPLUG_MIN_NS);
+        } else {
+            set_vbus(s, true);                  /* cable plugged */
+        }
         break;
     case CHR_EVENT_CLOSED:
         s->hello = false;
         s->connected = false;                   /* nobody to reply to */
+        au_tx_drop(s);
         fail_all(s, ST_CANCELLED);
         g_byte_array_set_size(s->rx, 0);
+        timer_del(s->replug);
+        if (s->vbus) {
+            s->unplug_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        }
         set_vbus(s, false);                     /* cable pulled */
         break;
     default:
@@ -1443,6 +1549,8 @@ static void usbhdc_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq_vbus);         /* 3: GIC 232 */
     sysbus_init_irq(sbd, &s->irq_id);           /* 4: GIC 233 */
     s->rx = g_byte_array_new();
+    s->txq = g_byte_array_new();
+    s->replug = timer_new_ns(QEMU_CLOCK_VIRTUAL, au_replug, s);
     for (int i = 0; i < 32; i++) {
         QTAILQ_INIT(&s->q[i]);
     }

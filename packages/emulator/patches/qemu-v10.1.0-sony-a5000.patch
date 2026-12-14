@@ -1,8 +1,8 @@
 diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
-index d6471174..913f1212 100644
+index d6471174..fd2f5b5e 100644
 --- a/accel/tcg/icount-common.c
 +++ b/accel/tcg/icount-common.c
-@@ -53,6 +53,33 @@ bool icount_align_option;
+@@ -53,6 +53,34 @@ bool icount_align_option;
  /* Do not count executed instructions */
  ICountMode use_icount = ICOUNT_DISABLED;
  
@@ -21,8 +21,9 @@ index d6471174..913f1212 100644
 +
 +/*
 + * Parallel rounds (icount_parallel): qemu_icount is the published clock,
-+ * the furthest any vCPU of the round has got; a running vCPU sees its own
-+ * position par_base + par_done[cpu].
++ * the furthest any vCPU of the round has got (par_base + par_done[cpu]).
++ * Every reader, a running vCPU included, sees the published clock, so
++ * QEMU_CLOCK_VIRTUAL stays monotonic for the device models.
 + */
 +#define ICOUNT_PAR_MAX_CPUS 64
 +static int64_t par_base;
@@ -36,7 +37,7 @@ index d6471174..913f1212 100644
  static void icount_enable_precise(void)
  {
      /* Fixed conversion of insn to ns via "shift" option */
-@@ -86,10 +113,62 @@ static void icount_update_locked(CPUState *cpu)
+@@ -86,10 +114,77 @@ static void icount_update_locked(CPUState *cpu)
      int64_t executed = icount_get_executed(cpu);
      cpu->icount_budget -= executed;
  
@@ -80,6 +81,21 @@ index d6471174..913f1212 100644
 +                         &timers_state.vm_clock_lock);
 +}
 +
++int64_t icount_parallel_lag(void)
++{
++    int64_t lag;
++
++    if (icount_enabled() != ICOUNT_ADAPTATIVE) {
++        return 0;
++    }
++    seqlock_write_lock(&timers_state.vm_clock_seqlock,
++                       &timers_state.vm_clock_lock);
++    lag = cpu_get_clock_locked() - icount_get_locked();
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
++                         &timers_state.vm_clock_lock);
++    return MAX(lag, 0);
++}
++
 +bool icount_sleep_enabled(void)
 +{
 +    return icount_sleep;
@@ -99,17 +115,28 @@ index d6471174..913f1212 100644
  /*
   * Update the global shared timer_state.qemu_icount to take into
   * account executed instructions. This is done by the TCG vCPU
-@@ -115,6 +194,9 @@ static int64_t icount_get_raw_locked(void)
+@@ -113,7 +208,19 @@ static int64_t icount_get_raw_locked(void)
+             error_report("Bad icount read");
+             exit(1);
          }
-         /* Take into account what has run */
+-        /* Take into account what has run */
++        /*
++         * Take into account what has run.  Parallel rounds: this publishes
++         * max(published, par_base + par_done[cpu]), and the read below
++         * returns that maximum, not the vCPU's own position.  Returning
++         * the own position made QEMU_CLOCK_VIRTUAL run backwards for device
++         * models within a round (a vCPU behind the one that last wrote a
++         * register saw an earlier "now"), and cxd4115-timer's COUNT read
++         * then wrapped (now - base_ns < 0 through muldiv64): one hwtimer0
++         * read 1271 s ahead put a utimer sleeper (av-cam liro-kliro_9 in
++         * the power-off sequence) to sleep for 21 minutes.  On the camera
++         * all cores read one monotonic counter.
++         * docs/RE/emulator/RE_EMULATOR_FIDELITY.md 4.5.
++         */
          icount_update_locked(cpu);
-+        if (icount_par_cpu(cpu)) {
-+            return par_base + par_done[cpu->cpu_index];
-+        }
      }
      /* The read is protected by the seqlock, but needs atomic64 to avoid UB */
-     return qatomic_read_i64(&timers_state.qemu_icount);
-@@ -188,14 +270,15 @@ static void icount_adjust(void)
+@@ -188,14 +295,15 @@ static void icount_adjust(void)
      /* FIXME: This is a very crude algorithm, somewhat prone to oscillation.  */
      if (delta > 0
          && timers_state.last_delta + ICOUNT_WOBBLE < delta * 2
@@ -127,7 +154,7 @@ index d6471174..913f1212 100644
          /* The guest is getting too far behind.  Speed time up.  */
          qatomic_set(&timers_state.icount_time_shift,
                      timers_state.icount_time_shift + 1);
-@@ -300,8 +383,9 @@ void icount_start_warp_timer(void)
+@@ -300,8 +408,9 @@ void icount_start_warp_timer(void)
      /*
       * Nothing to do if the VM is stopped: QEMU_CLOCK_VIRTUAL timers
       * do not fire, so computing the deadline does not make sense.
@@ -180,7 +207,7 @@ index d0f7b410..6414c990 100644
      cpu->neg.icount_decr.u16.low = insns_left;
      cpu->icount_extra = cpu->icount_budget - insns_left;
 diff --git a/accel/tcg/tcg-accel-ops-rr.c b/accel/tcg/tcg-accel-ops-rr.c
-index 6eec5c9e..57cafcc3 100644
+index 6eec5c9e..d2e48c31 100644
 --- a/accel/tcg/tcg-accel-ops-rr.c
 +++ b/accel/tcg/tcg-accel-ops-rr.c
 @@ -24,6 +24,9 @@
@@ -245,7 +272,7 @@ index 6eec5c9e..57cafcc3 100644
  }
  
  /* Kick the currently round-robin scheduled vCPU to next */
-@@ -105,13 +144,45 @@ static void rr_stop_kick_timer(void)
+@@ -105,13 +144,59 @@ static void rr_stop_kick_timer(void)
      }
  }
  
@@ -254,9 +281,19 @@ index 6eec5c9e..57cafcc3 100644
 + * QEMU_CLOCK_VIRTUAL deadline (or a wake-up), then let virtual time run
 + * by the real time that passed and fire the due timers here.
 + */
++/*
++ * All vCPUs idle in parallel-icount mode: QEMU_CLOCK_VIRTUAL follows real
++ * time, but never past the next virtual timer deadline in one step, so
++ * timers fire in order and each one gets the guest's attention before the
++ * next (a host stall of the RR thread while it sleeps would otherwise jump
++ * the clock over several timer events at once -- ticks, the sub-micro
++ * strobe, guest timeouts -- which the hardware never shows).  When the
++ * virtual clock is behind real time (adaptive icount lag) the wait is
++ * shortened by the lag, so the clock catches up without overshooting.
++ */
 +static void rr_parallel_idle_wait(void)
 +{
-+    int64_t deadline, t0, dt;
++    int64_t deadline, t0, dt, lag;
 +
 +    if (!runstate_is_running()) {
 +        qemu_cond_wait_bql(first_cpu->halt_cond);
@@ -264,14 +301,18 @@ index 6eec5c9e..57cafcc3 100644
 +    }
 +    deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
 +                                          ~QEMU_TIMER_ATTR_EXTERNAL);
++    lag = icount_parallel_lag();
 +    t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT);
 +    if (deadline < 0) {
 +        qemu_cond_wait_bql(first_cpu->halt_cond);
-+    } else if (deadline > 0) {
-+        qemu_cond_timedwait_bql_ns(first_cpu->halt_cond, deadline);
++    } else if (deadline > lag) {
++        qemu_cond_timedwait_bql_ns(first_cpu->halt_cond, deadline - lag);
 +    }
 +    dt = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT) - t0;
 +    if (runstate_is_running()) {
++        if (deadline >= 0) {
++            dt = MIN(dt + lag, deadline);
++        }
 +        icount_parallel_advance(dt);
 +        icount_handle_deadline();
 +    }
@@ -292,7 +333,7 @@ index 6eec5c9e..57cafcc3 100644
      }
  
      rr_start_kick_timer();
-@@ -184,6 +255,12 @@ static void *rr_cpu_thread_fn(void *arg)
+@@ -184,6 +269,12 @@ static void *rr_cpu_thread_fn(void *arg)
  
      assert(tcg_enabled());
      rcu_register_thread();
@@ -305,7 +346,7 @@ index 6eec5c9e..57cafcc3 100644
      force_rcu.notify = rr_force_rcu;
      rcu_add_force_rcu_notifier(&force_rcu);
      tcg_register_thread();
-@@ -234,6 +311,9 @@ static void *rr_cpu_thread_fn(void *arg)
+@@ -234,6 +325,9 @@ static void *rr_cpu_thread_fn(void *arg)
              icount_handle_deadline();
  
              cpu_budget = icount_percpu_budget(cpu_count);
@@ -315,7 +356,7 @@ index 6eec5c9e..57cafcc3 100644
          }
  
          replay_mutex_unlock();
-@@ -263,6 +343,9 @@ static void *rr_cpu_thread_fn(void *arg)
+@@ -263,6 +357,9 @@ static void *rr_cpu_thread_fn(void *arg)
                      icount_process_data(cpu);
                  }
                  bql_lock();
@@ -468,6 +509,80 @@ index cc9a9f24..b1cb667c 100644
 +# cxd90014_nand.c
 +cxd_nand_arm7_cmd(uint32_t cmd, uint32_t res, uint32_t out) "ARM7 cmd %u -> result %u out %u"
 +cxd_nand_op(const char *op, uint32_t blk, uint32_t page, uint32_t n) "%s blk 0x%x page %u n %u"
+diff --git a/hw/char/pl011.c b/hw/char/pl011.c
+index 01335d94..51d22ce1 100644
+--- a/hw/char/pl011.c
++++ b/hw/char/pl011.c
+@@ -31,8 +31,11 @@
+ #include "chardev/char-serial.h"
+ #include "qemu/log.h"
+ #include "qemu/module.h"
++#include "qemu/timer.h"
+ #include "trace.h"
+ 
++static unsigned int pl011_get_baudrate(const PL011State *s);
++
+ DeviceState *pl011_create(hwaddr addr, qemu_irq irq, Chardev *chr)
+ {
+     DeviceState *dev;
+@@ -194,6 +197,28 @@ static void pl011_fifo_rx_put(void *opaque, uint32_t value)
+         s->int_level |= INT_RX;
+         pl011_update(s);
+     }
++    if (s->rx_timeout) {
++        /*
++         * Receive timeout (PL011 TRM 2.4.3 / 3.3.13): RTIS is set when the
++         * RX FIFO is not empty and no further data has arrived for 32 bit
++         * periods; it is cleared by UARTICR or when the FIFO is emptied.
++         */
++        unsigned int baud = pl011_get_baudrate(s);
++        int64_t bits_ns = baud ? (32 * NANOSECONDS_PER_SECOND) / baud :
++                                 SCALE_MS;
++        timer_mod(s->rt_timer,
++                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + bits_ns);
++    }
++}
++
++static void pl011_rx_timeout(void *opaque)
++{
++    PL011State *s = opaque;
++
++    if (s->read_count > 0) {
++        s->int_level |= INT_RT;
++        pl011_update(s);
++    }
+ }
+ 
+ static void pl011_loopback_tx(PL011State *s, uint32_t value)
+@@ -258,6 +283,10 @@ static uint32_t pl011_read_rxdata(PL011State *s)
+     }
+     if (s->read_count == 0) {
+         s->flags |= PL011_FLAG_RXFE;
++        s->int_level &= ~INT_RT;
++        if (s->rt_timer) {
++            timer_del(s->rt_timer);
++        }
+     }
+     if (s->read_count == s->read_trigger - 1) {
+         s->int_level &= ~INT_RX;
+@@ -621,6 +650,7 @@ static const VMStateDescription vmstate_pl011 = {
+ static const Property pl011_properties[] = {
+     DEFINE_PROP_CHR("chardev", PL011State, chr),
+     DEFINE_PROP_BOOL("migrate-clk", PL011State, migrate_clk, true),
++    DEFINE_PROP_BOOL("rx-timeout", PL011State, rx_timeout, false),
+ };
+ 
+ static void pl011_init(Object *obj)
+@@ -647,6 +677,9 @@ static void pl011_realize(DeviceState *dev, Error **errp)
+ 
+     qemu_chr_fe_set_handlers(&s->chr, pl011_can_receive, pl011_receive,
+                              pl011_event, NULL, s, NULL, true);
++    if (s->rx_timeout) {
++        s->rt_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, pl011_rx_timeout, s);
++    }
+ }
+ 
+ static void pl011_reset(DeviceState *dev)
 diff --git a/hw/cpu/a9mpcore.c b/hw/cpu/a9mpcore.c
 index 64bebbd1..2f497e5b 100644
 --- a/hw/cpu/a9mpcore.c
@@ -591,6 +706,23 @@ index cea896b2..f7a5229b 100644
 +
 +# cxd90014_gpio.c
 +cxd90014_gpio_in(int port, uint32_t value) "P%d in 0x%08x"
+diff --git a/hw/intc/arm_gic.c b/hw/intc/arm_gic.c
+index 899f1333..5304f45b 100644
+--- a/hw/intc/arm_gic.c
++++ b/hw/intc/arm_gic.c
+@@ -58,7 +58,11 @@ static const uint8_t gic_id_gicv2[] = {
+ 
+ static inline int gic_get_current_cpu(GICState *s)
+ {
+-    if (!qtest_enabled() && s->num_cpu > 1) {
++    /*
++     * current_cpu is NULL for a debug access from the monitor or the gdb
++     * stub (HMP "xp" on the distributor segfaulted): answer as CPU 0.
++     */
++    if (!qtest_enabled() && s->num_cpu > 1 && current_cpu) {
+         return current_cpu->cpu_index - s->first_cpu_index;
+     }
+     return 0;
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
 index 4e356574..7452c9c7 100644
 --- a/hw/misc/Kconfig
@@ -1118,10 +1250,10 @@ index dd8ea300..11ea4de8 100644
       * mttcg_supported: multi-threaded TCG is supported
       *
 diff --git a/include/exec/icount.h b/include/exec/icount.h
-index 7a26b400..6a09f2f9 100644
+index 7a26b400..26c00e4f 100644
 --- a/include/exec/icount.h
 +++ b/include/exec/icount.h
-@@ -41,6 +41,29 @@ extern ICountMode use_icount;
+@@ -41,6 +41,31 @@ extern ICountMode use_icount;
   * Update the icount with the executed instructions. Called by
   * cpus-tcg vCPU thread so the main-loop can see time has moved forward.
   */
@@ -1146,11 +1278,26 @@ index 7a26b400..6a09f2f9 100644
 +
 +void icount_parallel_round_begin(void);
 +void icount_parallel_advance(int64_t ns);
++/* adaptive icount: how far QEMU_CLOCK_VIRTUAL is behind real time (>= 0) */
++int64_t icount_parallel_lag(void);
 +bool icount_sleep_enabled(void);
 +
  void icount_update(CPUState *cpu);
  
  /* get raw icount value */
+diff --git a/include/hw/char/pl011.h b/include/hw/char/pl011.h
+index 299ca9b1..3af74ab6 100644
+--- a/include/hw/char/pl011.h
++++ b/include/hw/char/pl011.h
+@@ -51,6 +51,8 @@ struct PL011State {
+     qemu_irq irq[6];
+     Clock *clk;
+     bool migrate_clk;
++    bool rx_timeout;        /* model the receive timeout interrupt (RTIS) */
++    QEMUTimer *rt_timer;
+     const unsigned char *id;
+     /*
+      * Since some users embed this struct directly, we must
 diff --git a/include/hw/sd/sd.h b/include/hw/sd/sd.h
 index 55d363f5..755bd13b 100644
 --- a/include/hw/sd/sd.h
