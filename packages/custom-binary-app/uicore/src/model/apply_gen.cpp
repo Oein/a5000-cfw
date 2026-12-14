@@ -43,22 +43,30 @@ const int kI47[] = { 0, 1 };
 const int kI48[] = { 2, 0, 1 };
 const int kI49[] = { 0, 1 };
 const int kI50[] = { 0, 1 };
-const int kI53[] = { 0, 1 };
+const int kI52[] = { 0, 2, 3, 15, 4, 5, 1, 13, 14, 16, 17, 18, 19, 8, 12, 9, 10, 20, 21, 22, 53, 23, 24, 25, 26, 30, 31, 29, 33, 36, 37, 40, 44, 45, 47, 48, 49, 51, 52, 42, 56 };
+const int kI53[] = { 20, 0, 2, 3, 12, 4, 5, 1, 10, 11, 13, 14, 15, 16, 7, 9, 8, 50, 17, 18, 19, 48, 21, 22, 23, 24, 28, 29, 27, 31, 33, 34, 37, 51, 52, 53, 58, 40, 41, 42, 47, 60 };
+const int kI54[] = { 0, 2, 3, 12, 4, 5, 1, 10, 11, 13, 14, 15, 16, 7, 9, 8, 41, 17, 18, 19, 37, 20, 21, 24, 23, 28, 42, 43, 44, 45, 31, 32, 33, 38, 50 };
+const int kI55[] = { 0, 2, 3, 12, 4, 5, 1, 10, 11, 13, 14, 15, 16, 7, 9, 8, 41, 17, 18, 19, 37, 20, 21, 24, 23, 28, 42, 43, 44, 45, 31, 32, 33, 38, 50 };
+const int kI56[] = { 0, 2, 3, 12, 4, 5, 1, 10, 11, 13, 14, 15, 16, 7, 9, 8, 41, 17, 18, 19, 37, 20, 21, 24, 23, 28, 42, 43, 44, 45, 31, 32, 33, 38, 50 };
+const int kI57[] = { 0, 1 };
+const int kI58[] = { 0, 1 };
 const int kI59[] = { 0, 1 };
-const int kI71[] = { 0, 1, 2 };
-const int kI79[] = { 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
-const int kI80[] = { 0, 1 };
-const int kI81[] = { 0, 1 };
-const int kI82[] = { 0, 1 };
-const int kI83[] = { 0, 1, 2, 3 };
-const int kI84[] = { 0, 1 };
-const int kI85[] = { 0, 1, 2 };
+const int kI60[] = { 0, 1 };
+const int kI65[] = { 0, 1 };
+const int kI77[] = { 0, 1, 2 };
+const int kI85[] = { 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
 const int kI86[] = { 0, 1 };
-const int kI87[] = { 0, 1, 2, 3 };
+const int kI87[] = { 0, 1 };
 const int kI88[] = { 0, 1 };
-const int kI89[] = { 1, 2, 3, 8, 20, 19, 6, 5, 18, 21, 24 };
-const int kI93[] = { 0, 1 };
-const int kI96[] = { 0, 1 };
+const int kI89[] = { 0, 1, 2, 3 };
+const int kI90[] = { 0, 1 };
+const int kI91[] = { 0, 1, 2 };
+const int kI92[] = { 0, 1 };
+const int kI93[] = { 0, 1, 2, 3 };
+const int kI94[] = { 0, 1 };
+const int kI95[] = { 1, 2, 3, 8, 20, 19, 6, 5, 18, 21, 24 };
+const int kI99[] = { 0, 1 };
+const int kI102[] = { 0, 1 };
 } // namespace
 
 const ApplyEntry kApply[MENU_ITEMS] = {
@@ -114,14 +122,20 @@ const ApplyEntry kApply[MENU_ITEMS] = {
     { "self-portrait", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 159, 0, 0, 0, 0, 0, kI49, "S49 group 159" },
     { "auto-image-extract", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 72, 0, 0, 0, 0, 0, kI50, "S50 group 72" },
     { "face-registration", AM_ACTION, 0, AE_NONE, IK_NONE, 76, 0, 0, 0, 0, 0, 0, "S51 hand-off execProc(76)" },
-    { "custom-key", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S52 hand-off view/GLOBAL_MENU" },
-    { "movie-button", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 108, 0, 0, 0, 0, 0, kI53, "S53 group 108" },
-    { "lens-comp", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S55 hand-off view/GLOBAL_MENU" },
+    { "custom-key-c", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 222, 0, 0, 0, 0, 0, kI52, "S52 group 222" },
+    { "custom-key-center", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 197, 0, 0, 0, 0, 0, kI53, "S52b group 197" },
+    { "custom-key-left", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 198, 0, 0, 0, 0, 0, kI54, "S52c group 198" },
+    { "custom-key-right", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 199, 0, 0, 0, 0, 0, kI55, "S52d group 199" },
+    { "custom-key-down", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 200, 0, 0, 0, 0, 0, kI56, "S52e group 200" },
+    { "movie-button", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 108, 0, 0, 0, 0, 0, kI57, "S53 group 108" },
+    { "lens-comp-shading", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 0, 0, 0, 0, 0, 0, kI58, "S55 CmnMRUtil model/CAMERA cmd 0x5d param 0x2d1" },
+    { "lens-comp-chroma", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 0, 0, 0, 0, 0, 0, kI59, "S55b CmnMRUtil model/CAMERA cmd 0x5e param 0x2d4" },
+    { "lens-comp-distortion", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 0, 0, 0, 0, 0, 0, kI60, "S55c CmnMRUtil model/CAMERA cmd 0x5f param 0x2d7" },
     { "send-smartphone", AM_ACTION, 0, AE_NONE, IK_NONE, 173, 0, 0, 0, 0, 0, 0, "S56 hand-off execProc(173)" },
     { "send-computer", AM_ACTION, 0, AE_NONE, IK_NONE, 174, 0, 0, 0, 0, 0, 0, "S57 hand-off execProc(174)" },
     { "view-on-tv", AM_ACTION, 0, AE_NONE, IK_NONE, 175, 0, 0, 0, 0, 0, 0, "S58 hand-off execProc(175)" },
     { "nfc", AM_ACTION, 0, AE_NONE, IK_NONE, 213, 0, 0, 0, 0, 0, 0, "S59 hand-off execProc(213)" },
-    { "airplane", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 181, 0, 0, 0, 0, 0, kI59, "S60 group 181" },
+    { "airplane", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 181, 0, 0, 0, 0, 0, kI65, "S60 group 181" },
     { "wps-push", AM_ACTION, 0, AE_NONE, IK_NONE, 162, 0, 0, 0, 0, 0, 0, "S61 hand-off execProc(162)" },
     { "access-point", AM_ACTION, 0, AE_NONE, IK_NONE, 164, 0, 0, 0, 0, 0, 0, "S62 hand-off execProc(164)" },
     { "device-name", AM_ACTION, 0, AE_NONE, IK_NONE, 163, 0, 0, 0, 0, 0, 0, "S63 hand-off execProc(163)" },
@@ -133,7 +147,7 @@ const ApplyEntry kApply[MENU_ITEMS] = {
     { "delete", AM_ACTION, 0, AE_NONE, IK_NONE, 109, 0, 0, 0, 0, 0, 0, "S69 hand-off execProc(109)" },
     { "view-mode", AM_ACTION, 0, AE_NONE, IK_NONE, 110, 0, 0, 0, 0, 0, 0, "S70 hand-off execProc(110)" },
     { "image-index", AM_ACTION, 0, AE_NONE, IK_NONE, 111, 0, 0, 0, 0, 0, 0, "S71 hand-off execProc(111)" },
-    { "display-rotation", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 112, 0, 0, 0, 0, 0, kI71, "S72 group 112" },
+    { "display-rotation", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 112, 0, 0, 0, 0, 0, kI77, "S72 group 112" },
     { "slide-show", AM_ACTION, 0, AE_NONE, IK_NONE, 113, 0, 0, 0, 0, 0, 0, "S73 hand-off execProc(113)" },
     { "rotate", AM_ACTION, 0, AE_NONE, IK_NONE, 114, 0, 0, 0, 0, 0, 0, "S74 hand-off execProc(114)" },
     { "enlarge", AM_ACTION, 0, AE_NONE, IK_NONE, 115, 0, 0, 0, 0, 0, 0, "S75 hand-off execProc(115)" },
@@ -141,24 +155,24 @@ const ApplyEntry kApply[MENU_ITEMS] = {
     { "protect", AM_ACTION, 0, AE_NONE, IK_NONE, 116, 0, 0, 0, 0, 0, 0, "S77 hand-off execProc(116)" },
     { "specify-printing", AM_ACTION, 0, AE_NONE, IK_NONE, 117, 0, 0, 0, 0, 0, 0, "S78 hand-off execProc(117)" },
     { "monitor-brightness", AM_ACTION, 0, AE_NONE, IK_NONE, 120, 0, 0, 0, 0, 0, 0, "S79 hand-off execProc(120)" },
-    { "volume", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 123, 0, 0, 0, 0, 0, kI79, "S80 group 123" },
-    { "audio-signals", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 124, 0, 0, 0, 0, 0, kI80, "S81 group 124" },
-    { "tile-menu", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 128, 0, 0, 0, 0, 0, kI81, "S82 group 128" },
-    { "delete-confirm", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 129, 0, 0, 0, 0, 0, kI82, "S83 group 129" },
-    { "power-save", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 132, 0, 0, 0, 0, 0, kI83, "S84 group 132" },
-    { "demo-mode", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 135, 0, 0, 0, 0, 0, kI84, "S85 group 135" },
-    { "hdmi-resolution", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 136, 0, 0, 0, 0, 0, kI85, "S86 group 136" },
-    { "hdmi-control", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 137, 0, 0, 0, 0, 0, kI86, "S87 group 137" },
-    { "usb-connection", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 138, 0, 0, 0, 0, 0, kI87, "S88 group 138" },
-    { "usb-lun", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 139, 0, 0, 0, 0, 0, kI88, "S89 group 139" },
-    { "language", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 142, 0, 0, 0, 0, 0, kI89, "S90 group 142" },
+    { "volume", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 123, 0, 0, 0, 0, 0, kI85, "S80 group 123" },
+    { "audio-signals", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 124, 0, 0, 0, 0, 0, kI86, "S81 group 124" },
+    { "tile-menu", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 128, 0, 0, 0, 0, 0, kI87, "S82 group 128" },
+    { "delete-confirm", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 129, 0, 0, 0, 0, 0, kI88, "S83 group 129" },
+    { "power-save", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 132, 0, 0, 0, 0, 0, kI89, "S84 group 132" },
+    { "demo-mode", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 135, 0, 0, 0, 0, 0, kI90, "S85 group 135" },
+    { "hdmi-resolution", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 136, 0, 0, 0, 0, 0, kI91, "S86 group 136" },
+    { "hdmi-control", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 137, 0, 0, 0, 0, 0, kI92, "S87 group 137" },
+    { "usb-connection", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 138, 0, 0, 0, 0, 0, kI93, "S88 group 138" },
+    { "usb-lun", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 139, 0, 0, 0, 0, 0, kI94, "S89 group 139" },
+    { "language", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 142, 0, 0, 0, 0, 0, kI95, "S90 group 142" },
     { "date-time", AM_ACTION, 0, AE_NONE, IK_NONE, 143, 0, 0, 0, 0, 0, 0, "S91 hand-off execProc(143)" },
     { "area-setting", AM_ACTION, 0, AE_NONE, IK_NONE, 144, 0, 0, 0, 0, 0, 0, "S92 hand-off execProc(144)" },
     { "format", AM_ACTION, 0, AE_NONE, IK_NONE, 145, 0, 0, 0, 0, 0, 0, "S93 hand-off execProc(145)" },
-    { "file-number", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 146, 0, 0, 0, 0, 0, kI93, "S94 group 146" },
+    { "file-number", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 146, 0, 0, 0, 0, 0, kI99, "S94 group 146" },
     { "select-folder", AM_ACTION, 0, AE_NONE, IK_NONE, 148, 0, 0, 0, 0, 0, 0, "S95 hand-off execProc(148)" },
     { "new-folder", AM_ACTION, 0, AE_NONE, IK_NONE, 150, 0, 0, 0, 0, 0, 0, "S96 hand-off execProc(150)" },
-    { "folder-name", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 151, 0, 0, 0, 0, 0, kI96, "S97 group 151" },
+    { "folder-name", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 151, 0, 0, 0, 0, 0, kI102, "S97 group 151" },
     { "recover-db", AM_ACTION, 0, AE_NONE, IK_NONE, 152, 0, 0, 0, 0, 0, 0, "S98 hand-off execProc(152)" },
     { "media-info", AM_ACTION, 0, AE_NONE, IK_NONE, 153, 0, 0, 0, 0, 0, 0, "S99 hand-off execProc(153)" },
     { "version", AM_ACTION, 0, AE_NONE, IK_NONE, 154, 0, 0, 0, 0, 0, 0, "S100 hand-off execProc(154)" },

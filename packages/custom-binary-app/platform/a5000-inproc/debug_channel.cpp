@@ -79,7 +79,7 @@ void exec(Ctx *c, char *line) {
 
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
-            "getgroup <group> | apply <item> <opt> | readopt <item> | "
+            "getgroup <group> | apply <item|key> <opt> | readopt <item|key> | "
             "sysaction <kind> [arg] | avail <group> [v...] | menu <item|key> | find <key> | help");
     } else if (!strcmp(cmd, "setparam")) {
         if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("setparam: usage <id> <val>"); return; }
@@ -107,12 +107,14 @@ void exec(Ctx *c, char *line) {
         if (ok) out("getgroup %d -> %d (0x%x)", a, v, v);
         else    out("getgroup %d -> read failed", a);
     } else if (!strcmp(cmd, "apply")) {             // = our menu's commit entry (whitelist-gated)
-        if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("apply: usage <item> <opt>"); return; }
+        if (n >= 2 && !num(tok[1], &a)) a = uicore::menuItemIndex(tok[1]);   // <item> = index or row key
+        if (n < 3 || a < 0 || !num(tok[2], &b)) { out("apply: usage <item|key> <opt>"); return; }
         if (!c->cam) { out("apply -> no camera"); return; }
         int r = c->cam->applySetting(a, b);
         out("apply %d %d -> %d", a, b, r);
     } else if (!strcmp(cmd, "readopt")) {
-        if (n < 2 || !num(tok[1], &a)) { out("readopt: usage <item>"); return; }
+        if (n >= 2 && !num(tok[1], &a)) a = uicore::menuItemIndex(tok[1]);
+        if (n < 2 || a < 0) { out("readopt: usage <item|key>"); return; }
         if (!c->cam) { out("readopt -> no camera"); return; }
         out("readopt %d -> %d", a, c->cam->readSettingOption(a));
     } else if (!strcmp(cmd, "resync")) {            // engine resync after the reload (settings/0005)

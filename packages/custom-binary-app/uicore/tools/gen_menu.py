@@ -13,13 +13,13 @@ values are read back from the engine on the device.
 (Before menu/0012 the inventory came from the Track A catalog, A5kSettings.java: 140 rows, many of
 them not on the a5000 or placeholders. That source is no longer used.)
 """
-import argparse, os, sys
+import argparse, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import a5000_menu as M  # noqa: E402
 
 ICONS = {"MI_CAMERA": 0, "MI_GEAR": 1, "MI_WIFI": 2, "MI_GRID": 3, "MI_PLAY": 4, "MI_WRENCH": 5, "MI_STAR": 6}
-ROUTE = {M.ENUM: "MR_GROUP", M.ITEM: "MR_STOCK_ITEM", M.VIEW: "MR_VIEW", M.APP: "MR_APP"}
+ROUTE = {M.ENUM: "MR_GROUP", M.ITEM: "MR_STOCK_ITEM", M.VIEW: "MR_VIEW", M.APP: "MR_APP", M.MODEL: "MR_MODEL"}
 
 
 def cstr(s):
@@ -53,8 +53,10 @@ def main():
     hdr.append("enum MenuIconKind { MI_CAMERA = 0, MI_GEAR, MI_WIFI, MI_GRID, MI_PLAY, MI_WRENCH, MI_STAR };")
     hdr.append("// How a row is carried out: MR_GROUP = option -> engine value of `group` (the stock Element's")
     hdr.append("// setValue); MR_STOCK_ITEM = hand-off: the stock item itself (execProc(group)) opens its stock")
-    hdr.append("// screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher.")
-    hdr.append("enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP };")
+    hdr.append("// screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher; MR_MODEL = option ->")
+    hdr.append("// value of a stock menu-page item without an Element: group = model/CAMERA cmd, arg = \"param:backupId\"")
+    hdr.append("// (CmnMRUtil::requestModelExecute, the stock page's call, which also stores the value).")
+    hdr.append("enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL };")
     hdr.append("")
     hdr.append("struct MenuOpt  { const char *raw; const char *label; short eng; };   // eng = engine value")
     hdr.append("struct MenuItem {")
@@ -66,7 +68,7 @@ def main():
     hdr.append("    short stock;              // stock item number (S01..S101)")
     hdr.append("    short group;              // CmnViewProcessDataMgr group (-1 = none)")
     hdr.append("    unsigned char route;      // MenuRoute")
-    hdr.append("    const char *arg;          // MR_VIEW: stock view id")
+    hdr.append("    const char *arg;          // MR_VIEW: stock view id; MR_MODEL: \"param:backupId\" (hex)")
     hdr.append("};")
     hdr.append("struct MenuGroup { const char *name; short first, count; };            // items [first, first+count)")
     hdr.append("struct MenuCat   { const char *name; unsigned color; unsigned char icon; short firstGroup, nGroups; };")
@@ -109,14 +111,15 @@ def main():
     src.append("")
     src.append("const MenuItem kMenuItems[%d] = {" % len(items))
     for i, it in enumerate(items):
-        enum = it["kind"] == M.ENUM
+        enum = it["kind"] in (M.ENUM, M.MODEL)
         typ = "MT_ENUM" if enum else "MT_ACTION"
         opts = ("kO%d" % i) if it["opts"] else "0"
         dflt = str(it["opts"][0][0]) if it["opts"] else ""
-        arg = cstr(it["view"]) if it["kind"] == M.VIEW else "0"
+        arg = (cstr(it["view"]) if it["kind"] == M.VIEW else
+               cstr("0x%x:0x%08x" % (it["param"], it["bk"])) if it["kind"] == M.MODEL else "0")
         src.append("    { %s, %s, %s, 0, %d, %s, 0, 0, %s, %d, %d, %s, %s },   // %s" % (
             cstr(it["key"]), cstr(it["label"]), typ, len(it["opts"]), opts, cstr(dflt),
-            int(it["s"][1:]), it["g"], ROUTE[it["kind"]], arg, it["s"]))
+            int(re.match(r"S(\d+)", it["s"]).group(1)), it["g"], ROUTE[it["kind"]], arg, it["s"]))
     src.append("};")
     src.append("")
     src.append("int menuItemIndex(const char *key) {")

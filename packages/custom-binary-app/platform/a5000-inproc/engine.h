@@ -261,6 +261,44 @@ public:
         return req(model, cmd, list);
     }
 
+    // ---- SET one int param through the stock MENU-PAGE path (menu/0012 s3.4, Lens Comp.) -------------
+    // CmnMRUtil::requestModelExecute(const char *model, ulong cmd, ParamList *) (cmnviewMRUtil.so, the
+    // overload without a view; it calls the ViewBase overload with view = NULL, as stock callers do):
+    // viewManagerIf::requestModelExecute(model, cmd, list) and then CmnMRUtil::write_backup over the
+    // model-case table for (model, cmd) -- the stock store of the value (Bkup_Write of the mapped id).
+    // That is the call the stock menu page makes for an item that has no CVPDM Element; we make no
+    // Backup write of our own. The parameter is a PrmNumber built with cmnviewMRUtil's own ctor (the
+    // type write_backup's PrmNumber::GET looks up: ParamBase type 1). On the camera the CmnMRUtil code is
+    // linked into viewUnified2.so (the separate cmnviewMRUtil.so is not mapped in im.elf -- measured,
+    // menu/0012); offsets = viewUnified2.so, located by matching the cmnviewMRUtil.so function bytes
+    // (getInstance is a named export at 0x1929D0; requestModelExecute(char const*,ulong,ParamList*) keeps
+    // its distance to it, 0x62F0; PrmNumber(int) is the lib's single COMDAT copy after ParamBase(ulong)).
+    // Returns 0 = called, -1 = refused (engine not resolved / no instance).
+    int mrModelSet1(const char *model, unsigned long cmd, unsigned int paramId, int value) {
+        enum { MR_getInstance = 0x1929D1, MR_requestModelExecute = 0x18C6E1, MR_PrmNumber_ctor = 0xEA469 };
+        if (!ok_ || !model || !vu_) return -1;
+        unsigned long mr = vu_;
+        typedef void *(*inst_fn)();
+        typedef void *(*pl_ctor)(void *);
+        typedef void *(*pn_ctor)(void *, int);
+        typedef void  (*pl_add)(void *, unsigned long, void *);
+        typedef void  (*req_fn)(void *, const char *, unsigned long, void *);
+        inst_fn inst = (inst_fn)(mr + MR_getInstance);
+        req_fn  req  = (req_fn) (mr + MR_requestModelExecute);
+        pn_ctor pnc  = (pn_ctor)(mr + MR_PrmNumber_ctor);
+        pl_ctor ctor = (pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1);
+        pl_add  add  = (pl_add) ((libObj_ + OFF_ParamList_add)  | 1);
+        void *self = inst();
+        if (!self) return -1;
+        void *list = malloc(8);  if (!list) return -1;
+        void *p    = malloc(0x10); if (!p) { free(list); return -1; }
+        ctor(list);
+        pnc(p, value);
+        add(list, paramId, p);
+        req(self, model, cmd, list);      // the event owns the list (as in modelSet1)
+        return 0;
+    }
+
     // ---- NON-SETTING menu actions (app-launch / stock action view / toggle) -----
     // Brick-0 CONTRACT: RAM/runtime only -- NONE of these ever write Backup/flash/NAND.
 

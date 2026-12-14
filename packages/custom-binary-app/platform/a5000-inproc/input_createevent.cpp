@@ -213,14 +213,25 @@ static void unpatchDialHook() {
 // so there is no double-step in shooting mode. Fail-safe: if our UI is not alive, we
 // self-heal (restore the stock callback so the dial works normally again) and still
 // free this msg. Runs on the OSAL dispatcher thread -> minimal work, no logging here.
+// Not ours (a stock screen owns input during a hand-off, or the worker is gone): restore the stock
+// callback and run it for THIS event too, so the stock view gets every detent (menu/0012: dropping
+// the event here lost the first wheel step in a stock screen, and the hook then stayed off for the
+// rest of the session). A hand-off sets g_dial_handback; poll() re-installs the hook once our UI owns
+// input again. A stale heartbeat (worker gone) leaves it restored for good.
+volatile int g_dial_handback;
 __attribute__((used))
 static int my_dialRecv(int *a1, int a2) {
-    (void)a2;
     typedef int (*free_fn)(unsigned long);
     free_fn freemsg = (free_fn)((g_dial_libobj + OFF_osal_free_msg) | 1UL);
-    if (!g_own || (mono_ms() - g_hb_ms) >= HB_STALE_MS) {
-        unpatchDialHook();                       // worker gone -> hand the dial back to stock
-        return freemsg(DIAL_FREE_MSG_ID);
+    bool stale = (mono_ms() - g_hb_ms) >= HB_STALE_MS;
+    if (!g_own || stale) {
+        if (!stale) g_dial_handback = 1;
+        unpatchDialHook();                       // hand the dial back to stock
+        if (!g_dial_patched) {                   // restored (by us or a concurrent teardown): run stock
+            typedef int (*recv_fn)(int *, int);
+            return ((recv_fn)(g_dial_target | 1UL))(a1, a2);
+        }
+        return freemsg(DIAL_FREE_MSG_ID);        // restore failed (mprotect): drop, as before
     }
     if (a1) {
         long now = mono_ms();
@@ -336,7 +347,14 @@ public:
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
         a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
         if (a5kinproc::handToStock_active()) g_own = 0;
-        else if (g_patched) g_own = 1;            // own input only once the hook is live
+        else if (g_patched) {                     // own input only once the hook is live
+            g_own = 1;
+            if (g_dial_handback && !g_dial_patched && access("/android/a5k/stop", F_OK) != 0) {
+                g_dial_handback = 0;              // the dial went to a stock screen: take it back
+                bool dok = patchDialHook(eng_->libObj());
+                logf("input: InfraDial hook re-installed after a hand-off: %s", dok ? "ok" : "FAILED");
+            }
+        }
         // No-reboot teardown: `touch /android/a5k/stop` makes the worker quit
         // cleanly (app.run breaks -> worker restores the stock gate + unpatches),
         // so a new a5kinproc.so can be injected without a reboot. Release ownership

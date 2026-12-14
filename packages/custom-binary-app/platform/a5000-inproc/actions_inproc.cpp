@@ -25,6 +25,7 @@ using uicore::SYS_LAUNCH_APP;
 using uicore::SYS_STOCK_ITEM;
 using uicore::SA_DONE;
 using uicore::SA_DEVICE_SEAL;
+using uicore::SA_NOT_AVAILABLE;
 using uicore::SA_UNSUPPORTED;
 
 // HAND-TO-STOCK (display_rigel.cpp): step our route-b overlay back + release input so
@@ -147,7 +148,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             bool called = false;
             int r = eng->cvpdmCall(Engine::CVPDM_EXEC, g, 0, &called);
             logf("action: stock item group %d execProc -> %d%s", g, r, called ? "" : " (not called)");
-            if (!called || r == 0) { handToStock_cancel(); return called ? SA_DEVICE_SEAL : SA_UNSUPPORTED; }
+            if (!called || r == 0) { handToStock_cancel(); return called ? SA_NOT_AVAILABLE : SA_UNSUPPORTED; }
             return SA_DONE;
         }
         default:

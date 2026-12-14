@@ -20,7 +20,7 @@ Value notes:
 """
 
 # item kinds
-ENUM, ITEM, VIEW, APP = "enum", "item", "view", "app"
+ENUM, ITEM, VIEW, APP, MODEL = "enum", "item", "view", "app", "model"
 
 
 def E(s, key, label, g, opts, note=""):
@@ -31,6 +31,13 @@ def E(s, key, label, g, opts, note=""):
 def H(s, key, label, g, note=""):
     """Hand-off row: run the stock item (execProc(g)) -> its own stock screen."""
     return dict(s=s, key=key, label=label, kind=ITEM, g=g, opts=[], note=note)
+
+
+def L(s, key, label, cmd, param, bk, opts, note=""):
+    """Value row of a stock menu PAGE item that has no CVPDM Element: the stock page sets it with
+    CmnMRUtil::requestModelExecute("model/CAMERA", cmd, {param = value}), which also stores it (CmnMRUtil
+    write_backup -> Backup id bk). Read back = the stored value (Bkup_Read of bk)."""
+    return dict(s=s, key=key, label=label, kind=MODEL, g=cmd, param=param, bk=bk, opts=opts, note=note)
 
 
 def V(s, key, label, view, note=""):
@@ -70,6 +77,25 @@ WB = [(0, "자동 WB"), (1, "주광"), (2, "그늘"), (3, "흐림"), (4, "백열
 ZEBRA = [(0, "끔")] + [(1 + i, str(v)) for i, v in enumerate([70, 75, 80, 85, 90, 95, 100])] + [(8, "100+")]
 
 VOLUME = [(15 - v, str(v)) for v in range(0, 16)]
+
+# Custom key function lists (stock order; value = the key Element's value id, measured menu/0012 ck2).
+_KF = [("표준", None, 20, None), ("촬영 모드", 0, 0, 0), ("드라이브 모드", 2, 2, 2), ("플래시 모드", 3, 3, 3),
+       ("플래시 보정", 15, 12, 12), ("초점 모드", 4, 4, 4), ("초점 영역", 5, 5, 5), ("노출 보정", 1, 1, 1),
+       ("ISO", 13, 10, 10), ("측광 모드", 14, 11, 11), ("화이트 밸런스", 16, 13, 13), ("DRO/자동 HDR", 17, 14, 14),
+       ("마이 스타일", 18, 15, 15), ("사진 효과", 19, 16, 16), ("미소/얼굴 인식", 8, 7, 7),
+       ("소프트 스킨 효과", 12, 9, 9), ("자동 프레이밍", 9, 8, 8), ("SteadyShot", 10, 50, 41),
+       ("이미지 크기", 20, 17, 17), ("종횡비", 21, 18, 18), ("화질", 22, 19, 19), ("카메라 내장 설명서", 53, 48, 37),
+       ("AEL 지속", 23, 21, None), ("AEL 전환", 24, 22, 20), ("스팟 AEL 지속", 25, 23, None),
+       ("스팟 AEL 전환", 26, 24, 21), ("AF/MF 컨트롤 고정", 30, 28, None), ("AF/MF 컨트롤 전환", 31, 29, 24),
+       ("Lock-on AF", 29, 27, 23), ("AF 켬", 33, 31, None), ("조리개 미리보기", 36, 33, None),
+       ("촬영 결과 미리보기", 37, 34, None), ("초점 확대", 40, 37, 28), ("제브라 패턴", 44, 51, 42),
+       ("눈금표시", 45, 52, 43), ("피킹 레벨", 47, 53, 44), ("피킹 색상", 48, 58, 45),
+       ("스마트폰으로 보내기", 49, 40, 31), ("다운로드 앱", 51, 41, 32), ("애플리케이션 목록", 52, 42, 33),
+       ("모니터 밝기", 42, 47, 38), ("설정되지 않음", 56, 60, 50)]
+KEY_C = [(c, lab) for lab, c, _ce, _l in _KF if c is not None]
+KEY_CENTER = [(ce, "초점부분확대" if lab == "초점 확대" else lab) for lab, _c, ce, _l in _KF if ce is not None]
+KEY_LRD = [(l, "초점부분확대" if lab == "초점 확대" else lab) for lab, _c, _ce, l in _KF if l is not None]
+
 
 CATS = [
     ("카메라 설정", 0xab463b, "MI_CAMERA", [
@@ -159,17 +185,25 @@ CATS = [
             E("S49", "self-portrait", "셀프카메라/셀프타이머", 159, onoff()),
             E("S50", "auto-image-extract", "자동 이미지 추출", 72, [(0, "자동"), (1, "끔")]),
             H("S51", "face-registration", "얼굴 등록", 76),
-            # Custom Key Settings and Lens Comp. are menu *pages* (settings-tree nodes CustomFunction / CustomLensComp with
-            # no group): the stock menu enters them itself; there is no Element to execProc and no view id for the page.
-            # The keys are Elements 196-200 (execProc -> 0, value items) whose function lists are not mapped yet; Lens
-            # Comp. writes through CmnMRUtil model cases (no Element; a route would be a raw Backup write).
-            # Measured: view/SETUP_CUSTOM_FUNCTION is the Function Menu Set. screen (wrong page);
-            # view/COMMON_SHOOTING_SETTING opened an empty picker and hung the guest (never use).
-            # Until mapped, both hand off to the stock menu itself (view/GLOBAL_MENU, verified: the stock top menu),
-            # from where the user enters the page; NOT the item's own screen (menu/0012 s6).
-            V("S52", "custom-key", "사용자 정의 키 설정", "view/GLOBAL_MENU"),
+            # Custom Key Settings (S52) is a menu page (settings-tree node CustomFunction, no group of its own) with
+            # five value items, each a CVPDM Element (menu/0012 s3.4): ? (C) button = group 222 (stores
+            # 0x01070AC4), Center = 197 (0x01070678), Left = 198 (0x01070A06), Right = 199 (0x0107067A),
+            # Down = 200 (0x01070AB8) -- stored bytes measured identical to the stock key page. Each key has its own value-id space; the lists below are the stock lists
+            # read off the stock screen in stock order with the group value after each pick (ck2 scan). Left,
+            # Right and Down offer the same 35 functions; ? adds the hold functions and the previews, Center adds
+            # Standard. "Download App" opens the stock app picker in stock after the pick (menu/0012 s6).
+            E("S52", "custom-key-c", "사용자 정의 키: ? 버튼", 222, KEY_C),
+            E("S52b", "custom-key-center", "사용자 정의 키: 중앙 버튼", 197, KEY_CENTER),
+            E("S52c", "custom-key-left", "사용자 정의 키: 왼쪽 버튼", 198, KEY_LRD),
+            E("S52d", "custom-key-right", "사용자 정의 키: 오른쪽 버튼", 199, KEY_LRD),
+            E("S52e", "custom-key-down", "사용자 정의 키: 아래쪽 버튼", 200, KEY_LRD),
             E("S53", "movie-button", "MOVIE 버튼", 108, [(0, "항상"), (1, "동영상 모드만")]),
-            V("S55", "lens-comp", "렌즈 보정", "view/GLOBAL_MENU"),
+            # Lens Comp. page (S55): its three items are CmnMRUtil model cases (no Element), set by the stock
+            # page with CmnMRUtil::requestModelExecute -> same call here (menu/0012 s3.4). Auto 0 / Off 1
+            # (stored values measured in the stock run M2: chromatic Auto->Off 0x01070786 00->01).
+            L("S55", "lens-comp-shading", "렌즈 보정: 주변부 음영", 0x5D, 0x2D1, 0x0107078A, [(0, "자동"), (1, "끔")]),
+            L("S55b", "lens-comp-chroma", "렌즈 보정: 색수차", 0x5E, 0x2D4, 0x01070786, [(0, "자동"), (1, "끔")]),
+            L("S55c", "lens-comp-distortion", "렌즈 보정: 왜곡", 0x5F, 0x2D7, 0x01070787, [(0, "자동"), (1, "끔")]),
         ]),
     ]),
     ("무선", 0x3c8a5f, "MI_WIFI", [

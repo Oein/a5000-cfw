@@ -453,6 +453,13 @@ static const StoreExpect kStoreExpect[] = {
     { 112, 2, 0x01070092, 4, { 0x01, 0, 0, 0 } },  // display rotation (M3 stock run, menu/0012)
     { 128, 1, 0x01070AFA, 1, { 0x00 } },           // tile menu Off (M3 stock run)
     { 142, 21, 0x01070076, 1, { 0x0D } },          // language Korean -> Thai (stock S90: 0x0A -> 0x0D)
+    { 216, 2, 0x0107000B, 1, { 0x05 } },           // zoom setting -> Digital Zoom (stock S46b)
+    { 216, 0, 0x0107000B, 1, { 0x03 } },           // zoom setting -> Optical zoom only (stock S46c)
+    { 222, 29, 0x01070AC4, 1, { 0x16 } },          // ? button -> Lock-on AF (menu/0012 key twin, stock)
+    { 197, 2, 0x01070678, 1, { 0x02 } },           // Center -> Drive Mode
+    { 198, 3, 0x01070A06, 1, { 0x03 } },           // Left -> Flash Mode
+    { 199, 11, 0x0107067A, 1, { 0x09 } },          // Right -> Metering Mode
+    { 200, 10, 0x01070AB8, 1, { 0x08 } },          // Down -> ISO
 };
 static const unsigned kStoreExpectN = sizeof kStoreExpect / sizeof kStoreExpect[0];
 // The group whitelist. 'M' = footprint measured (all 0x107). 'S' = STATIC EVIDENCE ONLY: the stock
@@ -473,8 +480,18 @@ static const StoreGroup kStoreGroups[] = {
     { 138, 'M' }, { 139, 'M' }, { 146, 'M' }, { 151, 'M' }, { 159, 'M' }, { 167, 'M' }, { 176, 'M' },
     { 181, 'M' }, { 194, 'M' }, { 215, 'M' },
     { 112, 'M' }, { 128, 'M' }, { 142, 'M' },          // measured in the menu/0012 M3 stock run
+    { 216, 'M' },                                      // measured in the menu/0012 reverse-direction stock run
+    // the five custom-key Elements (? 222, Center 197, Left 198, Right 199, Down 200): each setValue stores one
+    // property (0x01070AC4 / 0x01070678 / 0x01070A06 / 0x0107067A / 0x01070AB8), measured in the menu/0012
+    // key twin run (stock key page vs ours: same bytes; the stock run adds only menu-cursor properties).
+    { 222, 'M' }, { 197, 'M' }, { 198, 'M' }, { 199, 'M' }, { 200, 'M' },
     // --- static evidence only (not measured) ---
     { 13, 'S' }, { 27, 'S' }, { 29, 'S' },
+    // menu/0012: rows greyed by stock in every emulator state measured (panorama size/direction outside
+    // Sweep Panorama, Auto Image Extract outside Superior Auto, Pre-AF / Auto Obj. Framing / volume / demo
+    // mode with this lens, card and power state), so no stock write could be observed. The write is the
+    // same Element::setValue the stock menu calls when the row is enabled; footprint unmeasured.
+    { 3, 'S' }, { 4, 'S' }, { 33, 'S' }, { 72, 'S' }, { 123, 'S' }, { 135, 'S' }, { 190, 'S' },
 };
 static bool storeWhitelisted(int group) {
     for (unsigned i = 0; i < sizeof kStoreGroups / sizeof kStoreGroups[0]; i++)
@@ -858,6 +875,7 @@ public:
     int applySetting(int item, int value) {
         if (item < 0 || item >= MENU_ITEMS) return APPLY_UNMAPPED;
         const MenuItem &mi = kMenuItems[item];
+        if (mi.type == MT_ENUM && mi.route == MR_MODEL) return applyModelPage(item, value);
         if (mi.type != MT_ENUM || mi.route != MR_GROUP) return APPLY_LOCAL;
         if (value < 0 || value >= mi.nOpts || mi.group < 0) return APPLY_UNMAPPED;
         if (!eng_ || !eng_->ok()) return APPLY_NO_ROUTE;
@@ -882,11 +900,54 @@ public:
         return rb == raw ? APPLY_OK : APPLY_REJECTED;
     }
 
+    // MR_MODEL row (menu/0012 s3.4, Lens Comp.): the stock menu page's own call,
+    // CmnMRUtil::requestModelExecute("model/CAMERA", cmd, {param = value}), which runs the model case
+    // and stores the value itself (CmnMRUtil write_backup). We write nothing to Backup; the stored id is
+    // only READ back (Bkup_Read) to confirm, polled like a group write. arg = "param:backupId".
+    static bool modelArg(const MenuItem &mi, unsigned *param, unsigned *bk) {
+        if (!mi.arg) return false;
+        char *e = 0;
+        *param = (unsigned)strtoul(mi.arg, &e, 0);
+        if (!e || *e != ':') return false;
+        *bk = (unsigned)strtoul(e + 1, 0, 0);
+        return *param && (*bk >> 16) == 0x107;
+    }
+    int modelPageRead(const MenuItem &mi) {
+        unsigned param, bk; unsigned char b[4];
+        if (!modelArg(mi, &param, &bk) || !storeRead(bk, b)) return -1;
+        return b[0];
+    }
+    int applyModelPage(int item, int value) {
+        const MenuItem &mi = kMenuItems[item];
+        unsigned param, bk;
+        if (value < 0 || value >= mi.nOpts || !modelArg(mi, &param, &bk)) return APPLY_UNMAPPED;
+        if (!eng_ || !eng_->ok()) return APPLY_NO_ROUTE;
+        if (a5kinproc::resyncPending()) {
+            logf("cam: apply %s -> engine not re-synced after the card reload, refused", mi.key);
+            return APPLY_REJECTED;
+        }
+        int v = mi.opts[value].eng;
+        int r = eng_->mrModelSet1("model/CAMERA", (unsigned long)mi.group, param, v);
+        int rb = -1;
+        for (int i = 0; i < 30 && r == 0; i++) {
+            usleep(100 * 1000);
+            if ((rb = modelPageRead(mi)) == v) break;
+        }
+        logf("cam: apply S%02d %s opt%d (%s) -> CmnMRUtil model/CAMERA cmd 0x%x {0x%x=%d} ret %d, stored 0x%08x = %d",
+             mi.stock, mi.key, value, mi.opts[value].label, mi.group, param, v, r, bk, rb);
+        return rb == v ? APPLY_OK : APPLY_REJECTED;
+    }
+
     // Live option index of an ENUM row (reverse direction: a value set in the stock menu or kept from
     // a previous session shows in our menu). -1 = unreadable / a value with no option on this model.
     int readSettingOption(int item) {
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
+        if (mi.type == MT_ENUM && mi.route == MR_MODEL) {
+            int raw = modelPageRead(mi);
+            for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
+            return -1;
+        }
         if (mi.type != MT_ENUM || mi.group < 0 || !eng_ || !eng_->ok()) return -1;
         int raw = -1;
         if (!eng_->cvpdmGroupRead(mi.group, &raw)) return -1;
@@ -901,7 +962,7 @@ public:
     int itemAvail(int item, int opt) {
         if (item < 0 || item >= MENU_ITEMS || !eng_ || !eng_->ok()) return AV_UNKNOWN;
         const MenuItem &mi = kMenuItems[item];
-        if (mi.group < 0) return AV_OK;
+        if (mi.group < 0 || mi.route == MR_MODEL) return AV_OK;   // MR_MODEL: group is a model cmd, no Element
         bool ok1 = false, ok2 = false;
         if (opt < 0) {
             int dis = eng_->cvpdmCall(a5kinproc::Engine::CVPDM_DIS, mi.group, 0, &ok1);

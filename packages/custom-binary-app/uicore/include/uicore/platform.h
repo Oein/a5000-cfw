@@ -70,6 +70,8 @@ enum SysAction {
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
     SA_DEVICE_SEAL =  1, // path staged, but the on-device hand-off (ABT seq / openView offset) is unverified
+    SA_NOT_AVAILABLE = 2, // the stock item refused in the current state (its execProc returned 0): the stock
+                          // menu shows its caution "This function is currently not available" (menu/0012)
     SA_UNSUPPORTED = -1  // no route on this platform
 };
 
