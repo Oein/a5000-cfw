@@ -78,7 +78,12 @@ static void pulse(GpioState *s, int port, int pin)
         n = 17 + pin;               /* irq[17..23] */
     }
     if (n >= 0) {
-        /* hold the line 1 ms so a level-configured GIC input sees it */
+        /*
+         * hold the line 1 ms so a level-configured GIC input sees it; an
+         * edge inside the hold re-raises it so an edge-configured input
+         * (IRQ 125, 126) still gets one interrupt per pin edge
+         */
+        qemu_set_irq(s->irq[n], 0);
         qemu_set_irq(s->irq[n], 1);
         timer_mod(s->drop[n], qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
     }

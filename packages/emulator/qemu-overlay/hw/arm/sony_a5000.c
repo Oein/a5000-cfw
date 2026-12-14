@@ -331,6 +331,12 @@ static void a5k_write_stub(void)
      *  - same for the NFC data-ready IRQ 125 (P0.4, ICFGR7 bit 27): its
      *    ISR nfc_rsrc_irq only posts an event, one reader command must be
      *    one ISR run (docs/RE/emulator/RE_NFC.md section 4.3) [hypothesis];
+     *  - and for the lens chip-select IRQ 126 (P0.5 = LENS_CS, ICFGR7 bit
+     *    29): av-cam's handler 43a4a730 takes the RX ring once per edge and
+     *    never touches the GPIO block; LENS_CS stays high for a whole lens
+     *    frame, so as a level input it re-entered and handed the body
+     *    partial frames (header NG on every sync reply)
+     *    (docs/RE/emulator/RE_ENGINE_START.md) [hypothesis];
      *  - r0 = 0, r1 = machine id, r2 = tags, jump to the kernel.
      */
     uint32_t stub[A5K_STUB_TABLE + 56] = {
@@ -344,7 +350,7 @@ static void a5k_write_stub(void)
         0xe59f3024,             /* ldr r3, =0xF8001C18 (ICFGR6) */
         0xe59f5024,             /* ldr r5, =0x28A0            */
         0xe5835000,             /* str r5, [r3]               */
-        0xe3a05302,             /* mov r5, #0x08000000        */
+        0xe3a055a0,             /* mov r5, #0x28000000        */
         0xe5835004,             /* str r5, [r3, #4] (ICFGR7)  */
         0xe3a00000,             /* mov r0, #0                 */
         0xe59f1014,             /* ldr r1, =A5K_MACH_ID       */

@@ -110,6 +110,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
 #define LENS_TURN_NS        (50 * SCALE_US) /* P5.4 fall -> start bit, hyp. */
 #define LENS_RX_BURST       8               /* UART1 IFLS RX 1/2 = 8 B */
 #define LENS_MAXF           1024
+/* blocks 05 / 06 incl. id, stock field bitmap (lens_sync) */
+#define LENS_B05_LEN        97
+#define LENS_CS_LEAD_NS     (300 * SCALE_US)
+#define LENS_B06_LEN        40
 
 enum { LENS_OFF, LENS_HS, LENS_UART };
 
@@ -135,6 +139,10 @@ struct LensState {
     QEMUTimer *tail_t;
     Chardev *uart;              /* UART1's chardev (machine) */
     uint32_t frames;
+    uint8_t next[LENS_MAXF];    /* second sync frame (block 06), queued */
+    size_t next_len;
+    QEMUTimer *next_t;
+    uint32_t sync_frames;
     uint8_t power_class;        /* property: block 7 [1] bits1:0 */
     uint8_t drive_mode;         /* property: block 9 [1] bits1:0 */
     uint16_t aperture;          /* property: desired F-number x100 (0 = off) */
@@ -177,7 +185,16 @@ static const uint16_t lens_blk[0x3e][2] = {
 };
 
 static const uint8_t lens_caps[] = {
-    0x01, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x10,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d,
+    0x10,
+    /*
+     * 0x16: at power-off a real lens gets 0A (all zero) and then 16 01, and
+     * answers 16 00 (LexOptical capture, SEL2870 on a NEX-7) [V]; its
+     * bitmap declares 0x16 (init01 byte 2 = 0x78) [V].  Without it the
+     * a5000's power-off sequence stops after 0A [V, run] [H: that 0x16 is
+     * what it waits for].
+     */
+    0x16,
 };
 
 static void lens_echo_cb(void *opaque)
@@ -338,6 +355,8 @@ static void lens_in(void *opaque, int n, int level)
             timer_del(s->tail_t);
             s->p05_n = 0;
             timer_del(s->p05_t);
+            s->next_len = 0;
+            timer_del(s->next_t);
             if (s->echo[0]) {
                 s->echo[0] = 0;
                 qemu_set_irq(s->out[0], 0);
@@ -352,6 +371,12 @@ static void lens_in(void *opaque, int n, int level)
             /* last stop bit, then the UART's own 32-bit timeout follows */
             timer_mod(s->tail_t, s->reply_start +
                       (int64_t)s->reply_len * LENS_NS_PER_BYTE);
+            if (s->next_len) {
+                /* 10 us after LENS_CS dropped for the first frame */
+                timer_mod(s->next_t, s->reply_start +
+                          (int64_t)(s->reply_len + 4) * LENS_NS_PER_BYTE +
+                          10 * SCALE_US);
+            }
         }
     }
     if (n == 0) {
@@ -380,7 +405,8 @@ static void lens_in(void *opaque, int n, int level)
 
 static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
 {
-    size_t len = lens_blk[id][1];
+    size_t len = id == 0x05 ? LENS_B05_LEN : id == 0x06 ? LENS_B06_LEN :
+                 lens_blk[id][1];
 
     memset(o, 0, len);
     o[0] = id;
@@ -399,6 +425,100 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
         break;
     }
     return len;
+}
+
+/* frame a reply of `o` bytes already in r[5..]: header, sum, footer */
+static size_t lens_frame(uint8_t *r, size_t o, uint8_t type, uint8_t b4)
+{
+    uint16_t sum = 0;
+
+    r[0] = 0xF0;
+    o += 3;
+    r[1] = o;
+    r[2] = o >> 8;
+    r[3] = type;
+    r[4] = b4;
+    for (size_t i = 1; i <= o - 4; i++) {
+        sum += r[i];
+    }
+    r[o - 3] = sum;
+    r[o - 2] = sum >> 8;
+    r[o - 1] = 0x55;
+    return o;
+}
+
+static void lens_set_reply(LensState *s, size_t o)
+{
+    s->reply_len = o;
+    s->reply_pos = 0;
+    s->reply_start = 0;
+    s->reply_dma = o - (o % LENS_RX_BURST ? o % LENS_RX_BURST : LENS_RX_BURST);
+    s->tail_sent = false;
+    timer_del(s->tail_t);
+}
+
+/*
+ * Second frame of a sync answer (block 06): the lens drops LENS_CS after
+ * the 05 frame, waits ~10 us, raises it again and sends 06 LENS_CS_LEAD_NS
+ * later (LexOptical E-Mount lens emulator, startMessage / finishMessage,
+ * which convinces a NEX-7, uses 40 us).  av-cam takes the RX ring once per
+ * LENS_CS edge (43a4a730) and treats what it finds as one frame, so the
+ * rising-edge interrupt must be served before the first byte is in: 40 us
+ * is shorter than the emulator's interrupt latency (the round-robin
+ * quantum in det mode; about 1 in 5 frames was cut in two), so the lead is
+ * 300 us [hypothesis].  Waits until the body has taken the 05 frame.
+ */
+static void lens_next_cb(void *opaque)
+{
+    LensState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!s->next_len || s->state != LENS_UART) {
+        s->next_len = 0;
+        return;
+    }
+    if (s->reply_len) {
+        timer_mod(s->next_t, now + 20 * SCALE_US);
+        return;
+    }
+    memcpy(s->reply, s->next, s->next_len);
+    lens_set_reply(s, s->next_len);
+    s->next_len = 0;
+    s->reply_start = now + LENS_CS_LEAD_NS;
+    timer_mod(s->tail_t, s->reply_start +
+              (int64_t)s->reply_len * LENS_NS_PER_BYTE);
+    lens_p05_push(s, now, 1);
+    lens_p05_push(s, s->reply_start +
+                  (int64_t)(s->reply_len + 4) * LENS_NS_PER_BYTE, 0);
+}
+
+/*
+ * Sync exchange (class 1, every V once the startup blocks are done): the
+ * body sends Info1 (block 03, 21 B) and then Info2 (block 04, 14 B), each
+ * in its own class-1 frame (436B5EC8 via the BL event 0 / 1, 43A4AA0C).
+ * The lens answers Info2 with two class-1 frames, block 05 then block 06,
+ * sequence = body sequence + 1, and Info1 with nothing (LexOptical E-Mount
+ * Message05/processMessage).  av-cam stamps each received 05 / 06 with the
+ * VD count and detaches the lens after 239 V without both in the current
+ * V (436B57D0, RE_LENS_EMOUNT.md 13).  Blocks 05 / 06 are laid out by
+ * av-cam's field tables 0x43EDA3C0 / 0x43EDA442 filtered by the field
+ * bitmap the body keeps at 0x43E633D3 (436B6F74): fields 0..14 = 96 B and
+ * fields 64..69 = 39 B after the id byte with the stock bitmap
+ * FF 7F 00.. 3F.  Contents: lens_sync_05 / lens_sync_06.
+ */
+static void lens_sync(LensState *s, const uint8_t *b, size_t n)
+{
+    uint8_t *r = s->reply;
+    size_t o;
+
+    if (b[5] != 0x04) {
+        return;             /* Info1: no answer */
+    }
+    o = 5 + lens_put_block(s, r + 5, 0x05);
+    lens_set_reply(s, lens_frame(r, o, 1, b[4] + 1));
+    o = 5 + lens_put_block(s, s->next + 5, 0x06);
+    s->next_len = lens_frame(s->next, o, 1, b[4] + 1);
+    s->sync_frames++;
 }
 
 /* body frame from the TX DMA channel (count rounded up to whole words) */
@@ -434,6 +554,10 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
     s->frames++;
     trace_a5k_lens_frame(n, b[3], b[4], b[5],
                          qemu_clock_get_us(QEMU_CLOCK_VIRTUAL));
+    if ((b[3] & 7) == 1) {
+        lens_sync(s, b, n);
+        return;
+    }
     if ((b[3] & 7) != 2) {
         qemu_log_mask(LOG_UNIMP, "a5k-lens: body frame type %d, id 0x%02x "
                       "not answered\n", b[3] & 7, b[5]);
@@ -452,7 +576,17 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
             break;
         }
         trace_a5k_lens_block(id, a, bl);
-        if (bl && o + bl + 3 <= LENS_MAXF) {
+        if (id == 0x0a && bl == a && o + bl + 3 <= LENS_MAXF) {
+            /*
+             * Block 0A (the body's field bitmap for the periodic blocks
+             * 05/06) is echoed back unchanged: LexOptical bus captures of
+             * Sony lenses on a NEX-7 (init and a later re-send) [V].  A
+             * zero reply left the body's power-off exchange waiting
+             * after its last 0A (docs/RE/emulator/RE_ENGINE_START.md).
+             */
+            memcpy(r + o, b + pos, a);
+            o += a;
+        } else if (bl && o + bl + 3 <= LENS_MAXF) {
             o += lens_put_block(s, r + o, id);
         } else if (!bl) {
             qemu_log_mask(LOG_UNIMP, "a5k-lens: block 0x%02x has no lens "
@@ -463,25 +597,7 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
     if (o == 5) {
         return;
     }
-    r[0] = 0xF0;
-    o += 3;
-    r[1] = o;
-    r[2] = o >> 8;
-    r[3] = 2;
-    r[4] = b[4];
-    sum = 0;
-    for (size_t i = 1; i <= o - 4; i++) {
-        sum += r[i];
-    }
-    r[o - 3] = sum;
-    r[o - 2] = sum >> 8;
-    r[o - 1] = 0x55;
-    s->reply_len = o;
-    s->reply_pos = 0;
-    s->reply_start = 0;
-    s->reply_dma = o - (o % LENS_RX_BURST ? o % LENS_RX_BURST : LENS_RX_BURST);
-    s->tail_sent = false;
-    timer_del(s->tail_t);
+    lens_set_reply(s, lens_frame(r, o, 2, b[4]));
     /*
      * Sent from LENS_TURN_NS after P5.4 falls (lens_in): P5.4 is the
      * body's "request to send" [hypothesis]; the body holds it for its TX
@@ -513,6 +629,8 @@ static void lens_reset(DeviceState *dev)
     timer_del(s->tail_t);
     timer_del(s->p05_t);
     s->p05_n = 0;
+    timer_del(s->next_t);
+    s->next_len = 0;
 }
 
 static void lens_init(Object *obj)
@@ -524,6 +642,7 @@ static void lens_init(Object *obj)
     s->echo_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_echo_cb, s);
     s->tail_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_tail_cb, s);
     s->p05_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_p05_cb, s);
+    s->next_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_next_cb, s);
 }
 
 static const Property lens_props[] = {

@@ -25,6 +25,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_UART_RESUME.md](RE_UART_RESUME.md) | UART2 debug console after HOT resume: the `amba2:1:TXRIS` deadlock |
 | [RE_LIRO_SUSPEND_RACE.md](RE_LIRO_SUSPEND_RACE.md) | Suspend hang `external abort at 0xf3881f28` = `liro.ko` waker/waiter stack race exposed by MTTCG timing (not AIF, not the UI) |
 | [RE_EMULATOR_FIDELITY.md](RE_EMULATOR_FIDELITY.md) | Timing fidelity: lost ticks (jiffies 0.63 → 1.00), deterministic SMP mode (recommended, `A5K_DET=1`, now with `rr-irq-hold`), off stall = backwards virtual clock (fixed), HOT/SS/COLD, USB model fixes + stress, lens-line regression; §17: card insert = harness (fixed), USB → playback not a stall (replug hold 1.5 s); USB after a power-save wake = GIC trigger types lost at the HOT power-on (fixed, §17.1); off-sequence stall = PREEMPT_RT `sync_unplug` hot-unplug race widened by IPIs seen before they were sent (fixed by `rr-irq-hold`, §17.3); acceptance: mixed session 12/12, a5k_regress 3/3 green (§17.5); open: capture chain (see RE_ENGINE_START), 1-in-8 install short message |
+| [RE_ENGINE_START.md](RE_ENGINE_START.md) | Lens stays attached: caps 02/03/04, 05/06 sync replies, IRQ 126 edge, power-off 0A/16; shutter release blocked at the S2REQ/CAIF handshake with the sub-micro; gdb misses CPU2/3 breakpoints |
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |
@@ -70,7 +71,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_WHEEL_ZOOM_DATE.md](RE_WHEEL_ZOOM_DATE.md) | Control-wheel rotation, zoom T/W mapping, blank Date/Time row |
 | [RE_RTC.md](RE_RTC.md) | Real-time clock (RTC) |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
-| [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication; §13 detach after 8.6 s decoded (per-V block 05/06 VD-stamp check, 239 V limit; sender gated by AE control) |
+| [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication; §13 detach after 8.6 s decoded (per-V block 05/06 VD-stamp check, 239 V limit; superseded, see RE_ENGINE_START) |
 | [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep: static + dynamic RE |
 | [RE_NFC.md](RE_NFC.md) | NFC ("One-touch"): chip, firmware path, emulator model spec |
 
