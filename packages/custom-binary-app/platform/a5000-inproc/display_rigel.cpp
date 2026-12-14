@@ -190,9 +190,11 @@ int my_vdfSend(const void *recs, int count);
 // ---- funcMode gating + menu present-disable (display/0005 §4, 0007 §7, camera/0001) ----
 // Cached stock funcMode (getCurrentFuncEventMode @0x394924), refreshed by funcModeTick() from the
 // worker's poll(). -1 = unknown. Shooting is NOT a single value (camera/0001: 3..8,1,...); the stock
-// views we must never fight are 21 (playback) and 23 (menu / DISP info view, path-B FbContainer).
+// views we must never fight are 21 (playback) and 23 (menu / DISP info view, path-B FbContainer), and
+// the playback sub-screens 22 (Enlarge Image) and 2 (Specify Printing / Print Setting): measured
+// menu/0012 s3.8 -- with only 21/23 a hand-off resumed our UI on top of those two screens.
 static volatile int g_funcMode = -1;
-static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23; }
+static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m == 22 || m == 2; }
 
 // UpdateManager present-disable word (mgr+100). RAM-only; restored when we hand back to stock.
 // Kill switch: `touch /android/a5k/no_presentdisable` (skips the write) in case disabling the stock

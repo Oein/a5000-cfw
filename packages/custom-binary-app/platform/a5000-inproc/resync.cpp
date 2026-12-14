@@ -328,7 +328,76 @@ void writeState(const char *tag, const char *why) {
     touch(RESYNC_STATE_FILE, b);
 }
 
+// ---- generic: one call on the view thread (menu/0012 s3.8) ------------------------------------------
+// Same TimerManager hand-over as runOnViewThread, for any short stock call. The stock menu runs an item's
+// execProc on this thread; the Wi-Fi items (Send to Computer, View on TV) called from our own thread
+// started their screen but hung for good at "checking the image database file".
+struct FnMarshal {
+    int (*fn)(void *);
+    void *arg;
+    volatile int state;          // 0 queued, 1 running, 2 done
+    int ret;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+};
+FnMarshal g_fnm = { 0, 0, 2, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+
+void onViewThreadFn(void *rec, struct timespec *, void *arg) {   // TimerManager callback (view thread)
+    FnMarshal *m = (FnMarshal *)arg;
+    m->state = 1;
+    g_viewTid = (long)syscall(SYS_gettid);
+    m->ret = m->fn(m->arg);
+    free(rec);
+    pthread_mutex_lock(&m->mu);
+    m->state = 2;
+    pthread_cond_signal(&m->cv);
+    pthread_mutex_unlock(&m->mu);
+}
+
 }  // namespace
+
+int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret) {
+    unsigned long lo = eng ? eng->libObj() : 0;
+    if (!lo) return VT_NOT_RUN;
+    if (g_viewTid && (long)syscall(SYS_gettid) == g_viewTid) { *ret = fn(arg); return VT_RAN; }
+    void *tm = *(void **)(lo + OFF_g_timerManager);
+    if (!tm || *(int *)((char *)tm + 36) != (int)getpid()) return VT_NOT_RUN;
+    int wfd = *(int *)(lo + OFF_g_wakePipeFd);
+    pthread_mutex_t *tmu = (pthread_mutex_t *)((char *)tm + 8);
+    typedef void *(*ins_fn)(void *, struct timespec *, void (*)(void *, struct timespec *, void *), void *);
+    typedef void  (*rm_fn)(void *, void *);
+    FnMarshal *m = &g_fnm;
+    pthread_mutex_lock(&g_mu);                     // one call at a time from this library
+    if (m->state != 2) { pthread_mutex_unlock(&g_mu); return VT_BUSY; }
+    m->fn = fn; m->arg = arg; m->ret = 0; m->state = 0;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    pthread_mutex_lock(tmu);
+    void *rec = ((ins_fn)((lo + OFF_timer_insert) | 1))((char *)tm + 4, &now, onViewThreadFn, m);
+    pthread_mutex_unlock(tmu);
+    if (!rec) { m->state = 2; pthread_mutex_unlock(&g_mu); return VT_NOT_RUN; }
+    if (wfd > 0) { ssize_t w = write(wfd, "x", 1); (void)w; }
+    int res = VT_RAN;
+    pthread_mutex_lock(&m->mu);
+    for (int waited = 0; m->state != 2; ) {
+        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 1;
+        pthread_cond_timedwait(&m->cv, &m->mu, &dl);
+        if (m->state == 2) break;
+        if (++waited >= 5 && m->state == 0) {      // not started: take the record back
+            pthread_mutex_unlock(&m->mu);
+            pthread_mutex_lock(tmu);
+            bool cancelled = (m->state == 0);
+            if (cancelled) ((rm_fn)((lo + OFF_timer_unlink_free) | 1))((char *)tm + 4, rec);
+            pthread_mutex_unlock(tmu);
+            pthread_mutex_lock(&m->mu);
+            if (cancelled) { m->state = 2; res = VT_NOT_RUN; break; }
+        }
+        if (waited >= 30) { res = VT_BUSY; break; }   // started, still running: leave it, report busy
+    }
+    pthread_mutex_unlock(&m->mu);
+    if (res == VT_RAN) *ret = m->ret;
+    pthread_mutex_unlock(&g_mu);
+    return res;
+}
 
 // getCurrentFuncEventMode codes of a shooting screen (settings/0006 s5). A rec set-init is only right
 // in a shooting screen, so this is an allow-list; any other screen (playback 21/22/2, the stock menu,

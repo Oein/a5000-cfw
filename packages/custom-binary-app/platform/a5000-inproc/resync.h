@@ -60,6 +60,13 @@ int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails,
 // a5kinproc: run resyncWatch on a detached background thread (no-op without a pending reload).
 void startResyncWatcher(Engine *eng, ResyncLog log);
 
+// Run fn(arg) once on the stock AppSystem view thread (the thread the stock menu runs an item's
+// execProc on), through the same TimerManager hand-over as the resync. Waits up to 30 s.
+// VT_RAN: it ran, *ret = its result. VT_NOT_RUN: not queued, or not started within 5 s (taken back).
+// VT_BUSY: another call is pending, or it started and has not finished within 30 s.
+enum { VT_RAN = 0, VT_NOT_RUN = -1, VT_BUSY = -2 };
+int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret);
+
 // Debug/diagnostic one-liner (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2).
 int resyncStateLine(Engine *eng, char *out, int n);
 

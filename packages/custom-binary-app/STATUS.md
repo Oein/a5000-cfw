@@ -2,7 +2,7 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-12-12
+Last updated: 2026-12-14
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).
@@ -22,6 +22,13 @@ Last updated: 2026-12-12
 
 - **2026-12-13 (settings/0006, emulator):** resync hardened and moved to the view thread. `a5kresync.so` and the UI share one watcher (`resync.cpp`): it waits without a time limit while the screen is not a shooting screen (`resync.state` = `WAIT <reason>`), retries failures (10x, back-off 1-8 s), and the UI re-arms it at load. `setInitForRec` is now queued on the AppSystem loop (`Appframework` thread) through the stock TimerManager instead of being called from our thread (use-after-free window on a view change); 70-attempt key stress: 0 failures, no crash. Allow-list fixed from `{3,6,8}` to the measured shooting screens P 3 / A 4 / S 5 / M 6 / iAuto(+) 7 / scenes 8 / movie 14 (+ panorama 12, movie 15/16/17/20 static). In the synced state every stock path (menu, playback, mode selector, a stock setting, movie record, lever, APO) writes only what it changes. Menu: JPEG quality = Fine/Standard on group 2 (JPEG format only, stock parity), "Midium" label fixed in `gen_menu.py`, flash mode and face detection rows read the engine, card-session tag in the OSD (`CARD DETACHED` / `AWAY` / `SYNC...`) and a menu notice that switching off ends the card session. Stale state (i) measured: the only write-back path is a stock setting change of a coupled group (quality change re-stored the stale aspect and size); menu, browsing and APO write nothing; a stock mode-selector confirm re-initialises the engine. Protection = wait + detect + repair of the still-format group (measured: 2 siblings repaired, the user's change kept). Open: card != NAND across a real power cycle not reproduced (4/4 power-offs hung in the emulator suspend); playback/movie in state (i), our UI's mode command (not gated); panorama not reachable; launcher `resync.state` handling and `/proc/a5k_emunand` requested from their owners (settings/0006 §10).
 - **2026-12-13 (boot/0028, emulator): card-session blocks + funcMode hand-over fix.** The menu refuses USB Connection, Format and Initialize while the card session is UP or AWAY (`menuActionCardBlock`, toast + `menu-action: ... refused: card session` log line). The funcMode gate is armed with the display engine from the start, and after a hand-over (USB → playback funcMode 21, menu 23) the panel state from before the hand-over is restored (it had stayed on the stock frame). The session state comes from `/proc/a5k_emunand` (dmesg only when the node is absent). Release `a5kinproc.so` `dadaa094...` used in the acceptance.
+
+- **2026-12-14 (menu/0012, emulator): menu fix phase. Twin-walk score SAME 91 / 101** (83 compared + 8 SAME on availability only; 0011 baseline 15).
+  - The menu is generated from one stock inventory (`uicore/tools/a5000_menu.py`, 107 rows): stock option sets, stock availability per row and option (CVPDM isGrayedOut / isDisable), commits only through the stock Element (`setValue`), the stock item (`execProc`) or the stock model call (Lens Comp.).
+  - Custom keys are 5 value rows.
+  - Hand-offs resume on the stock funcMode, which now includes 22 and 2. `execProc` runs on the stock view thread.
+  - Not SAME (10): the playback / Wi-Fi items S57, S58, S69–S71, S73–S75, S77, S78. In a boot with our UI injected, their stock Elements report the media greyed and the Wi-Fi apps hang at the image-DB check; stock-only boots on the same card do not. Cause still open.
+  - Guarded card session: session 1 PASS, NAND byte-identical. Session 2 not demonstrated: the second launcher hangs in the USBX injection.
 
 ## Layout
 - `uicore/` — platform-independent UI core (canvas, gfx, screens, model). `platform/a5000-inproc/` — route-b adapter (display_rigel, input_createevent, camera_inproc, engine.h, actions). `platform/host/` — host simulator.

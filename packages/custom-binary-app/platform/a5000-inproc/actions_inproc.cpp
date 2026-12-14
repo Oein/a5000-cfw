@@ -8,6 +8,7 @@
 // UI-side (confirm modal + EXPERIMENTAL gate in menu_actions.cpp); this layer only performs the
 // (RAM-only) hand-off and never second-guesses it into a flash write.
 #include "engine.h"
+#include "resync.h"                 // callOnViewThread
 #include "uicore/platform.h"       // SysAction / SysActionResult
 #include "uicore/log.h"
 #include <unistd.h>
@@ -145,9 +146,18 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             int g = arg ? atoi(arg) : -1;
             if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
             handToStock_begin(eng);
-            bool called = false;
-            int r = eng->cvpdmCall(Engine::CVPDM_EXEC, g, 0, &called);
-            logf("action: stock item group %d execProc -> %d%s", g, r, called ? "" : " (not called)");
+            // On the view thread, like the stock menu (menu/0012 s3.8: Send to Computer / View on TV
+            // called from our thread hung at "checking the image database file"). Direct call only
+            // when the view thread cannot take it.
+            struct Ex { Engine *eng; int g; bool called; };
+            Ex ex = { eng, g, false };
+            int r = 0, vr = callOnViewThread(eng, [](void *a) -> int {
+                Ex *e = (Ex *)a; return e->eng->cvpdmCall(Engine::CVPDM_EXEC, e->g, 0, &e->called); }, &ex, &r);
+            const char *how = "view thread";
+            if (vr == VT_NOT_RUN) { how = "direct (view thread unavailable)"; r = eng->cvpdmCall(Engine::CVPDM_EXEC, g, 0, &ex.called); }
+            else if (vr == VT_BUSY) { logf("action: stock item group %d execProc still running on the view thread", g); return SA_DONE; }
+            bool called = ex.called;
+            logf("action: stock item group %d execProc -> %d%s [%s]", g, r, called ? "" : " (not called)", how);
             if (!called || r == 0) { handToStock_cancel(); return called ? SA_NOT_AVAILABLE : SA_UNSUPPORTED; }
             return SA_DONE;
         }
