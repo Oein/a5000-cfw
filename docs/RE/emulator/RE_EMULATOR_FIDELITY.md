@@ -502,3 +502,85 @@ Run with `A5K_LENS=ekit` (det mode).
   * The screen keeps the shooting OSD. Shutter and MOVIE show the stock "check the lens" dialogs, as with no lens.
 * **Regression checks.** No lens: shell 9.0 s, MENU, shell alive (r1). Lens: shell 9.2 s, shell alive (r2).
   UART0 / UART2 do not use `rx-timeout`.
+
+## 17. The three "waits on the engine" stalls, root cause first (2026-12-14, det mode)
+
+Coordinator's framing: three symptoms of one family (the firmware waits for events the model never produces). The
+analysis split them. Two were not firmware waits. The third is a real engine wait, and it sits above the lens model.
+
+| Symptom | Exact wait / cause | Who should produce it | State now |
+|---|---|---|---|
+| Run-time card insert ends in "cannot read the memory card, re-insert" / the repair model switch never finishes | **Harness, not firmware.** `a5kkey.py card out` runs `eject -f sd0`. `card in` without an IMAGE only switched the slot back on, with no medium in the socket. The host then saw CMD8 / CMD55 / CMD5 / CMD1 time out in a loop (`mmc_mmcp_detect_uhs err=-1024`, `trace sdhci_*`). | — | `card in` refuses to run without a medium (it prints "give the IMAGE"). Blank card at cold boot: "image database not found, create?" → OK → "Done" → OK → shooting screen. The same card out and in at run time: shooting screen. A second blank card at run time: the same create-database dialog → Done → shooting. |
+| No shooting screen after a USB session | Not a stall (but see §17.1: USB after a power-save wake fails, open). After the session the camera opens **playback**: "no images in this view" with a card, "no memory card, cannot play" without. A half-press returns to shooting [stock behaviour is not confirmed on the device]. The real defect was a **reconnect within about 0.6 s** of the unplug: the VBUS IRQ saw it, but the USB service was still switching USB → playback and never started the gadget (no pull-up for 100 s). | USB service | Replug hold raised to 1.5 s of guest time (`AU_REPLUG_MIN_NS`, [H]: 1 s and more always enumerated). 6 back-to-back info sessions: ok. 5 sessions with a card plus 3 without: ok. usbstress 4 rounds: info and info-after 4/4; one install failed in round 1 (header None, open). |
+| No power save after a USB session (m11 `apo=NONE`) | Not a stall. The clean NAND's Power Save Start Time is **5 min** (stock menu, shown selected), not 1 min. The 240 s wait was too short. | — | The mixed session sets 1 min from the stock menu. |
+| Lens detach 8.6 s after init (`A5K_LENS=ekit`) | BL sync state 5. A per-V callback (`436b57d0`, about 20 ms after VD, measured with the evsel counter against the VD time at `0x43D706E4`) compares the current SYSV VD count (`0xF3402098` low byte, via `43ab5486`) with the VD stamps of the last lens replies that carried **block 05** and **block 06** (Info1/Info2 answers; record indices `0x43ED7080` / `0x43ED7084`, stamp = record +0x0D, written at RX poll time). On a mismatch, `436b43bc` sets BL+0x4F. The type-0x0B counter (`436b50bc` table) then counts consecutive V. At the limit (`0x43CC5BC0` = 0xFF, capped at 0xEF = 239 V ≈ 8.0 s) it sets error 06/07 (`436b479c`). The BL main (`436b8b10`) then logs DETACH RETRY 1..4, then FORCE DETACH (BL 0xF2); LastLensError = 0000. | The body's per-V request of blocks 03 (Info1, 21 B) / 04 (Info2, 14 B), answered by the lens with 05 / 06. The only producer is `436b5188` (the send queue, event 7 `436b4e38`), and it is reached for these blocks only from the lens-control layer `436cfb70` ← `4380bd34` ← `4385ec74` / `4380cabc`. That is the AE-control unit, which never starts in the emulator (`RE_LENS_EMOUNT.md` §11.8–§11.10). After block 0A the body sends nothing (trace `a5k_lens_frame`, no P5.4 edge). | **Open, and not a lens-model gap**: no faithful lens byte or line can make the body send. The next layer is the engine event that starts AE control (§11.10 "next layer"). The narrowest HLE that would keep the BL path honest is a lens that answers a body Info1/Info2 request; it already does for type 2, and type 1 would need the same handling once the body sends. |
+
+Timing windows decoded on the way (for when the body does send). `436b54c0` checks that the Info1 reply arrives
+8500–9500 and the Info2 reply 10000–11500 units after VD, where unit = (evsel `+0xE0` ticks) >> 1. Below the window
+or at ≥ 0x411A it logs "VD Rap Detect"; above it, "Violation of rule". Both only log. With the model's 1 MHz evsel
+clock the Info2 window falls after the 20 ms check. That suggests the real evsel counter runs at 2 MHz (the model
+says 1 MHz [?]). The windows are then 8.5–9.5 ms and 10–11.5 ms after VD, both before the check. This is not
+changed: it affects every evsel comparator.
+
+Capture chain (item 3 of the brief), state measured here. No lens, card with a database, "Release w/o Lens" =
+Enable (Custom tab p3, stock menu). A full press gives the shooting screen with the SteadyShot-off mark and a
+30" shutter (black scene, AUTO). The remaining-shots count stays at 36 and no file is written. The av-cam log ring
+then holds only the periodic `P2S Error:Last trans is not end. -50 0` / `Error : GetImagerTemperature` /
+`int_LM_Send1st_Handler: EC_VD_Post had been still running` / `Sync_Kick_IDT: overflow` lines (about 1 per
+second). The P2S model completes every start (20 starts / 20 done in 2 s). So the capture stops in the engine
+layer, the same family as the AE-control start, and this pass did not get further.
+
+### 17.1 Mixed session with cards: USB after a power-save HOT resume (open)
+
+`mix2.sh` (scratch harness; det, no lens) sets Power Save Start Time = 1 min from the stock menu. Each round then
+does a USB info session, half-press, MENU, card out → in (odd rounds a fresh card through the create-database
+dialog, even rounds the database card), half-press, power save, and `system_wakeup`.
+
+* Round 1: everything ok. Run-time fresh card: "create database?" → OK → Done → OK → shooting screen.
+* Rounds 2 and 3: **the USB session after the wake fails**. VBUS on, the A5KU hello is answered, then no attach
+  for 150 s.
+* Reproduced alone, **with and without a card** (uh4/uh5 with the database card, uh6/uh7 without; 1-min power
+  save, power save, wake, plug 4–8 s later). Every run fails. So it is **not the card**: it is the order of the
+  USB control calls around the off sequence.
+* gdb on `fusb_stop_control` 0x401D9884, `fusb_start_control` 0x401D9918 and `fusb_notify_vbus` 0x401D91A0 across
+  the whole power save (uh7, no card; times from attach):
+  * 59.4 s `stop_control` (off sequence starts);
+  * **63.4 s `start_control` + `notify_vbus`, still inside the off sequence**;
+  * about 73 s suspend; wake; plug 8 s after the wake: **no `notify_vbus`, no `start_control`**; no attach.
+* §14 (u6) measured the other order: `start_control` about 1 s *after* the wake, which re-enabled GIC 232 after
+  the HOT reset. Here the re-arm happens before the suspend, the HOT power-on resets the SoC (GIC and USB model
+  included), and after the resume the VBUS interrupt is silent. Whether the kernel's resume should restore the
+  GIC 232/233 enables (and the model loses them), or the stock `UsbControl` never starts during an off sequence
+  on the real camera (and something in this off sequence aborted the stop), is open [?]. This off sequence took
+  about 14 s (stop → suspend).
+* The SD bus re-initialises cleanly after the resume: CMD0/8/ACMD41/2/3/9/7/16, ACMD13/51, CMD6, then normal CMD18
+  reads. The only ILLEGAL is the CMD52 SDIO probe, as at cold boot.
+* Second symptom (uh2): a cable plugged 3 s after the wake, never enumerated, and then a power-off request.
+  Sub-micro shows "off data factor 8 … power-off request acknowledged", but there is no off decision and no
+  suspend for > 90 s, the screen is black and there is no shell. The off sequence does not finish while VBUS is on
+  and the gadget is not started [?].
+* One boot with `-gdb …,wait=off` (uh1) stopped at kernel 1.9 s (jiffies frozen at 4294937491, log ends at
+  "stage 1"). It was not seen again in the other gdb boots.
+
+Next step: read GIC 232's enable bit (`xp 0xF800111C`) after the wake, and set a gdb breakpoint on the kernel's GIC
+resume path. Then trace why `UsbControl` restarts USB control 4 s into the off sequence (its caller is at `lr 0x401DB1D4`,
+the ioctl path).
+
+### 17.2 Regression run at the end of this pass (`a5k_regress.sh -n 2 -s <blank card>`, det, PMCA_PY = venv with pycryptodome)
+
+The following checks passed:
+* shell at 9 s;
+* panel lit;
+* jiffies/real 1.001;
+* MENU;
+* power save 2/2 (suspend 15 s / 21 s, HOT resume).
+
+Three checks failed:
+* **usb** fails because the USB check runs after the two power-save cycles, so it hits §17.1.
+* **sd card in/out** fails.
+* **end: shell dead** fails (`=> RX interrupt masked`). The camera went into its next power save with the
+  un-enumerated cable still plugged and never finished the off sequence, which is the second symptom of §17.1.
+
+Without a power save before it, USB works (§17 table, 5 + 3 + 6 sessions). So the open item that blocks the
+mixed session is §17.1. `shell_diag` no longer uses gawk-only `and()`: on mawk it printed "function and never
+defined".

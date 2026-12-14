@@ -64,13 +64,14 @@ shell_diag(){
   fr=$(mon 'xp /1wx 0xF2002018' | awk '/:/{print $2}'); cr=$(mon 'xp /1wx 0xF2002030' | awk '/:/{print $2}')
   im=$(mon 'xp /1wx 0xF2002038' | awk '/:/{print $2}'); ri=$(mon 'xp /1wx 0xF200203C' | awk '/:/{print $2}')
   echo "  uart2: FR=$fr (TXFF bit5, RXFE bit4, BUSY bit3) CR=$cr IMSC=$im RIS=$ri"
-  awk -v f=$((fr)) -v c=$((cr)) -v m=$((im)) -v r=$((ri)) 'BEGIN{
-    if (!and(c,1)) print "  => UART disabled (CR.UARTEN=0): the guest closed or never opened ttyAM1";
-    else if (!and(c,0x200)) print "  => receiver disabled (CR.RXE=0)";
-    else if (!and(m,0x10)) print "  => RX interrupt masked (IMSC.RXIM=0): no getty/shell reading ttyAM1";
-    else if (!and(f,0x10)) print "  => RX FIFO holds unread data: the reader is not scheduled (guest hang?)";
-    else if (and(f,0x20)) print "  => TX FIFO full: output stalled (printk under port lock?)";
-    else print "  => UART looks open and idle" }'
+  # bash arithmetic, not awk and() (gawk only; mawk has no bit functions)
+  local F=$((fr)) C=$((cr)) M=$((im))
+  if (( !(C & 1) )); then echo "  => UART disabled (CR.UARTEN=0): the guest closed or never opened ttyAM1"
+  elif (( !(C & 0x200) )); then echo "  => receiver disabled (CR.RXE=0)"
+  elif (( !(M & 0x10) )); then echo "  => RX interrupt masked (IMSC.RXIM=0): no getty/shell reading ttyAM1"
+  elif (( !(F & 0x10) )); then echo "  => RX FIFO holds unread data: the reader is not scheduled (guest hang?)"
+  elif (( F & 0x20 )); then echo "  => TX FIFO full: output stalled (printk under port lock?)"
+  else echo "  => UART looks open and idle"; fi
   python3 -I "$E/tools/klog.py" $MONP 2>/dev/null | tail -6 | sed 's/^/  klog: /'
 }
 jif(){ local w; w=$(mon 'xp /1wx 0x80360240' | awk '/:/{print $2}'); echo $((w)); }

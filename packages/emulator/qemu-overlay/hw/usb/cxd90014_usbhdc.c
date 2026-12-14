@@ -1446,7 +1446,14 @@ static void au_receive(void *opaque, const uint8_t *buf, int size)
     }
 }
 
-#define AU_REPLUG_MIN_NS    (500 * SCALE_MS)
+/*
+ * 1.5 s: measured threshold, fw 1.10 (det mode, no card): a reconnect
+ * 0.6 s after the unplug is seen by the VBUS interrupt (fusb_notify_vbus)
+ * but the USB service, still switching USB -> playback, never starts the
+ * gadget (no pull-up for 100 s); 1 s and more always enumerate.  The real
+ * camera's behaviour for a sub-second replug is unknown [H].
+ */
+#define AU_REPLUG_MIN_NS    (1500 * SCALE_MS)
 
 static void au_replug(void *opaque)
 {

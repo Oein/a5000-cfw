@@ -121,6 +121,10 @@ def main(argv):
         elif argv[2] == "in":
             if len(argv) > 3:
                 print(m.cmd("change sd0 %s raw" % argv[3]) or "medium inserted")
+            elif "not inserted" in (m.cmd("info block sd0") or ""):
+                # "card out" ejected the medium: without it the slot switch
+                # closes on an empty socket and every command times out
+                sys.exit("card in: sd0 has no medium, give the IMAGE")
             m.cmd("qom-set /machine sd-card on")
         else:
             sys.exit("card out|in [IMAGE]")

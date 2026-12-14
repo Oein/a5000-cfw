@@ -344,3 +344,23 @@ Acceptance (§7.4) as of this change:
    arrived about 40 s after PLAY when they were stopped). The "no memory card" playback view appeared in one run. In
    another the screen stayed black for more than 2 min after `EE_STOP_CMP` and PLAY was ignored (sequencer on step
    array `0x43B71526`, all modules matched). Before the SA model, the no-card view appeared without `EE_STOP_CMP`.
+
+## 11. 2026-12-14: run-time insert works; the §10 black screen was a harness defect
+
+`tools/a5kkey.py card out` ejects the `sd0` medium (`eject -f sd0`). `card in` without an IMAGE then closed the
+slot switch on an empty socket. The firmware saw a card-detect edge, but every SD command timed out (`trace
+sdhci_send_command`: CMD0, CMD8 timeout, CMD55 ×3, CMD5 ×4, CMD1 ×3, repeating; dmesg `mmc_mmcp_detect_uhs
+err=-1024`). The camera showed "cannot read the memory card, re-insert". `card in` now refuses to run without a
+medium ("give the IMAGE").
+
+With a medium, det mode, current build:
+
+| Case | Result |
+|---|---|
+| Blank FAT card (`tools/mksd.py img 1`) at cold boot | "image database file not found, create? (00:00:12)" → OK → "Done" → OK → shooting screen (36 shots) |
+| The same card out, then in at run time | shooting screen after about 30 s |
+| A second blank card inserted at run time | create-database dialog → OK → Done → OK → shooting screen |
+| USB info sessions afterwards (5×) | all answered; camera in playback ("no images in this view"), half-press → shooting |
+
+The repair model switch therefore completes at run time. The capture-to-card chain is still open
+(`RE_EMULATOR_FIDELITY.md` §17).

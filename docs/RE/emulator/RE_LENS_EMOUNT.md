@@ -1083,3 +1083,25 @@ Details in `RE_EMULATOR_FIDELITY.md` §16. In short:
   FIFO with a receive timeout. All 8 startup blocks are answered.
 * New open point: 8.6 s after block 0A the body cuts the lens supply and retries (`DETACH RETRY debug:0`), and after
   4 tries it forces a detach (BL 0xF2). No type-1 frame is requested in between.
+
+## 13. 2026-12-14: why the body detaches 8.6 s after a complete init
+
+All addresses are fw 1.10 av-cam. Found with gdb and Ghidra; details in `RE_EMULATOR_FIDELITY.md` §17.
+
+* After block 0A the BL state goes 0x10 → 5 (`436b84c0`). From then on, a per-V callback `436b57d0` runs about
+  20 ms after each VD. It compares the VD count (`0xF3402098` & 0xFF) with the VD stamps of the last received frames
+  that held block 05 and block 06 (`0x43ED7080` / `0x43ED7084` index records of 0x31C bytes at `*0x43ED706C`;
+  the stamp is +0x0D, taken in the P0.5 RX poll `43a4a730`).
+* On a mismatch it sets BL+0x4F. The check table `436b50bc` (entry 0x0B) counts consecutive V. At
+  `0x43CC5BC0` (0xFF → capped 0xEF) it sets error 06/07. Then come 4 × "DETACH RETRY" (limit `pbVar15[0x92]` = 3)
+  and "FORCE LENS DETACH".
+* Blocks 05 / 06 (B = 0xFF each) are the lens' answers to the body's per-V Info1 (block 03, A = 21) and Info2
+  (block 04, A = 14). They go through the BL send queue (`436b5188` → `43a4bd04` push; event 7 `436b4e38` sends).
+  For these blocks the queue is fed only by `436cfb70` / `436cfb1c` ← `4380bd34` / `4385ec74` / `4380cabc`, the
+  lens-control side of AE control. That never starts in the emulator (§11.10).
+* So the 8.6 s detach is downstream of the AE-control start and not a lens-model defect. Expected timing once the
+  body sends: Info1 answer 8500–9500, Info2 answer 10000–11500 "units" after VD (`436b54c0`, unit = evsel
+  ticks / 2; µs if the evsel counter is 2 MHz).
+* The HLE lens already answers type-2 requests block by block. Type-1 (sync) requests are logged as not answered
+  (`-d unimp`). Answering them with the same block rule is the remaining lens-side step, and it is testable only
+  once the body sends them.
