@@ -137,6 +137,30 @@ bool exec(Engine *e, char **tok, int n, Out out) {
         out("%s", b);
         return true;
     }
+    if (!strcmp(cmd, "lcall")) {  // lcall [v] <off> [args]: call the libObj Thumb function at libObj+<off>
+        int i = 1; bool view = false;
+        if (i < n && !strcmp(tok[i], "v")) { view = true; i++; }
+        if (i >= n || !e || !e->ok()) { out("lcall: usage [v] <off> [arg..]"); return true; }
+        unsigned off = (unsigned)strtoul(tok[i++], 0, 0);
+        static Call c; c.e = e; c.fn = (e->libObj() + off) | 1UL;
+        for (int k = 0; k < 6; k++) c.a[k] = 0;
+        for (int k = 0; k < 6 && i < n; k++, i++)
+            if (!arg(e, tok[i], &c.a[k])) { out("lcall: bad arg %s", tok[i]); return true; }
+        int r = -1;
+        if (!view) r = runCall(&c);
+        else { int vr = callOnViewThread(e, runCall, &c, &r); if (vr != VT_RAN) { out("lcall 0x%x -> not run (%d)", off, vr); return true; } }
+        out("lcall 0x%x%s -> %d (0x%x)", off, view ? " [view]" : "", r, r);
+        return true;
+    }
+    if (!strcmp(cmd, "lrd")) {    // lrd <off> [n]: read n words at libObj+<off>
+        if (n < 2 || !e || !e->ok()) { out("lrd: usage <off> [n]"); return true; }
+        unsigned off = (unsigned)strtoul(tok[1], 0, 0);
+        int cnt = n >= 3 ? atoi(tok[2]) : 1; if (cnt < 1) cnt = 1; if (cnt > 16) cnt = 16;
+        char b[300]; int o = snprintf(b, sizeof b, "lrd 0x%x:", off);
+        for (int k = 0; k < cnt; k++) o += snprintf(b + o, sizeof b - o, " %08x", *(volatile unsigned *)(e->libObj() + off + 4 * k));
+        out("%s", b);
+        return true;
+    }
     if (!strcmp(cmd, "cv")) {     // cv: funcMode + the view manager stack (entry word 0, view, vtable rel. vu, view+24)
         unsigned long lo = e->libObj(), vu = e->vu();
         unsigned long *vm = *(unsigned long **)(lo + 0xEEDDD8);

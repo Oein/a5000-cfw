@@ -106,6 +106,10 @@ enum {
     // unbound stock buffer). asserts on MA error -> we gate the call.
     OFF_utilGetMemory      = 0x5D9AEC,  // dmpNative::SenserCommunicatorBase::utilGetMemory(ignored, type) -> sets dword_EEED1C
     OFF_g_osdAllocFlag     = 0xEEED20,  // byte_EEED20: 1 after utilGetMemory succeeded
+    // utilFreeMemory(): frees the "grm_sens_work" MA space (dword_EEED24/28) and clears byte_EEED20.
+    // The stock Senser handlers call it before they bind the buffer again (sub_5D9EC8 / sub_5D9F50).
+    // docs/RE/menu/0013 s3: while the buffer is bound, the Wi-Fi apps' image-DB check never ends.
+    OFF_utilFreeMemory     = 0x5D9BF4,
     GRM_SENS_WORK_TYPE     = 268054     // the 'type' arg the stock passes (0x41716) -> 640x480x16bpp grm_sens_work
 };
 // viewUnified2.so

@@ -65,6 +65,7 @@
 #include <stdio.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <pthread.h>
 
 using namespace uicore;
 
@@ -194,6 +195,14 @@ int my_vdfSend(const void *recs, int count);
 // the playback sub-screens 22 (Enlarge Image) and 2 (Specify Printing / Print Setting): measured
 // menu/0012 s3.8 -- with only 21/23 a hand-off resumed our UI on top of those two screens.
 static volatile int g_funcMode = -1;
+
+// The stock "grm_sens_work" buffer our VDF backend binds for its OSD (VdfDisplay::init, utilGetMemory)
+// is released to the stock camera whenever our overlay steps back, and bound again when it re-engages
+// (docs/RE/menu/0013 s3: bound, it blocks the Wi-Fi apps' image-DB check for good). The display buffer
+// is only written under g_bufMu, so a release never races a present.
+static pthread_mutex_t g_bufMu = PTHREAD_MUTEX_INITIALIZER;
+static void (*g_releaseStockBuf)() = 0;      // set by the VDF backend while it owns the buffer
+static void releaseStockBuf() { if (g_releaseStockBuf) g_releaseStockBuf(); }
 static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m == 22 || m == 2; }
 
 // UpdateManager present-disable word (mgr+100). RAM-only; restored when we hand back to stock.
@@ -550,7 +559,7 @@ public:
           loggedErr_(false), loggedOk_(false),
           patha_(false), mgrDisabled_(false), mgr_(0), mgrSaveWord_(0),
           pathaBmps_(0), rtFrames_(0), rtSubmit0_(0), suspended_(false),
-          fcN_(0), fcOn_(false) {
+          fcN_(0), fcOn_(false), ownBuf_(false), released_(false) {
         bufPhys_[0] = bufPhys_[1] = 0;
         bufMap_[0]  = bufMap_[1]  = 0;
         recBmpOut_[0] = recBmpOut_[1] = 0;
@@ -730,6 +739,7 @@ public:
             osdPhys_ = *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys);
             unsigned char flag = *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag);
             plog("vdf: utilGetMemory[0] ret=%d flag=%u -> g_osdBufPhys=0x%08x", ur, flag, osdPhys_);
+            ownBuf_ = (flag == 1 && osdPhys_ != 0);
         }
         if (!osdPhys_) { plog("vdf: osd phys still 0 -> fallback"); return false; }
         bufPhys_[0] = osdPhys_;
@@ -836,6 +846,8 @@ public:
         int doSwap  = env_int("A5K_VDF_NOSWAP", 0) ? 0 : 1;
         int physOff = env_int("A5K_VDF_PHYSOFF", 20);
         if (!vh_install(lo_, initPub, doSwap, physOff)) { plog("vdf: hook install failed -> fallback"); return false; }
+        s_self = this;
+        g_releaseStockBuf = releaseHook;     // our step-back hands the grm_sens_work memory back (0013 s3)
         gettimeofday(&rtLast_, 0); rtFrames_ = 0; rtSubmit0_ = g_submitCount;
         ok_ = true;
         return true;
@@ -850,6 +862,62 @@ public:
     }
 
     void present(const Canvas &c, const Rect &dr) {
+        pthread_mutex_lock(&g_bufMu);
+        presentLocked(c, dr);
+        pthread_mutex_unlock(&g_bufMu);
+    }
+
+    // ---- the stock grm_sens_work buffer: release on step-back, bind again on resume (0013 s3) ----
+    static VdfDisplay *s_self;
+    static void releaseHook() { if (s_self) s_self->releaseBuf(); }
+    void releaseBuf() {
+        pthread_mutex_lock(&g_bufMu);
+        if (ownBuf_ && !released_ && nbuf_ == 1 && !patha_ && bufMap_[0]) {
+            unsigned char flag = *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag);
+            unsigned cur = *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys);
+            if (flag != 1 || cur != bufPhys_[0]) {
+                ownBuf_ = false;           // re-bound by the stock camera since: not ours to free
+                plog("vdf: grm_sens_work now held by stock (flag %u phys 0x%08x) -> left alone", flag, cur);
+            } else {
+                g_vh.ourPhys = 0;          // the detour stops swapping (it also skips while handed off)
+                __sync_synchronize();
+                ::munmap((void *)(((unsigned long)bufMap_[0]) & ~0xfffUL), mapLen_);
+                bufMap_[0] = 0;
+                typedef int (*fn_free)();
+                int r = ((fn_free)T(a5kinproc::OFF_utilFreeMemory))();
+                released_ = true; ownBuf_ = false;
+                uicore::logf("vdf: step-back -> grm_sens_work 0x%08x released to stock (utilFreeMemory %d, flag %u)",
+                             bufPhys_[0], r, *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag));
+            }
+        }
+        pthread_mutex_unlock(&g_bufMu);
+    }
+    // under g_bufMu (from presentLocked): bind the buffer again (or take the one stock bound) and map it.
+    bool reacquireBuf() {
+        if (!released_) return true;
+        unsigned char flag = *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag);
+        bool own = false;
+        if (flag != 1) {
+            typedef int (*fn_util)(int, int);
+            ((fn_util)T(a5kinproc::OFF_utilGetMemory))(0, a5kinproc::GRM_SENS_WORK_TYPE);
+            flag = *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag);
+            own = (flag == 1);
+        }
+        unsigned ph = *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys);
+        if (flag != 1 || !ph) { uicore::logf("vdf: resume -> grm_sens_work not bound (flag %u phys 0x%08x): overlay off", flag, ph); ok_ = false; return false; }
+        void *m = ::mmap(0, mapLen_, PROT_READ | PROT_WRITE, MAP_SHARED, mfd_, ph & ~0xfffUL);
+        if (m == MAP_FAILED) { uicore::logf("vdf: resume -> mmap 0x%08x failed: overlay off", ph); ok_ = false; return false; }
+        memset(m, 0, mapLen_);
+        bufMap_[0] = (volatile u8 *)((unsigned long)m + (ph & 0xfffUL));
+        bufPhys_[0] = osdPhys_ = ph;
+        ownBuf_ = own; released_ = false; firstFrame_ = true;
+        __sync_synchronize();
+        g_vh.ourPhys = ph;
+        uicore::logf("vdf: resume -> grm_sens_work 0x%08x %s", ph, own ? "bound again" : "(bound by stock, shared)");
+        return true;
+    }
+
+    void presentLocked(const Canvas &c, const Rect &dr) {
         if (!ok_) return;
         // Hand-to-stock: step our overlay back so an opened stock view is visible.
         // (The resume decision is driven from input poll(); here we only react to
@@ -859,6 +927,7 @@ public:
             return;                 // do not submit / fill our buffer while handed off
         }
         if (suspended_) { exitHandToStock(); suspended_ = false; firstFrame_ = true; }
+        if (released_ && !reacquireBuf()) return;
         fcN_++;                 // diagnostic: ticks on EVERY present (model-change-independent)
         const int W = c.width(), H = c.height();
         const u8 *src = c.pixels();
@@ -964,6 +1033,8 @@ public:
 
     void shutdown() {
         if (g_fmEng == eng_) g_fmEng = 0;  // drop funcModeTick engine ptr (set in init); no stale use post-teardown
+        if (s_self == this) { g_releaseStockBuf = 0; s_self = 0; }
+        pthread_mutex_lock(&g_bufMu);
         if (patha_) teardownPathA();   // release GRM bitmaps + RESTORE stock mgr+100 (reversible)
         vh_uninstall();                // no-op if Path A (hook never installed)
         for (int i = 0; i < 2; i++) {
@@ -975,7 +1046,16 @@ public:
         if (mfd_ >= 0) { ::close(mfd_); mfd_ = -1; }
         if (shadow_) { free(shadow_); shadow_ = 0; }
         if (line_)   { free(line_);   line_   = 0; }
+        // the grm_sens_work buffer we bound goes back to the stock camera (state as before the UI)
+        if (ownBuf_ && *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag) == 1 &&
+            *(volatile unsigned *)(lo_ + a5kinproc::OFF_g_osdBufPhys) == bufPhys_[0]) {
+            typedef int (*fn_free)();
+            ((fn_free)T(a5kinproc::OFF_utilFreeMemory))();
+            uicore::logf("vdf: shutdown -> grm_sens_work 0x%08x released to stock", bufPhys_[0]);
+        }
+        ownBuf_ = false;
         ok_ = false;
+        pthread_mutex_unlock(&g_bufMu);
     }
     const char *name() const { return "vdf-inproc"; }
 
@@ -1008,6 +1088,8 @@ private:
     unsigned rtFrames_;
     unsigned rtSubmit0_;
     bool     suspended_;         // hand-to-stock: our present stepped back (one-time transition)
+    bool     ownBuf_;            // we bound grm_sens_work ourselves (utilGetMemory): ours to release
+    bool     released_;          // released to stock on a step-back; bind again before the next present
     // ---- frame counter diagnostic (marker /android/a5k/fc) ----
     // Increments every present() and is stamped DIRECTLY into the framebuffer as an
     // 8-bit bar at the top-left, independent of whether the UI model changed. This
@@ -1277,6 +1359,7 @@ void doVdfProbe(a5kinproc::Engine *eng) {
     plog("==== probe done ====");
 }
 
+VdfDisplay *VdfDisplay::s_self = 0;
 } // namespace
 
 namespace a5kinproc {
@@ -1306,6 +1389,7 @@ void handToStock_begin(Engine *eng) {
     g_hts.startMs     = hts_mono_ms();
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend now step back
+    releaseStockBuf();                   // the stock view may need the grm_sens_work memory (0013 s3)
     presentDisable(false);               // stock must composite its own view
     handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
     uicore::logf("hts: BEGIN preOpenView=0x%08x funcMode=%d (suspend present + release input)", g_hts.preOpen, g_hts.preFm);
@@ -1460,6 +1544,7 @@ void funcModeTick() {
         g_hts.autoStock = 1;
         __sync_synchronize();
         g_hts.active = 1;
+        releaseStockBuf();
         pdAtGate = g_pdSet;
         presentDisable(false);
         handToStock_forceReleaseInput();
@@ -1484,6 +1569,7 @@ void stockShooting_begin(Engine *eng) {
     g_hts.passthrough = 1;
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend step back -> stock OSD shows
+    releaseStockBuf();
     presentDisable(false);               // shooting = stock OSD: stock present must run
     handToStock_forceReleaseInput();     // keys to the stock camera now
     uicore::logf("hts: STOCK-SHOOTING begin (stock OSD + input; our overlay dormant)");
