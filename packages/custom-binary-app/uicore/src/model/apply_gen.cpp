@@ -44,7 +44,6 @@ const int kI48[] = { 2, 0, 1 };
 const int kI49[] = { 0, 1 };
 const int kI50[] = { 0, 1 };
 const int kI53[] = { 0, 1 };
-const int kI58[] = { 0, 1 };
 const int kI59[] = { 0, 1 };
 const int kI71[] = { 0, 1, 2 };
 const int kI79[] = { 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
@@ -57,6 +56,7 @@ const int kI85[] = { 0, 1, 2 };
 const int kI86[] = { 0, 1 };
 const int kI87[] = { 0, 1, 2, 3 };
 const int kI88[] = { 0, 1 };
+const int kI89[] = { 1, 2, 3, 8, 20, 19, 6, 5, 18, 21, 24 };
 const int kI93[] = { 0, 1 };
 const int kI96[] = { 0, 1 };
 } // namespace
@@ -114,13 +114,13 @@ const ApplyEntry kApply[MENU_ITEMS] = {
     { "self-portrait", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 159, 0, 0, 0, 0, 0, kI49, "S49 group 159" },
     { "auto-image-extract", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 72, 0, 0, 0, 0, 0, kI50, "S50 group 72" },
     { "face-registration", AM_ACTION, 0, AE_NONE, IK_NONE, 76, 0, 0, 0, 0, 0, 0, "S51 hand-off execProc(76)" },
-    { "custom-key", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S52 hand-off view/SETUP_CUSTOM_FUNCTION" },
+    { "custom-key", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S52 hand-off view/GLOBAL_MENU" },
     { "movie-button", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 108, 0, 0, 0, 0, 0, kI53, "S53 group 108" },
-    { "lens-comp", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S55 hand-off view/COMMON_SHOOTING_SETTING" },
+    { "lens-comp", AM_ACTION, 0, AE_NONE, IK_NONE, 0, 0, 0, 0, 0, 0, 0, "S55 hand-off view/GLOBAL_MENU" },
     { "send-smartphone", AM_ACTION, 0, AE_NONE, IK_NONE, 173, 0, 0, 0, 0, 0, 0, "S56 hand-off execProc(173)" },
     { "send-computer", AM_ACTION, 0, AE_NONE, IK_NONE, 174, 0, 0, 0, 0, 0, 0, "S57 hand-off execProc(174)" },
     { "view-on-tv", AM_ACTION, 0, AE_NONE, IK_NONE, 175, 0, 0, 0, 0, 0, 0, "S58 hand-off execProc(175)" },
-    { "nfc", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 213, 0, 0, 0, 0, 0, kI58, "S59 group 213" },
+    { "nfc", AM_ACTION, 0, AE_NONE, IK_NONE, 213, 0, 0, 0, 0, 0, 0, "S59 hand-off execProc(213)" },
     { "airplane", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 181, 0, 0, 0, 0, 0, kI59, "S60 group 181" },
     { "wps-push", AM_ACTION, 0, AE_NONE, IK_NONE, 162, 0, 0, 0, 0, 0, 0, "S61 hand-off execProc(162)" },
     { "access-point", AM_ACTION, 0, AE_NONE, IK_NONE, 164, 0, 0, 0, 0, 0, 0, "S62 hand-off execProc(164)" },
@@ -151,7 +151,7 @@ const ApplyEntry kApply[MENU_ITEMS] = {
     { "hdmi-control", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 137, 0, 0, 0, 0, 0, kI86, "S87 group 137" },
     { "usb-connection", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 138, 0, 0, 0, 0, 0, kI87, "S88 group 138" },
     { "usb-lun", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 139, 0, 0, 0, 0, 0, kI88, "S89 group 139" },
-    { "language", AM_ACTION, 0, AE_NONE, IK_NONE, 142, 0, 0, 0, 0, 0, 0, "S90 hand-off execProc(142)" },
+    { "language", AM_INPROC, AR_INPROC, AE_OPT, IK_GROUP, 142, 0, 0, 0, 0, 0, kI89, "S90 group 142" },
     { "date-time", AM_ACTION, 0, AE_NONE, IK_NONE, 143, 0, 0, 0, 0, 0, 0, "S91 hand-off execProc(143)" },
     { "area-setting", AM_ACTION, 0, AE_NONE, IK_NONE, 144, 0, 0, 0, 0, 0, 0, "S92 hand-off execProc(144)" },
     { "format", AM_ACTION, 0, AE_NONE, IK_NONE, 145, 0, 0, 0, 0, 0, 0, "S93 hand-off execProc(145)" },

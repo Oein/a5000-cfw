@@ -52,13 +52,13 @@ idx	stock	key	label	method	route	group	values	note
 49	S49	self-portrait	셀프카메라/셀프타이머	inproc	group	159	0=켬,1=끔	
 50	S50	auto-image-extract	자동 이미지 추출	inproc	group	72	0=자동,1=끔	
 51	S51	face-registration	얼굴 등록	action	stock-screen	76	execProc(76)	
-52	S52	custom-key	사용자 정의 키 설정	action	stock-screen	-	view/SETUP_CUSTOM_FUNCTION	
+52	S52	custom-key	사용자 정의 키 설정	action	stock-screen	-	view/GLOBAL_MENU	
 53	S53	movie-button	MOVIE 버튼	inproc	group	108	0=항상,1=동영상 모드만	
-54	S55	lens-comp	렌즈 보정	action	stock-screen	-	view/COMMON_SHOOTING_SETTING	
+54	S55	lens-comp	렌즈 보정	action	stock-screen	-	view/GLOBAL_MENU	
 55	S56	send-smartphone	스마트폰으로 보내기	action	stock-screen	173	execProc(173)	
 56	S57	send-computer	컴퓨터로 보내기	action	stock-screen	174	execProc(174)	
 57	S58	view-on-tv	TV에서 보기	action	stock-screen	175	execProc(175)	
-58	S59	nfc	원터치(NFC)	inproc	group	213	0=켬,1=끔	
+58	S59	nfc	원터치(NFC)	action	stock-screen	213	execProc(213)	
 59	S60	airplane	비행기 모드	inproc	group	181	0=켬,1=끔	
 60	S61	wps-push	WPS 푸시	action	stock-screen	162	execProc(162)	
 61	S62	access-point	액세스 포인트 설정	action	stock-screen	164	execProc(164)	
@@ -89,7 +89,7 @@ idx	stock	key	label	method	route	group	values	note
 86	S87	hdmi-control	HDMI 제어	inproc	group	137	0=켬,1=끔	
 87	S88	usb-connection	USB 연결	inproc	group	138	0=자동,1=대용량 저장,2=MTP,3=PC 원격	
 88	S89	usb-lun	USB LUN 설정	inproc	group	139	0=멀티,1=단일	
-89	S90	language	언어	action	stock-screen	142	execProc(142)	
+89	S90	language	언어	inproc	group	142	1=English,2=Francais,3=Espanol,8=Portugues,20=Farsi,19=Arabic,6=Chinese (Traditional),5=Chinese (Simplified),18=한국어,21=Thai,24=Bahasa Melayu	
 90	S91	date-time	날짜/시간 설정	action	stock-screen	143	execProc(143)	
 91	S92	area-setting	지역 설정	action	stock-screen	144	execProc(144)	
 92	S93	format	포맷	action	stock-screen	145	execProc(145)	

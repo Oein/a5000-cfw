@@ -159,9 +159,17 @@ CATS = [
             E("S49", "self-portrait", "셀프카메라/셀프타이머", 159, onoff()),
             E("S50", "auto-image-extract", "자동 이미지 추출", 72, [(0, "자동"), (1, "끔")]),
             H("S51", "face-registration", "얼굴 등록", 76),
-            V("S52", "custom-key", "사용자 정의 키 설정", "view/SETUP_CUSTOM_FUNCTION"),
+            # Custom Key Settings and Lens Comp. are menu *pages* (settings-tree nodes CustomFunction / CustomLensComp with
+            # no group): the stock menu enters them itself; there is no Element to execProc and no view id for the page.
+            # The keys are Elements 196-200 (execProc -> 0, value items) whose function lists are not mapped yet; Lens
+            # Comp. writes through CmnMRUtil model cases (no Element; a route would be a raw Backup write).
+            # Measured: view/SETUP_CUSTOM_FUNCTION is the Function Menu Set. screen (wrong page);
+            # view/COMMON_SHOOTING_SETTING opened an empty picker and hung the guest (never use).
+            # Until mapped, both hand off to the stock menu itself (view/GLOBAL_MENU, verified: the stock top menu),
+            # from where the user enters the page; NOT the item's own screen (menu/0012 s6).
+            V("S52", "custom-key", "사용자 정의 키 설정", "view/GLOBAL_MENU"),
             E("S53", "movie-button", "MOVIE 버튼", 108, [(0, "항상"), (1, "동영상 모드만")]),
-            V("S55", "lens-comp", "렌즈 보정", "view/COMMON_SHOOTING_SETTING"),
+            V("S55", "lens-comp", "렌즈 보정", "view/GLOBAL_MENU"),
         ]),
     ]),
     ("무선", 0x3c8a5f, "MI_WIFI", [
@@ -169,7 +177,9 @@ CATS = [
             H("S56", "send-smartphone", "스마트폰으로 보내기", 173),
             H("S57", "send-computer", "컴퓨터로 보내기", 174),
             H("S58", "view-on-tv", "TV에서 보기", 175),
-            E("S59", "nfc", "원터치(NFC)", 213, onoff()),
+            # S59: the OneTouchNFC Element has no getValue/setValue; its execProc opens the stock
+            # ScalarView "custom_register / custom_key_NFC_Shooting" (menu/0012) -> the stock item.
+            H("S59", "nfc", "원터치(NFC)", 213),
             E("S60", "airplane", "비행기 모드", 181, onoff()),
         ]),
         ("무선 설정", [
@@ -219,7 +229,16 @@ CATS = [
             E("S89", "usb-lun", "USB LUN 설정", 139, [(0, "멀티"), (1, "단일")]),
         ]),
         ("지역/시간", [
-            H("S90", "language", "언어", 142),
+            # Offered set = the values isValueDisable(142, v) reports 0 for on this model (11 of the 33 in the settings
+            # tree), in settings-tree order (= the stock list: ... Persian, Arabic, 繁體中文, 简体中文, 한국어, ...).
+            # execProc(142) opens nothing (returns 0): language is a value item, written through setValue like stock.
+            # Labels: stock shows each language in its own script; our baked UI font (KS X 1001 face, built from the
+            # app's own strings) has no Arabic / Persian / Thai / simplified-Chinese / accented-Latin glyphs, so the
+            # non-Korean names are written in ASCII.
+            E("S90", "language", "언어", 142, [(1, "English"), (2, "Francais"), (3, "Espanol"), (8, "Portugues"),
+                                               (20, "Farsi"), (19, "Arabic"), (6, "Chinese (Traditional)"),
+                                               (5, "Chinese (Simplified)"), (18, "한국어"), (21, "Thai"),
+                                               (24, "Bahasa Melayu")]),
             H("S91", "date-time", "날짜/시간 설정", 143),
             H("S92", "area-setting", "지역 설정", 144),
         ]),

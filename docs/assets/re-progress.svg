@@ -87,10 +87,10 @@
 <text x="912" y="717" fill="#f85149" font-size="12.5" font-weight="700" text-anchor="end">10%</text>
 <text x="28" y="764" fill="#8b949e" font-size="14" font-weight="700" letter-spacing="0.4">DELIVERY TRACKS  —  IMPLEMENTATION (NOT COUNTED IN RE %)</text>
 <line x1="28" y1="770" x2="912" y2="770" stroke="#30363d"/>
-<text x="28" y="795" fill="#e6edf3" font-size="12.5">Track B  —  route-b custom UI  ·  menu same as stock 56/101</text>
+<text x="28" y="795" fill="#e6edf3" font-size="12.5">Track B  —  route-b custom UI  ·  menu same as stock 84/101</text>
 <rect x="458" y="784" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="784" width="224" height="14" rx="7" fill="#d29922"/>
-<text x="912" y="795" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">56%</text>
+<rect x="458" y="784" width="300" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="795" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
 <text x="28" y="825" fill="#e6edf3" font-size="12.5">Card CFW  —  emuNAND + custom UI from the SD card</text>
 <rect x="458" y="814" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="814" width="320" height="14" rx="7" fill="#56d364"/>

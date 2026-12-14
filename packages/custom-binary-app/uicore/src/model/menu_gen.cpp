@@ -278,10 +278,6 @@ const MenuOpt kO53[] = {   // S53 movie-button
     { "0", "항상", 0 },
     { "1", "동영상 모드만", 1 },
 };
-const MenuOpt kO58[] = {   // S59 nfc
-    { "0", "켬", 0 },
-    { "1", "끔", 1 },
-};
 const MenuOpt kO59[] = {   // S60 airplane
     { "0", "켬", 0 },
     { "1", "끔", 1 },
@@ -349,6 +345,19 @@ const MenuOpt kO87[] = {   // S88 usb-connection
 const MenuOpt kO88[] = {   // S89 usb-lun
     { "0", "멀티", 0 },
     { "1", "단일", 1 },
+};
+const MenuOpt kO89[] = {   // S90 language
+    { "1", "English", 1 },
+    { "2", "Francais", 2 },
+    { "3", "Espanol", 3 },
+    { "8", "Portugues", 8 },
+    { "20", "Farsi", 20 },
+    { "19", "Arabic", 19 },
+    { "6", "Chinese (Traditional)", 6 },
+    { "5", "Chinese (Simplified)", 5 },
+    { "18", "한국어", 18 },
+    { "21", "Thai", 21 },
+    { "24", "Bahasa Melayu", 24 },
 };
 const MenuOpt kO93[] = {   // S94 file-number
     { "0", "연속", 0 },
@@ -444,13 +453,13 @@ const MenuItem kMenuItems[101] = {
     { "self-portrait", "셀프카메라/셀프타이머", MT_ENUM, 0, 2, kO49, 0, 0, "0", 49, 159, MR_GROUP, 0 },   // S49
     { "auto-image-extract", "자동 이미지 추출", MT_ENUM, 0, 2, kO50, 0, 0, "0", 50, 72, MR_GROUP, 0 },   // S50
     { "face-registration", "얼굴 등록", MT_ACTION, 0, 0, 0, 0, 0, "", 51, 76, MR_STOCK_ITEM, 0 },   // S51
-    { "custom-key", "사용자 정의 키 설정", MT_ACTION, 0, 0, 0, 0, 0, "", 52, -1, MR_VIEW, "view/SETUP_CUSTOM_FUNCTION" },   // S52
+    { "custom-key", "사용자 정의 키 설정", MT_ACTION, 0, 0, 0, 0, 0, "", 52, -1, MR_VIEW, "view/GLOBAL_MENU" },   // S52
     { "movie-button", "MOVIE 버튼", MT_ENUM, 0, 2, kO53, 0, 0, "0", 53, 108, MR_GROUP, 0 },   // S53
-    { "lens-comp", "렌즈 보정", MT_ACTION, 0, 0, 0, 0, 0, "", 55, -1, MR_VIEW, "view/COMMON_SHOOTING_SETTING" },   // S55
+    { "lens-comp", "렌즈 보정", MT_ACTION, 0, 0, 0, 0, 0, "", 55, -1, MR_VIEW, "view/GLOBAL_MENU" },   // S55
     { "send-smartphone", "스마트폰으로 보내기", MT_ACTION, 0, 0, 0, 0, 0, "", 56, 173, MR_STOCK_ITEM, 0 },   // S56
     { "send-computer", "컴퓨터로 보내기", MT_ACTION, 0, 0, 0, 0, 0, "", 57, 174, MR_STOCK_ITEM, 0 },   // S57
     { "view-on-tv", "TV에서 보기", MT_ACTION, 0, 0, 0, 0, 0, "", 58, 175, MR_STOCK_ITEM, 0 },   // S58
-    { "nfc", "원터치(NFC)", MT_ENUM, 0, 2, kO58, 0, 0, "0", 59, 213, MR_GROUP, 0 },   // S59
+    { "nfc", "원터치(NFC)", MT_ACTION, 0, 0, 0, 0, 0, "", 59, 213, MR_STOCK_ITEM, 0 },   // S59
     { "airplane", "비행기 모드", MT_ENUM, 0, 2, kO59, 0, 0, "0", 60, 181, MR_GROUP, 0 },   // S60
     { "wps-push", "WPS 푸시", MT_ACTION, 0, 0, 0, 0, 0, "", 61, 162, MR_STOCK_ITEM, 0 },   // S61
     { "access-point", "액세스 포인트 설정", MT_ACTION, 0, 0, 0, 0, 0, "", 62, 164, MR_STOCK_ITEM, 0 },   // S62
@@ -481,7 +490,7 @@ const MenuItem kMenuItems[101] = {
     { "hdmi-control", "HDMI 제어", MT_ENUM, 0, 2, kO86, 0, 0, "0", 87, 137, MR_GROUP, 0 },   // S87
     { "usb-connection", "USB 연결", MT_ENUM, 0, 4, kO87, 0, 0, "0", 88, 138, MR_GROUP, 0 },   // S88
     { "usb-lun", "USB LUN 설정", MT_ENUM, 0, 2, kO88, 0, 0, "0", 89, 139, MR_GROUP, 0 },   // S89
-    { "language", "언어", MT_ACTION, 0, 0, 0, 0, 0, "", 90, 142, MR_STOCK_ITEM, 0 },   // S90
+    { "language", "언어", MT_ENUM, 0, 11, kO89, 0, 0, "1", 90, 142, MR_GROUP, 0 },   // S90
     { "date-time", "날짜/시간 설정", MT_ACTION, 0, 0, 0, 0, 0, "", 91, 143, MR_STOCK_ITEM, 0 },   // S91
     { "area-setting", "지역 설정", MT_ACTION, 0, 0, 0, 0, 0, "", 92, 144, MR_STOCK_ITEM, 0 },   // S92
     { "format", "포맷", MT_ACTION, 0, 0, 0, 0, 0, "", 93, 145, MR_STOCK_ITEM, 0 },   // S93
