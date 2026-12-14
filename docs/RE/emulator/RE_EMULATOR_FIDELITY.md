@@ -680,3 +680,53 @@ Not confirmed against the real camera (the emulator's behaviour, kept for the re
 * The lens timing: P0.5 delay line, 750 kbaud reply start 50 µs after P5.4 (§16).
 * The evsel counter clock (1 MHz in the model, the lens windows suggest 2 MHz; §17).
 
+## 18. The early-boot hang: a livelock the camera's watchdog would have reset (2026-12-14, inner `eng` 8a4cf8c)
+
+**Symptom.** About 1 det boot in 30–40 hung with the kernel log stopped near 1 s and the VM running at 100 % CPU
+(previous pass: 2 in 80; this pass: 1 in 33 with the old binary).
+
+**Where.** Caught with a boot loop that keeps the hung VM and reads every vCPU over the gdb stub (frame-pointer
+backtraces, task structs). The hang is in **stage 1**, in the loader's final `reboot -f`
+(`provision/loader.sh`): `sys_reboot` → `kernel_restart` → `disable_nonboot_cpus` → `_cpu_down(1)`. CPUs 0, 2
+and 3 sit in `stop_machine_cpu_stop` with interrupts off. CPU 1 runs `take_cpu_down` → `migration_call`
+(CPU_DYING) → `migrate_tasks`, and loops for ever. It picks the same task each time: `sync_unplug/1` (flags
+0x90208044, PF_EXITING set, state 0). `select_fallback_rq` and `__migrate_task(1 → 0)` never move it. The task's
+saved stack is `__schedule ← preempt_schedule ← __migrate_enable ← free_pid ← __change_pid ← detach_pid ←
+release_task ← do_exit ← kthread`. The stopper preempted it while it was migrate-disabled inside `do_exit`.
+`kthread_stop` returns at `mm_release`, before the thread has left CPU 1. This is the same PREEMPT_RT
+`sync_unplug` window as §17.3 (there in suspend, here in the reboot path). It is a guest kernel race. The
+emulator's interleaving makes it more likely, but it is not an emulator bug.
+
+**Why it hung for ever.** On the camera this state cannot last. `__boottime_wdt_init` (4033BB90) arms the SoC
+watchdog (`cxd4115` channel at 0xF2402000: CTRL 0x80000012 setup, CMP = 1001 × 500 = 500500 ticks = 0.5 s at
+1 MHz, start 0x80001012). It also arms the per-CPU MPCore watchdogs and requests IRQ 254 "rstreq". The watchdog is
+fed by `watchdog_tick` from CPU 0's timer tick. With CPU 0 stuck in stop_machine with interrupts off, nothing
+feeds it, and the SoC resets after 0.5 s. The function arms all this only if `wdt.mode` is on the command line
+(it is: `wdt.timeout=500 wdt.mode=1`) **and sysctl 0xF2915000 +0x30 bit 0 reads 1**. The model returned 0. The
+emulated camera therefore ran without a watchdog. In the hang dump the WDT registers were all 0.
+
+**Evidence that the camera has it armed.** The real camera's `/proc/interrupts` (private dump
+`packages/data/re/device/interrupts.txt`) lists `254: rstreq`, and only `__boottime_wdt_init` requests that IRQ.
+Nothing else in the kernel reads sysctl +0x30. [V by inference; the register itself was never dumped.]
+
+**Fix (`hw/misc/cxd90014_sysctl.c`, `hw/timer/cxd4115_timer.c`).**
+* sysctl +0x30 resets to 1 [V by inference, above].
+* An expiry is reported with `warn_report("cxd4115-wdt: watchdog expired, SoC reset")`. The exception is a reset
+  that is already pending. `cxd90014_reset` writes sysctl +0x44 = 0x11 and spins in `b .` until the main loop
+  resets, and an expiry in that window is the same reset. (Without this, 3 of the first 3 boots printed a
+  harmless expiry 0.2 ms after the stage-1 reset request.)
+* Not modelled: the MPCore per-CPU watchdog mode (QEMU's `arm_mptimer` has no watchdog half). The SoC WDT
+  alone covers the observed case, because CPU 0 is one of the stopped CPUs.
+
+**Measured (binary 6bf6e9d3… and later).**
+* Normal boot: `/proc/interrupts` shows `254: … GIC rstreq`; `xp 0xF2402000` = `0x80001012 0 0x0007a314 …`.
+* Forced livelock: CPU 0 set to `b .` (0x4004E988) with I/F masked through the gdb stub at a running shell. The
+  board log shows `watchdog expired, SoC reset`, then stage 1, stage 2, and the shell again (uptime 7 s = fresh
+  boot).
+* 60 det boots in a row (`b1/bootloop.sh`, plugin probes on `cxd90014_reset` and `cpu_down`): **60/60 reach the
+  shell** (7–37 s). None of them hit the livelock, so the natural recovery was not seen in this sample. The
+  forced test above shows the path.
+* The hang is now bounded by a reset (about 0.5 s of guest time plus a stage-1 reboot) instead of hanging the
+  VM. The underlying race is still in the guest kernel. A loader that ends with `echo b > /proc/sysrq-trigger`
+  instead of `reboot -f` would skip the CPU unplug entirely (`provision/loader.sh`, not changed here).
+

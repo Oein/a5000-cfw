@@ -193,9 +193,15 @@ static void chan_tick(void *opaque)
     }
     c->pending = true;
     if (c->s->wdt && (c->ctrl & (1u << 31))) {
-        qemu_log_mask(LOG_GUEST_ERROR, "cxd4115-wdt: watchdog expired, "
-                      "resetting system\n");
-        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        /* rare and decisive: always reported (a guest that stopped
+         * feeding it, e.g. a livelock with interrupts off).  Not when a
+         * reset is already pending: after cxd90014_reset's sysctl +0x44
+         * write the vCPU spins in its `b .` until the main loop resets,
+         * and the expiry in that window is the same reset, not a hang. */
+        if (!qemu_reset_requested_get()) {
+            warn_report("cxd4115-wdt: watchdog expired, SoC reset");
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        }
         c->running = false;
         return;
     }

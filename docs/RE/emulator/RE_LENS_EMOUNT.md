@@ -1115,3 +1115,44 @@ All addresses are fw 1.10 av-cam. Found with gdb and Ghidra; details in `RE_EMUL
 * The HLE lens already answers type-2 requests block by block. Type-1 (sync) requests are logged as not answered
   (`-d unimp`). Answering them with the same block rule is the remaining lens-side step, and it is testable only
   once the body sends them.
+
+## 14. 2026-12-14: the 30 s lens power-off (inner `eng` bafbf4c), and a 05/06 experiment
+
+### 14.1 Power-off: the body waits for the lens to release P2.10
+
+* Symptom: every lever-off with `lens=ekit` took 34–44 s from the key to "sub-micro power off". Without a lens it
+  takes a few seconds.
+* Code [V]: the power-off step `436B7BCC` (caller `436B8B10`) calls `436B4908(0)`, then polls `43993D30` =
+  GPIO input of the pin from Backup **F9050A/0B = P2.10** (the lens's "H2 echo", later its UART TX line, §1.1). It
+  polls every 5000 µs, up to 0x1770 = 6000 tries. When it reads 0 it calls `43993CB0(0)` (clear **P2.11**) and
+  returns 2. Otherwise it gives up with **"[BL][HS]POWER OFF SEQ TIME OUT"** (return 4). 6000 × 5 ms = 30 s =
+  the extra delay.
+* The model left P2.10 at the UART idle level (high) for as long as the lens was in UART mode.
+* Fix (`hw/misc/cxd90014_lens.c`): the lens lets P2.10 fall when its reply to the body's power-off notice
+  (block **16, data 01**; LexOptical capture: 0A all zero, then 16 01 → 16 00 [V]) has left the wire. When a real
+  lens drops the line is not captured [H]. P2.10 also falls when the lens supply drops [H].
+* Measured (3 traced cycles, binary 993c5c8b…): `request block 0x16` → P2.11 (`in1`) falls **2 ms** later → "sub-micro
+  power off" 3–4 s after. Lever-off to power-off **12 s / 4 s / 4 s** (before: 34–44 s). Each lever-on was a HOT
+  resume with the shell back after 2–3 s.
+
+### 14.2 Blocks 05 / 06 with a real lens's bytes: tried, reverted
+
+* The per-V Info1/Info2 exchange runs (`RE_ENGINE_START.md` §0–§1), so blocks 05/06 are read. The model
+  zero-fills them.
+* With the stock field bitmap (FF 7F 00.. 3F, which the a5000 sends and a NEX-7 sends too), 05 = fields 0–14 =
+  96 bytes and 06 = fields 64–69 = 39 bytes after the id byte. The public LexOptical captures have exactly these
+  lengths. Split of 05 by av-cam's field table (sizes 8,1,8,3,10,28,2,6,1,2,8,6,6,6,1). LexOptical writes its
+  aperture at body[30..31] = the start of field 5. Field B (offset 77) echoes the body's Info1 body[21..22]. Fields
+  C/D change between frames (counters or checksums).
+* Experiment (binary f33dbc2f…, not committed): 05/06 = the first frames of `nex7-sony-28-70mm-at-70mm.txt`
+  (FE 28–70 mm at 70 mm on a NEX-7), with the field-B echo.
+  * Effect on the shooting screen: the OSD now shows the exposure (**30″ F1.0**, EV −0.3, ISO 250) and a
+    SteadyShot "OFF !" icon. With zeros it shows no shutter or aperture and no EV.
+  * The capture still works, but every shot is a 30 s exposure. Presses 2 and 3 took more than 180 s each to
+    reach the card (zeros: 10 s).
+  * F1.0 is not this lens at 70 mm (F5.6). The body combines 05 with lens data from blocks 07/08, which the model
+    zero-fills, and/or it expects the lens to follow its aperture requests in Info1. A constant 05 from another
+    lens is therefore not a consistent lens state.
+* Reverted. Useful result: **block 05/06 contents drive the AE / exposure OSD**. The aperture field and its
+  encoding, and the 07/08 lens-data blocks, are what a consistent kit-lens model needs (open, part of the AF/lens
+  work).

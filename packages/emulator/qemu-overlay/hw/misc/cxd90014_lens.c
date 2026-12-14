@@ -147,6 +147,8 @@ struct LensState {
     uint8_t drive_mode;         /* property: block 9 [1] bits1:0 */
     uint16_t aperture;          /* property: desired F-number x100 (0 = off) */
     uint16_t focal_length;      /* property: desired focal length mm (0 = off) */
+    bool poff_notice;           /* 16 01 answered, reply still on the wire */
+    bool released;              /* TX line (P2.10) released after 16 01 */
 };
 
 /* block table at 0x43ED86E0 (3.2): {A body->lens, B lens->body}, id incl. */
@@ -208,7 +210,8 @@ static void lens_echo_cb(void *opaque)
             s->h2_seen = true;
         }
     } else {
-        e1 = s->state == LENS_UART;     /* UART line idles high */
+        /* UART line idles high, until the lens lets go of it (16 01) */
+        e1 = s->state == LENS_UART && !s->released;
     }
     if (e1 != s->echo[1]) {
         s->echo[1] = e1;
@@ -326,6 +329,25 @@ static void lens_tail_cb(void *opaque)
                       "%zu-byte reply tail\n", r);
     }
     s->tail_sent = true;
+    if (s->poff_notice) {
+        /*
+         * Power-off notice answered: the lens lets its TX line (P2.10)
+         * fall.  av-cam's power-off wait 436B7BCC polls exactly that pin
+         * (43993D30, Backup F9050A/0B) every 5 ms, up to 6000 times
+         * ("[BL][HS]POWER OFF SEQ TIME OUT" after 30 s), and only then
+         * clears P2.11 (43993CB0) [V: code; run: P2.11 falls 2 ms after
+         * the 16 reply].  When
+         * a real lens drops the line is not captured [H: at the end of
+         * its 16 reply].  With the line left high every lens power-off
+         * took the full 30 s.
+         */
+        s->poff_notice = false;
+        s->released = true;
+        if (s->echo[1]) {
+            s->echo[1] = 0;
+            qemu_set_irq(s->out[1], 0);
+        }
+    }
     if (s->reply_pos >= s->reply_dma) {
         s->reply_len = 0;
         s->reply_start = 0;
@@ -347,6 +369,7 @@ static void lens_in(void *opaque, int n, int level)
         /* the supply: the lens MCU starts in the handshake state */
         if (level && s->state == LENS_OFF) {
             s->h2_seen = false;
+            s->poff_notice = s->released = false;
             lens_set_state(s, LENS_HS);
         } else if (!level) {
             lens_set_state(s, LENS_OFF);
@@ -360,6 +383,15 @@ static void lens_in(void *opaque, int n, int level)
             if (s->echo[0]) {
                 s->echo[0] = 0;
                 qemu_set_irq(s->out[0], 0);
+            }
+            /*
+             * An unpowered lens no longer drives its TX line (P2.10)
+             * [H: no decay time].  Normally the line is already low here
+             * (released after 16 01, lens_tail_cb).
+             */
+            if (s->echo[1]) {
+                s->echo[1] = 0;
+                qemu_set_irq(s->out[1], 0);
             }
         }
     } else if (n == 0 && old && !level) {
@@ -587,6 +619,9 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
             memcpy(r + o, b + pos, a);
             o += a;
         } else if (bl && o + bl + 3 <= LENS_MAXF) {
+            if (id == 0x16 && b[pos + 1] == 0x01) {
+                s->poff_notice = true;      /* body: lens power-off next */
+            }
             o += lens_put_block(s, r + o, id);
         } else if (!bl) {
             qemu_log_mask(LOG_UNIMP, "a5k-lens: block 0x%02x has no lens "
@@ -623,6 +658,7 @@ static void lens_reset(DeviceState *dev)
     memset(s->echo, 0, sizeof(s->echo));
     s->state = LENS_OFF;
     s->h2_seen = false;
+    s->poff_notice = s->released = false;
     s->reply_len = 0;
     s->reply_start = 0;
     timer_del(s->echo_t);

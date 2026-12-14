@@ -200,6 +200,7 @@ struct A5KMachineState {
     uint8_t off_info[0x22];         /* slot-A TX +0x13..+0x21 (frame offs) */
     bool off_info_valid;            /* latched; cleared on power-on */
     bool powered_off;               /* VM suspended = camera off */
+    DeviceState *wdt;               /* SoC watchdog (0xF2402000) */
     bool lever_on;                  /* power slide switch, kept on reset */
     Notifier wakeup;
     Notifier suspend;
@@ -1518,6 +1519,16 @@ static void a5k_power_off(A5KMachineState *s)
                     s->dram_retained ? "kept (self-refresh)" : "dropped");
     }
     s->powered_off = true;
+    /*
+     * The SoC watchdog is in the SoC's power domain: off with the camera.
+     * The kernel leaves it running into the off (the armed watchdog,
+     * RE_EMULATOR_FIDELITY.md 18), and the virtual clock keeps running
+     * while off (a5k_power_suspended), so a live model would reset the
+     * "off" camera 0.5 s later.  The power-on reset rebuilds it anyway.
+     */
+    if (s->wdt) {
+        device_cold_reset(s->wdt);
+    }
     qemu_system_suspend_request();
 }
 
@@ -2465,6 +2476,7 @@ static void a5k_init(MachineState *ms)
 
     /* Watchdog: a CXD4115 timer channel whose CTRL bit31 resets the SoC. */
     dev = qdev_new("cxd4115-timer");
+    s->wdt = dev;
     qdev_prop_set_uint32(dev, "num-channels", 1);
     qdev_prop_set_bit(dev, "watchdog", true);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);

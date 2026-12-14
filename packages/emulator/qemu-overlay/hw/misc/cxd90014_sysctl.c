@@ -8,6 +8,18 @@
  *   +0x44  reset/request SET register   (cxd90014_reset: 0x01 soft, 0x11
  *          hard; cxd90014_xrstreq_init: 0x10)
  *   +0x48  same bits, CLEAR register
+ *   +0x30  bit 0: boot-time watchdog enable.  __boottime_wdt_init
+ *          (4033BB90) arms the SoC watchdog (0xF2402000, 0.5 s, fed by
+ *          CPU0's tick through watchdog_tick), the per-CPU MPCore
+ *          watchdogs and IRQ 254 "rstreq" only when wdt.mode is set on
+ *          the command line AND this bit reads 1; nothing else in the
+ *          kernel reads +0x30.  Reset value 1: the real camera's
+ *          /proc/interrupts (private dump) lists 254 "rstreq", which only
+ *          that function requests [V by inference; the register itself
+ *          was never dumped].  With 0 the emulated camera ran without a
+ *          watchdog, so a guest livelock with interrupts off hung for ever
+ *          where the camera resets (docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+ *          section 18).
  *   +0x50  reset-cause / wdt status (read by wdt_intr)
  * Other offsets behave as plain read/write storage and are logged under
  * -d unimp so new accesses get noticed.
@@ -93,6 +105,8 @@ static void sc_reset(DeviceState *dev)
      * docs/RE/emulator/RE_STORAGE_USB.md: 0x0C010000 = SD in + writable, 0x0D010000 =
      * empty slot) */
     s->regs[0x10 / 4] = s->sd_present ? 0x0C010000 : 0x0D010000;
+    /* +0x30 bit 0 = boot-time watchdog enable (see the header) */
+    s->regs[0x30 / 4] = 1;
 }
 
 /*
