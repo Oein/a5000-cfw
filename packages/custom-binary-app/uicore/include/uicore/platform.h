@@ -167,6 +167,8 @@ public:
     virtual void release(MediaImage *img) = 0;
     // Write ops (gated by Options.allowWrite in the UI). Default: unsupported.
     virtual bool remove(int /*i*/) { return false; }
+    // Re-read the card listing (pictures taken since the last scan). Called when the gallery opens.
+    virtual void refresh() {}
 };
 
 // ---- Wi-Fi ---------------------------------------------------------------

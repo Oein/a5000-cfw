@@ -17,6 +17,7 @@ namespace a5kinproc {
 SdcomClient *debugSdcom(uicore::CameraControl *cam);   // camera_inproc.cpp (A5K_DEBUG only)
 #endif
 void startDebugChannel(uicore::CameraControl *cam, Engine *eng);
+int vdfStatus(char *buf, int n);   // display_rigel.cpp
 }
 
 #ifdef A5K_DEBUG
@@ -160,6 +161,8 @@ void exec(Ctx *c, char *line) {
         if (!c->cam) { out("sysaction -> no camera"); return; }
         int r = c->cam->systemAction(a, n >= 3 ? tok[2] : 0);
         out("sysaction %d %s -> %d", a, n >= 3 ? tok[2] : "", r);
+    } else if (!strcmp(cmd, "vdfst")) {            // detour-swap / hand-off state (boot/0029 item 1)
+        char buf[300]; vdfStatus(buf, sizeof buf); out("%s", buf);
     } else if (dbgv::exec(c->eng, tok, n, out)) {
     } else {
         out("unknown: %s", cmd);

@@ -212,6 +212,13 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    up when it is mapped and `/android/a5k/usbx.log` has its `a5kusbx proto` line. Absent file =
    `usbx absent`; a failure is logged (`USBX FAIL: ...`) and never changes the exit code. The
    result line reports it (`usbx up|already|absent|failed|not requested`).
+   The step is **non-fatal by design** (docs/RE/usb/0004): `a5kinject` bounds the `dlopen` call
+   to `A5K_USBX_INJ_TIMEOUT` seconds (default 20; passed to the injector as `A5K_INJ_TIMEOUT`).
+   On a timeout or a fault it puts `im.elf`'s thread back where it was and returns 3 (fault in
+   `dlopen`), 4 (no return in time), 5 (`im.elf` could not be stopped to abort; released in the
+   background) or 6 (`im.elf` did not stop for the attach; nothing injected). Each is logged as
+   `USBX FAIL: a5kinject rc N: ...`, `usbx failed` goes on the result line, and the launcher
+   continues with the UI (part 6). Emulator check with a hanging stand-in library: boot/0029 §B.
 
 6. **Custom UI.** Nothing to do if `a5kinproc` is already mapped in `im.elf`
    (`/proc/<pid>/maps`), so a second run is a no-op. If `A5KUI.SO` and `A5KINJ` are both

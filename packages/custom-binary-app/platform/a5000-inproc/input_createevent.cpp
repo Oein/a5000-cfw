@@ -37,7 +37,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); void handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); }
+namespace a5kinproc { bool handToStock_active(); void handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down); }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -138,6 +138,10 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
     if ((id & 0xFFFF0000u) == 0x15010000u) {        // key namespace
         g_ring[g_head++ & 511] = id;                // observe (lock-free SPSC)
         unsigned code = (id >> 4) & 0xFFFu;
+        // Shutter (S1 fan-out 0x02/0x25/0x2b, emulator half press 0x03): never consumed; noted for the
+        // capture hold (display_rigel.cpp, boot/0029 item 5). Low nibble = edge (1 = release).
+        if (code == 0x02u || code == 0x03u || code == 0x25u || code == 0x2bu)
+            a5kinproc::shutterEvent((id & 0xFu) != 1u);
         // Consume only the buttons we handle (the control-wheel rotation does not come
         // through createEvent -- it is read from event0, which we do not need to gate).
         if (g_own && codeToIsv(code) >= 0 && (mono_ms() - g_hb_ms) < HB_STALE_MS)

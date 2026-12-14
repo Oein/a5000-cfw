@@ -222,8 +222,14 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, 
 // ======================= the Media provider ==================================
 class InprocMedia : public Media {
 public:
-    explicit InprocMedia(const char *root) : n_(0) { scan(root); }
+    explicit InprocMedia(const char *root) : n_(0) {
+        strncpy(root_, root, sizeof root_ - 1); root_[sizeof root_ - 1] = 0;
+        scan(root_);
+    }
     ~InprocMedia() {}
+
+    // pictures taken in this session (stock capture) appear when the gallery opens again (boot/0029 s5)
+    void refresh() { n_ = 0; scan(root_); }
 
     int  count() { return n_; }
 
@@ -289,6 +295,7 @@ public:
 
 private:
     int   n_;
+    char  root_[256];
     Entry ent_[kMaxEntries];
 
     // ---- enumeration ------------------------------------------------------

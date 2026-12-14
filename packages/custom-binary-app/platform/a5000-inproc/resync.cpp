@@ -91,7 +91,7 @@ unsigned long monoMs() {
 
 bool bkReadN(Engine *eng, unsigned id, unsigned char out[4]) {
     typedef int (*rd)(unsigned, void *);
-    unsigned char buf[64];                          // every id read here is a 1..4-byte 0x107 prop
+    unsigned char buf[64];                          // every id read here is a 1..4-byte prop (0x107 + 0x014D0000)
     memset(buf, 0, sizeof buf);
     int r = ((rd)((eng->libObj() + OFF_Bkup_Read_R) | 1))(id, buf);
     if (r != 0) return false;
@@ -622,6 +622,12 @@ const OptBytes kMapHdmiCtl[]  = { { 0, { 0x01 } }, { 1, { 0x00 } } };           
 // a different code again. Measured pairs (m1 by option, sw2 for English):
 const OptBytes kMapLanguage[] = { { 1, { 0x00 } }, { 2, { 0x02 } }, { 3, { 0x04 } }, { 8, { 0x06 } },
                                   { 6, { 0x08 } }, { 19, { 0x09 } }, { 18, { 0x0A } } };   // 0x01070076
+// Airplane Mode (boot/0029 s2): not a 0x107 property. libInfraAirplaneMode.so keeps it in Backup id
+// 0x014D0000 (1 byte, 01 = On): infra_airplane_mode_init reads it once at boot, infra_airplane_mode_sus
+// writes it only at the power-off (suspend). The reloaded store therefore holds the card value written by
+// the previous session's power-off while the model still answers the NAND boot value. Group 181 raw value:
+// 0 = On, 1 = Off (menu/0011 S60, menu/0014 sw4); store bytes from the stock-only twin FN4 (On -> 01).
+const OptBytes kMapAirplane[] = { { 0, { 0x01 } }, { 1, { 0x00 } } };                      // 0x014D0000
 #define A5K_N(a) (unsigned char)(sizeof a / sizeof a[0])
 const Cached kCached[] = {
     { 151, 0x01070021, 1, "folder name",     kMapFile01,   A5K_N(kMapFile01) },
@@ -629,6 +635,7 @@ const Cached kCached[] = {
     { 136, 0x010700B1, 4, "HDMI resolution", kMapHdmiRes,  A5K_N(kMapHdmiRes) },
     { 137, 0x01070046, 4, "CTRL FOR HDMI",   kMapHdmiCtl,  A5K_N(kMapHdmiCtl) },
     { 142, 0x01070076, 1, "language",        kMapLanguage, A5K_N(kMapLanguage) },
+    { 181, 0x014D0000, 1, "airplane mode",   kMapAirplane, A5K_N(kMapAirplane) },
 };
 #undef A5K_N
 int repairModelCached(Engine *eng, ResyncLog log) {

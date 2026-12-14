@@ -131,8 +131,14 @@ struct VhState {
     int   physOff;          // phys field byte offset within the 32B record
     int   logn;             // instrument: log the first few submits
     volatile int lock;
+    // counters for the hand-off resume check (menu/0013 s5.1, boot/0029): cheap, no logging per submit
+    volatile unsigned nsub;     // stock submits seen
+    volatile unsigned npanel;   // panel-OSD records seen
+    volatile unsigned nswap;    // panel-OSD records swapped to our phys
+    volatile unsigned lastIn;   // phys of the last panel record as stock submitted it (before any swap)
+    volatile unsigned lastWh;   // its w/h words (rec+4 | rec+8<<16)
 };
-VhState g_vh = { 0, {0}, 0, 0, 0, 20, 0, 0 };
+VhState g_vh = { 0, {0}, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0 };
 
 // Count of real VDF submits (detour my_vdfSend call-throughs + Path A direct sends),
 // used only for the "vdf: present rate N fps" logging so the full-rate Path A can be
@@ -174,8 +180,9 @@ struct HandToStock {
     int                passthrough; // 1 = INDEFINITE stock-shooting passthrough (no view-close/timeout resume)
     int                autoStock;   // 1 = funcMode gate handed us to stock (stock funcMode 21/23 or non-native); auto-resumes
     int                preFm;       // stock funcMode at begin() (-1 unknown)
+    int                pdAtBegin;   // our present-disable state at begin() (restored on resume)
 };
-HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0, -1 };
+HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0, -1, 0 };
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
 // funcMode-23 auto-exit (display/0005 §8.8): the engine, kept available to funcModeTick even on the
 // clean detour-swap baseline (where g_hts.eng stays null). Set once in VdfDisplay::init(). Read-only use.
@@ -204,6 +211,7 @@ static pthread_mutex_t g_bufMu = PTHREAD_MUTEX_INITIALIZER;
 static void (*g_releaseStockBuf)() = 0;      // set by the VDF backend while it owns the buffer
 static void releaseStockBuf() { if (g_releaseStockBuf) g_releaseStockBuf(); }
 static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m == 22 || m == 2; }
+static long g_resumeChkMs = 0;               // time of the last hand-off resume (state lines at +1 s / +4 s)
 
 // UpdateManager present-disable word (mgr+100). RAM-only; restored when we hand back to stock.
 // Kill switch: `touch /android/a5k/no_presentdisable` (skips the write) in case disabling the stock
@@ -231,6 +239,23 @@ static void presentDisable(bool on) {
     }
 }
 
+// Present-disable after a hand-off (boot/0029 s1, menu/0013 s5.1). While the stock camera had the panel its own
+// submits latched the panel record to the STOCK buffer (the detour does not swap while handed off). The stock
+// present is the only thing that re-latches our buffer: a submit swapped by my_vdfSend. Disabling it at the
+// resume (mgr+100 = 1) stopped every stock submit (measured: submit count frozen from the resume on, record phys
+// = the stock buffer 0x8f7ee000), so the stock frame stayed on the panel and our in-place writes went to a buffer
+// nothing scanned (S57 / S58, and S73 too). So the disable waits until a stock submit carried our buffer again.
+static volatile int      g_pdPending = 0;    // 1 = disable the stock present once a swapped submit was seen
+static volatile unsigned g_pdSwap0   = 0;    // g_vh.nswap when the wait began
+static void presentDisableCancelPending() { g_pdPending = 0; }
+
+static void presentDisableWhenLatched(const char *why) {
+    g_pdSwap0 = g_vh.nswap;
+    __sync_synchronize();
+    g_pdPending = 1;
+    uicore::logf("hts: %s -> stock present kept on until a submit carries our buffer (swap %u)", why, g_pdSwap0);
+}
+
 
 void vh_write_patch() {
     unsigned char *t = (unsigned char *)g_vh.target;
@@ -256,6 +281,21 @@ int my_vdfSend(const void *recs, int count) {
                  r[i*8+4], r[i*8+5], r[i*8+6], r[i*8+7]);
         g_vh.logn++;
     }
+    if (recs) {   // counters (every submit, before the swap)
+        const unsigned char *rr = (const unsigned char *)recs;
+        int n = count > 2 ? 2 : count;
+        g_vh.nsub++;
+        for (int i = 0; i < n; i++) {
+            const unsigned char *rec = rr + 32 * i;
+            unsigned short w2 = *(const unsigned short *)(rec + 4), w3 = *(const unsigned short *)(rec + 6);
+            unsigned short w4 = *(const unsigned short *)(rec + 8), w5 = *(const unsigned short *)(rec + 10);
+            if (w2 == 640 || w3 == 640 || w4 == 640 || w3 == 480 || w5 == 480) {
+                g_vh.npanel++;
+                if (g_vh.physOff >= 0) g_vh.lastIn = *(const unsigned *)(rec + g_vh.physOff);
+                g_vh.lastWh = (unsigned)w2 | ((unsigned)w4 << 16);
+            }
+        }
+    }
     // Swap: for the panel OSD record (full-screen 640x480), overwrite the phys
     // field so the stock submit carries our pre-filled buffer. ACQUIRE-load the
     // currently published buffer phys ONCE (a single aligned 32-bit read) so every
@@ -274,7 +314,7 @@ int my_vdfSend(const void *recs, int count) {
                 unsigned short w2 = *(unsigned short *)(rec + 4), w3 = *(unsigned short *)(rec + 6);
                 unsigned short w4 = *(unsigned short *)(rec + 8), w5 = *(unsigned short *)(rec + 10);
                 bool isPanel = (w2 == 640 || w3 == 640 || w4 == 640 || w3 == 480 || w5 == 480);
-                if (isPanel) memcpy(rec + g_vh.physOff, &pub, 4);
+                if (isPanel) { memcpy(rec + g_vh.physOff, &pub, 4); g_vh.nswap++; }
             }
         }
     }
@@ -1058,6 +1098,9 @@ public:
         pthread_mutex_unlock(&g_bufMu);
     }
     const char *name() const { return "vdf-inproc"; }
+    // state bits for vdfStatus(): ok, released, own, suspended
+    unsigned stateBits() const { return (ok_ ? 1u : 0u) | (released_ ? 2u : 0u) | (ownBuf_ ? 4u : 0u) | (suspended_ ? 8u : 0u); }
+    static VdfDisplay *self() { return s_self; }
 
 private:
     a5kinproc::Engine *eng_;
@@ -1368,6 +1411,26 @@ uicore::Display *createVdfDisplay(Engine *eng) { return new VdfDisplay(eng); }
 uicore::Display *createFbcDisplay(Engine *eng) { return new FbcDisplay(eng); }
 void rigelVdfProbe(Engine *eng) { doVdfProbe(eng); }
 
+// One status line of the detour-swap / hand-off state (debug channel `vdfst`, and the resume check log).
+int vdfStatus(char *buf, int n) {
+    Engine *e = g_fmEng ? g_fmEng : g_hts.eng;
+    unsigned long lo = (e && e->ok()) ? e->libObj() : 0;
+    unsigned osd = lo ? *(volatile unsigned *)(lo + OFF_g_osdBufPhys) : 0;
+    unsigned flag = lo ? *(volatile unsigned char *)(lo + OFF_g_osdAllocFlag) : 0;
+    int pdw = -1;
+    if (lo) {
+        typedef void *(*fn_mg)();
+        void *mgr = ((fn_mg)((lo + OFF_fbc_mgr_get) | 1))();
+        if (mgr) pdw = (int)*(volatile unsigned *)((unsigned char *)mgr + UPDATEMGR_PRESENT_DISABLE_WORD);
+    }
+    VdfDisplay *v = VdfDisplay::self();
+    return snprintf(buf, n, "vdf sub %u panel %u swap %u lastIn 0x%08x wh 0x%08x our 0x%08x | grm 0x%08x flag %u | "
+                    "hts act %d auto %d pass %d | pd set %d word %d | fm %d | disp %s%x",
+                    g_vh.nsub, g_vh.npanel, g_vh.nswap, g_vh.lastIn, g_vh.lastWh, g_vh.ourPhys, osd, flag,
+                    g_hts.active, g_hts.autoStock, g_hts.passthrough, g_pdSet, pdw, g_funcMode,
+                    v ? "" : "none ", v ? v->stateBits() : 0);
+}
+
 // ---- HAND-TO-STOCK manager (see the HandToStock comment block above) ---------
 // Defined in input_createevent.cpp: force the input hooks to pass keys to stock.
 void handToStock_forceReleaseInput();
@@ -1388,8 +1451,10 @@ void handToStock_begin(Engine *eng) {
     g_hts.preFm       = eng->currentFuncEventMode();
     g_hts.startMs     = hts_mono_ms();
     __sync_synchronize();
+    g_hts.pdAtBegin = g_pdSet || g_pdPending;
     g_hts.active = 1;                    // present()/my_vdfSend now step back
     releaseStockBuf();                   // the stock view may need the grm_sens_work memory (0013 s3)
+    presentDisableCancelPending();
     presentDisable(false);               // stock must composite its own view
     handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
     uicore::logf("hts: BEGIN preOpenView=0x%08x funcMode=%d (suspend present + release input)", g_hts.preOpen, g_hts.preFm);
@@ -1450,9 +1515,12 @@ void handToStock_poll() {
         g_hts.active = 0;
         backSince = 0;
         __sync_synchronize();
-        presentDisable(true);            // our UI is back: keep the stock widget present off
+        // our UI is back: the stock present stays on until a stock submit carried our buffer again, and is
+        // disabled then only if it was disabled before the hand-off (boot/0029 s1)
+        if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off resume");
         const char *why = reverted ? "view-closed" : nothing ? "nothing-opened" : "timeout";
         uicore::logf("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms -> restore present + input", why, cur, m, age);
+        g_resumeChkMs = now;
         plog("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms", why, cur, m, age);
     }
 }
@@ -1463,12 +1531,13 @@ void handToStock_cancel() {
     if (!g_hts.active || g_hts.passthrough || g_hts.autoStock) return;
     g_hts.active = 0;
     __sync_synchronize();
-    presentDisable(true);
+    if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off cancel");
     uicore::logf("hts: CANCEL (nothing opened) -> restore present + input");
 }
 
 // Force resume (teardown / fail-safe). Safe to call when inactive.
 void handToStock_end() {
+    presentDisableCancelPending();
     presentDisable(false);                // teardown/fail-safe: always give the stock present back
     g_hts.autoStock = 0;
     if (g_hts.active) {
@@ -1507,6 +1576,75 @@ bool stockShooting_consumeDisp() {
 // If the stock camera is in a stock view (21 playback / 23 menu+DISP info) or Android/non-native
 // is foreground while OUR UI is engaged, step back: our swap/present stop and keys go to stock
 // (the user can exit the stock view). Auto-resumes when stock returns to a shooting funcMode.
+// ---- CAPTURE HOLD (boot/0029 item 5) --------------------------------------------------------------
+// MEASURED (emulator, M mode, lens kit, card with images): with our shooting OSD up a full press writes
+// NO file (3 presses, 150 s each), while the stock camera (same boot recipe) writes 2 JPG + 2 ARW per
+// press, and so does our UI in the stock-shooting passthrough (8 -> 14 JPG), which releases the stock
+// grm_sens_work buffer our VDF backend binds as its canvas. The stock Senser handlers bind / free that
+// buffer themselves around a shot (libObj sub_5D9F50 / sub_5D9EC8), like the Wi-Fi apps' image-DB check
+// (menu/0013 s3). So: on a shutter press while our shooting OSD is up, step back exactly as a hand-off
+// does (buffer + panel + keys to stock: the stock shooting screen shows the shot as on a stock camera)
+// and take the screen back once the shutter has been idle for CAP_IDLE_MS, the stock no longer holds
+// the buffer and no stock view is up (a view that opens during the hold -- PLAY, MENU -- is handed to
+// the funcMode gate, which resumes on the return to shooting).
+// The shutter codes are the S1 fan-out 0x02/0x25/0x2b (input_createevent.cpp) plus 0x03 (the emulator's
+// half press). The hold arms only after a shutter RELEASE was seen since the UI started: the a5000 boots
+// with S1 electrically held (focus/0001 s4), and a held S1 must not keep our OSD off. Only a PRESS edge
+// newer than the last hold or hand-off starts a hold (the half press that leaves playback does not).
+static volatile long g_shutMs = 0;      // last shutter event (engine thread writes, UI thread reads)
+static volatile long g_shutPressMs = 0; // last shutter PRESS edge
+static volatile int  g_shutDown = 0;    // 1 = shutter held
+static volatile int  g_shutArmed = 0;   // a release was seen
+static int  g_capHold = 0, g_capPd = 0;
+static long g_capStart = 0, g_capEndMs = 0;
+static const long CAP_IDLE_MS = 8000;   // shutter idle before the screen comes back (JPG ~3-6 s after S2)
+static const long CAP_MAX_MS  = 60000;  // the stock never freed the buffer: take it back anyway
+void shutterEvent(int down) {
+    g_shutMs = hts_mono_ms();
+    g_shutDown = down;
+    if (down) g_shutPressMs = g_shutMs; else g_shutArmed = 1;
+}
+static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdAtGate) {
+    if (!g_capHold) {
+        if (g_hts.active || stockView) { g_capEndMs = now; return false; }   // a press during a hand-off is stock's
+        if (!g_shutArmed || g_shutPressMs <= g_capEndMs || m < 0 || now - g_shutPressMs > 3000) return false;
+        g_capHold = 1; g_capStart = now;
+        g_capPd = g_pdSet || g_pdPending;
+        g_hts.eng = e;
+        g_hts.passthrough = 1;           // handToStock_poll() leaves it alone; only this tick resumes
+        __sync_synchronize();
+        g_hts.active = 1;                // present()/my_vdfSend step back -> the stock shooting screen shows
+        releaseStockBuf();
+        presentDisableCancelPending();
+        presentDisable(false);
+        handToStock_forceReleaseInput();
+        uicore::logf("hts: CAPTURE HOLD begin (shutter, funcMode %d): grm_sens_work + panel + keys to stock", m);
+        return true;
+    }
+    unsigned long lo = e->libObj();
+    unsigned flag = *(volatile unsigned char *)(lo + OFF_g_osdAllocFlag);
+    if (stockView) {                     // PLAY / MENU / auto review opened a stock view during the hold
+        g_capHold = 0; g_capEndMs = now;
+        g_hts.passthrough = 0;
+        g_hts.autoStock = 1;             // the funcMode gate resumes on the return to shooting
+        *pdAtGate = g_capPd;
+        uicore::logf("hts: CAPTURE HOLD -> stock view (funcMode %d), handed to the funcMode gate", m);
+        return true;
+    }
+    long held = now - g_capStart;
+    bool idle = !g_shutDown && now - g_shutMs >= CAP_IDLE_MS;
+    if ((idle && flag == 0) || (idle && held >= CAP_MAX_MS)) {
+        g_capHold = 0; g_capEndMs = now;
+        g_hts.passthrough = 0;
+        __sync_synchronize();
+        g_hts.active = 0;                // our present resumes: the backend binds the buffer again
+        if (g_capPd) presentDisableWhenLatched("capture hold end");
+        uicore::logf("hts: CAPTURE HOLD end after %ld ms (shutter idle %ld ms, stock buffer flag %u, funcMode %d)",
+                     held, now - g_shutMs, flag, m);
+    }
+    return true;
+}
+
 void funcModeTick() {
     // ---- funcMode-23 AUTO-EXIT (display/0005 §8.8, Candidate A) -------------------------
     // Marker /android/a5k/fm23_exit (or env A5K_FM23_AUTOEXIT): when the paused ShootingInfoDisp
@@ -1552,16 +1690,27 @@ void funcModeTick() {
     static long last = 0;
     if (now - last < 80) return;
     last = now;
+    if (g_resumeChkMs) {   // detour-swap state after a hand-off resume (menu/0013 s5.1)
+        static int chk = 0;
+        long dt = now - g_resumeChkMs;
+        if ((chk == 0 && dt >= 1000) || (chk == 1 && dt >= 4000)) {
+            char b[300]; vdfStatus(b, sizeof b);
+            uicore::logf("hts: after resume +%lds: %s", dt / 1000, b);
+            if (++chk == 2) { chk = 0; g_resumeChkMs = 0; }
+        }
+    }
     int m = e->currentFuncEventMode();
     g_funcMode = m;
     bool stockView = funcModeIsStockView(m) || !e->viewIsNative();
     static int pdAtGate = 0;              // stock present-disable state when the gate engaged
+    if (captureHoldTick(e, m, stockView, now, &pdAtGate)) return;
     if (stockView && !g_hts.active) {
         g_hts.autoStock = 1;
         __sync_synchronize();
         g_hts.active = 1;
         releaseStockBuf();
-        pdAtGate = g_pdSet;
+        pdAtGate = g_pdSet || g_pdPending;
+        presentDisableCancelPending();
         presentDisable(false);
         handToStock_forceReleaseInput();
         uicore::logf("hts: funcMode gate -> STOCK (funcMode=%d) our overlay off", m);
@@ -1574,11 +1723,18 @@ void funcModeTick() {
             // when the gate engaged (our menu was up). On the shooting screen the in-place present
             // needs stock submits to re-latch our buffer (measured boot/0028: re-disabling it there
             // left the stock frame on the panel after a USB session).
-            if (pdAtGate) presentDisable(true);
+            if (pdAtGate) presentDisableWhenLatched("funcMode gate resume");
         }
         uicore::logf("hts: funcMode gate -> back to shooting (funcMode=%d)", m);
     }
+    // deferred present-disable: apply once a stock submit carried our buffer again
+    if (g_pdPending && !g_hts.active && g_vh.nswap != g_pdSwap0) {
+        g_pdPending = 0;
+        presentDisable(true);
+        uicore::logf("hts: our buffer latched again (swap %u) -> stock present disabled", g_vh.nswap);
+    }
 }
+
 
 void stockShooting_begin(Engine *eng) {
     g_hts.eng = eng;
@@ -1586,6 +1742,7 @@ void stockShooting_begin(Engine *eng) {
     __sync_synchronize();
     g_hts.active = 1;                    // present()/my_vdfSend step back -> stock OSD shows
     releaseStockBuf();
+    presentDisableCancelPending();
     presentDisable(false);               // shooting = stock OSD: stock present must run
     handToStock_forceReleaseInput();     // keys to the stock camera now
     uicore::logf("hts: STOCK-SHOOTING begin (stock OSD + input; our overlay dormant)");
@@ -1597,7 +1754,8 @@ void stockShooting_end() {
     __sync_synchronize();
     // MENU fix (display/0005 §4-②): while OUR menu is up keep the stock UpdateManager widget present
     // off (mgr+100=1) so a path-B stock widget cannot overwrite ch53. Restored in stockShooting_begin.
-    presentDisable(true);
+    // Only after a stock submit carried our buffer again (the stock OSD buffer is latched now, boot/0029 s1).
+    presentDisableWhenLatched("stock-shooting end");
     uicore::logf("hts: STOCK-SHOOTING end (engage our UI)");
 }
 }

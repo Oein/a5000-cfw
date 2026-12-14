@@ -303,7 +303,8 @@ public:
             case ACT_NAV_RIGHT: dispatchKey(SK_RIGHT, now, app, m); break;
             case ACT_CONFIRM:   dispatchKey(SK_CENTER, now, app, m); break;
             // Dedicated hardware buttons stay fixed (so MENU / PLAY are always reachable).
-            case ACT_PLAYBACK:  app.pushScreen(createPlaybackScreen()); break;   // M3 gallery
+            case ACT_PLAYBACK:  if (app.media()) app.media()->refresh();       // new captures since the last scan
+                                app.pushScreen(createPlaybackScreen()); break;   // M3 gallery
             case ACT_MENU:      app.pushScreen(createMenuScreen()); break;        // M2 cascade main menu
             default: break;
         }
