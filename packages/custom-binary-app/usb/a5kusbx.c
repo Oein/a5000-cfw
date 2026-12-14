@@ -42,6 +42,13 @@
  * thread dump and the channel answers -5 until it returns (the stock ext-cmd service has no
  * detach for a non-IMDB plug-in, so "detached" = refuse everything and do not attach again).
  *
+ * Constructor rule (docs/RE/usb/0004, the cause of the second-session inject hang): the constructor
+ * runs inside a5kinject's dlopen on im.elf's hijacked main thread, with glibc's loader lock held.
+ * Any wait there for another im.elf thread can be a deadlock, because that thread may need the
+ * loader lock first. Measured: stat() of USBX.KEY on the card is a FUSE request served by im.elf's
+ * own FuFsys thread, which was itself waiting for the loader lock (lazy binding of a logging
+ * function the first time it logs). So the constructor only starts boot(); all set-up is there.
+ *
  * Payload inside the ext-cmd buffers ("A5KX", protocol 3, packages/custom-binary-app/usb/README.md):
  *   request : u32 magic 'A5KX', u16 op, u16 flags, u32 seq, u32 len, len bytes
  *   response: u32 magic 'A5KX', u16 op, s16 status, u32 seq, u32 len, len bytes
@@ -1080,33 +1087,47 @@ static int crypto_selftest(void)
     return !memcmp(o, rfc2, 32);
 }
 
-__attribute__((constructor)) static void a5kusbx_init(void)
+/* Everything the channel needs is set up here, on a thread of ours, never in the constructor
+ * (docs/RE/usb/0004): the constructor runs inside a5kinject's dlopen on im.elf's main thread with
+ * glibc's loader lock held, so a wait there for another im.elf thread (a card file is a FUSE request
+ * to FuFsys; an OSAL call can be a sync message) can wait for a thread that waits for that lock.
+ * Here, dlsym() and the card stat() simply wait until the dlopen has finished. */
+static void *boot(void *arg)
 {
-    if (!is_im_elf()) return;
     p_dynamic_id  = dlsym(RTLD_DEFAULT, "osal_dynamic_id");
     p_reg_sync_cb = dlsym(RTLD_DEFAULT, "osal_reg_sync_msg_queue_cb");
     p_valloc      = dlsym(RTLD_DEFAULT, "osal_valloc_msg_wait");
     p_snd_sync    = dlsym(RTLD_DEFAULT, "osal_snd_sync_msg");
     p_free        = dlsym(RTLD_DEFAULT, "osal_free_msg");
     p_stat        = dlsym(RTLD_DEFAULT, "osal_stat_msgq");
-    if (!p_dynamic_id || !p_reg_sync_cb || !p_valloc || !p_snd_sync || !p_free || !p_stat) { ulog("OSAL symbols missing"); return; }
+    if (!p_dynamic_id || !p_reg_sync_cb || !p_valloc || !p_snd_sync || !p_free || !p_stat) { ulog("OSAL symbols missing"); return 0; }
     p_stat_sem    = dlsym(RTLD_DEFAULT, "osal_stat_sem");          /* diagnostics only, may be absent */
-    if (!crypto_selftest()) { ulog("SHA-256/HMAC self-test FAILED: not starting (no channel)"); return; }
+    if (!crypto_selftest()) { ulog("SHA-256/HMAC self-test FAILED: not starting (no channel)"); return 0; }
     g_in = malloc(IN_SIZE); g_req = malloc(IN_SIZE); g_out = malloc(OUT_SIZE); g_alt = malloc(256);
-    if (!g_in || !g_req || !g_out || !g_alt) { ulog("no memory"); return; }
+    if (!g_in || !g_req || !g_out || !g_alt) { ulog("no memory"); return 0; }
     {
         pthread_condattr_t ca; pthread_condattr_init(&ca);
         pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
         pthread_cond_init(&g_cv_done, &ca);
     }
     int rc = p_dynamic_id(0x29, OUR_DOMAIN, &g_q);          /* same op ExtCmdSvc uses for a local queue */
-    if (rc) { ulog("osal_dynamic_id rc=%d", rc); return; }
+    if (rc) { ulog("osal_dynamic_id rc=%d", rc); return 0; }
     rc = p_reg_sync_cb(g_q, &g_rec, on_msg, 0);
     ulog("a5kusbx proto %d loaded in im.elf pid %d: queue %08x reg rc=%d, cmd 0x%x, key %s, exec %s",
          A5KX_PROTO, (int)getpid(), g_q, rc, A5KX_CMD, exists(KEY_PATH) ? "file present" : "ABSENT (authenticated ops refused)",
          exists(EXEC_FLAG) ? "ON" : "off");
-    if (rc) return;
+    if (rc) return 0;
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     pthread_create(&t, &a, worker, 0);
     pthread_create(&t, &a, watcher, 0);
+    return 0;
+}
+
+/* The constructor only starts boot(): no OSAL, no dlsym, no allocation of ours on the hijacked thread. */
+__attribute__((constructor)) static void a5kusbx_init(void)
+{
+    if (!is_im_elf()) return;
+    pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &a, boot, 0)) ulog("pthread_create failed: not starting (no channel)");
+    pthread_attr_destroy(&a);
 }

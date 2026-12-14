@@ -9,6 +9,7 @@ exist (stock behaviour).
 - RE of the plug-in interface: `docs/RE/usb/0001. custom-usb-protocol-registration.md`
 - Hardening, emuNAND interplay, USB modes during a guarded session: `docs/RE/usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md`
 - The protocol-2 hang (deadlock with the PTP transport thread), its fix, soak results: `docs/RE/usb/0003. usb-channel-hang-root-cause.md`
+- The second-session inject hang (constructor waited for the card while holding the loader lock), its fix, the bounded injector: `docs/RE/usb/0004. usbx-inject-hang-second-session.md`
 - Host tool: `packages/tools/scripts/a5k_usbx.py`
 
 ## Build
@@ -29,7 +30,21 @@ On the card (`mkcard.py` places it by default when `usb/build/a5kusbx.so` exists
 
 The launcher (`emunand/launcher/LAUNCH.SH`) injects it as part `usbx` (default parts
 `emunand,ui,usbx`; `A5K_PARTS=usbx` loads only the channel on a stock camera; the boot2emuNAND app
-offers that as "[down] load only the USB channel"). Absent file = part skipped.
+offers that as "[down] load only the USB channel"). Absent file = part skipped. The part is optional:
+a failed or timed-out inject is logged (`USBX FAIL: a5kinject rc N ...`, result line `usbx failed`)
+and the launcher goes on to the UI. The inject is bounded by `A5K_USBX_INJ_TIMEOUT` (default 20 s,
+passed to `a5kinject` as `A5K_INJ_TIMEOUT`); the launcher then waits up to 20 s for the
+`a5kusbx proto` line, because the channel starts on a thread of its own (below).
+
+**Constructor rule (usb/0004).** The constructor runs inside `a5kinject`'s `dlopen` on `im.elf`'s
+main thread, with glibc's loader lock held. It only starts a thread; everything else (OSAL symbols,
+self-test, buffers, queue, registration, the key-file check on the card) runs there. Before this,
+the constructor's `stat()` of `A5K/USBX.KEY` was a FUSE request to `im.elf`'s own `FuFsys` thread,
+and when that was the boot's first failed lookup on the card (no key file, second session),
+`FuFsys` first had to bind its logging function lazily, which needs the loader lock: deadlock,
+`im.elf`'s main thread stuck for good (measured, emulator). Any library injected with `a5kinject`
+must follow the same rule (no file access on the card, no OSAL call, no wait for another thread in
+a constructor).
 
 Tmpfs files (`/android/a5k/`): `usbx.log` (log; moved to `usbx.log.old` at 256 KiB, so at most
 ~512 KiB of RAM), `usbx.online` (exists during a USB session), `usbx.exec` (create it to allow EXEC;
@@ -155,6 +170,11 @@ stock screen (`stock screen: funcMode N (shooting|playback|menu|...)`).
 - The channel is only as safe as the USB mode: use MTP (0002).
 - Re-injecting the same file name in one boot does not run the constructor again (glibc keyed on
   the soname; `docs/RE/display/0005`); build another `NAME=` for a second copy.
+- `a5kinject` can abort a call that hangs in an interruptible wait (registers back, loader lock
+  released), but not one whose thread sits in an uninterruptible wait such as a FUSE request already
+  taken by `FuFsys`: it then returns exit 5 and stays the thread's tracer in the background, and
+  `im.elf` stays broken until a power cycle (usb/0004 §4.3). The constructor rule above is what
+  prevents that.
 - One request at a time. A request longer than 2 s (EXEC, a large READ on a slow card) is answered
   `-115` and fetched with RESULT; the host must not assume the response arrives with the request.
 - A handler that never returns (none is known to) cannot be killed: the watchdog only disables the

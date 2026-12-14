@@ -389,13 +389,31 @@ usbx() {
     o=$(stage A5KUSBX.SO a5kusbx.so) || { USBX=failed; log "USBX FAIL: $o"; return 0; }
     o=$(stage A5KINJ a5kinject) || { USBX=failed; log "USBX FAIL: $o"; return 0; }
     log "USBX: injecting $RUN/a5kusbx.so into im.elf pid $PID"
-    "$RUN/a5kinject" $PID "$RUN/a5kusbx.so" $DLOPEN > "$RUN/inject.out" 2>&1; rc=$?
+    # usbx is optional: a failed or timed-out inject is logged and the launcher goes on to the UI.
+    # a5kinject bounds the call (A5K_INJ_TIMEOUT s) and on a timeout puts im.elf's thread back where
+    # it was (docs/RE/usb/0004); the library starts its channel on a thread of its own, so the
+    # 'a5kusbx proto' line can follow the inject by a moment.
+    A5K_INJ_TIMEOUT=${A5K_USBX_INJ_TIMEOUT:-20} "$RUN/a5kinject" $PID "$RUN/a5kusbx.so" $DLOPEN > "$RUN/inject.out" 2>&1; rc=$?
     while read x; do log "  $x"; done < "$RUN/inject.out"
     n=; read n < "/proc/$PID/comm" 2>/dev/null
     [ "$n" = im.elf ] || loud "im.elf pid $PID is gone after the USB channel inject (now: $(imelf || echo none))"
+    case $rc in
+        0) ;;
+        3) log "USBX FAIL: a5kinject rc 3: fault inside dlopen, call aborted, im.elf continues -- USB channel not available" ;;
+        4) log "USBX FAIL: a5kinject rc 4: dlopen did not return in time, call aborted, im.elf continues -- USB channel not available" ;;
+        5) log "USBX FAIL: a5kinject rc 5: im.elf could not be stopped to abort the call; the injector releases it in the background" ;;
+        6) log "USBX FAIL: a5kinject rc 6: im.elf did not stop for the attach; nothing injected" ;;
+        *) log "USBX FAIL: a5kinject rc $rc" ;;
+    esac
+    if [ $rc != 0 ]; then USBX=failed; return 0; fi
+    i=0
+    while [ $i -lt 20 ]; do
+        $B grep -q 'a5kusbx proto' "$RUN/usbx.log" 2>/dev/null && break
+        $B sleep 1; i=$((i + 1))
+    done
     if $B grep -q a5kusbx "/proc/$PID/maps" && $B grep -q 'a5kusbx proto' "$RUN/usbx.log" 2>/dev/null; then
         USBX=up; l=; while read x; do case "$x" in *"a5kusbx proto"*) l=$x ;; esac; done < "$RUN/usbx.log"; log "  usbx.log: $l"
-    else USBX=failed; log "USBX FAIL: a5kinject rc $rc, not mapped or no 'a5kusbx proto' line in $RUN/usbx.log"; fi
+    else USBX=failed; log "USBX FAIL: a5kinject rc $rc, not mapped or no 'a5kusbx proto' line in $RUN/usbx.log after 20 s"; fi
     return 0
 }
 if [ $DO_USBX = 1 ]; then usbx; else USBX="not requested"; fi
