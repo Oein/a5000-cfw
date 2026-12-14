@@ -135,6 +135,10 @@ power-off request acknowledged but no p0.10 drop, shell dead.
 4. **Fixed shift.** `shift=1` (2 ns per instruction = 500 MIPS per vCPU, the Cortex-A5 at ~500 MHz is in that
    range [?]). `shift=auto` lets QEMU raise the shift when the host falls behind, which starves the guest (§4.2).
 
+5. **Interrupt hold** (`rr-irq-hold=1`, added later, §17.3). An interrupt that one vCPU raises at a vCPU that
+   is behind it in the round becomes visible only when the target reaches the sender's position. Without it the
+   target saw it at the start of its slice, up to a quantum before it was sent.
+
 Supporting change: `hw/display/dmp_shader.c` no longer copies the 2 × 4 KiB X/Y register files per pixel (only
 registers 0–15 can be written; higher indices read the uniforms directly). The GPU model dominated the RR thread
 (gdb: `memcpy` inside `dmp_shader_run`).
@@ -511,7 +515,7 @@ analysis split them. Two were not firmware waits. The third is a real engine wai
 | Symptom | Exact wait / cause | Who should produce it | State now |
 |---|---|---|---|
 | Run-time card insert ends in "cannot read the memory card, re-insert" / the repair model switch never finishes | **Harness, not firmware.** `a5kkey.py card out` runs `eject -f sd0`. `card in` without an IMAGE only switched the slot back on, with no medium in the socket. The host then saw CMD8 / CMD55 / CMD5 / CMD1 time out in a loop (`mmc_mmcp_detect_uhs err=-1024`, `trace sdhci_*`). | — | `card in` refuses to run without a medium (it prints "give the IMAGE"). Blank card at cold boot: "image database not found, create?" → OK → "Done" → OK → shooting screen. The same card out and in at run time: shooting screen. A second blank card at run time: the same create-database dialog → Done → shooting. |
-| No shooting screen after a USB session | Not a stall (but see §17.1: USB after a power-save wake fails, open). After the session the camera opens **playback**: "no images in this view" with a card, "no memory card, cannot play" without. A half-press returns to shooting [stock behaviour is not confirmed on the device]. The real defect was a **reconnect within about 0.6 s** of the unplug: the VBUS IRQ saw it, but the USB service was still switching USB → playback and never started the gadget (no pull-up for 100 s). | USB service | Replug hold raised to 1.5 s of guest time (`AU_REPLUG_MIN_NS`, [H]: 1 s and more always enumerated). 6 back-to-back info sessions: ok. 5 sessions with a card plus 3 without: ok. usbstress 4 rounds: info and info-after 4/4; one install failed in round 1 (header None, open). |
+| No shooting screen after a USB session | Not a stall. (USB after a power-save wake failed for another reason: the GIC lost the VBUS trigger type at the HOT power-on, fixed in §17.1.) After the session the camera opens **playback**: "no images in this view" with a card, "no memory card, cannot play" without. A half-press returns to shooting [stock behaviour is not confirmed on the device]. The real defect was a **reconnect within about 0.6 s** of the unplug: the VBUS IRQ saw it, but the USB service was still switching USB → playback and never started the gadget (no pull-up for 100 s). | USB service | Replug hold raised to 1.5 s of guest time (`AU_REPLUG_MIN_NS`, [H]: 1 s and more always enumerated). 6 back-to-back info sessions: ok. 5 sessions with a card plus 3 without: ok. usbstress 4 rounds: info and info-after 4/4; one install failed in round 1 (header None: the client got a proxy message shorter than its 8-byte common header, `Struct.unpack` → None; not reproduced in 4 more rounds with a logging client, §17.5). |
 | No power save after a USB session (m11 `apo=NONE`) | Not a stall. The clean NAND's Power Save Start Time is **5 min** (stock menu, shown selected), not 1 min. The 240 s wait was too short. | — | The mixed session sets 1 min from the stock menu. |
 | Lens detach 8.6 s after init (`A5K_LENS=ekit`) | BL sync state 5. A per-V callback (`436b57d0`, about 20 ms after VD, measured with the evsel counter against the VD time at `0x43D706E4`) compares the current SYSV VD count (`0xF3402098` low byte, via `43ab5486`) with the VD stamps of the last lens replies that carried **block 05** and **block 06** (Info1/Info2 answers; record indices `0x43ED7080` / `0x43ED7084`, stamp = record +0x0D, written at RX poll time). On a mismatch, `436b43bc` sets BL+0x4F. The type-0x0B counter (`436b50bc` table) then counts consecutive V. At the limit (`0x43CC5BC0` = 0xFF, capped at 0xEF = 239 V ≈ 8.0 s) it sets error 06/07 (`436b479c`). The BL main (`436b8b10`) then logs DETACH RETRY 1..4, then FORCE DETACH (BL 0xF2); LastLensError = 0000. | The body's per-V request of blocks 03 (Info1, 21 B) / 04 (Info2, 14 B), answered by the lens with 05 / 06. The only producer is `436b5188` (the send queue, event 7 `436b4e38`), and it is reached for these blocks only from the lens-control layer `436cfb70` ← `4380bd34` ← `4385ec74` / `4380cabc`. That is the AE-control unit, which never starts in the emulator (`RE_LENS_EMOUNT.md` §11.8–§11.10). After block 0A the body sends nothing (trace `a5k_lens_frame`, no P5.4 edge). | **Open, and not a lens-model gap**: no faithful lens byte or line can make the body send. The next layer is the engine event that starts AE control (§11.10 "next layer"). The narrowest HLE that would keep the BL path honest is a lens that answers a body Info1/Info2 request; it already does for type 2, and type 1 would need the same handling once the body sends. |
 
@@ -530,43 +534,59 @@ then holds only the periodic `P2S Error:Last trans is not end. -50 0` / `Error :
 second). The P2S model completes every start (20 starts / 20 done in 2 s). So the capture stops in the engine
 layer, the same family as the AE-control start, and this pass did not get further.
 
-### 17.1 Mixed session with cards: USB after a power-save HOT resume (open)
+### 17.1 USB after a power-save HOT resume: GIC trigger types lost at the HOT power-on (fixed)
 
 `mix2.sh` (scratch harness; det, no lens) sets Power Save Start Time = 1 min from the stock menu. Each round then
 does a USB info session, half-press, MENU, card out → in (odd rounds a fresh card through the create-database
-dialog, even rounds the database card), half-press, power save, and `system_wakeup`.
+dialog, even rounds the database card), half-press, power save, and `system_wakeup`. In the first run, round 1 was
+fine and **the USB session after every wake failed** (VBUS on, the A5KU hello answered, no attach for 150 s), with
+and without a card.
 
-* Round 1: everything ok. Run-time fresh card: "create database?" → OK → Done → OK → shooting screen.
-* Rounds 2 and 3: **the USB session after the wake fails**. VBUS on, the A5KU hello is answered, then no attach
-  for 150 s.
-* Reproduced alone, **with and without a card** (uh4/uh5 with the database card, uh6/uh7 without; 1-min power
-  save, power save, wake, plug 4–8 s later). Every run fails. So it is **not the card**: it is the order of the
-  USB control calls around the off sequence.
-* gdb on `fusb_stop_control` 0x401D9884, `fusb_start_control` 0x401D9918 and `fusb_notify_vbus` 0x401D91A0 across
-  the whole power save (uh7, no card; times from attach):
-  * 59.4 s `stop_control` (off sequence starts);
-  * **63.4 s `start_control` + `notify_vbus`, still inside the off sequence**;
-  * about 73 s suspend; wake; plug 8 s after the wake: **no `notify_vbus`, no `start_control`**; no attach.
-* §14 (u6) measured the other order: `start_control` about 1 s *after* the wake, which re-enabled GIC 232 after
-  the HOT reset. Here the re-arm happens before the suspend, the HOT power-on resets the SoC (GIC and USB model
-  included), and after the resume the VBUS interrupt is silent. Whether the kernel's resume should restore the
-  GIC 232/233 enables (and the model loses them), or the stock `UsbControl` never starts during an off sequence
-  on the real camera (and something in this off sequence aborted the stop), is open [?]. This off sequence took
-  about 14 s (stop → suspend).
-* The SD bus re-initialises cleanly after the resume: CMD0/8/ACMD41/2/3/9/7/16, ACMD13/51, CMD6, then normal CMD18
-  reads. The only ILLEGAL is the CMD52 SDIO probe, as at cold boot.
-* Second symptom (uh2): a cable plugged 3 s after the wake, never enumerated, and then a power-off request.
-  Sub-micro shows "off data factor 8 … power-off request acknowledged", but there is no off decision and no
-  suspend for > 90 s, the screen is black and there is no shell. The off sequence does not finish while VBUS is on
-  and the gadget is not started [?].
-* One boot with `-gdb …,wait=off` (uh1) stopped at kernel 1.9 s (jiffies frozen at 4294937491, log ends at
-  "stage 1"). It was not seen again in the other gdb boots.
+What the measurements showed:
 
-Next step: read GIC 232's enable bit (`xp 0xF800111C`) after the wake, and set a gdb breakpoint on the kernel's GIC
-resume path. Then trace why `UsbControl` restarts USB control 4 s into the off sequence (its caller is at `lr 0x401DB1D4`,
-the ioctl path).
+* gdb on `fusb_stop_control` 0x401D9884, `fusb_start_control` 0x401D9918 and `fusb_notify_vbus` 0x401D91A0 (uh7,
+  no card): 59.4 s `stop_control` (off sequence starts); 63.4 s `start_control` + `notify_vbus`, still inside the
+  off sequence; about 73 s suspend; wake; plug 8 s later: no `notify_vbus`, no `start_control`.
+* The in-sequence `start_control` is the kernel's own: its caller `lr 0x401DB1D4` is `transition_to_idle+0x1B4`
+  (fusb state machine, kernel symbol table), not a userland ioctl. It re-arms VBUS detection for the off state.
+  This is stock behaviour, not an aborted stop.
+* GIC state read through the gdb stub (HMP `xp` of the distributor reads 0 from the monitor and is not usable):
+  after the wake ISENABLER7 = 0x80000300, so **IRQ 232/233 are enabled**. ICFGR14 (IRQs 232..239) = 0x000A0000
+  at boot (232/233 edge) but **0 after the wake** (level). The IPRIORITYR bytes were 0xA0 at boot, 0 after the
+  wake. ISENABLER1..6 differ too (fewer sources enabled after the wake; not analysed further).
+* A write watchpoint on ICFGR14 from power-on: the only writer is `gic_set_type+0xC8` (0x4004A9A0), twice at
+  kernel 0.9 s (request_irq of 232, then 233). Sony's `gic_cxd90014_suspend` / `gic_cxd90014_resume`
+  (0x4004F1C0 / 0x4004F214, disassembly) save and restore **only ISENABLER0..7 and GICC_PMR**, then set
+  GICD_CTLR = GICC_CTLR = 1. Nothing writes ICFGR, IPRIORITYR or ITARGETSR on the resume path.
+* The VBUS glue raises a pulse on a cable change (`qemu_irq_pulse`, nothing to acknowledge). With the line
+  configured level-sensitive, the pulse leaves nothing pending, so the plug after the wake was never seen.
 
-### 17.2 Regression run at the end of this pass (`a5k_regress.sh -n 2 -s <blank card>`, det, PMCA_PY = venv with pycryptodome)
+Root cause: the HOT power-on reset the whole GIC (a full `qemu_system_reset_request`), so trigger types,
+priorities and targets went back to their power-on values. The stock kernel cannot survive that: it never
+programs them again. **Fix** (`hw/arm/sony_a5000.c`, `a5k_gic_keep` at the wake decision and `a5k_gic_restore` in
+the HOT branch of `a5k_boot_reset`, which runs after the GIC's own reset). The distributor keeps trigger type,
+priority and target of every interrupt through the warm off. Enables, pending, active and the control registers
+come up reset, as the kernel's restore expects. [H: a retention domain on the real SoC. That is the only state that
+fits a resume path which restores nothing but the enables.] The boot stub still writes the bootloader's
+ITARGETSR/ICFGR, and the kept values (the same ones, plus the kernel's `gic_set_type` changes) are put back on top.
+
+Why §14 (u6) passed: the cable there was plugged while the kernel was resuming. `fusb_otg_resume` samples the VBUS
+state itself (it calls `fusb_otg_resume_initial_set` and then `fusb_notify_vbus`, disassembly) and does not need the interrupt.
+A plug *after* the resume needs the edge interrupt. So the order of plug and resume decided it, not the 1.5 s hold
+and not the off-sequence timing [inferred from the call graph and the two measurements; no binary bisect was
+needed once the GIC state was read].
+
+Result (ga2, det, no card, 1-min power save): 4 cycles of power save → wake → USB info 4 s later: **4/4 ok**
+(attach in 5–7 s). Before the fix (ga1): cycle 1 ok (no `start_control` before the first off), cycles 2 and 3
+failed. Power save after a USB session plus half-press returns 61–63 s after the last key (1-min setting; the
+clean-NAND default is 5 min, §17 table).
+
+Second symptom: a cable plugged after the wake, never enumerated, followed by a power-off. The board reached "off
+data factor 8 … power-off request acknowledged" and the off sequence never finished (black screen, no shell). It
+was reproduced without any un-enumerated cable (ga1 cycle 2, right after a successful USB session). It is a
+scheduler race made likely by the parallel rounds, not a USB wait (§17.3).
+
+### 17.2 Regression run before the §17.1/§17.3 fixes (`a5k_regress.sh -n 2 -s <blank card>`, det, PMCA_PY = venv with pycryptodome)
 
 The following checks passed:
 * shell at 9 s;
@@ -584,3 +604,79 @@ Three checks failed:
 Without a power save before it, USB works (§17 table, 5 + 3 + 6 sessions). So the open item that blocks the
 mixed session is §17.1. `shell_diag` no longer uses gawk-only `and()`: on mawk it printed "function and never
 defined".
+
+### 17.3 Off-sequence stall in CPU hot-unplug: an IPI seen before it was sent (fixed: `rr-irq-hold`)
+
+* **State in the stall** (ga1 cycle 2, frame-pointer backtraces through HMP, `kbt.py`). CPU1 and CPU2 are in
+  `platform_cpu_die` (already offline). CPU0 is in `stop_machine_cpu_stop`. CPU3 runs `take_cpu_down` →
+  `cpu_notify(CPU_DYING)` → `migration_call` → `migrate_tasks` and loops forever: `select_fallback_rq` →
+  `__migrate_task` returns 0, then it picks the same task again.
+* **The task**: `sync_unplug/3`, the PREEMPT_RT hotplug helper thread of the dying CPU. Its saved context is
+  `do_exit` → `do_notify_parent` → `__wake_up_parent` → `rt_spin_lock` → `rt_spin_lock_slowlock` →
+  `_raw_spin_unlock` → `preempt_schedule`. It was **preempted while exiting**, with `migrate_disable` = 3
+  (task +0xA8 = 0x40000003, bit 30 = the scheduler's affinity-pinned flag). `__migrate_task` tests the destination
+  against `tsk_cpus_allowed()`, which is `cpumask_of(task_cpu)` while migrate_disable ≠ 0. So it can never move,
+  and `migrate_tasks` never ends.
+* **The window**: `_cpu_down` (0x4027C3C4) calls `kthread_stop(sync_unplug)` and then `__stop_machine` right away.
+  `kthread_stop` returns at the thread's `exited` completion, before `exit_notify`. The stopper's wake-up IPI to
+  the dying CPU must not arrive while the thread is still inside `exit_notify`'s migrate-disabled locks.
+* **Why the emulator widens it**: in a parallel round (§4.3) every vCPU starts its slice at the round base. CPU0
+  sends the IPI at its position P in the round. CPU3 runs after CPU0 in host order, but starts at the round base,
+  so it saw the IPI at the very start of its slice: up to one quantum (100 µs) **before** it was sent. The exiting
+  thread lost the rest of its time, and the race fired.
+* **Fix** (`accel/tcg`, new property `rr-irq-hold`, opt-in; `run.sh` turns it on in det mode,
+  `A5K_IRQHOLD=` leaves it out). An external interrupt (`CPU_INTERRUPT_HARD`/FIQ/virtual lines) raised by a running
+  vCPU at a vCPU that is behind it in the round is held (`CPUState.irq_held`, `irq_held_pos`,
+  `icount_handle_interrupt`). In its turn the target runs up to the sender's position (an idle target's clock jumps
+  there, `icount_parallel_cpu_idle_to`), then the held bits are delivered and the rest of the slice runs
+  (`rr_run_slice`). A lowered line drops its held bit (`cpu_reset_interrupt`). Whatever is still held at the end of
+  the round is delivered then (`rr_irq_flush`). Device timers between slices are not affected.
+* **Measurement** (shell CPU hotplug stress: offline cpu1..3, online cpu1..3, repeated; det, no card):
+  without the hold, **hang within the first 5 rounds** (hp0: `sync_unplug/1`, same `migrate_tasks` loop); with
+  the hold, **210 rounds = 630 unplugs, no hang** (hp1 150 rounds in 96 s, plus 60 rounds in 34 s). APO + USB
+  cycles with both fixes: 4/4 (ga2). Boot time unchanged (shell 10.7–11.0 s), jiffies/real 1.001.
+* Real camera: the same kernel has the same window, but there CPU3 finishes `exit_notify` (a few µs) while CPU0
+  is still setting up stop_machine. Not confirmed on the device [?].
+
+### 17.4 The `-gdb` boot that stopped at kernel 1.9 s
+
+uh1 (one boot with `-gdb unix:…,server=on,wait=off`) stopped at kernel 1.9 s: jiffies frozen at 4294937491, log
+ending at "stage 1". Reproduction: **12 det boots with the same gdb socket, no client attached: 12/12 reach the
+shell** (8.7–11.3 s; gb1..gb12), plus every det boot of this pass (ga2, ih1, ip0/ip1, hp0/hp1, us3, mx3, regress).
+Not reproduced. The most likely cause is the harness: a gdb client (`bpwatch.py`) attached during boot and left the
+VM in the debug stop [?, not proven]. A det boot that hangs on its own was not seen.
+
+### 17.5 Acceptance after the §17.1 and §17.3 fixes (inner `fid` 9d2b176, 0940d82, 3afcd23)
+
+* **Mixed session** (`mix2.sh` mx3, det, blank card at boot through the create-database dialog, 1-min power save
+  from the stock menu): **12/12 rounds**. Every round has USB info ok, shell ok and MENU ok. The card goes out and
+  back in: rounds 1, 3, 5, 7, 9 and 11 get a fresh card through the dialog → Done → shooting, the other rounds the
+  database card. Each round has a half-press. Rounds 4, 8 and 12 also do lever off (suspend after 5–9 s) and lever
+  on (shell back). Power save came 56–63 s after the last key (39–42 s after a lever cycle). **0 oopses, 0 stalls,
+  0 "virtual clock behind"**, and the shell is alive at the end.
+* **`a5k_regress.sh -n 2 -s <blank card>`**: first set rg1..rg3: run 1 failed only "panel black (0.008 lit)", runs
+  2 and 3 were fully green. The panel check took one sample 45 s after the shell. Five probe boots (pn1..pn3 with
+  the hold, pn0a/pn0b without) show the same timeline either way: black up to about 45 samples, then 0.3–1.6 %
+  lit boot screens for about 10 samples, then the shooting screen (4.7–6.3 %). The single sample sat on that
+  edge. The check now polls for up to 60 s (harness fix, `tools/a5k_regress.sh`). Second set after the fix
+  (rg4..rg6, consecutive): **3/3 fully green, 0 failed checks**. Each run: shell at 11–12 s, panel lit 5.4–6.3 %
+  at 52–53 s, jiffies/real 0.999–1.000, MENU, power save 2/2 (suspend after 15–19 s, HOT resume), USB MTP info
+  after the power saves, card in/out with the shell alive, end shell alive. Runtime 225–228 s.
+* **USB stress** (us3, no card, `usbstress.sh` 4 rounds: info, install of the launcher APK, an install cut at
+  2–9 s, info): **4/4 for every step**. The round-1 install failure of us2 (`'NoneType' object has no attribute
+  'size'`) did not come back. The client (`pmca/usb/sony.py` `receive`) got a SONY_MSG_Common proxy message whose
+  body was shorter than `CommonMsgHeader` (8 bytes). The scratch client now logs the raw message (`A5KDBG`) if it
+  happens again. Open, 1 in 8 installs so far [?].
+* **`-gdb` boot**: §17.4, 12/12.
+
+Not confirmed against the real camera (the emulator's behaviour, kept for the record):
+* After a USB session the camera opens playback ("no images" / "no memory card"), and a half-press returns to
+  shooting.
+* The USB replug hold of 1.5 s (`AU_REPLUG_MIN_NS`). The real USB service's tolerance for a fast reconnect is
+  unknown.
+* The GIC configuration retention through a warm off (§17.1): the hardware mechanism is inferred from the kernel's
+  resume code.
+* The `sync_unplug` window (§17.3) on real cores.
+* The lens timing: P0.5 delay line, 750 kbaud reply start 50 µs after P5.4 (§16).
+* The evsel counter clock (1 MHz in the model, the lens windows suggest 2 MHz; §17).
+

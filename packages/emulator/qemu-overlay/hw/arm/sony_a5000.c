@@ -209,6 +209,12 @@ struct A5KMachineState {
     bool handoff_live;              /* blob holds a live page copy */
     bool ss_after_stage1;           /* SS chosen: snapshot after stage 1 */
     bool flash_up;                  /* flash head popped up (key F) */
+    GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
+    bool gic_kept;                  /* config below valid for the next HOT */
+    bool gic_edge[GIC_MAXIRQ];
+    uint8_t gic_target[GIC_MAXIRQ];
+    uint8_t gic_prio1[GIC_INTERNAL][GIC_NCPU];
+    uint8_t gic_prio2[GIC_MAXIRQ - GIC_INTERNAL];
     char *cmdline;
     uint8_t *kernel, *initrd;
     size_t kernel_len, initrd_len;
@@ -1312,6 +1318,54 @@ static void a5k_backup_bootmode(uint8_t mode, const char *kind)
                 "mode not presented", kind);
 }
 
+/*
+ * GIC distributor configuration across a warm off (HOT power-on).
+ * Sony's gic_cxd90014_suspend/_resume (vmlinux 0x4004F1C0 / 0x4004F214)
+ * save and restore only GICD_ISENABLER0..7 and GICC_PMR, then set
+ * GICD_CTLR = GICC_CTLR = 1 -- V (disassembly).  Nothing on the resume
+ * path writes trigger types or priorities again: the only ICFGR writer
+ * is gic_set_type from request_threaded_irq at driver init (gdb
+ * watchpoint on ICFGR14: IRQ 232/233 VBUS/ID set to edge at boot) -- V.
+ * A power-on-reset distributor therefore came back with every SPI
+ * level-triggered and at priority 0, and the VBUS glue's change pulse
+ * (GIC 232, nothing to acknowledge) was lost: no USB after a power-save
+ * wake whenever fusb_start_control had run before the suspend
+ * (docs/RE/emulator/RE_EMULATOR_FIDELITY.md section 17.1).  Model: the
+ * distributor keeps its configuration (trigger type, priority, target)
+ * through the warm off; enables, pending and active state and the
+ * control registers come up reset, as the kernel's restore expects
+ * [hypothesis: retention domain; consistent with the stock kernel
+ * restoring only the enables].
+ */
+static void a5k_gic_keep(A5KMachineState *s)
+{
+    GICState *g = s->gic;
+
+    for (int i = 0; i < GIC_MAXIRQ; i++) {
+        s->gic_edge[i] = g->irq_state[i].edge_trigger;
+        s->gic_target[i] = g->irq_target[i];
+    }
+    memcpy(s->gic_prio1, g->priority1, sizeof(s->gic_prio1));
+    memcpy(s->gic_prio2, g->priority2, sizeof(s->gic_prio2));
+    s->gic_kept = true;
+}
+
+static void a5k_gic_restore(A5KMachineState *s)
+{
+    GICState *g = s->gic;
+
+    if (!s->gic_kept) {
+        return;
+    }
+    for (int i = 0; i < GIC_MAXIRQ; i++) {
+        g->irq_state[i].edge_trigger = s->gic_edge[i];
+        g->irq_target[i] = s->gic_target[i];
+    }
+    memcpy(g->priority1, s->gic_prio1, sizeof(s->gic_prio1));
+    memcpy(g->priority2, s->gic_prio2, sizeof(s->gic_prio2));
+    s->gic_kept = false;
+}
+
 static void a5k_power_wakeup(Notifier *n, void *data)
 {
     A5KMachineState *s = container_of(n, A5KMachineState, wakeup);
@@ -1322,6 +1376,7 @@ static void a5k_power_wakeup(Notifier *n, void *data)
     s->powered_off = false;
     if (s->dram_retained && a5k_hot_resume_ok(s)) {
         a5k_handoff_keep_live(s);
+        a5k_gic_keep(s);
         s->reset_kind = A5K_RESET_HOT;
     } else {
         s->reset_kind = A5K_RESET_POWER;
@@ -1642,7 +1697,9 @@ static void a5k_boot_reset(void *opaque)
                     "0x%08x", s->hot_entry);
         a5k_backup_bootmode(A5K_LDR_BOOT_MODE_HOT, "HOT");
         s->off_info_valid = false;          /* micro: off data consumed */
+        a5k_gic_restore(s);                 /* after the GIC's own reset */
     } else {
+        s->gic_kept = false;
         a5k_handoff_restore(s);             /* factory page for this boot */
     }
     if (s->reset_kind == A5K_RESET_POWER) {
@@ -1967,6 +2024,7 @@ static void a5k_init(MachineState *ms)
     qdev_prop_set_uint32(mp, "num-cpu", ncpu);
     qdev_prop_set_uint32(mp, "num-irq", A5K_NUM_IRQ);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(mp), &error_fatal);
+    s->gic = &A9MPCORE_PRIV(mp)->gic;
     sysbus_mmio_map(SYS_BUS_DEVICE(mp), 0, A5K_PERIPH_BASE);
     for (unsigned i = 0; i < ncpu; i++) {
         DeviceState *cd = DEVICE(s->cpu[i]);

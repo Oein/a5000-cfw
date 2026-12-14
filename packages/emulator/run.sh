@@ -77,7 +77,11 @@ fi
 WBISNAP="${A5K_WBI_SNAPSHOT:+,wbi-snapshot=$A5K_WBI_SNAPSHOT}"
 DET_ARGS=()
 if [ "${A5K_DET:-0}" = 1 ]; then
-  DET_ARGS=(-accel tcg,thread=single,rr-parallel=on,rr-quantum=100000,rr-irqoff-grace=4096,rr-shift-min=1,rr-shift-max=4
+  # rr-irq-hold (default 1): an IPI reaches its target at the sender's position in the round, not
+  # before (docs/RE/emulator/RE_EMULATOR_FIDELITY.md 17.3); A5K_IRQHOLD= (empty) leaves it out
+  # for a QEMU build older than the property.
+  IH=${A5K_IRQHOLD-1}
+  DET_ARGS=(-accel tcg,thread=single,rr-parallel=on,rr-quantum=100000,rr-irqoff-grace=4096,rr-shift-min=1,rr-shift-max=4${IH:+,rr-irq-hold=$IH}
             -icount shift=auto,sleep=on)
 fi
 exec "$QEMU" ${DET_ARGS[@]+"${DET_ARGS[@]}"} \

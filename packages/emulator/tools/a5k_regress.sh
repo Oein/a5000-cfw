@@ -91,9 +91,13 @@ echo "a5k_regress: mode $MODE, $N APO cycles, qemu $QEMU, work $W"
 
 # 1. boot
 if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; shell_diag boot; exit $FAIL; fi
-sleep 45
-read -r h0 nz0 <<<"$(frame shoot)"
+# the shooting screen comes up 50-60 s after the shell (det); before it, 0.3-1.6 % lit boot screens.
+# Poll instead of sampling once at a fixed time (a single sample at +45 s hit the boot screen).
+sleep 40; t=$(date +%s)
+while :; do read -r h0 nz0 <<<"$(frame shoot)"
+  awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && break; [ $(( $(date +%s) - t )) -ge 60 ] && break; sleep 2; done
 awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && ok "boot: panel not black ($nz0 lit)" || bad "boot: panel black ($nz0 lit)"
+sleep 5; read -r h0 nz0 <<<"$(frame shoot)"   # settled shooting-screen frame for the MENU check
 
 # 2. jiffies rate
 j0=$(jif); t0=$(date +%s.%N); sleep 10; j1=$(jif); t1=$(date +%s.%N)
