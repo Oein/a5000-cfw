@@ -301,6 +301,21 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    was empty at the review frame. The 1920×1080 preview and 160×120
    thumbnail from every JPEG recorded in the run decoded offline,
    with sampled luma spanning 24 to 232.
+
+   A source-control run enabled the optional AIF live-view bars on
+   pinned QEMU. It saved two JPEGs with review Off and two more with
+   review set to 10 s. The visible review overlay selected YUV
+   `0x8CF34000`; the first MiB contained 589,824 nonzero bytes.
+   The trace window from before exposure through the review dump
+   included nine bar injections into that buffer's bus alias via
+   `0xF3881000` channel 3. At eight screen positions the review
+   image showed the same luma levels as the preceding live view:
+   191, 170, 134, 112, 79, 57, 22, and 16. The framebuffer and
+   review overlay can therefore display a populated YUV plane.
+   The visible pixels in this control came from the test pattern.
+   The sampled capture window logged JPEG encode and fill jobs,
+   with no type-`0x11` JPEG decode. The captured-image feed to
+   review remains open.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
