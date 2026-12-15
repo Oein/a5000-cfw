@@ -14,7 +14,7 @@
  *      emulator/qemu/hw/display/dmp_shader.c -lm
  *   /tmp/test_dmp_shader rootfs_usr/lib/libObj.so \
  *     firmware/unpacked/firmware.tar_unpacked/0700_part_image/dev/\
- *     nflasha16_unpacked_unpacked/lib/egl/libGLESv1_CM_dmp.so
+ *     nflasha16_unpacked_unpacked/lib/egl/libGLESv1_CM_dmp.so [--index]
  */
 #include <math.h>
 #include <stdio.h>
@@ -394,6 +394,79 @@ static void t_2d(void)
 }
 
 
+static void index_tex(void *opaque, unsigned unit, const float *uv, float *out)
+{
+    (void)unit;
+    (void)uv;
+    memcpy(out, opaque, sizeof(float) * 4);
+}
+
+/* Stock 2D Image Index conversion program and captured uniform matrix. */
+static void t_index(void)
+{
+    DmpVec4 in[3] = { V4(1, 1, 0, 1), V4(0.5f, 0.25f, 0, 1) };
+    DmpVec4 out[DMP_SH_NUM_OUTPUT];
+    const float scale[] = { 0.1046875f, 0.07692308f };
+
+    need(0xbcde20);
+    set_u(&P, &B, "u_texMatrix", 0, scale, 2);
+    for (unsigned tile = 0; tile < 2; tile++) {
+        const float offset[] = { 0.10625f * tile, 0 };
+        const float expected[] = {
+            in[1].v[0] * scale[0] + offset[0],
+            in[1].v[1] * scale[1] + offset[1], 0, 0,
+        };
+        set_u(&P, &B, "u_texMatrix", 1, offset, 2);
+        if (run(DMP_SH_VERTEX, B.vs_entry, in, 2, out)) {
+            check(tile ? "Index vertex: second tile offset" : "Index vertex: first tile",
+                  out[1].v, expected, 0x3);
+        }
+    }
+
+    const float min_y = 0.06274510f;
+    const DmpVec4 matrix[] = {
+        V4(1.64272094f, -0.48831439f, 0, 0),
+        V4(1.0669f, 1.0669f, 1.0669f, 0),
+        V4(0, -0.1954f, 1.93563199f, 0),
+        V4(-0.89152420f, 0.27625507f, -1.03855407f, 1),
+    };
+    float samples[][4] = {
+        { 0.5f, 0.5f, 0.5f, 1 },
+        { 0.1f, 0.7f, 0.2f, 1 },
+        { 0.8f, 0.03f, 0.3f, 1 },
+        { 0.4f, 1, 0.9f, 1 },
+    };
+    set_u(&P, &B, "u_minY", 0, &min_y, 1);
+    for (unsigned i = 0; i < 4; i++) {
+        set_u(&P, &B, "u_colorMatrix", i, matrix[i].v, 4);
+    }
+    in[0] = V4(0, 0, 0, 1);
+    in[1] = V4(0.5f, 0.5f, 0, 1);
+    in[2] = matrix[3];
+    P.entry = B.fs_entry;
+    P.tex_sample = index_tex;
+    for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        const float *sample = samples[i];
+        float expected[4] = { 0, 0, 0, 1 };
+        for (unsigned channel = 0; channel < 3; channel++) {
+            expected[channel] = matrix[3].v[channel]
+                + matrix[0].v[channel] * sample[0]
+                + matrix[1].v[channel] * fmaxf(sample[1], min_y)
+                + matrix[2].v[channel] * sample[2];
+        }
+        P.tex_opaque = samples[i];
+        if (!dmp_shader_run(DMP_SH_FRAGMENT, &P, in, 3, out,
+                            DMP_SH_NUM_OUTPUT)) {
+            printf("FAIL Index fragment program returned false\n");
+            nfail++;
+            continue;
+        }
+        check("Index fragment: color matrix and alpha", out[1].v,
+              expected, 0xf);
+    }
+}
+
+
 /*
  * GLES1 fixed-function vertex program: the 8496-byte package_bin_u
  * (libGLESv1_CM_dmp.so 0x3b810, "GPSD" v1.0) loaded at instruction 0, as the
@@ -469,7 +542,8 @@ static void t_gles1(const char *path)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s rootfs_usr/lib/libObj.so\n", argv[0]);
+        fprintf(stderr, "usage: %s libObj.so [libGLESv1_CM_dmp.so] [--index]\n",
+                argv[0]);
         return 2;
     }
     FILE *fp = fopen(argv[1], "rb");
@@ -488,8 +562,12 @@ int main(int argc, char **argv)
     t_simple();
     t_gemini();
     t_2d();
-    if (argc > 2) {
-        t_gles1(argv[2]);
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--index")) {
+            t_index();
+        } else {
+            t_gles1(argv[i]);
+        }
     }
     printf("%d passed, %d failed\n", npass, nfail);
     return nfail != 0;

@@ -846,7 +846,13 @@ on all four added checks. The same checks and a three-wake
 capture/playback regression run against the clean candidate.
 The clean `441300b` build passed all nineteen P3D checks,
 including both luma positions in both texture layouts.
-The live grid and capture/playback results are pending.
+The live grid and capture/playback results are pending. The
+standalone shader tool now exposes the six Image Index
+checks through `--index`. It covers a nonzero atlas offset,
+preservation of alpha through the three matrix terms, and
+the luma floor. Pinned QEMU's interpreter still passes all
+26 legacy cases and fails the six Index cases. The clean
+candidate passes all 32.
 
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
