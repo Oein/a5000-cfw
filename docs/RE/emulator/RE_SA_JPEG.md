@@ -664,6 +664,17 @@ the shader applied its Cr/Y/Cb matrix. The next isolated trial
 feeds the original packed components into that shader to test
 the color error. Full color fidelity and general instruction
 semantics remain open.
+
+The follow-up kept the experimental accumulator routing and
+fed the packed format-24 samples to the shader as Cr/Y/Cb.
+All eight grid tiles changed from magenta and bright green to
+white and dark green bands. The trace included neutral-chroma
+samples at both luma 0 and 255. The first card JPEG's embedded
+160×120 thumbnail decoded offline to white at both sampled
+vertical quarters. The diagnostic screenshot therefore still
+fails the source-image comparison. The next useful check is to
+follow texel coordinates and canvas rows for the green region
+through the conversion and compositing draws.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
