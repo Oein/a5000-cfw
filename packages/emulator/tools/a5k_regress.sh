@@ -9,7 +9,7 @@
 #      (idle -> suspend -> system_wakeup -> shell answers, uptime continues = HOT)
 #   5. USB: `pmca-console info -d socket` over the virtual cable reports ILCE-5000
 #   6. SD card: card out / card in at run time (needs -s <image>), shell alive after
-#   7. capture -> file -> playback (-c, needs -s; lens kit, A5K_LENS=ekit; boots in M mode):
+#   7. capture -> file -> playback (-c, needs -s; defaults to the kit lens and boots in M mode):
 #      card in (a card without an image database: the stock "create?" dialog is confirmed),
 #      full press, a new JPG on the card (size a multiple of 32 KiB, FFD8 at the start),
 #      PLAY shows a picture (the display buffer VPH ch51 reads is lit), half press = shooting
@@ -32,6 +32,9 @@ N=5; MODE=det; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD="
 while getopts "n:m:q:s:ck" o; do case $o in
   n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; c) CAP=1;; k) KEEP=1;; *) exit 64;; esac; done
 [ $CAP = 1 ] && [ -z "$SD" ] && { echo "-c needs -s SD.img"; exit 64; }
+if [ $CAP = 1 ]; then
+  export A5K_LENS="${A5K_LENS:-ekit}"
+fi
 QEMU=$(realpath "$QEMU"); [ -n "$SD" ] && SD=$(realpath "$SD")   # the VM starts from the repo root
 MONP=${MONP:-55780}; SHP=${SHP:-55781}; USBP=${USBP:-55782}
 CLEAN=${NAND:-$E/state/a5000_clean.nand}; PMCA=${PMCA:-$R/packages/tools/Sony-PMCA-RE}

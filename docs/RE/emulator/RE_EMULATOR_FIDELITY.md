@@ -831,6 +831,7 @@ face detection; input AIF ch21, output ch22, both in the existing AIF group 0xF3
 | Before (binary `a5c6cbcc…` = §19.2 only), `a5k_regress.sh -n 3 -c` | APO 3/3, USB, card in/out, capture pass; PLAY not taken 3×, selector request 0x3015 state 0x3B |
 | 3 APO cycles, `dmm_units` after each wake | no 0x30700 unit held (before: one more per session); 0 "Face Memory Alloc Error"; 8912 pyramid completions |
 | `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks**: APO 3/3 (16–24 s), USB, card in/out, capture 5 s, PLAY ch51 0x9D400000 100 % lit |
+| Pinned `build-linux-acc/qemu-system-arm.a1c673d` (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks** in 423 s: APO 3/3 (17–24 s), MTP reports ILCE-5000, card in/out, first new JPEG after 5 s, 5 JPEG and 5 ARW after the burst (3 of each at the start), PLAY ch51 `0x9D400000` 100 % lit, shell alive at the end. |
 | 10 APO cycles, card in at boot (`wk19`) | 10/10 suspend, 10–23 s each |
 | 10 APO cycles, slot switch open at boot (`wk20`) | 10/10 suspend, 10–27 s, two cycles took 52 s |
 
