@@ -26,8 +26,8 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
   NAND comparison, SD FAT checks, fresh stock boot and relaunch. The
   second cut was timed from the shutter input. The card-absent cut then
   passed after a nonzero backlog was verified. Format refusal passed with
-  the guard up and clean NAND and SD FAT. Detached cold recovery passed;
-  orderly detached shutdown still needs a repeat. See `docs/RE/boot/0029`.
+  the guard up and clean NAND and SD FAT. The latest detached run passed
+  lever shutdown and cold recovery with unchanged NAND and clean FAT. See `docs/RE/boot/0029`.
 
 ## 1. Goal and definition of done
 
@@ -83,7 +83,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). Continue the value and action comparisons for the eight items previously judged on availability alone (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
    - A: passed five consecutive guarded sessions and the final stock cold boot, with byte-identical NAND and clean FAT.
-   - B: the negative/safety set.
+   - B: the negative and safety cases passed, including orderly detached shutdown and fresh recovery.
    - C: the 64-row persistence sweep passed with both guarded shutdowns. The full twin-walk regression remains open.
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
