@@ -675,6 +675,17 @@ vertical quarters. The diagnostic screenshot therefore still
 fails the source-image comparison. The next useful check is to
 follow texel coordinates and canvas rows for the green region
 through the conversion and compositing draws.
+
+The geometry trace recorded a 2,560-byte row stride at both
+ends. The resize unit wrote 118 image rows into the filled
+120-row tile. The format-24 sampler treated the atlas as
+1,280×1,560 pixels and sampled rows 0 through 239 for the first
+tile. At row 120 the sampled Cr/Y/Cb tuple was `(0,0,0)`,
+outside the prepared tile. The observed green pixels were
+`(0,88,0)`. Feeding a zero tuple through the measured shader's
+luma floor and color matrix predicts that result. The next
+isolated run halves the sampled coordinate extent for this
+exact shader and records the logical and allocated dimensions.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
