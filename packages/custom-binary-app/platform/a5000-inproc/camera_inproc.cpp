@@ -1014,6 +1014,13 @@ public:
         if (mi.type != MT_ENUM || opt >= mi.nOpts) return AV_UNKNOWN;
         if (mi.route == MR_PB) return AV_OK;   // stock playback list: the stock menu offers every button
         int v = mi.opts[opt].eng;
+        if (v == 0 && isKey(item, "display-rotation")) {
+            // CautionConfig's PlaybackDisplay node omits Auto for these model types.
+            unsigned char model[4];
+            if (storeRead(0x01070316, model) && (model[0] == 0x10 || model[0] == 0x17)) {
+                return AV_HIDDEN;
+            }
+        }
         if (isKey(item, "image-size")) {
             int asp = -1;
             if (!eng_->cvpdmGroupRead(1, &asp) || imageSizeBase(asp) < 0) return AV_UNKNOWN;
@@ -1094,8 +1101,7 @@ public:
         return rb;
     }
 
-    // Read one stored setting property (BackupManager::Bkup_Read, libObj, read-only). Only ids in
-    // kStoreExpect are ever read (all 1-byte 0x107 properties); the buffer is oversized anyway.
+    // Read a short 0x107 Backup property (BackupManager::Bkup_Read, libObj, read-only).
     bool storeRead(unsigned propId, unsigned char out[4]) {
         if (!eng_ || !eng_->ok() || (propId >> 16) != 0x107) return false;
         typedef int (*bk_rd)(int, void *);
