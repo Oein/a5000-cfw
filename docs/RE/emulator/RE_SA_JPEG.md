@@ -539,9 +539,17 @@ The packed-YC experiment recorded eight sampled reads through the
 format-24 conversion and the expected populated canvas. Its final
 grid screenshot was byte-identical to the black reference, with
 zero nonblack pixels in all eight measured tile interiors. Adding
-the conversion alone did not make the thumbnails visible. The next
-trace measures the fragment shader output and destination pixels
-before and after fragment processing on draws that sample the canvas.
+the conversion alone did not make the thumbnails visible.
+
+The fragment probe restored the original sampler and retained the
+populated canvas. Fragment entry `0x44` ran successfully in all
+96 sampled fragments across eight render targets. Each sampled
+fragment produced RGBA `(0, 0, 255, 0)`, and each corresponding
+target pixel changed from `(0, 0, 0, 0)` to that value. The final
+grid PNG was byte-identical to the black reference. The probe
+establishes that the original sampler path writes zero-alpha
+pixels to the intermediate targets. The alpha values under the
+packed-YC conversion and transfer to scanout remain to be traced.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
