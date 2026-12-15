@@ -292,11 +292,15 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    after the memory dump. Panel control `0xF3440144` read
    `0x01000233`, with YUV enabled. The full 1,245,184-byte dump
    from the selected YUV address `0x8D068000` was zero. The OSD
-   buffer at `0x8F7EE000` had 23,170 nonzero bytes. Two resize AIF
-   channels referenced the YUV buffer's bus alias in the run, but
-   the trace did not identify a completed transfer of the captured
-   image into that buffer. The immediate failure is upstream of
-   scanout, where the selected YUV buffer remains empty.
+   buffer at `0x8F7EE000` had 23,170 nonzero bytes. Three resize
+   AIF channels referenced the YUV buffer's bus alias in the run.
+   There were 1,370 starts on `0xF3881000` channel 3, 1,363 on
+   `0xF30A1000` channel 0, and six on `0xF30B1000` channel 0.
+   These starts show address programming. The trace has no
+   corresponding data transfer evidence. The selected YUV buffer
+   was empty at the review frame. The 1920×1080 preview and 160×120
+   thumbnail from every JPEG recorded in the run decoded offline,
+   with sampled luma spanning 24 to 232.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
