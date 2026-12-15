@@ -640,6 +640,19 @@ add at `0x4C` takes the same post-multiply temporary twice, writing
 RGBA `(0, -0.3908, 3.87126, 0)` for the white samples. A standalone
 replay of the captured instructions also showed that changing
 uniform 5's alpha can change output alpha in this interpreter.
+
+A standalone diagnostic replay rerouted the intermediate writes
+at `0x49` and `0x4B` to preserve the previous accumulator.
+The adds at `0x4A` and `0x4C` then read one value from each
+of the interpreter's X and Y files. Across four synthetic
+Cr/Y/Cb inputs the modified sequence matched the independent
+sum of the offset, Cr, Y and Cb terms to within `0.00002`
+per component. Neutral `(0.5, 0.5, 0.5)` produced
+`(0.4633, 0.4678, 0.4627, 1)` with the diagnostic routing,
+and `(0, -0.1954, 1.9356, 0)` with the original interpreter.
+This tests an accumulator hypothesis with synthetic texels.
+The native instruction semantics and texture component mapping
+still need confirmation before changing the shader interpreter.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
