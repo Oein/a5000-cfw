@@ -197,7 +197,15 @@ key menu 300 8; read -r h2 _ <<<"$(frame back)"
 if [ "$N" -gt 0 ]; then
   pu=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
   key menu 300 10; key ok 300 10; key left 300 6; key left 300 6; key ok 300 6
-  key down 300 5; key down 300 5; key down 300 5; key ok 300 6; key menu 300 6; key menu 300 6
+  key down 300 5; key down 300 5; key down 300 5; key ok 300 3
+  short_apo=$(apo_timeout_bytes)
+  if [ "$short_apo" != 0a000000 ]; then
+    bad "apo: expected ten-second power-save time, Backup 01070030=${short_apo:-unreadable}"
+    frame apo_setup_failed >/dev/null
+  fi
+  key menu 300 3; key menu 300 3
+fi
+if [ "$N" -gt 0 ] && [ "$short_apo" = 0a000000 ]; then
   c=0; f0=$FAIL
   for c in $(seq 1 "$N"); do
     if [[ ! "$pu" =~ ^[0-9]+$ ]]; then bad "apo: cycle $c missing pre-suspend uptime"; break; fi
