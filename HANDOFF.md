@@ -86,6 +86,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
    - B: the negative and safety cases passed, including orderly detached shutdown and fresh recovery.
    - C: the 64-row persistence sweep passed with both guarded shutdowns. The full twin-walk regression remains open.
      The current generic run names 84 of 101 rows on the stock side and 93 on the CFW side. Some named rows only open a view or check availability. Count the final result from the row evidence and the focused action runs. The fresh Image Index key repeat passed the 12-to-30 selection, Backup byte and stock index entry on both sides. The index grids matched and the thumbnails remained black.
+     Fresh FAT directory snapshots confirmed that S96 created one directory under DCIM on each side. Stock created `10161216` with Date Form active, and CFW created `101MSDCF` with Standard Form active through native action 150. A repeat with matching Folder Name settings and a capture into a folder selected through S95 are still open.
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
    Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
