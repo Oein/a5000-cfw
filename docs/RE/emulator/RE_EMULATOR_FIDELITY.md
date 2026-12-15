@@ -849,6 +849,17 @@ channel after three PLAY requests. An in-place harness edit during
 execution also caused a parse error after those checks. The final
 shell check has no result for this run.
 
+A subsequent pinned 30-cycle run with a freshly formatted
+4 GiB card passed the first eight hot resumes. On the ninth
+wake request, the board entered HOT with DDR retained.
+The board log then recorded a watchdog expiry and the firmware
+restarted from stage 1. The guest uptime check caught the cold
+boot, and the attempted timer restoration still read ten
+seconds. The run also measured jiffies advancing at 1.315
+times wall time before the wake loop. The next focused trace
+records timer writes and expiry alongside the lens events to
+locate the sequence preceding the watchdog reset.
+
 The later three-cycle run verified the ten-second setting before
 the loop. The first two hot resumes passed at 18 s and 26 s.
 The third attempt reached the shell deadline with HMP reporting
