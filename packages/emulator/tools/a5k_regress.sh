@@ -295,11 +295,28 @@ if [ $CAP = 1 ]; then
   sleep 20
   sd_checkpoint reinserted true || bad "capture: SD image or slot switch missing"
   read -r j0 _ _ _ avf a0 <<<"$(jpgs "$W/sd.img")"
-  # no image database (AVF_INFO) on the card: the stock "create image database?" dialog
-  # is up with OK selected (as on the camera); confirm it, wait for the build, then
-  # close the "Done." message (OK)
-  if [ "$avf" = 0 ]; then awake OK; key ok 300 45; key ok 300 10; read -r j0 _ _ _ avf <<<"$(jpgs "$W/sd.img")"
-    [ "$avf" = 1 ] && echo "[$(el)s] card: image database created" || echo "[$(el)s] note: no AVF_INFO after OK"; fi
+  # Send the two stock dialog confirmations. The firmware can
+  # flush AVF_INFO after the dialog returns, so poll the card before
+  # setting the capture baseline.
+  if [ "$avf" = 0 ]; then
+    awake "creating the image database"
+    key ok 300 45
+    awake "closing the image database dialog"
+    key ok 300 10
+    database_started=$(date +%s)
+    while :; do
+      read -r j0 _ _ _ avf a0 <<<"$(jpgs "$W/sd.img")"
+      if [ "$avf" = 1 ] || [ $(( $(date +%s) - database_started )) -ge 120 ]; then
+        break
+      fi
+      sleep 5
+    done
+    if [ "$avf" = 1 ]; then
+      echo "[$(el)s] card: image database appeared after $(( $(date +%s) - database_started ))s"
+    else
+      echo "[$(el)s] note: no AVF_INFO within 120s of the final OK"
+    fi
+  fi
   awake "the shutter"; key half 300 6
   key full 800 2; t=$(date +%s); j1=$j0   # S1 then S2: a shorter press ends before AF releases
   while [ $(( $(date +%s) - t )) -lt 300 ]; do read -r j1 jn js jf _ <<<"$(jpgs "$W/sd.img")"
