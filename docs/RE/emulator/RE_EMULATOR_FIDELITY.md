@@ -966,3 +966,14 @@ returns 0 after passing the request to the selector, so the
 return alone gives no AF completion evidence. All 6,588 Info2
 frames were 22 bytes and the focus-drive and peak-search probes
 recorded zero hits.
+
+Disassembly separates the synchronous request gate from completion.
+`0x4375C920` first calls `0x437D8538`, which checks whether the
+current state and requested ID appear as a pair in a 16-byte-entry
+table (`0x43A70F4A`). A miss returns `-1`. On a match, the wrapper
+stores the requested ID at context `+4`, calls `0x437D8560` and
+`0x43A5B62E`, then returns 0. The selector has a pending-state
+branch that posts `0xF002` and a separate branch that records a
+new pending state. The observed 0 establishes that the request
+passed the table gate. The selector branch taken at runtime and
+its subsequent effect on lens drive remain open.
