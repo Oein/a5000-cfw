@@ -253,6 +253,16 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    the sampled review frames. The before/after directory listings showed no new file at that checkpoint
    and the capture-window log contained no `cxd_sa_jpeg` event. This verifies the automatic view
    transition. Displaying captured pixels during the review remains open.
+
+   The next pinned trial set group 7 to raw 1 and verified group 51 was Off.
+   After a full press it sampled twelve frames, stayed in shooting
+   funcMode 6, and still counted zero JPEGs. The trace included SA start
+   events without a JPEG event, and the stopped card image had no
+   `DCIM` directory. The runner failed to reopen the stock menu before
+   the 10 s trial. For the next comparison, hold the drive configuration
+   from the pinned flash run that successfully produced JPEG and ARW.
+   A positive file count in each condition is required before judging
+   whether review displays the new capture.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
