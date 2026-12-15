@@ -726,7 +726,17 @@ slot. That geometry needs a separate portrait check. A
 follow-up isolated build records the unscaled coordinate range
 and all eleven texture registers for each conversion draw,
 keeping the same temporary color and sample-extent probes.
-The intended GPU register-bank behavior is still unverified.
+The trace then showed that all eight draws bound the same texture
+and sampled the same unscaled coordinate range, x≈1–267 and
+y≈1–239. The guest's eight captured P3D lists only differed in
+their destination address and the Z component of float uniform 1.
+Multiplying that component by the 1,280-pixel atlas width gives
+origins 0, 136, 272, 408, 544, 680, 816 and 952. These match the
+resize destinations at 272-byte intervals for two bytes per pixel.
+The next diagnostic adds that offset after halving the local
+X extent. It tests whether honoring the supplied coordinate
+restores per-image rendering. The intended GPU register-bank
+behavior is still unverified.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
