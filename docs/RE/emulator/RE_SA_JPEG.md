@@ -404,6 +404,18 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    captured YC memory handle, type and dimensions. The next
    stock trace follows those renderer entry points.
 
+   The renderer trace armed all ten probes and reached both
+   the captured-YC handler and the open-mode handler once
+   during a successful review-on capture. The Effect
+   predicate still returned zero. The renderer reads the
+   YC handle at `+0x218BD0`, stores it at context offset
+   `0x63C`, and reads the memory type with input ID
+   `0x100C`. `GetYcDataParam` at `+0x219848` validates
+   the pair, opens DMM channel `0x29` and requests a data
+   descriptor through model selector 57. The next trace
+   checks the handle and dimensions, then the DMM and
+   descriptor returns.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
