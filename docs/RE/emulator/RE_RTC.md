@@ -274,5 +274,7 @@ to +570 minutes and summer time from 0 to 60 minutes. The first shutdown preserv
 byte-for-byte from the guard-up snapshot. Session 2 booted with the NAND's +540/0. After the card
 reload, the stock setter and getter returned 0 and read back +570/60. Read-only snapshots of
 `udate` on either side of that transition showed an unchanged UTC base
-(`2026-12-15T03:24:54Z`) and unchanged `base_us` (5698963). The session 2 settings-screen and
-shutdown checks are pending.
+(`2026-12-15T03:24:54Z`) and unchanged `base_us` (5698963). The session 2 Area Setting screenshot
+showed Adelaide/Darwin, GMT +9.5, and summer time On. The Date/Time Setting screenshot also
+showed summer time On, and the post-reload Backup snapshot held `3a02` and `3c00`.
+The session 2 shutdown check is pending.
