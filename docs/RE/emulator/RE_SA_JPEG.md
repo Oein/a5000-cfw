@@ -966,3 +966,10 @@ passed all eight reference comparisons, including both
 portrait orientations. The same binary also passed the
 30-wake capture and playback regression with zero failed
 checks (RE_EMULATOR_FIDELITY §19.3).
+
+The direct HDMI repeat on `ab6a319` entered 1920 × 1080
+confirmation and then reached 3840 × 2160 through the stock
+keys. The early and settled 1080p source, 4K DMA output and
+HDMI image all matched the eight saturated reference samples
+within one RGB level. The full settled HDMI frame and DMA
+buffer were byte-identical to `7b4bd4d`.
