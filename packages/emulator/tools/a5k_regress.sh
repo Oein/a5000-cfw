@@ -179,7 +179,14 @@ n, c, sz = sorted(js)[-1]
 print(len(js), n, sz, int(rd(c, 1)[:2] == b'\xff\xd8'), int(bool(avf)), arw)
 PY
 }
-jif(){ local w; w=$(mon 'xp /1wx 0x80360240' | awk '/:/{print $2}'); echo $((w)); }
+jiffies_sample(){
+  local before after word
+  before=$(date +%s.%N)
+  word=$(mon 'xp /1wx 0x80360240' | awk '/^[[:xdigit:]]+: 0x[[:xdigit:]]+$/ {print $2; exit}')
+  after=$(date +%s.%N)
+  [[ "$word" =~ ^0x[[:xdigit:]]+$ ]] || return 1
+  printf '%s %s %u\n' "$before" "$after" "$((word))"
+}
 cleanup(){ mon quit >/dev/null 2>&1; sleep 1; [ $KEEP = 1 ] && echo "work dir: $W" || rm -rf "$W"; }
 trap cleanup EXIT
 
@@ -213,11 +220,26 @@ else
 fi
 sleep 5; read -r h0 nz0 <<<"$(frame shoot)"   # settled shooting-screen frame for the MENU check
 
-# 2. jiffies rate
-j0=$(jif); t0=$(date +%s.%N); sleep 10; j1=$(jif); t1=$(date +%s.%N)
-r=$(awk -v a=$j0 -v b=$j1 -v c=$t0 -v d=$t1 'BEGIN{printf "%.3f", (b-a)/100/(d-c)}')
-lim=0.99; [ $MODE = det ] && lim=0.80
-awk -v r=$r -v l=$lim 'BEGIN{exit !(r >= l && r <= 1.02)}' && ok "jiffies/real $r" || bad "jiffies/real $r (want $lim..1.02)"
+# 2. jiffies rate: bracket each HMP read so command latency cannot
+# silently bias the measured guest/host ratio in either direction.
+read -r t0_begin t0_end j0 <<<"$(jiffies_sample)"
+sleep 10
+read -r t1_begin t1_end j1 <<<"$(jiffies_sample)"
+lim=0.99; [ "$MODE" = det ] && lim=0.80
+if [[ ! "$j0" =~ ^[0-9]+$ || ! "$j1" =~ ^[0-9]+$ ]] ||
+   (( j1 < j0 )); then
+  bad "jiffies: HMP counter samples unavailable or went backwards"
+else
+  read -r lower upper <<<"$(awk -v a="$t0_begin" -v b="$t0_end" \
+    -v c="$t1_begin" -v d="$t1_end" -v ticks="$((j1 - j0))" \
+    'BEGIN { if (c > b && d > a) printf "%.6f %.6f", ticks / 100 / (d - a), ticks / 100 / (c - b) }')"
+  if [ -n "$lower" ] && awk -v lo="$lower" -v hi="$upper" -v min="$lim" \
+      'BEGIN { exit !(lo >= min && hi <= 1.02) }'; then
+    ok "jiffies/real $lower..$upper"
+  else
+    bad "jiffies/real ${lower:-unavailable}..${upper:-unavailable} (want $lim..1.02)"
+  fi
+fi
 
 # 3. key map: MENU opens, MENU closes
 key menu 300 8; read -r h1 _ <<<"$(frame menu)"
