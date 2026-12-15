@@ -917,4 +917,7 @@ Image Index and RC photo fixes. Its fresh ARM emulator build
 passed the RC 27/28-word qtest and all 19 P3D checks with
 packed YC tests enabled. The key-driven stock grid also passed all eight
 reference comparisons with ten rotations on the combined binary. The
-combined HDMI run is in progress.
+combined HDMI run reached 3840 × 2160 through the stock keys and
+matched the reference to one RGB level in both sampled frames.
+The settled DMA image and complete HDMI frame match the
+`377e6c5` stock run byte for byte.
