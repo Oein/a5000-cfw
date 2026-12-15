@@ -71,7 +71,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_INPUT_I2C_POWER.md](RE_INPUT_I2C_POWER.md) | Input / indicator / IR / I2C / sensors / NFC / RTC / power / backup modules |
 | [RE_MODE_DIAL.md](RE_MODE_DIAL.md) | Shooting-mode "dial" and changing the mode in the emulator |
 | [RE_WHEEL_ZOOM_DATE.md](RE_WHEEL_ZOOM_DATE.md) | Control-wheel rotation, zoom T/W mapping, blank Date/Time row |
-| [RE_RTC.md](RE_RTC.md) | Real-time clock (RTC) |
+| [RE_RTC.md](RE_RTC.md) | Real-time clock (RTC), including the stock zone-only write path used by Area and Summer Time (§10) |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
 | [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication; §13 detach after 8.6 s decoded (per-V block 05/06 VD-stamp check, 239 V limit; superseded, see RE_ENGINE_START) |
 | [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep: static + dynamic RE |

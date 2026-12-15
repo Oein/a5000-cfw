@@ -249,3 +249,24 @@ Still open:
   before). This is the §6 UI-layer issue and is not caused by the clock path.
 * Guest `system_reset` from HMP does not get past stage 1 in this build. That is unrelated to the clock, so
   persistence across a guest reset was not checked.
+
+## 10. Reapplying the card's area offset and summer time after Backup reload
+
+The stock `M_CLOCK` actions expose a zone-only write path in firmware 1.10. `ActionSetAreaTime`
+(`libObj.so` `0x407808`) takes the signed offset in minutes from parameter `0x108`.
+`ActionSetSummerTime` reads parameter `0x109` and uses 0 or 60 minutes. In the active-area branch,
+both actions read the live zone through `0x404FD8` with a null date argument, change their respective
+field, and write the zone through `0x4050C4` with a null date argument. The area action's inactive-area
+branch instead writes `0x01070034`. That property describes the saved inactive area.
+
+The active zone is a six-byte `{s16 offsetMinutes, s16 summerMinutes, s16 type}` record. The userland
+write helper validates type 0 and sends a mode-1 request to queue `0x00900141`. In `udate_set_date`,
+the zone-only path goes through `0xA34` and skips the date conversion and sub-micro clock write at
+`0xA70–0xA8E`. The store routine at `0x2E0` updates the cached zone and writes the zone fields back to
+Backup `0x00900001` and `0x00900000`. The null date skips the base-date and timestamp copy at `0x314`.
+
+An emulator trial can read those active-zone fields from the card-restored Backup store and call the
+same helper when they differ from the live zone. The pass conditions are that the second guarded
+session displays the card's area and summer-time selections, the UTC clock keeps ticking through the
+reload, and the internal NAND stays byte-identical during the guarded session. Static route verified.
+The guarded two-session comparison is pending.
