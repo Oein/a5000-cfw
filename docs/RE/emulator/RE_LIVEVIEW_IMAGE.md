@@ -114,8 +114,14 @@ and `0x16D01E5E` at ×6.8. The sampled scaler block
 and RC job were byte-identical before and after Right.
 The ratio returned to `0x1133199D` on half-press.
 This locates a zoom-dependent change in the panel scaler.
-The live ch51 source address and shadow descriptor are
-the next places to check for the pan offset.
+The current QEMU `vph_compose()` reads the channel DMA
+address, line bytes, skip and line count and fits that
+rectangle to the full output. Its sampling loops do not
+read the scaler's phase and ratio registers at
+`0xF3440300..0xF344030C`. The live ch51 source address
+and shadow descriptor are the next places to check for
+the pan offset before deciding how to combine DMA
+geometry with scaler state in the model.
 
 ### 1.4 Answer to "what is ch51"
 
