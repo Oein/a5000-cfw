@@ -977,3 +977,13 @@ branch that posts `0xF002` and a separate branch that records a
 new pending state. The observed 0 establishes that the request
 passed the table gate. The selector branch taken at runtime and
 its subsequent effect on lens drive remain open.
+
+The next AF-S run checked all 99 OPD records while holding the first
+and second sum/count values at 1 and 4. During the half-press the
+trace recorded accepted requests `0x3012`, `0x3015` and `0x3026`.
+For all three, the selector at `0x437D8560` and notifier at
+`0x43A5B62E` ran. The Info1 consumer's field-0 copy also received
+the experimental word `0x139D139D`, confirming that the model's
+bytes reached firmware. All 6,607 Info2 wire frames still had
+length 22. No focus-drive or peak-search hit was recorded, so the
+populated grid and the accepted sequence did not produce AF drive.
