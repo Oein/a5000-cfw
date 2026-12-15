@@ -123,6 +123,18 @@ and shadow descriptor are the next places to check for
 the pan offset before deciding how to combine DMA
 geometry with scaler state in the model.
 
+During the CFW native magnifier run at ×6.8, ch51 and
+its shadow programmed 684 read lines (`0x2AB + 1`).
+The observed RC output channel still wrote 516 lines
+(`0x203 + 1`). Both used 1,024-byte transfers with
+128-byte skips. Before and after Right, ch51 and its
+shadow used the ordinary alternating frame bases
+`0x8CE00000` and `0x8CF34000`, with no sampled offset
+inside either frame. These are asynchronous readouts.
+The observed geometry bounds the next model change,
+and a per-frame trace is still needed to exclude a
+short-lived crop or a separate coordinate transfer.
+
 ### 1.4 Answer to "what is ch51"
 
 | property | value |
