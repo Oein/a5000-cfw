@@ -104,6 +104,19 @@ lines 0x26..0x206 (`0x5014/0x5018`), and the YUV layer uses the same window (`0x
 `0x150 = 0x02060206`). `0x5048 = 0x02800025` → 640 px from H 0x25. So the scaled plane fills the 640 × 480 panel.
 `0x148 = 0x00250025` and `0x154 = 0x1AD` are layer timing fields whose meaning is not decoded [?].
 
+A pinned `a1c673d` stock Focus Magnifier trace read the RC
+job and VPH scaler before entry, at ×1.0, at ×6.8, after
+one Right pan and after shutter half-press. The RC crop
+words at `0x83D897AC..0x83D897BA` stayed the same.
+The VPH ratio word at `0xF3440308` changed from
+`0x1133199D` in shooting to `0x16D0199D` at ×1.0
+and `0x16D01E5E` at ×6.8. The sampled scaler block
+and RC job were byte-identical before and after Right.
+The ratio returned to `0x1133199D` on half-press.
+This locates a zoom-dependent change in the panel scaler.
+The live ch51 source address and shadow descriptor are
+the next places to check for the pan offset.
+
 ### 1.4 Answer to "what is ch51"
 
 | property | value |
