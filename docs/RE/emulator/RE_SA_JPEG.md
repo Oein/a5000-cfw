@@ -338,6 +338,15 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    nonzero data. The trace locates a resize job that reports
    completion without a pixel transfer. The link between its IIB
    endpoint and the review scanout still needs to be traced.
+
+   Within the same capture window, `0xF3881000` channel 3 was
+   programmed with the bus alias `0x0D068000` nine times and
+   `0x0D19C000` 24 times. The pinned model identifies this channel
+   as the RC output and writes pixels there only when the optional
+   live-view source is enabled. In this run the unimplemented
+   IIB resize used one of the RC buffers while the display read
+   another. These observations alone do not identify the transfer
+   that supplies the captured image to the displayed buffer.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
