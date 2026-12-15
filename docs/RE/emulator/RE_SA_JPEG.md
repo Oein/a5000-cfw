@@ -846,8 +846,7 @@ on all four added checks. The same checks and a three-wake
 capture/playback regression run against the clean candidate.
 The clean `441300b` build passed all nineteen P3D checks,
 including both luma positions in both texture layouts.
-The live grid and capture/playback results are pending. The
-standalone shader tool now exposes the six Image Index
+The capture/playback regression is pending. The standalone shader tool now exposes the six Image Index
 checks through `--index`. It covers a nonzero atlas offset,
 preservation of alpha through the three matrix terms, and
 the luma floor. Pinned QEMU's interpreter still passes all
@@ -864,3 +863,12 @@ The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
 completions but no resize/rotate requests. The index canvas still
 contained only zero and fill. This delay did not restore tile transfer.
+
+The key-driven clean `441300b` run reached the stock Image Index
+but displayed black thumbnails. Eight type-0x11 decodes succeeded.
+The grid canvas held 19,584 zero words and 111,488 fill words.
+The diagnostic run with the same fixture recorded 20 channel starts
+and ten rotations in AIF group `0xf30b1000`. The clean run recorded zero
+starts in that group. Both AIF implementations have the same
+rotation logic, with an extra diagnostic print in the earlier build.
+The next comparison is upstream of AIF channel start.
