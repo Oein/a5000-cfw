@@ -264,6 +264,12 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    from the pinned flash run that successfully produced JPEG and ARW.
    A positive file count in each condition is required before judging
    whether review displays the new capture.
+
+   In a further pinned run with the original drive value 4 and Auto Review Off,
+   one shutter press produced two JPEGs from a count of zero. SA logged the main
+   JPEG strips and the 1920 × 1080 preview encode. All twelve sampled frames
+   showed shooting controls and the post-capture probe read funcMode 6.
+   The corresponding 10 s review trial is still pending.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
