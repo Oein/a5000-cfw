@@ -867,5 +867,9 @@ Two more cold runs separated result publication from luma. With a full result en
 `+0x600` luma word zero, a half-press displayed **1/4000 s, F1.0**. A full result with every luma word
 set to one produced a byte-identical half-press screenshot. The short-limit result therefore also
 occurs with zero luma. `439ABEF8` copies 0x18C bytes from `+0x600`; `439AC034` separately computes the
-two per-zone ratios from the records at `+0x78C`. A marker-only trial will distinguish the effect of
+two per-zone ratios from the records at `+0x78C`. The luma copy at `439ABF2C–439ABF3A` is
+conditional: the selector must be 1 and both output pointers must be present. The ratio calculation
+runs first. A zone with denominator zero writes `0xFFFF` for both ratio outputs
+(`439AC0A0–439AC0B6`); nonzero denominators produce rounded and clamped ratios. A marker-only
+trial will distinguish the effect of
 publishing kind `0x1000` from the synthetic grid contents. These experiments use a separate binary.
