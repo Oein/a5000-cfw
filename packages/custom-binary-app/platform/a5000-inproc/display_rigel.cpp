@@ -184,6 +184,7 @@ struct HandToStock {
     bool               returnToShooting; // report a completed hand-off to the menu worker
 };
 HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, 0, -1, 0, false };
+static volatile long g_shutPressMs = 0; // last shutter PRESS edge
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
 // funcMode-23 auto-exit (display/0005 §8.8): the engine, kept available to funcModeTick even on the
 // clean detour-swap baseline (where g_hts.eng stays null). Set once in VdfDisplay::init(). Read-only use.
@@ -1576,7 +1577,10 @@ bool handToStock_poll() {
         uicore::logf("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms -> restore present + input", why, cur, m, age);
         g_resumeChkMs = now;
         plog("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms", why, cur, m, age);
-        return reverted && g_hts.returnToShooting;
+        // Half-press closes native Focus Magnifier straight to shooting. Keep
+        // the normal menu resume for other exits from that view.
+        const bool magnifierShutterExit = viewFm == 24 && g_shutPressMs > g_hts.startMs;
+        return reverted && (g_hts.returnToShooting || magnifierShutterExit);
     }
     return false;
 }
@@ -1648,7 +1652,6 @@ bool stockShooting_consumeDisp() {
 // with S1 electrically held (focus/0001 s4), and a held S1 must not keep our OSD off. Only a PRESS edge
 // newer than the last hold or hand-off starts a hold (the half press that leaves playback does not).
 static volatile long g_shutMs = 0;      // last shutter event (engine thread writes, UI thread reads)
-static volatile long g_shutPressMs = 0; // last shutter PRESS edge
 static volatile int  g_shutDown = 0;    // 1 = shutter held
 static volatile int  g_shutArmed = 0;   // a release was seen
 static int  g_capHold = 0, g_capPd = 0;
