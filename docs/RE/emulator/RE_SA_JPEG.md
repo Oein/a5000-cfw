@@ -246,9 +246,13 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
 
 1. **Playback display.** Solved (§7): the picture is shown. The index view's thumbnails are decoded, scaled and
    written to a canvas at 0x8CA00000, but they do not appear on the screen (§7.5).
-2. **Auto review.** Still not settled. The clean NAND's drive mode is continuous, and the camera shows no auto
-   review in continuous drive. The screenshots 1–3 s after a press show the shooting screen. The device reads
-   SDCom param 288 (aViewTime) = 0 = Off. The review path itself would use the same resize/rotate unit (§7).
+2. **Auto review.** With the original continuous drive and review Off, the camera stayed in shooting.
+   A pinned-QEMU stock key run changed drive group 7 from raw 4 to 1 (single) and Auto Review group 51
+   from raw 3 to 0 (10 s). After one shutter press the stock playback information overlay appeared
+   without pressing PLAY, then returned to shooting. The central image area was entirely black in
+   the sampled review frames. The before/after directory listings showed no new file at that checkpoint
+   and the capture-window log contained no `cxd_sa_jpeg` event. This verifies the automatic view
+   transition. Displaying captured pixels during the review remains open.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
