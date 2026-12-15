@@ -501,3 +501,12 @@ The DMP trace logged 276 P3D texture bindings at the canvas base
 identifies the P3D texture path as a candidate for displaying the
 tiles. The trace reports bound state, so the next run records actual
 canvas texel reads and their raw values.
+
+The texel probe recorded 64 actual reads from the populated canvas.
+The packed two-byte samples were `0x0080` (16 reads) and `0xFF80`
+(48 reads). The screenshot was byte-identical to the earlier black
+grid. The canvas therefore reached the texture sampler in this
+revision, and the sampler saw both fill bytes and nonzero image
+data. This probe grouped several format codes under one label, so
+it cannot determine conversion semantics. A narrower probe records
+the exact format, storage flags and fragment program entry.
