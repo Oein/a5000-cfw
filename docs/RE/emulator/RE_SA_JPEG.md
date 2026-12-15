@@ -316,6 +316,16 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    The sampled capture window logged JPEG encode and fill jobs,
    with no type-`0x11` JPEG decode. The captured-image feed to
    review remains open.
+
+   Three resize channel pairs at `0xF30B1000` appeared in that
+   capture window. Channel 1 used the IIB address `0x60000000`,
+   with control bit 11 set, and channel 0 referenced a DRAM alias.
+   The original no-pattern run also showed this pairing. The
+   pinned `aif_rot_move` handles the playback direction of
+   channel 0 to channel 1 and returns early when either channel
+   uses IIB. The paired review traffic is therefore outside that
+   implementation. The review trace did not observe any
+   `cxd_aif_rot` data movement.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
