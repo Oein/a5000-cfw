@@ -82,7 +82,12 @@ packages/custom-binary-app/platform/a5000-inproc/{camera_inproc.cpp, display_rig
 packages/custom-binary-app/uicore/include/uicore/{app.h, camera_model.h, log.h, platform.h}
 packages/custom-binary-app/uicore/src/{app.cpp, canvas.cpp, gfx/gfx.cpp, log.cpp, model/camera_model.cpp, ui/screens/menu_cascade.cpp}
 docs/RE/input/0004. first-menu-leak-heartbeat-and-key-pairing.md   (new)
+docs/RE/input/README.md, docs/RE/display/0013 (§7 partial)
 ```
+
+Inner emulator tree: `eng` is clean at a1c673d; the AE/AF work-in-progress was parked on branch `eng-wip-ae-af` (6a37955, not regression-tested).
+
+Session end: both background agents were stopped (TaskStop) before sending final reports; their VMs were shut down (HMP quit), stray Ghidra servers killed, NAND copies in the scratch deleted. The TODO checklist is in `docs/AI_DOCS/0002.TODO.md` (top block "OPEN — CFW / emuNAND / emulator").
 
 Before committing:
 1. `cd packages/custom-binary-app && ./build.sh a5000-inproc`.
