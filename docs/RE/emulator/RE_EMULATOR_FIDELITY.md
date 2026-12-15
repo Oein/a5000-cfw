@@ -937,8 +937,10 @@ The original harness reported two failures: a missing boot panel
 capture labelled as a black panel, and a jiffies ratio of 1.301
 before the wake loop. A three-wake rerun with the current harness
 read a lit boot panel (0.055), measured a jiffies ratio of
-0.994075–1.006665, passed the MENU frame check, and completed
-all three HOT resumes.
+0.994075–1.006665 and passed the MENU frame check. The rerun
+then passed all three HOT resumes, timeout restoration, MTP, SD,
+JPEG/ARW capture, playback and the final shell check. It finished
+with zero failed checks.
 
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
