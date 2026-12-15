@@ -556,8 +556,16 @@ pixels to the intermediate targets. In the separate binding trace,
 all eight intermediate targets were subsequently bound as textures
 in draws targeting `0x8D9C7600`. The PPF then copied 1,228,800 bytes
 from `0x8D9C7600` to the active OSD buffer at `0x9FD91000` on
-four observed transfers. The second-pass texel reads and the alpha
-values under the packed-YC conversion still need to be measured.
+four observed transfers.
+
+Combining the packed-YC conversion and fragment tracer produced the
+same RGBA `(0, 0, 255, 0)` in all 96 sampled fragments and target
+writes. The saved grid PNG again matched the black reference
+byte for byte. The PPF copied the same composition target into the
+OSD buffer selected in this run, `0x9FC65000`, in five traced
+transfers. The follow-up probe samples the converted texel values
+before shading and the second-pass texture reads, shader outputs,
+and destination pixels.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
