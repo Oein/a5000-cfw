@@ -381,3 +381,17 @@ After the orientation fix (`eng` 8756347, binary `58248166…`):
 | `a5k_regress.sh -n 5` (no card, lens kit) | **0 failed checks**, APO 5/5 HOT. |
 | `a5k_regress.sh -c -s <cc card> -n 10` and `-n 3` (×3) | APO, USB, card in/out pass; capture passes in 2 of the 3 `-n 3` runs and in the `-n 10` run. The run where it failed had no wake guard; whether the camera was suspended then was not recorded. PLAY failed after the APO cycles: partly the 10 s power-save window (fixed in the script), and a real stall: the capture after about four live-view sessions never left selector state 0x3B (face-detection DMM leak, `RE_EMULATOR_FIDELITY.md` §19). |
 
+
+### Pinned index observation (2026-12-15)
+
+Stock Image Index reached funcMode 22 on pinned QEMU `a1c673d`.
+The cursor, page control, and image count rendered, and the visible
+thumbnail cells stayed black. The trace recorded 20 SA JPEG events,
+673 DMP compositor jobs, zero AIF rotation events and zero MDMA
+copy events across entry and the following key. The scanout address at
+`F3441220` changed from `8ce00000` to `8d068000`, and `F3441320`
+changed from `8f758000` to `9fd91000`. The fixed memory sample at
+`8ca00000` also changed. The trace establishes successful index
+entry and activity in the JPEG and composition paths. Identifying
+the destination of each thumbnail and its route into the active
+scanout buffers remains open.
