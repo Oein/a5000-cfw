@@ -368,3 +368,12 @@ wrapper at `0x43819FD4` calls SA at `0x4381A03A` and
 examines output through `0x4381A314`. A follow-up records
 those return values and the workspace pointers to locate
 the transition from Apollo processing to stitching.
+
+In the follow-up, both Panorama transition call sites returned
+zero. The Apollo SA call also returned zero on every sampled
+invocation, and execution reached the output retrieval and
+cleanup functions. During the run the logged workspace pointer
+`0x90A99800` resolved to an 8 KiB region with only two nonzero
+bytes. This proves that the firmware continued after the SA
+completion. It does not yet identify which words represent
+the motion estimate or which condition starts stitching.
