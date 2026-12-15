@@ -1089,3 +1089,19 @@ the experimental word `0x139D139D`, confirming that the model's
 bytes reached firmware. All 6,607 Info2 wire frames still had
 length 22. No focus-drive or peak-search hit was recorded, so the
 populated grid and the accepted sequence did not produce AF drive.
+
+The selector's pending flag resolves to `0x43E717EC`.
+With that flag clear, `0x437D8560` compares the request
+with the pending ID at `0x43DC7100` and checks the
+transition table at `0x43DC70E8` against the current
+state word at `0x43DC70FC`. On acceptance it writes the
+pending ID and sets the flag at `0x437D85B8..0x437D85BA`.
+With the flag already set, it instead asks the dispatcher
+to post `0xF002`. The consumer at `0x437D85D8` checks
+the same flag and resolves a transition through
+`0x43A70F76`. Separately, the notifier `0x43A5B62E`
+queues a four-byte request value as message type 3 via
+`0x4375BB38`. A notifier entry hit alone establishes
+neither successful enqueue nor consumption of the
+pending transition. The next trace can distinguish the
+pending-ID store, the enqueue result and the consumer.
