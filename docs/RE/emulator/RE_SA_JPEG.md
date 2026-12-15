@@ -355,6 +355,18 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    scanout dump matched the zero-filled candidate byte for byte.
    The OSD buffer contained 22,863 nonzero bytes. The missing
    pixels were already absent from the source read by scanout.
+   In the pinned trace window bracketing the first visible
+   review frame and its memory dump, there were 19 CamCore
+   `0xF3002000` channel-4 starts and 19 RC `0xF3881000`
+   channel-0 starts. Both used IIB address `0x60000000`
+   and transfer size `0xD80`. RC channel 3 also started 19
+   writes, alternating between bus addresses `0x0CE00000`
+   and `0x0D19C000`. No `0xF30B1000` job started in this
+   window. Its earlier IIB output used size `0x500`.
+   The matched CamCore and RC starts provide a candidate
+   frame path to trace. The common IIB address alone cannot
+   identify which internal endpoint holds the pixels.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
