@@ -846,6 +846,13 @@ Info (PA 0x83D707C8) and the sequencer; compare with the power-off sequence of Â
 The regression harness now logs those physical RAM reads once when an APO cycle remains awake for
 60 s. It keeps waiting for auto power-off and retains the normal suspend and wake criteria.
 
+After the pinned 10-wake run, MTP identified the camera, SD insertion/removal passed, a new JPEG
+appeared after 6 s, and playback ch51 at `0x9D400000` had a fully lit middle line. The card settled
+at 7 JPEG and 7 ARW files. The added MOVIE probe showed red REC without an elapsed timer 16 s
+after the first press. REC was still visible 12 s after the second press. The card contained
+no MP4 or MTS before or after the probe, and the shell stayed alive. The clip probe returned 1
+separately from the base regression, which reported zero failures.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean

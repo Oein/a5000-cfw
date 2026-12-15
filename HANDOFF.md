@@ -76,7 +76,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 2. Auto review; index thumbnails (decoded but never put on screen).
 3. Flash: charge state and pop-up → OSD; flash capture.
 4. Movie: MOVIE shows REC but writes no clip. Find the gate; expect a video-encoder HLE.
-5. Intermittent post-wake power-off stall (lens module target 0x0C06 / actual 0x0C07), RE_EMULATOR_FIDELITY §19.3. MOVIE after a wake is untested.
+5. Intermittent post-wake power-off stall (lens module target 0x0C06 / actual 0x0C07), RE_EMULATOR_FIDELITY §19.3. The pinned run passed 10 hot resumes, then MOVIE showed REC but produced no clip.
 6. Verify `a5k_regress -n 3 -c` on the pinned `build-linux-acc` file itself. It was run green on a build of the same commit in another directory.
 
 ### Real device (only on the owner's explicit go; device currently with another agent)
