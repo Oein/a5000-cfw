@@ -2,6 +2,12 @@
 
 Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.md` first; this file is only the state at the end of the session that ran 2026-12-13 … 2026-12-15.
 
+## Follow-up verification
+
+- `45961f6` contains the working-tree batch from §5. Both ARM builds passed. The 15 host menu screenshots were byte-identical to the pre-change build. Six fresh injections on the pinned QEMU passed the M1 and M2 input checks, with no leaks and a worst measured heartbeat gap of 3.312 s. The 24-injection stress target remains open.
+- `cae6d1f` makes the regression harness use the kit lens by default for `-c`. The exact pinned QEMU passed the full three-wake capture regression, including MTP, SD removal and reinsertion, new JPEG and ARW files, playback, and a final shell check. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
+- The standalone AE/AF WIP commit `6a37955` builds from a separate checkout. The OPD luma and lens experiments still need runtime results.
+
 ## 1. Goal and definition of done
 
 - Active goal: **"CFW and emuNAND complete in the emulator, and the emulator itself working fully."**
