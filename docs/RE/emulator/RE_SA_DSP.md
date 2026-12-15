@@ -393,7 +393,14 @@ and its open was skipped. All four operations reached
 the dispatch table at `0x43818ACA`. ID 5 selects the
 call to `0x438194FC`; ID 6 selects `0x4381968C`.
 The next probes need to check those handlers' output and
-the common follow-up at `0x43818500`.
+the common follow-up at `0x43818500`. That helper's
+operation-5 entry goes to its epilogue at `0x4381881C`
+after recording operation status. Operation 6 enters a
+separate result path at `0x438185E8` and tests the result
+codes `0x63` and `0x59` before updating its stored
+fields. Those tests are separate from the DSP start and
+resource-open return values. The follow-up card still
+had the same media inventory after nine polls.
 
 The retrieval function opens the parameter, result and
 optional vector resources through `0x4389527C`, using
