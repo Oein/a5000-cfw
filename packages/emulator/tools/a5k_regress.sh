@@ -86,14 +86,35 @@ awake(){
       ;;
   esac
 }
-frame(){ mon "screendump $W/$1.ppm" >/dev/null; sleep 0.5
-  python3 -I - "$W/$1.ppm" <<'PY'
-import hashlib, sys
-d = open(sys.argv[1], 'rb').read()
-p = d.split(b'\n', 3)[3] if d.startswith(b'P6') else d
-nz = sum(1 for b in p[::97] if b > 16) / max(1, len(p[::97]))
-print("%s %.3f" % (hashlib.md5(p).hexdigest()[:12], nz))
-PY
+frame(){
+  local path="$W/$1.ppm" attempt result
+  for attempt in 1 2 3; do
+    rm -f -- "$path"
+    mon "screendump $path" >/dev/null || continue
+    if result=$(python3 -I - "$path" <<'PYFRAME'
+import hashlib, pathlib, sys
+
+try:
+    header, dimensions, maxval, pixels = pathlib.Path(sys.argv[1]).read_bytes().split(b"\n", 3)
+    width, height = map(int, dimensions.split())
+except (OSError, ValueError):
+    raise SystemExit(1)
+if header != b"P6" or maxval != b"255" or width <= 0 or height <= 0:
+    raise SystemExit(1)
+if len(pixels) != width * height * 3:
+    raise SystemExit(1)
+samples = pixels[::97]
+lit = sum(value > 16 for value in samples) / len(samples)
+print(f"{hashlib.md5(pixels).hexdigest()[:12]} {lit:.3f}")
+PYFRAME
+    ); then
+      printf '%s\n' "$result"
+      return 0
+    fi
+    sleep 1
+  done
+  printf '[%ss] note: %s screen dump unavailable after three attempts\n' "$(el)" "$1" >&2
+  return 1
 }
 # shell-dead auto-diagnosis (RE_EMULATOR_FIDELITY.md section 7): what is down -- the VM,
 # the host socket, the guest UART (PL011 UART2 0xF2002000: FR/CR/IMSC/RIS, side-effect free
@@ -183,7 +204,13 @@ if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no she
 sleep 40; t=$(date +%s)
 while :; do read -r h0 nz0 <<<"$(frame shoot)"
   awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && break; [ $(( $(date +%s) - t )) -ge 60 ] && break; sleep 2; done
-awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && ok "boot: panel not black ($nz0 lit)" || bad "boot: panel black ($nz0 lit)"
+if [ -z "$h0" ]; then
+  bad "boot: panel screen dump unavailable"
+elif awk -v n="$nz0" 'BEGIN{exit !(n > 0.02)}'; then
+  ok "boot: panel not black ($nz0 lit)"
+else
+  bad "boot: panel black ($nz0 lit)"
+fi
 sleep 5; read -r h0 nz0 <<<"$(frame shoot)"   # settled shooting-screen frame for the MENU check
 
 # 2. jiffies rate
@@ -195,7 +222,12 @@ awk -v r=$r -v l=$lim 'BEGIN{exit !(r >= l && r <= 1.02)}' && ok "jiffies/real $
 # 3. key map: MENU opens, MENU closes
 key menu 300 8; read -r h1 _ <<<"$(frame menu)"
 key menu 300 8; read -r h2 _ <<<"$(frame back)"
-[ "$h1" != "$h0" ] && [ "$h2" != "$h1" ] && ok "keys: MENU open/close changes the frame" || bad "keys: MENU frames $h0 $h1 $h2"
+if [ -n "$h0" ] && [ -n "$h1" ] && [ -n "$h2" ] &&
+   [ "$h1" != "$h0" ] && [ "$h2" != "$h1" ]; then
+  ok "keys: MENU open/close changes the frame"
+else
+  bad "keys: MENU frames ${h0:-unavailable} ${h1:-unavailable} ${h2:-unavailable}"
+fi
 
 # 4. APO cycles (stock menu: Setup > page 2 > Power Save Start Time > 10 s; from a clean NAND
 #    MENU opens on the Setup tile, page 4)
