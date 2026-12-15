@@ -186,6 +186,13 @@ These are carried by the sub-micro link's **command exchange**, category 3 (`RE_
 | cmd 10 | `>PupilPositionNotify` | 10 |
 | cmd 12 | `>EBCCalcNotify` | 0xE |
 
+In the emulator, `hw/arm/sony_a5000.c` posts category-3
+commands 0 and 1 at capture request, 2 and 10 on CPU
+command 1, 3 on exposure completion, and 5 and 12 on
+readout. The current model has no producer for commands
+6 and 9 and no handler for CPU replies 7 and 8. This
+leaves the four-message native prefire exchange unmodeled.
+
 - The two exposure lines are GPIO outputs of the CPU: **ExposureReady = p7.15** (pin variables `43D684DC/E0`),
   **ImageRead = p7.13** (`43D684D0/C4`) [V]. This matches the public a6000 decompile, where BIONZ toggles (7,15) and
   (7,13).

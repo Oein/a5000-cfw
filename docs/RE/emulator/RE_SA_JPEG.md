@@ -412,9 +412,19 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    `0x63C`, and reads the memory type with input ID
    `0x100C`. `GetYcDataParam` at `+0x219848` validates
    the pair, opens DMM channel `0x29` and requests a data
-   descriptor through model selector 57. The next trace
-   checks the handle and dimensions, then the DMM and
-   descriptor returns.
+   descriptor through model selector 57.
+
+   With Auto Review enabled, a paired stock capture run
+   passed handle `0xAC31` and dimensions 1152 × 576 to
+   the resolver. The DMM open, model selector 57 and
+   resolver all returned zero. The selector returned a
+   descriptor whose first two words were `0x00010002`
+   and `0x02400480`. The open-mode handler ran after
+   resolution. All four sampled 1,245,184-byte scanout
+   dumps remained zero. Each trial (review off and on)
+   added two JPEGs. The next probe should follow the
+   descriptor from the successful resolver return to
+   the first intended pixel transfer.
 
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
