@@ -53,6 +53,8 @@ const unsigned long OFF_BMU_object        = 0x484218;            // the singleto
 const unsigned long OFF_CVPDM_view        = OFF_CVPDM_obj + 4;   // CmnViewProcessDataMgr+4 = ViewBaseProduct*
 // libObj.so
 const unsigned long OFF_Bkup_Read_R       = 0x345A5A;            // BackupManager::Bkup_Read(id, buf) -> 0 ok
+const unsigned long OFF_clockGetDate      = 0x404FD8;            // M_CLOCK osal_get_date(date, zone)
+const unsigned long OFF_clockSetDate      = 0x4050C4;            // M_CLOCK osal_set_date(date, zone)
 const unsigned long OFF_g_viewManager     = 0xEEDDD8;            // dword_EEDDD8: ViewManager* (count at +0, stack at +36)
 // libObj AppSystem main loop = the view thread (sub_702E3C): every view event, the models' set-init
 // (requestModelExecute is queued and run there) and the timers run on it (settings/0006 §7).
@@ -91,7 +93,7 @@ unsigned long monoMs() {
 
 bool bkReadN(Engine *eng, unsigned id, unsigned char out[4]) {
     typedef int (*rd)(unsigned, void *);
-    unsigned char buf[64];                          // every id read here is a 1..4-byte prop (0x107 + 0x014D0000)
+    unsigned char buf[64];                          // watched and clock properties read here are 1..4 bytes
     memset(buf, 0, sizeof buf);
     int r = ((rd)((eng->libObj() + OFF_Bkup_Read_R) | 1))(id, buf);
     if (r != 0) return false;
@@ -655,6 +657,39 @@ int repairModelCached(Engine *eng, ResyncLog log) {
     }
     return n;
 }
+
+// The stock Area and Summer Time actions pass a null date and a six-byte zone
+// record. This updates udate's cached zone without changing the UTC clock.
+void repairClockZone(Engine *eng, ResyncLog log) {
+    FILE *guard = fopen("/proc/a5k_emunand", "r");
+    if (!guard) return;
+    char state[64];
+    bool up = fgets(state, sizeof state, guard) && !strncmp(state, "state=UP sub=- ", 15);
+    fclose(guard);
+    if (!up) return;
+
+    unsigned char area[4], summer[4];
+    if (!bkReadN(eng, 0x00900001, area) || !bkReadN(eng, 0x00900000, summer)) return;
+    struct Zone { short minutes; short summerMinutes; short type; };
+    Zone desired = {
+        (short)(area[0] | (area[1] << 8)),
+        (short)(summer[0] | (summer[1] << 8)),
+        0,
+    };
+    if (desired.minutes < -720 || desired.minutes > 840 ||
+        (desired.summerMinutes != 0 && desired.summerMinutes != 60)) return;
+
+    typedef int (*ClockDate)(void *, Zone *);
+    ClockDate get = (ClockDate)((eng->libObj() + OFF_clockGetDate) | 1);
+    ClockDate set = (ClockDate)((eng->libObj() + OFF_clockSetDate) | 1);
+    Zone current = { 0, 0, -1 };
+    if (get(0, &current) || current.type != 0) return;
+    if (current.minutes == desired.minutes && current.summerMinutes == desired.summerMinutes) return;
+    int rc = set(0, &desired);
+    int readback = get(0, &current);
+    log("resync: clock zone requested %d/%d min, stock set rc %d, read-back %d/%d min type %d rc %d",
+        desired.minutes, desired.summerMinutes, rc, current.minutes, current.summerMinutes, current.type, readback);
+}
 }  // namespace
 
 int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails, bool wstate) {
@@ -717,6 +752,7 @@ int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails,
     if (r == RESYNC_OK) {
         int nc = repairModelCached(eng, log);
         if (nc) log("resync: %d boot-cached model value%s re-applied from the store", nc, nc == 1 ? "" : "s");
+        repairClockZone(eng, log);
     }
     if (r == RESYNC_OK) log("resync: watch done after %lu s; %d watched store propert%s changed since the watch began%s",
                             (monoMs() - tw) / 1000, nch, nch == 1 ? "y" : "ies",

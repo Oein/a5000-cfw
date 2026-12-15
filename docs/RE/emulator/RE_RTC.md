@@ -265,8 +265,14 @@ the zone-only path goes through `0xA34` and skips the date conversion and sub-mi
 `0xA70–0xA8E`. The store routine at `0x2E0` updates the cached zone and writes the zone fields back to
 Backup `0x00900001` and `0x00900000`. The null date skips the base-date and timestamp copy at `0x314`.
 
-An emulator trial can read those active-zone fields from the card-restored Backup store and call the
-same helper when they differ from the live zone. The pass conditions are that the second guarded
-session displays the card's area and summer-time selections, the UTC clock keeps ticking through the
-reload, and the internal NAND stays byte-identical during the guarded session. Static route verified.
-The guarded two-session comparison is pending.
+The resync worker reads the active zone fields from the card-restored Backup store and calls the
+same helper when they differ from the live zone. It checks that the emuNAND guard is up before using
+the stock helper, which writes the zone fields through Backup.
+
+In the pinned QEMU two-session run, the stock screens in session 1 changed the offset from +540
+to +570 minutes and summer time from 0 to 60 minutes. The first shutdown preserved the NAND
+byte-for-byte from the guard-up snapshot. Session 2 booted with the NAND's +540/0. After the card
+reload, the stock setter and getter returned 0 and read back +570/60. Read-only snapshots of
+`udate` on either side of that transition showed an unchanged UTC base
+(`2026-12-15T03:24:54Z`) and unchanged `base_us` (5698963). The session 2 settings-screen and
+shutdown checks are pending.
