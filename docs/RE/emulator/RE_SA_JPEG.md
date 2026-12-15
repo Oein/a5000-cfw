@@ -808,6 +808,18 @@ format-24 texture diagnostic and SA rotation implementation.
 The runtime result and general hardware semantics remain
 open.
 
+The clean QEMU candidate is on local branch
+`eng-index-textures`, commit `441300b` above the SA rotation
+commit. It unpacks format 24 in the texture sampler using the
+texture descriptor and pixel-pair position. It supplies the
+observed Cr/Y/Cb components to the shader. The clean version
+uses no guest RAM address or shader fingerprint for that
+format. The interpreter candidate takes the previous Y value
+only for the paired add and passed the same 32 host checks
+with the two stock program libraries. A clean build and an
+eight-tile key-driven run are queued separately from the
+diagnostic run.
+
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
 coordinate and fragment cases but regressed the existing GLES1
