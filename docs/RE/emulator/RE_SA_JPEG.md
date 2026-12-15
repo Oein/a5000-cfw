@@ -653,6 +653,17 @@ and `(0, -0.1954, 1.9356, 0)` with the original interpreter.
 This tests an accumulator hypothesis with synthetic texels.
 The native instruction semantics and texture component mapping
 still need confirmation before changing the shader interpreter.
+
+In the live fixture, the diagnostic routing matched the recorded
+shader in all eight thumbnail draws. It replaced the eight
+black tiles with visible imagery, but the tiles were bright
+magenta and green. The active scanout still had YUV disabled
+and composited the thumbnails through the OSD buffer. The
+sampler was converting format 24 from packed YC to RGB before
+the shader applied its Cr/Y/Cb matrix. The next isolated trial
+feeds the original packed components into that shader to test
+the color error. Full color fidelity and general instruction
+semantics remain open.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
