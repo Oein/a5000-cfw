@@ -858,7 +858,13 @@ boot, and the attempted timer restoration still read ten
 seconds. The run also measured jiffies advancing at 1.315
 times wall time before the wake loop. The next focused trace
 records timer writes and expiry alongside the lens events to
-locate the sequence preceding the watchdog reset.
+locate the sequence preceding the watchdog reset. The original
+run finished with five failed checks in 732 s. MTP, SD removal
+and reinsertion, and capture of two JPEG/ARW pairs passed
+after the reset. Playback never selected its buffer, and the
+final shell check failed while the ten-second timeout was
+still configured. Those results do not satisfy the post-wake
+acceptance gate.
 
 The later three-cycle run verified the ten-second setting before
 the loop. The first two hot resumes passed at 18 s and 26 s.
