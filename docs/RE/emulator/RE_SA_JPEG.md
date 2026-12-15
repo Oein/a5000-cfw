@@ -738,6 +738,20 @@ X extent. It tests whether honoring the supplied coordinate
 restores per-image rendering. The intended GPU register-bank
 behavior is still unverified.
 
+The matching stock program is embedded in `libObj.so` at file
+offset `0xBCDE20` (VS entry `0x38`, FS entry `0x44`).
+A host replay using the existing shader tests traced the
+vertex program. At instruction `0x3B` the interpreter computes
+the atlas origin in register 1. At `0x3C` it writes the scaled
+local UV to both X1 and Y1, overwriting that origin. At `0x3E`
+it adds the scaled value to itself. This accounts for both the
+missing origin and doubled extent. In the isolated replay,
+making only the `0x3C` write X-only preserves Y1. Two offset
+cases then matched the expected X and Y coordinates, and
+the 22 original shader checks still passed. The next emulator
+run uses the exact vertex-program probe without modifying the
+sampler coordinates. The general shader write rule remains open.
+
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
 completions but no resize/rotate requests. The index canvas still
