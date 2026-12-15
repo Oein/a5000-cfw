@@ -378,10 +378,22 @@ probe sampled release, so the start return and SA status
 still need separate probes. During the run the logged workspace pointer
 `0x90A99800` resolved to an 8 KiB region with only two nonzero
 bytes. All eight cleanup hits had Thumb return address
-`0x43818B25`, from the call at `0x43818B20`. That
-call is reached only when output retrieval returns
-nonzero at `0x43818A9E`. Resource release therefore
-succeeded while the later output retrieval failed.
+`0x43818B25`, from the call at `0x43818B20`.
+The failure branch reaches that cleanup directly, and
+the success branch also reaches it after dispatch and
+the call at `0x43818BB2`. The cleanup address alone
+therefore cannot identify failure.
+
+The pinned follow-up observed four Apollo operations
+(two each of operation IDs 5 and 6), with zero returns
+from DSP start, release and output retrieval each time.
+The parameter and result resources opened successfully
+on all four. The optional vector handle was `0xFFFF`
+and its open was skipped. All four operations reached
+the dispatch table at `0x43818ACA`. ID 5 selects the
+call to `0x438194FC`; ID 6 selects `0x4381968C`.
+The next probes need to check those handlers' output and
+the common follow-up at `0x43818500`.
 
 The retrieval function opens the parameter, result and
 optional vector resources through `0x4389527C`, using
