@@ -926,8 +926,10 @@ response between the limits. The first follow-up held the first
 sum/count at zero and set the second to 1. The settled P-mode frame
 again showed 25 s, F1.0. All 99 result records matched the inputs.
 Together with the 0/512 run, this demonstrates two shutter readings
-with only the second sum varied. The remaining intermediate values
-are under test.
+with only the second sum varied. A second-sum/count value of 4 showed
+6 s, F1.0 before half-press. At 16, the shutter bar reached its fast
+end, but the numeric shutter and aperture fields were blank in all
+three samples. All three additional runs passed the 99-record checks.
 
 
 ### 20.1 AF-S half-press trace
