@@ -61,6 +61,26 @@ ok(){ echo "[$(el)s] PASS $*"; }
 bad(){ echo "[$(el)s] FAIL $*"; FAIL=$((FAIL+1)); }
 shell_up(){ local to=$1 t=$(date +%s); while [ $(( $(date +%s) - t )) -lt $to ]; do
   T=8 gsh 'echo SHOK' | grep -q '^SHOK' && return 0; sleep 2; done; return 1; }
+apo_timeout_bytes(){
+  T=8 gsh '/usr/bin/bk.elf r 01070030' |
+    awk '/^[[:xdigit:]][[:xdigit:]],/ && NF == 1 {
+      if (split($1, bytes, ",") != 5 || bytes[5] != "") next
+      for (i = 1; i <= 4; i++) {
+        if (bytes[i] !~ /^[[:xdigit:]][[:xdigit:]]$/) next
+      }
+      gsub(/[[:space:],]/, ""); print tolower($0); exit
+    }'
+}
+awake(){
+  case "$(mon 'info status')" in
+    *suspended*)
+      mon system_wakeup >/dev/null
+      echo "[$(el)s] note: woke from power save before $1"
+      shell_up 180 || { bad "$1: no shell after wake"; return 1; }
+      sleep 5
+      ;;
+  esac
+}
 frame(){ mon "screendump $W/$1.ppm" >/dev/null; sleep 0.5
   python3 -I - "$W/$1.ppm" <<'PY'
 import hashlib, sys
@@ -204,8 +224,17 @@ if [ "$N" -gt 0 ]; then
   # power-save time back to the NAND's 5 min: with 10 s the camera powers off in every
   # idle wait of the later checks and keys sent while it powers down are lost.  MENU
   # reopens on the Setup tile, OK reopens page 2 on the item, the list cursor is on 10 s
-  key menu 300 8; key ok 300 8; key ok 300 6; key up 300 4; key up 300 4; key up 300 4
-  key ok 300 6; key menu 300 6; key menu 300 6
+  awake "restoring power-save time"
+  key menu 300 3; key ok 300 3; key ok 300 3
+  key up 300 2; key up 300 2; key up 300 2
+  key ok 300 2
+  restored_apo=$(apo_timeout_bytes)
+  if [ "$restored_apo" = 2c010000 ]; then
+    ok "apo: restored five-minute power-save time"
+  else
+    bad "apo: expected five-minute power-save time, Backup 01070030=${restored_apo:-unreadable}"
+  fi
+  key menu 300 3; key menu 300 3
 fi
 
 # 5. USB MTP query (after the APO cycles: a USB session changes the UI state) over the virtual cable
@@ -227,9 +256,6 @@ if [ -n "$SD" ]; then
 else echo "[$(el)s] SKIP sd: no -s image"; fi
 
 # 7. capture -> file -> playback
-# Guard: if the camera is in power save anyway, wake it (as the APO check does) before a key
-awake(){ case "$(mon 'info status')" in *suspended*) mon system_wakeup >/dev/null
-  echo "[$(el)s] note: woke from power save before $1"; shell_up 180 || bad "capture: no shell after wake"; sleep 5;; esac; }
 if [ $CAP = 1 ]; then
   python3 -I "$E/tools/a5kkey.py" --mon $MONP card in "$W/sd.img" >/dev/null; sleep 20
   read -r j0 _ _ _ avf a0 <<<"$(jpgs "$W/sd.img")"
