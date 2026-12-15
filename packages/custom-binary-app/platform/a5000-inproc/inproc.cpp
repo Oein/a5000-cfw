@@ -348,6 +348,7 @@ void *worker(void *) {
     // poll / init not re-running) -- the symptom that forced a reboot. display/0005 §8.8.
     if (plat.display) { plat.display->shutdown(); delete plat.display; plat.display = 0; }
     delete app;
+    delete plat.media;                      // the gallery's DCF index is owned by this injection
     unlink("/android/a5k/stop");
     uicore::logf("inproc: loop ended, stock gate + input hook restored (stop file cleared)");
     return 0;
