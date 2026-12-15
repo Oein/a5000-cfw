@@ -244,8 +244,9 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
 
 ## 6. Open items
 
-1. **Playback display.** Solved (§7): the picture is shown. The index view's thumbnails are decoded, scaled and
-   written to a canvas at 0x8CA00000, but they do not appear on the screen (§7.5).
+1. **Playback display.** Single-image playback shows the picture (§7). The pinned index view decodes the
+   thumbnails and displays black cells. The sampled index canvas at `0x8CA00000` contains only fill values
+   (pinned index observation below).
 2. **Auto review.** With the original continuous drive and review Off, the camera stayed in shooting.
    A pinned-QEMU stock key run changed drive group 7 from raw 4 to 1 (single) and Auto Review group 51
    from raw 3 to 0 (10 s). After one shutter press the stock playback information overlay appeared
@@ -356,10 +357,11 @@ full-range BT.601 [H: range and matrix]. Live view (1 B per pixel) is unchanged.
 
 ### 7.5 Open
 
-- **Index thumbnails.** For each image: decode 0x11 160×120 (the Exif thumbnail) → 0x92000000, fill 136×120 at
+- **Index thumbnails, earlier build.** For each image: decode 0x11 160×120 (the Exif thumbnail) → 0x92000000, fill 136×120 at
   0x8CA00000 + n·0x110, and a unit job 160×94 → 134×96 into that canvas. The canvas holds the thumbnails. The
   screen's YUV layer still reads 0x9D800000 and the OSD 0x9FD91000. The step that puts the canvas on the screen
   (GPU texture or OSD blit) is not found, so the tiles are black.
+  The later pinned build stopped earlier in this path. See the pinned index observation below.
 - The unit's other registers (+0x2004, +0x200C/+0x2010, 0xF30BD0xx) and the filter are not decoded. The model is
   nearest-neighbour.
 
