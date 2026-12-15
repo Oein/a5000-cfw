@@ -686,6 +686,16 @@ outside the prepared tile. The observed green pixels were
 luma floor and color matrix predicts that result. The next
 isolated run halves the sampled coordinate extent for this
 exact shader and records the logical and allocated dimensions.
+
+The diagnostic coordinate change removed the horizontal color
+bands and the interior vertical lines. All 11,500 sampled
+interior pixels in each of the eight tiles were white, matching
+the central samples from the embedded JPEGs. The source was
+mostly white and cannot test color accuracy or cropping. A
+separate SD clone now holds eight baseline JPEG thumbnails with
+distinct colored quadrants. Only the embedded thumbnail bytes
+were replaced within their existing slots. The surrounding
+JPEG bytes were checked before running the same emulator probe.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
