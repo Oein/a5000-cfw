@@ -948,3 +948,11 @@ combined HDMI run reached 3840 × 2160 through the stock keys and
 matched the reference to one RGB level in both sampled frames.
 The settled DMA image and complete HDMI frame match the
 `377e6c5` stock run byte for byte.
+
+The pinned combined build `ab6a319` repeated the stock
+Image Index test from the same seeded card. It entered
+funcMode 22, completed ten `0xF30A1000` resize jobs and
+passed all eight reference comparisons, including both
+portrait orientations. The same binary also passed the
+30-wake capture and playback regression with zero failed
+checks (RE_EMULATOR_FIDELITY §19.3).
