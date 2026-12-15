@@ -1,0 +1,129 @@
+# HANDOFF — 2026-12-15
+
+Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.md` first; this file is only the state at the end of the session that ran 2026-12-13 … 2026-12-15.
+
+## 1. Goal and definition of done
+
+- Active goal: **"CFW and emuNAND complete in the emulator, and the emulator itself working fully."**
+- Owner's definition of "CFW complete": it boots, **and every stock menu item works through our UI in the emulator and gives the same result as the stock firmware** (twin-run comparison: same keys on stock and on ours, compare stored Backup bytes / CVPDM group reads / screens).
+- Not done yet. See §4 for what is open.
+
+## 2. Standing rules learned this session (in addition to CLAUDE.md)
+
+- **Real camera: do not touch it.** It was handed to another agent. Device state changes only on an explicit instruction for that exact step; a status report ("telnet is on") is not approval.
+- Emulator work: do everything without asking.
+- None of our files on `/setting` on the real device; everything on the SD card. No card ⇒ stock boot.
+- Parallel work with opus subagents, each on its own emulator ports and scratch dir.
+- Emulator harness rules: stop VMs with the HMP `quit`; never `pkill -f`/`pgrep -f` with a pattern that matches your own command line; no `sleep N` followed by another command in one Bash call (use until-loops / background jobs); always work on a copy of `packages/emulator/state/a5000_clean.nand`.
+- Recommended emulator mode: `export A5K_DET=1` with `packages/emulator/run.sh` (deterministic SMP; run.sh adds `rr-irq-hold=1`). gdb breakpoints miss code on vCPUs 2/3 — use the `a5ktrace` plugin. HMP `xp` of GIC registers returns 0 — use the gdb stub.
+- **Binaries handed to others must correspond to a commit**: pinned builds live in `packages/emulator/qemu/build-linux-acc/qemu-system-arm.<shortcommit>`. `build-linux-eng` is a working build and may contain uncommitted WIP.
+
+## 3. What is done (all committed and pushed; HEAD 22883c3 at the time of writing)
+
+### Card CFW / emuNAND
+- Guard module (FTL-leaf shadow on an SD extent, `/setting` overlay, SD gate, card-away states, NOHOT, monotonic away clock), card checker (`a5kstore watch`), Mass-Storage defence, `/proc/a5k_emunand`, launcher exit codes 0/1/2/3/4/5. Emulator acceptance 2 PASS (boot/0028).
+- Launcher app `packages/android-app-launcher/` (b2e-8).
+- Second-session hang fixed: a loader-lock deadlock (a constructor touched the FUSE card from inside dlopen). `a5kinject` now has bounded waits (exit 0 ok / 3 fault / 4 timeout / 5 cannot stop thread / 6 attach timeout), and the usbx step is non-fatal (usb/0004).
+- **Settings persistence across guarded sessions**: a sweep of all 64 value rows (menu/0014). Six models read their value only at boot (Folder Name, File Number, HDMI Res., CTRL FOR HDMI, Language, Airplane Mode). After resync they are repaired through stock Element writes (`resync.cpp` `kCached`). NAND is byte-identical per session.
+
+### Custom USB channel
+- Ext-cmd 0xA5 over MTP vendor ops, protocol 3. The hang was a lock-order deadlock with Sony's PTP thread (usb/0003). 65 min soak: 0 hangs.
+
+### Our UI (Track B) — menu
+- Menu = the stock inventory (101 items, 107 rows), generated from `uicore/tools/a5000_menu.py`. Writes go only through stock handlers (Element setValue / execProc / stock model call / stock views).
+- **Twin-walk score SAME 99 / 101** (menu/0012 → 0013). Baseline in menu/0011 was 15.
+- Playback greying fixed: model/BROWSER is prepared when our menu opens, as the stock menu does. Stock option lists for delete / view mode / index / protect / print.
+- Our overlay now owns its **own 600 KiB OSD plane** (MA calls as the stock screen table uses) instead of the stock `grm_sens_work` buffer. Holding that buffer blocked captures and the Wi-Fi apps' image-DB check (display/0013).
+- Overlay visible again after the Wi-Fi app exits (deferred present-disable). Gallery rescans on PLAY.
+- Mode-dependent greying matches stock 101/101 in M and SCN.
+
+### Emulator
+- Timing: lost ticks fixed; det mode; monotonic virtual clock; `rr-irq-hold` (hot-unplug race); GIC config kept through warm off; boot-time SoC watchdog armed as on the device; SS power-on reaches the UI. Mixed session 12/12; `a5k_regress.sh` green.
+- Run-time card in/out (`a5kkey.py card in <img>`), USB sessions repeat (replug hold 1.5 s).
+- Lens HLE stays attached (capability blocks 02/03/04, per-frame 05/06), lens power-off fast.
+- **Still capture**: full press writes `_DSCxxxx.JPG` + `.ARW` through the firmware's own file path. The chain is the CA sub-micro handshake, the IDT frame end, SPICA units and the SA0 JPEG codec HLE. The picture is synthetic.
+- **Playback shows the picture** (rotate/resize unit, mdma linked lists, YUV layer). Orientation sensor = level (Exif 1).
+- Face-detection pyramid unit modelled. Before, capture/PLAY died after ~4 live-view sessions.
+- `a5k_regress.sh -c` checks capture → file → playback.
+
+## 4. Open items, in priority order
+
+### CFW (owner of the last work: the "CFW finish" agent)
+1. **Uncommitted batch in the working tree** (see §5): the first-MENU leak fix (heartbeat inside long passes, 4 s window, press/release pairing, menu-prep on its own thread with retry), lazy per-row menu reads, the canvas fill fast path. Verification was in progress (8/8 clean at last report, 24 planned). Rebuild, finish the verification, then commit together with `docs/RE/input/0004`.
+2. **S57 Send to Computer / S58 View on TV**: fixes are committed; the final 5× twin verdict is still pending (→ 101/101). Also seen: in some of our runs the Wi-Fi app exits into stock playback instead of shooting.
+3. **Area Setting / DST**: the values reach the card store but a boot-cached clock model shows the NAND values in session 2. No stock write route found yet. Display rotation was not judged.
+4. Movie-mode greying check (M and SCN done).
+5. Our UI's own capture path vs stock (twin), and re-judging the "SAME on availability only" items that the lens/capture now enable (S05 S06 S28 S45 S50 S80 S85 S76).
+6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
+   - A: five consecutive guarded sessions: settings, ≥3 captures, playback/delete, MTP + usbx ping, card out/in, power off, stock boot clean, launcher again, all back. NAND identical, FAT clean.
+   - B: the negative/safety set.
+   - C: full twin-walk regression + persistence sweep.
+   - D: MemFree during a 10-shot burst.
+
+   Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
+
+### Emulator (owner of the last work: the "Emulator: playback, AF, movie, flash" agent; inner worktree `/root/projects/a5k-qemu-eng`, branch `eng`)
+1. **AF + AE metering**. The clean NAND is in MF (Backup 0x010700AF = 1); set AF via the stock menu. Live-view AE statistics are not written by the model (OPD result +0xF48 = 0x1000, luma at +0x600), so P/Auto settle on 30" F1.0. WIP for the AE stats is in `hw/misc/cxd90014_opd.c`, behind a default-off property. Then decode the lens 05/06 fields (focus position, aperture f/3.5–5.6, AF/MF), focus drive, and an AF evaluation peak [H].
+2. Auto review; index thumbnails (decoded but never put on screen).
+3. Flash: charge state and pop-up → OSD; flash capture.
+4. Movie: MOVIE shows REC but writes no clip. Find the gate; expect a video-encoder HLE.
+5. Intermittent post-wake power-off stall (lens module target 0x0C06 / actual 0x0C07), RE_EMULATOR_FIDELITY §19.3. MOVIE after a wake is untested.
+6. Verify `a5k_regress -n 3 -c` on the pinned `build-linux-acc` file itself. It was run green on a build of the same commit in another directory.
+
+### Real device (only on the owner's explicit go; device currently with another agent)
+- The no-HOT probe (boot/0026) shows whether the bootloader honours `pm.sus_error`.
+- The card still holds the OLD module (37ad59c7). Re-upload the current builds before any device test.
+- New `a5kinject`, own OSD plane, capture with our UI, USB protocol 3: none of these have been run on the device.
+
+## 5. Working tree at handoff (uncommitted, owned by the CFW-finish agent)
+
+```
+packages/custom-binary-app/platform/a5000-inproc/{camera_inproc.cpp, display_rigel.cpp, input_createevent.cpp, resync.cpp, resync.h}
+packages/custom-binary-app/uicore/include/uicore/{app.h, camera_model.h, log.h, platform.h}
+packages/custom-binary-app/uicore/src/{app.cpp, canvas.cpp, gfx/gfx.cpp, log.cpp, model/camera_model.cpp, ui/screens/menu_cascade.cpp}
+docs/RE/input/0004. first-menu-leak-heartbeat-and-key-pairing.md   (new)
+```
+
+Before committing:
+1. `cd packages/custom-binary-app && ./build.sh a5000-inproc`.
+2. Run the host build and `menu_compare` (uicore changed).
+3. Re-run the first-MENU verification.
+
+## 6. Where things are
+
+- **Scratch harnesses** (may be lost on reboot):
+  - `/tmp/claude-0/s/866548953807/scratchpad/emu3/`
+    - `final/`: CFW finish, twin/acceptance queue scripts `q.sh`, `h2.sh`, `p2.sh`, `g3.sh`.
+    - `pb/`: menu twins, sweep sw1–sw4.
+    - `audit/`: twin-walk harness, image-DB card recipe.
+    - `eng/`: emulator capture/regress drivers, `tools/fatcat.py`.
+    - `usbhang/s2/`: two-session launcher runs.
+    - `fin/`: acceptance 2.
+  - Each has an `env.sh` pattern (TAG, ports).
+- **Emulator builds**:
+  - `build-linux-acc` (pinned, per commit).
+  - `build-linux-eng` (working).
+  - `build-linux-fid`, `build-linux-hot` (older; do not rebuild in place).
+  - Export inner → outer: `QEMU_TREE=/root/projects/a5k-qemu-eng packages/emulator/tools/export-qemu.sh` (exports HEAD only).
+- **Key reports**:
+  - boot/0028 (CFW integration),
+  - menu/0011–0014,
+  - display/0013,
+  - usb/0003–0004,
+  - emulator/RE_EMULATOR_FIDELITY (§14–19), RE_ENGINE_START, RE_SA_JPEG, RE_LENS_EMOUNT,
+  - input/0004 (uncommitted).
+- **Builds** (from `packages/custom-binary-app`):
+  - `./build.sh a5000-inproc`
+  - module: `docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand emunand shadow` (the `shadow` target must stay md5 6c31410791ebbbf74a8fdd28479ae646)
+  - usb: `make -C /work/usb` in the same container
+  - `sh -n emunand/launcher/LAUNCH.SH`
+
+## 7. Suggested first steps next session
+
+1. `git status`: deal with the §5 batch (build, verify, commit, push).
+2. Check whether the two background agents left a final report in the conversation. If not, their state is the files listed above plus the inner `eng` branch log.
+3. Restart work as two agents:
+   - **CFW finish**: §4 CFW items 1–6, ending with boot/0029.
+   - **Emulator**: §4 emulator items 1–6.
+
+   Keep the pinned-binary rule. Update `docs/assets/re-progress.svg` and `packages/custom-binary-app/STATUS.md` after the acceptance.
