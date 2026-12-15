@@ -46,7 +46,7 @@ case $MODE in
 esac
 # A5K_XA: extra QEMU arguments (debug, e.g. a trace plugin), split on blanks
 [ -n "${A5K_XA:-}" ] && read -r -a _xa <<<"$A5K_XA" && XA+=("${_xa[@]}")
-mon(){ timeout 20 python3 -I "$E/tools/mon.py" $MONP "$1" 2>&1; }
+mon(){ timeout 20 python3 -I "$E/tools/mon.py" "$MONP" "$@" 2>&1; }
 phys(){ mon "xp /$1 $2" | awk -F': ' '/^[[:xdigit:]]+: /{printf "%s ", $2}'; }
 sequencer(){
   # RE_PLAYBACK_SWITCH.md §8. Keep both target and actual arrays for a stalled transition.
@@ -71,11 +71,16 @@ apo_timeout_bytes(){
       gsub(/[[:space:],]/, ""); print tolower($0); exit
     }'
 }
+wake_request(){
+  local context=$1 response rc
+  response=$(mon 'system_wakeup' 'info status')
+  rc=$?
+  printf '[%ss] wake %s: HMP exit %s\n%s\n' "$(el)" "$context" "$rc" "$response"
+}
 awake(){
   case "$(mon 'info status')" in
     *suspended*)
-      mon system_wakeup >/dev/null
-      echo "[$(el)s] note: woke from power save before $1"
+      wake_request "$1"
       shell_up 180 || { bad "$1: no shell after wake"; return 1; }
       sleep 5
       ;;
@@ -221,7 +226,7 @@ if [ "$N" -gt 0 ] && [ "$short_apo" = 0a000000 ]; then
       sleep 2
     done
     case "$st" in *suspended*) ;; *) bad "apo: cycle $c did not suspend in 600 s"; break;; esac
-    sleep 2; mon system_wakeup >/dev/null
+    sleep 2; wake_request "APO cycle $c"
     if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; shell_diag "apo $c"; break; fi
     u=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
     if [[ ! "$u" =~ ^[0-9]+$ ]]; then bad "apo: cycle $c missing uptime after wake"; break; fi
