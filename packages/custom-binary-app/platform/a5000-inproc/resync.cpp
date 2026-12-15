@@ -430,7 +430,8 @@ namespace { bool resyncFuncModeAllowedC(int m) { return resyncFuncModeAllowed(m)
 // true) -- requestModelExecute("model/BROWSER", 0xF01) -- and the camera goes back to rec through
 // setInitForRec (the stock rec re-entry, the call the resync above makes). Measured (0013 s2): after
 // these two calls the Elements answer exactly as after a stock menu open/close, and stay so.
-// We make the same two calls, once, when our menu opens and @M010 does not answer yet.
+// We make the same calls if the open menu finds the browser unavailable, including a model
+// prepared before the first photo whose selection is still empty.
 namespace {
 const unsigned long OFF_BMU_setInitForPlay   = 0x174438;   // setInitForPlay(this, view, mode, Notify, bool)
 const unsigned long OFF_VM_getFromBackup     = 0x198DEC;   // CmnViewViewMode::GetViewModeFromBackup(this, int*)
@@ -458,7 +459,10 @@ int bpOnView(void *p) {
     typedef int (*init_fn)(void *, void *, int, int, int);
     return ((init_fn)((eng->vu() + OFF_BMU_setInitForRec) | 1))(bmu, view, 0, 1, 2);
 }
-bool browserReady(Engine *eng) { int v = -1; return eng->readModelParam("@M010", 6, 0x403, &v); }
+bool browserReady(Engine *eng) {
+    int v = -1;
+    return eng->readModelParam("@M010", 6, 0x403, &v) && v == 0;
+}
 }  // namespace
 
 int browserPrepare(Engine *eng, ResyncLog log) {
