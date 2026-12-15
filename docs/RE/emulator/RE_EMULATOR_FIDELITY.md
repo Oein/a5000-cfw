@@ -848,6 +848,16 @@ channel after three PLAY requests. An in-place harness edit during
 execution also caused a parse error after those checks. The final
 shell check has no result for this run.
 
+The later three-cycle run verified the ten-second setting before
+the loop. The first two hot resumes passed at 18 s and 26 s.
+The third attempt reached the shell deadline with HMP reporting
+`paused (suspended)` and the UART RX interrupt masked. A further
+wake attempt restored the shell, and Backup `0x01070030` then
+confirmed a successful five-minute restore. The third cycle
+retains its failure verdict. The first HMP wake response was
+discarded by the runner, so this run cannot establish whether
+the command reached the monitor or the guest returned to sleep.
+
 **Open: an intermittent post-wake stall of the power-off.** One `-n 3 -c` run with this binary did not suspend after
 the first wake (600 s). Its state: selector request 0x300E (power-off), sequencer target for module 0x0C (lens)
 0x0C06, actual 0x0C07, and USB, capture and PLAY failed after it. The same symptom in a milder form: a 3-cycle trace
