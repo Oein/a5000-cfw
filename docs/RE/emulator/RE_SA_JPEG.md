@@ -438,6 +438,14 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    The transfer must be traced alongside the descriptor
    to identify where review pixels disappear.
 
+   The success continuation after `libObj+0x21B4A4`
+   calls `MWF::ObjMsg::GetMessageId()` and compares the
+   result with `0x1002`, `0x1003` and `0x1018`.
+   The `0x1002` path prepares display state and evaluates
+   a guard before calling either `+0x2192DC` or
+   `+0x2190A0`. The next stock run traces the message ID
+   and each branch while repeating the buffer captures.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
