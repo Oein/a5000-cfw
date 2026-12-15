@@ -135,6 +135,17 @@ The observed geometry bounds the next model change,
 and a per-frame trace is still needed to exclude a
 short-lived crop or a separate coordinate transfer.
 
+In the panel firmware, `0x438F585C` reads the descriptor's
+X and Y offsets at `+8` and `+0xA` and combines them
+as `Y × stride + X` before alignment. The planar branch
+at `0x438F6E7C` uses the same offsets in the luma source
+address calculation. It derives the transfer repeat
+count from descriptor height at `+0xE`. A trace at
+`0x438F6CF4` can therefore distinguish a pan expressed
+in the input descriptor from one expressed elsewhere.
+The RC output descriptor should be sampled in the same
+window to explain the difference in line counts.
+
 ### 1.4 Answer to "what is ch51"
 
 | property | value |
