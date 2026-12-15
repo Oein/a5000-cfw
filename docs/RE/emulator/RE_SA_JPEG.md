@@ -394,6 +394,16 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    distinguish a missing layout parameter from a valid layout
    that selects a different delivery path.
 
+   The corrected run completed both capture conditions and
+   reproduced the black review. The lookup for layout parameter
+   `0x1009` returned success, and the layout predicate returned
+   zero. The firmware has a valid layout outside the two values
+   accepted by the Effect layout command. The renderer has its
+   own Auto Review branches: `+0x2119B0` selects the layout,
+   including layout 0 (Single), and `+0x21864C` reads the
+   captured YC memory handle, type and dimensions. The next
+   stock trace follows those renderer entry points.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
