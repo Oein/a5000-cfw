@@ -347,6 +347,14 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    IIB resize used one of the RC buffers while the display read
    another. These observations alone do not identify the transfer
    that supplies the captured image to the displayed buffer.
+
+   A longer no-pattern capture sampled four RC buffer candidates
+   before exposure and again during the review overlay. All four
+   regions were zero at both checkpoints. This run selected
+   `0x8CE00000` for the enabled YUV layer, and its independent
+   scanout dump matched the zero-filled candidate byte for byte.
+   The OSD buffer contained 22,863 nonzero bytes. The missing
+   pixels were already absent from the source read by scanout.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
