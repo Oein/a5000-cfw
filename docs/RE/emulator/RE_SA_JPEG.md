@@ -719,8 +719,14 @@ while the eight-tile comparison reached a maximum error of
 identical source tiles as the explanation for the repeated
 screen output. The next trace needs per-draw texture base and
 horizontal coordinate origin for each slot, and a check of the
-two fill-only regions before compositing. The intended GPU
-register-bank behavior is still unverified.
+two fill-only regions before compositing. The AIF trace shows
+an intermediate 120×62 resize followed by a 62×120 pass into
+the fourth slot. Its destination is 72 bytes into the filled
+slot. That geometry needs a separate portrait check. A
+follow-up isolated build records the unscaled coordinate range
+and all eleven texture registers for each conversion draw,
+keeping the same temporary color and sample-extent probes.
+The intended GPU register-bank behavior is still unverified.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
