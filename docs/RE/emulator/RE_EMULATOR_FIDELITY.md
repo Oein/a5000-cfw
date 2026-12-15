@@ -1105,3 +1105,18 @@ queues a four-byte request value as message type 3 via
 neither successful enqueue nor consumption of the
 pending transition. The next trace can distinguish the
 pending-ID store, the enqueue result and the consumer.
+
+A follow-up used the same experimental firmware model,
+read AF-S (`0x010700AF = 02`), and verified all 99 OPD
+records before a five-second half-press. For requests
+`0x3012`, `0x3015`, and `0x3026`, the selector
+stored the pending ID, the four-byte type-3 enqueue
+returned zero, and the consumer's transition lookup
+returned 1. The state writes were `0x02 → 0x11
+→ 0x3B → 0x02`. The flag and pending ID were zero
+before and after the half-press. This confirms that
+the accepted requests advanced and completed the
+observed state sequence. There was still no focus-drive
+or peak-search hit, and all 7,616 captured Info2 frames
+had length 22. The remaining issue is downstream of
+the observed queue and transition handling.
