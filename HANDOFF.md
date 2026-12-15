@@ -74,13 +74,13 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 ## 4. Open items, in priority order
 
 ### CFW (owner of the last work: the "CFW finish" agent)
-1. **Uncommitted batch in the working tree** (see §5): the first-MENU leak fix (heartbeat inside long passes, 4 s window, press/release pairing, menu-prep on its own thread with retry), lazy per-row menu reads, the canvas fill fast path. Verification was in progress (8/8 clean at last report, 24 planned). Rebuild, finish the verification, then commit together with `docs/RE/input/0004`.
+1. **First-MENU fixes verified.** The original batch is in `45961f6`, and the later teardown build passed 24 consecutive cycles in one pinned VM without input leaks (`docs/RE/input/0004`).
 2. **S57 Send to Computer / S58 View on TV**: fixes are committed; the final 5× twin verdict is still pending (→ 101/101). Also seen: in some of our runs the Wi-Fi app exits into stock playback instead of shooting.
 3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** still needs a stock comparison for Auto, Manual and Off.
-4. Movie-mode greying check (M and SCN done).
-5. Our UI's own capture path vs stock (twin), and re-judging the "SAME on availability only" items that the lens/capture now enable (S05 S06 S28 S45 S50 S80 S85 S76).
+4. Movie-mode greying check. M and SCN passed. Stock Movie P reached the shooting display, then three MENU attempts left it there (menu/0012).
+5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). Continue the value and action comparisons for the eight items previously judged on availability alone (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
-   - A: five consecutive guarded sessions: settings, ≥3 captures, playback/delete, MTP + usbx ping, card out/in, power off, stock boot clean, launcher again, all back. NAND identical, FAT clean.
+   - A: passed five consecutive guarded sessions and the final stock cold boot, with byte-identical NAND and clean FAT.
    - B: the negative/safety set.
    - C: full twin-walk regression + persistence sweep.
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
@@ -89,18 +89,18 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 
 ### Emulator (owner of the last work: the "Emulator: playback, AF, movie, flash" agent; inner worktree `/root/projects/a5k-qemu-eng`, branch `eng`)
 1. **AF + AE metering**. The clean NAND is in MF (Backup 0x010700AF = 1); set AF via the stock menu. Live-view AE statistics are not written by the model (OPD result +0xF48 = 0x1000, luma at +0x600), so P/Auto settle on 30" F1.0. WIP for the AE stats is in `hw/misc/cxd90014_opd.c`, behind a default-off property. Then decode the lens 05/06 fields (focus position, aperture f/3.5–5.6, AF/MF), focus drive, and an AF evaluation peak [H].
-2. Auto review; index thumbnails (decoded but never put on screen).
+2. Auto review saves JPEG and ARW and opens the review overlay, with black image pixels on-screen. The saved preview and thumbnail decode offline. The pinned index decoder also produces pixels, while the sampled index canvas contains only fill values (`RE_SA_JPEG` §6 and §7).
 3. Flash: charge state and pop-up → OSD; flash capture.
 4. Movie: MOVIE shows REC but writes no clip. Find the gate; expect a video-encoder HLE.
 5. Intermittent post-wake power-off stall (lens module target 0x0C06 / actual 0x0C07), RE_EMULATOR_FIDELITY §19.3. The pinned run passed 10 hot resumes, then MOVIE showed REC but produced no clip.
-6. Verify `a5k_regress -n 3 -c` on the pinned `build-linux-acc` file itself. It was run green on a build of the same commit in another directory.
+6. The pinned `build-linux-acc` file passed `a5k_regress -n 3 -c` with zero failed checks (`RE_EMULATOR_FIDELITY` §19.3).
 
 ### Real device (only on the owner's explicit go; device currently with another agent)
 - The no-HOT probe (boot/0026) shows whether the bootloader honours `pm.sus_error`.
 - The card still holds the OLD module (37ad59c7). Re-upload the current builds before any device test.
 - New `a5kinject`, own OSD plane, capture with our UI, USB protocol 3: none of these have been run on the device.
 
-## 5. Working tree at handoff (uncommitted, owned by the CFW-finish agent)
+## 5. Files from the original working-tree batch
 
 ```
 packages/custom-binary-app/platform/a5000-inproc/{camera_inproc.cpp, display_rigel.cpp, input_createevent.cpp, resync.cpp, resync.h}
