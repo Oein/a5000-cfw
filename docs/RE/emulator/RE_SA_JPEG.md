@@ -467,6 +467,12 @@ in the resize/rotate AIF group and 10 rotation jobs. The sampled
 decoder bytes matched the pinned run, and 81,982 pairs in the first
 256 KiB of the index canvas were neither zero nor fill. The grid
 still showed black cells. This reproduces the downstream display
-failure in the older revision and bounds the loss of tile transfer to
-the two subsequent revisions through `a1c673d`. The intermediate
-`096f4d9` build is ready for the same comparison.
+failure in the older revision. The intermediate `096f4d9` build
+reproduced all 20 AIF starts and 10 rotation jobs. Both older builds
+produced byte-identical 512 KiB canvas dumps and grid screenshots.
+With the same fixture, tile transfer is present at `096f4d9` and
+absent at `a1c673d`, the revision that adds pyramid-unit MMIO and
+IRQ handling. The trace comparison establishes where the observed
+behavior changes. It does not identify the runtime dependency between
+pyramid activity and the index request. A pinned repeat also captures
+the pyramid start and completion events.
