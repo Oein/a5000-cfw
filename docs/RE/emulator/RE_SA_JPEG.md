@@ -442,3 +442,19 @@ this pinned path the missing pixels can already be seen in the index
 canvas before display composition. The next question is why the
 decoded thumbnail never reached the resize/rotate job observed in
 the earlier build.
+
+A pinned control changed only the Exif Orientation tags (1 versus 3)
+in identical index fixtures. Both runs reached funcMode 22 and showed
+black cells. Each traced eight 160 × 120 thumbnail decodes and eight
+136 × 120 tile fills. The sampled decoder bytes matched between runs
+and contained 19 distinct luma values. The first 256 KiB of the tile
+canvas contained only zero and fill pairs in both runs. Neither trace
+recorded a resize/rotate AIF start at `0xF30B1000`.
+
+Orientation 3 had 399,614 nonzero bytes in the first MiB of the YUV
+buffer pointed to by `0xF3441220`, while Orientation 1 had zero.
+Both index runs cleared the YUV panel enable bit at `0xF3440144`
+when entering the grid. The emulator compositor checks that bit before
+reading the YUV layer, so the nonzero sample cannot establish a visible
+thumbnail. The missing tile transfer was reproduced for both
+orientations.
