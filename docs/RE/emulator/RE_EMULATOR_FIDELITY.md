@@ -861,5 +861,9 @@ limit. The property enables the entire result, including the `0x1000` kind at `+
 do not isolate the effect of the luma at `+0x600`. Both nonzero settings hit the same limit. The stock
 OSD still reports F1.0 with the experimental lens blocks enabled. AF drive was outside these runs.
 
-The next comparison needs a live-view result with the luma array held at zero and separate changes to
-the array and the rest of the result. Keep the exact pinned acceptance binary for the existing checks.
+Two more cold runs separated result publication from luma. With a full result enabled and every
+`+0x600` luma word zero, a half-press displayed **1/4000 s, F1.0**. A full result with every luma word
+set to one produced a byte-identical half-press screenshot. The short-limit result therefore also
+occurs with zero luma. `439ABEF8` copies 0x18C bytes from `+0x600`; `439AC034` separately computes the
+two per-zone ratios from the records at `+0x78C`. A marker-only trial will distinguish the effect of
+publishing kind `0x1000` from the synthetic grid contents. These experiments use a separate binary.
