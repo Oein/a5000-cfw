@@ -9,7 +9,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 - `cae6d1f` makes the regression harness use the kit lens by default for `-c`. The exact pinned QEMU passed the full three-wake capture regression, including MTP, SD removal and reinsertion, new JPEG and ARW files, playback, and a final shell check. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
 - `ebf60ef` returns to shooting after a completed S57/S58 stock hand-off. Both items now have one complete patched key run on the pinned emulator, including return to shooting and reopening the custom menu. The S58 dialog screenshots matched stock byte-for-byte. The five-repeat verdict is still open. See `docs/RE/menu/0013` §9.
 - The standalone AE/AF WIP commit `6a37955` builds from a separate checkout. Enabling its OPD result with luma 16 or 512 moved the stock P-mode OSD from 30 s to 1/4000 s. The reported aperture stayed F1.0 with the experimental lens properties. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §20.
-- The first guarded acceptance trial installed `b2e-8` over MTP and reached launcher exit 0 with emuNAND, resync, USBX, and the UI up. The execution session terminated during settings navigation. A second attempt terminated during stock boot. The five-session acceptance is still open (`docs/RE/boot/0029`).
+- The latest standalone acceptance rerun recorded the half-press, the stock `ExitCompleted` broadcast, and `/proc/a5k_emunand` reporting UP before the NAND snapshot. Launcher exit 0 and the CFW aspect and quality changes passed. The five-session acceptance is still open (`docs/RE/boot/0029`).
 
 ## 1. Goal and definition of done
 
