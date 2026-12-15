@@ -78,13 +78,13 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 ### CFW (owner of the last work: the "CFW finish" agent)
 1. **First-MENU fixes verified.** The original batch is in `45961f6`, and the later teardown build passed 24 consecutive cycles in one pinned VM without input leaks (`docs/RE/input/0004`).
 2. **S57 Send to Computer / S58 View on TV**: five pinned twin pairs per item passed, including CFW return to shooting and menu reopen (menu/0013 §9). The full 101-item repeat remains open.
-3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). Pinned CFW key input reproduced Manual → Off → Manual and the matching Backup values. The cold-boot cache repair still needs its repeat.
+3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). Pinned CFW key input reproduced Manual → Off → Manual and the matching Backup values. The guarded cold-boot repeat restored Off and kept it after the stock menu walk.
 4. Movie-mode greying check. M and SCN passed. Stock Movie P reached the shooting display, then three MENU attempts left it there (menu/0012).
 5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). Continue the value and action comparisons for the eight items previously judged on availability alone (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
    - A: passed five consecutive guarded sessions and the final stock cold boot, with byte-identical NAND and clean FAT.
    - B: the negative/safety set.
-   - C: full twin-walk regression + persistence sweep.
+   - C: the 64-row persistence sweep passed with both guarded shutdowns. The full twin-walk regression remains open.
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
    Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
