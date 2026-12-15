@@ -67,7 +67,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
    - A: five consecutive guarded sessions: settings, ≥3 captures, playback/delete, MTP + usbx ping, card out/in, power off, stock boot clean, launcher again, all back. NAND identical, FAT clean.
    - B: the negative/safety set.
    - C: full twin-walk regression + persistence sweep.
-   - D: MemFree during a 10-shot burst.
+   - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
    Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
 
