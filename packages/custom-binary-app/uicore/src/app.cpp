@@ -151,6 +151,7 @@ int App::run() {
                 case EV_SHOT: saveScreenshot(evs[i].arg[0] ? evs[i].arg : opt_.shotPath); break;
                 case EV_QUIT: stop_ = true; break;
                 case EV_NFC_TAP: if (plat_.nfc) plat_.nfc->injectTap(); break;
+                case EV_RETURN_TO_SHOOTING: dispatch(ACT_RETURN_TO_SHOOTING, 1, 0); inputHandled = true; break;
                 default: break;
             }
             beat();

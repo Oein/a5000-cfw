@@ -29,6 +29,7 @@ const char *action_name(Action a) {
         case ACT_CUSTOM_4:     return "CUSTOM_4";
         case ACT_CUSTOM_5:     return "CUSTOM_5";
         case ACT_TOUCH:        return "TOUCH";
+        case ACT_RETURN_TO_SHOOTING: return "RETURN_TO_SHOOTING";
         default:               return "?";
     }
 }

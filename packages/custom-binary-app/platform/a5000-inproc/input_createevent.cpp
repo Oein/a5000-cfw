@@ -38,7 +38,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); void handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down); }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down); }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -441,7 +441,7 @@ public:
         // double-act on a key the stock view is handling. Sleep out the frame so the
         // App loop keeps cadence without busy-spinning.
         if (a5kinproc::handToStock_active()) {
-            a5kinproc::handToStock_poll();         // may clear active (resume)
+            bool returnToShooting = a5kinproc::handToStock_poll();
             int n = 0;
             // Stock-shooting passthrough: deliver the peeked MENU press (our wake key) to the app
             // so it can open our custom menu; drop everything else (the stock camera owns it).
@@ -461,6 +461,7 @@ public:
             g_dial_cw_seen = g_dial_cw;            // drop native-dial detents
             g_dial_ccw_seen = g_dial_ccw;
             if (ev0fd_ >= 0) { Ev0Rec ev; while (::read(ev0fd_, &ev, sizeof ev) == (ssize_t)sizeof ev) {} }  // flush dial
+            if (returnToShooting && n < max) out[n++].kind = EV_RETURN_TO_SHOOTING;
             if (n > 0) return n;
             long s = timeoutMs > 20 ? 20 : timeoutMs;
             if (s > 0) { struct timespec t = { 0, s * 1000000L }; nanosleep(&t, 0); }

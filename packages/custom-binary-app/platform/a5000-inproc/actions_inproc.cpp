@@ -32,7 +32,7 @@ using uicore::SA_UNSUPPORTED;
 
 // HAND-TO-STOCK (display_rigel.cpp): step our route-b overlay back + release input so
 // an opened stock view is visible and interactive; it auto-resumes when the view closes.
-void handToStock_begin(Engine *eng);
+void handToStock_begin(Engine *eng, bool returnToShooting = false);
 void handToStock_cancel();
 
 // Launch an Android PMCA app (OM Tweak etc.) through the chroot ActivityManager CLI. `am` runs in
@@ -218,7 +218,8 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
             int g = arg ? atoi(arg) : -1;
             if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
-            handToStock_begin(eng);
+            // Send to Computer and View on TV close to the stock shooting screen.
+            handToStock_begin(eng, g == 174 || g == 175);
             // On the view thread, like the stock menu (menu/0012 s3.8: Send to Computer / View on TV
             // called from our thread hung at "checking the image database file"). Direct call only
             // when the view thread cannot take it.

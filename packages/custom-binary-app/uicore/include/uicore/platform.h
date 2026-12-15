@@ -19,7 +19,7 @@ class ShootKeymapStore;   // uicore/keymap_shoot.h: persistence for the shooting
 // Adapters emit RAW platform key/touch events; the core maps raw->Action with the
 // platform's binding table (KeyMap) under the active screen's context. Control
 // events (SHOT/QUIT) come from the ctl channel so one loop drives device and host.
-enum EventKind { EV_NONE, EV_KEY, EV_TOUCH, EV_SHOT, EV_QUIT, EV_NFC_TAP };   // EV_NFC_TAP: ctl-simulated phone tap (host/emulator test only)
+enum EventKind { EV_NONE, EV_KEY, EV_TOUCH, EV_SHOT, EV_QUIT, EV_NFC_TAP, EV_RETURN_TO_SHOOTING };
 struct InputEvent {
     EventKind kind;
     int       raw;     // EV_KEY: platform raw scan code

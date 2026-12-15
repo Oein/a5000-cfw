@@ -16,6 +16,7 @@ enum Action {
     ACT_ZOOM_T, ACT_ZOOM_W, ACT_FN,
     ACT_CUSTOM_1, ACT_CUSTOM_2, ACT_CUSTOM_3, ACT_CUSTOM_4, ACT_CUSTOM_5,
     ACT_TOUCH,                 // value unused; x,y carried in the event
+    ACT_RETURN_TO_SHOOTING,    // stock view closed to the shooting screen
     ACT_COUNT
 };
 
