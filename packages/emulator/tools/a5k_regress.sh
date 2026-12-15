@@ -260,17 +260,40 @@ else echo "[$(el)s] SKIP usb: no Sony-PMCA-RE checkout ($PMCA)"; fi
 
 # 6. SD card in / out (last: an inserted card opens the stock "create image
 #    database?" dialog, as on the camera)
+sd_checkpoint(){
+  local stage=$1 expected=$2 slot block
+  slot=$(mon 'qom-get /machine sd-card')
+  block=$(mon 'info block sd0')
+  printf '[%ss] SD %s: slot=%s; %s\n' "$(el)" "$stage" "${slot:-unreadable}" "${block%%$'\n'*}"
+  [ "$slot" = "$expected" ] || return 1
+  if [ "$expected" = true ]; then
+    grep -Fq -- "$W/sd.img" <<<"$block"
+  else
+    grep -Fq 'not inserted' <<<"$block"
+  fi
+}
 if [ -n "$SD" ]; then
-  python3 -I "$E/tools/a5kkey.py" --mon $MONP card in "$W/sd.img" >/dev/null; sleep 10; read -r hi _ <<<"$(frame cardin)"
-  python3 -I "$E/tools/a5kkey.py" --mon $MONP card out >/dev/null; sleep 10; read -r hc _ <<<"$(frame cardout)"
+  python3 -I "$E/tools/a5kkey.py" --mon "$MONP" card in "$W/sd.img"
+  sleep 10
+  read -r hi _ <<<"$(frame cardin)"
+  sd_checkpoint inserted true; inserted=$?
+  python3 -I "$E/tools/a5kkey.py" --mon "$MONP" card out
+  sleep 10
+  read -r hc _ <<<"$(frame cardout)"
+  sd_checkpoint removed false; removed=$?
   [ "$hc" != "$hi" ] || echo "[$(el)s] note: card out/in frames identical"
-  mon 'qom-get /machine sd-card' | grep -q false && T=10 gsh 'echo SHOK' | grep -q SHOK \
-    && ok "sd: card in/out, shell alive (frames $hi $hc)" || bad "sd: card in/out"
+  if [ "$inserted" = 0 ] && [ "$removed" = 0 ] && T=10 gsh 'echo SHOK' | grep -qx SHOK; then
+    ok "sd: card in/out, shell alive (frames $hi $hc)"
+  else
+    bad "sd: card in/out"
+  fi
 else echo "[$(el)s] SKIP sd: no -s image"; fi
 
 # 7. capture -> file -> playback
 if [ $CAP = 1 ]; then
-  python3 -I "$E/tools/a5kkey.py" --mon $MONP card in "$W/sd.img" >/dev/null; sleep 20
+  python3 -I "$E/tools/a5kkey.py" --mon "$MONP" card in "$W/sd.img"
+  sleep 20
+  sd_checkpoint reinserted true || bad "capture: SD image or slot switch missing"
   read -r j0 _ _ _ avf a0 <<<"$(jpgs "$W/sd.img")"
   # no image database (AVF_INFO) on the card: the stock "create image database?" dialog
   # is up with OK selected (as on the camera); confirm it, wait for the build, then
