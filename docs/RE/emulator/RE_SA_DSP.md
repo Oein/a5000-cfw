@@ -374,6 +374,19 @@ zero. The Apollo SA call also returned zero on every sampled
 invocation, and execution reached the output retrieval and
 cleanup functions. During the run the logged workspace pointer
 `0x90A99800` resolved to an 8 KiB region with only two nonzero
-bytes. This proves that the firmware continued after the SA
-completion. It does not yet identify which words represent
-the motion estimate or which condition starts stitching.
+bytes. All eight cleanup hits had Thumb return address
+`0x43818B25`, from the call at `0x43818B20`. That
+call is reached only when output retrieval returns
+nonzero at `0x43818A9E`. The SA call can therefore
+complete successfully while the output retrieval fails.
+
+The retrieval function opens the parameter, result and
+optional vector resources through `0x4389527C`, using
+the halfwords at context offsets `+0x12`, `+0x10` and
+`+0x0E`, respectively. Its failure messages distinguish
+`SA Prm Open2`, `SA Rslt Open` and `SA Vect Open`.
+A vector handle of `0xFFFF` skips the last open. It
+returns 3 on an open failure. The three return probes
+at `0x4381A334`, `0x4381A350` and `0x4381A374`
+can identify which open fails before the caller dispatches
+the result to the stitch path.
