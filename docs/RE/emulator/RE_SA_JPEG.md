@@ -903,3 +903,11 @@ for 304 seconds on the newly initialized card, and never selected
 a playback buffer in three PLAY attempts. It finished with three
 failed checks. A separate cold-start paired capture run uses the
 same seeded card under the pinned and dual-resize binaries.
+Both stored two new JPEG/ARW pairs and opened playback with
+funcMode 21 and ch51 at `0x9D400000`. All four new JPEGs
+decoded to identical 5456 × 3064 RGB pixels. The playback
+screenshot differences were confined to the lower metadata
+strip. The dual-resize run missed its pre-capture screenshot,
+although the capture and playback checks passed. The cold
+comparison uses a different card state from the three-wake
+trial, so that capture failure remains open.
