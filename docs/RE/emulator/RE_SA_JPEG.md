@@ -788,7 +788,25 @@ output for an odd width or an unsupported mode word. The SA
 implementation is saved on the local QEMU branch
 `eng-index-sa-rotate` at `2f22a33`, based on pinned
 `a1c673d`. The diagnostic VM also contains the separate shader
-probes. The patched live result is pending.
+probes. Both live SA commands then wrote 128 rows to
+`0x95800000`. All eight tiles passed the screen comparison,
+including the two clockwise-rotated portrait interiors.
+Across four samples per tile the worst channel error was
+27 and the greatest mean error for any tile was 11.25 on
+the 0–255 scale.
+
+A second interpreter candidate retains the pre-multiply Y
+value for the paired-register add and keeps the ordinary
+post-multiply register for other reads. The host run with
+both stock program libraries passed all 26 prior checks,
+two atlas coordinate checks and four RGB/alpha checks.
+The expected fragment output was independently computed
+from the actual matrix coefficients and offset. This
+candidate has no shader address check. Its emulator run
+drops the shader instruction edits and retains the
+format-24 texture diagnostic and SA rotation implementation.
+The runtime result and general hardware semantics remain
+open.
 
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
