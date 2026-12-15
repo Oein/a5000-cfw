@@ -16,4 +16,8 @@ void logf(const char *fmt, ...) {
     if (g_log) g_log->line(buf);
 }
 
+static void (*g_beat)() = 0;
+void beat_set(void (*fn)()) { g_beat = fn; }
+void beat() { if (g_beat) g_beat(); }
+
 } // namespace uicore

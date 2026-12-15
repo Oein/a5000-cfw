@@ -145,6 +145,10 @@ void CameraModel::menuOpened() {
     if (cam_ && online()) cam_->menuOpened();
 }
 
+int CameraModel::menuPrepGen() const {
+    return cam_ ? cam_->menuPrepGen() : 0;
+}
+
 int CameraModel::readOption(int item) const {
     if (item < 0 || item >= MENU_ITEMS || !cam_ || !online()) return -1;
     return cam_->readSettingOption(item);

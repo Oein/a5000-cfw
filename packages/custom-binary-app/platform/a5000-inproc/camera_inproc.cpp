@@ -512,7 +512,11 @@ public:
     int systemAction(int kind, const char *arg) { return a5kinproc::runSystemAction(eng_, kind, arg); }
 
     bool connect()        { connected_ = eng_ && eng_->ok(); return connected_; }
-    void disconnect()     { sdcom_.disconnect(); connected_ = false; }
+    void disconnect() {
+        s_prepStop = 1;                                   // teardown: no prep call after our UI is gone
+        for (int i = 0; i < 100 && s_prepRunning; i++) { struct timespec t = { 0, 100000000 }; nanosleep(&t, 0); }
+        sdcom_.disconnect(); connected_ = false;
+    }
     bool connected() const { return connected_; }
     bool dryrun() const   { return false; }
 
@@ -931,6 +935,7 @@ public:
         int rb = -1;
         for (int i = 0; i < 30 && r == 0; i++) {
             usleep(100 * 1000);
+            uicore::beat();                                   // the worker waits here: keep the heartbeat (input/0004)
             if ((rb = modelPageRead(mi)) == v) break;
         }
         logf("cam: apply S%02d %s opt%d (%s) -> CmnMRUtil model/CAMERA cmd 0x%x {0x%x=%d} ret %d, stored 0x%08x = %d",
@@ -960,10 +965,37 @@ public:
     // What ViewSettingMenu does when it opens, before its Elements are asked (docs/RE/menu/0013): bring
     // up the browser model through setInitForPlay + setInitForRec (resync.cpp browserPrepare). Without it
     // the playback Elements grey themselves in a session that never opened the stock menu.
-    void menuOpened() {
-        if (!eng_ || !eng_->ok()) return;
-        a5kinproc::browserPrepare(eng_, logf);
+    // Runs on a thread of its own (boot/0029 s5b): on the UI worker the two view-thread calls plus the
+    // @M010 wait (up to 4 s) stalled the frame loop, the input heartbeat went stale and keys pressed then
+    // reached the stock camera. If the stock is not on a shooting screen (e.g. funcMode 23) the prep is
+    // retried every second until it is (up to 2 min) instead of being skipped for the session; the menu
+    // re-reads availability when it has been made (prepDone()).
+    static void *prepThread(void *arg) {
+        a5kinproc::Engine *eng = (a5kinproc::Engine *)arg;
+        for (int i = 0; i < 120 && !s_prepStop; i++) {
+            a5kinproc::ResyncLog lg = 0; if (i == 0 || i % 20 == 0) lg = logf;
+            int r = a5kinproc::browserPrepare(eng, lg);
+            if (r != -2) {                                // made / not needed / hard failure: done
+                if (i > 0) logf("menu-prep: result %d on retry %d", r, i);
+                if (r == 1) __sync_fetch_and_add(&s_prepGen, 1);
+                break;
+            }
+            struct timespec t = { 1, 0 }; nanosleep(&t, 0);
+        }
+        s_prepRunning = 0;
+        return 0;
     }
+    static volatile int s_prepRunning;
+    static volatile int s_prepStop;
+    static volatile int s_prepGen;
+    void menuOpened() {
+        if (!eng_ || !eng_->ok() || s_prepStop) return;
+        if (!__sync_bool_compare_and_swap(&s_prepRunning, 0, 1)) return;
+        pthread_t t;
+        if (pthread_create(&t, 0, prepThread, eng_) == 0) pthread_detach(t);
+        else s_prepRunning = 0;
+    }
+    int menuPrepGen() { return s_prepGen; }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
     // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide
@@ -1055,6 +1087,7 @@ public:
         int rb = -1;
         for (int i = 0; i < (r ? 50 : 3); i++) {             // refused write: short confirm only
             usleep(100 * 1000);
+            uicore::beat();                                   // the worker waits here: keep the heartbeat (input/0004)
             if (eng_->cvpdmGroupRead(group, &rb) && rb == readVal) break;
         }
         if (rb == readVal) storeCheckArm(group, readVal);
@@ -1130,6 +1163,9 @@ private:
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     a5kinproc::SdcomClient sdcom_;   // lazy, offset-resolved; inert until an SDCom-only apply
 };
+volatile int InprocCamera::s_prepRunning = 0;
+volatile int InprocCamera::s_prepStop = 0;
+volatile int InprocCamera::s_prepGen = 0;
 
 } // namespace
 

@@ -2,6 +2,8 @@
 #include "font_data.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "uicore/log.h"
 
 namespace uicore {
 
@@ -14,10 +16,14 @@ Canvas::Canvas() {
 Canvas::~Canvas() { free(px_); }
 
 void Canvas::clear(Color c) {
-    for (int i = 0; i < PANEL_W * PANEL_H; i++) {
-        px_[i * 4 + 0] = c.r; px_[i * 4 + 1] = c.g; px_[i * 4 + 2] = c.b; px_[i * 4 + 3] = c.a;
-    }
+    // one 32-bit store per pixel (the byte loop was 4 stores + index math per pixel: a full-panel clear
+    // per frame was a large part of a shooting-screen draw on the emulator, input/0004)
+    u8 b[4] = { c.r, c.g, c.b, c.a };
+    unsigned w; memcpy(&w, b, 4);
+    unsigned *p = (unsigned *)px_;
+    for (int i = 0; i < PANEL_W * PANEL_H; i++) p[i] = w;
     markDirty(0, 0, PANEL_W, PANEL_H);
+    beat();
 }
 
 void Canvas::setPixel(int x, int y, Color c) {
@@ -34,9 +40,28 @@ void Canvas::setPixel(int x, int y, Color c) {
 }
 
 void Canvas::fillRect(int x, int y, int w, int h, Color c) {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            setPixel(i, j, c);
+    // Same result as setPixel() per pixel (same clip, same dirty span, same blend), without the
+    // per-pixel call + dirty update (input/0004).
+    int x0 = x < 0 ? 0 : x, y0 = y < 0 ? 0 : y;
+    int x1 = x + w > PANEL_W ? PANEL_W : x + w, y1 = y + h > PANEL_H ? PANEL_H : y + h;
+    if (x1 <= x0 || y1 <= y0) return;
+    markDirty(x0, y0, x1 - x0, y1 - y0);
+    if (c.a == 0) return;
+    int a = c.a, ia = 255 - a;
+    for (int j = y0; j < y1; j++) {
+        u8 *p = &px_[(j * PANEL_W + x0) * 4];
+        if (a == 255) {
+            for (int i = x0; i < x1; i++, p += 4) { p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255; }
+        } else {
+            for (int i = x0; i < x1; i++, p += 4) {
+                p[0] = (u8)((c.r * a + p[0] * ia) / 255);
+                p[1] = (u8)((c.g * a + p[1] * ia) / 255);
+                p[2] = (u8)((c.b * a + p[2] * ia) / 255);
+                p[3] = (u8)(a + p[3] * ia / 255);
+            }
+        }
+    }
+    if ((x1 - x0) * (y1 - y0) >= 16384) beat();
 }
 
 void Canvas::rectOutline(int x, int y, int w, int h, Color c) {

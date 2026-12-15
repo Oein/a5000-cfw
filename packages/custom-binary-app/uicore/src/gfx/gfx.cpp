@@ -4,6 +4,7 @@
 #include "../../gen/fonts.h"
 #include "../../gen/icons.h"
 #include <string.h>
+#include "uicore/log.h"
 
 namespace uicore {
 
@@ -60,6 +61,7 @@ bool Gfx::load(const char *dir) {
 }
 
 int Gfx::text(Canvas &c, int fontId, int x, int baseline, const char *s, Color col, bool outline) const {
+    beat();                                     // worker liveness between draw steps (input/0004)
     if (fontId < 0 || fontId >= GF_COUNT) return x;
     const FontAtlas *f = fonts_[fontId];
     if (!f) {                                   // 5x7 fallback

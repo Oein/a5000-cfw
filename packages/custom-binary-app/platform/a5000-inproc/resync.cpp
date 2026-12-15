@@ -464,13 +464,13 @@ int browserPrepare(Engine *eng, ResyncLog log) {
     if (!eng || !eng->ok() || !eng->cvpdmConstructed()) return -1;
     if (browserReady(eng)) return 0;
     int lk = lockAcquire();                                      // never next to a resync
-    if (lk < 0) { log("menu-prep: resync lock busy"); return -1; }
+    if (lk < 0) { log("menu-prep: resync lock busy"); return -2; }
     BpCall c = { eng, 0, -1, 0, 0, 0 };
     int r = -9, vr = callOnViewThread(eng, bpOnView, &c, &r);
     if (vr != VT_RAN || r != 1) {
         log("menu-prep: setInitForPlay not made (vt %d ret %d fm %d mode %d)", vr, r, c.fm, c.mode);
         lockRelease(lk);
-        return -1;
+        return (vr == VT_RAN && r == -1) || vr != VT_RAN ? -2 : -1;   // -2: not a shooting screen now / view thread busy
     }
     int ms = 0;
     for (; ms < 4000 && !browserReady(eng); ms += 100) msleep(100);

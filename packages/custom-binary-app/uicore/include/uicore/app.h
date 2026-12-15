@@ -89,6 +89,7 @@ private:
     bool      popPending_;
     bool      stop_;
     unsigned  frame_;
+    long      lastDrawMs_, lastPresentMs_;   // split of the last render (slow-iteration log, input/0004)
     long      lastInfoMs_;
     bool      stockShooting_;   // route-b: panel+input handed to the STOCK camera (shooting root); our UI dormant
     void      updateStockShooting();   // sync stockShooting_ to the screen stack + call the platform hook

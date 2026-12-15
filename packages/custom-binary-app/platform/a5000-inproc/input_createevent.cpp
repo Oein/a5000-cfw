@@ -29,6 +29,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -68,6 +69,7 @@ enum { OFF_InfraDialRecv  = 0x710370,    // InfraDial::eventReceiveCallback (Thu
 
 // --- SPSC ring: producer = my_createEvent (engine thread), consumer = poll() -----
 volatile unsigned g_ring[512];
+volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
 volatile unsigned g_head;        // producer cursor
 unsigned          g_tail;        // consumer cursor (poll thread only)
 
@@ -112,7 +114,12 @@ static const long DIAL_DETENT_MS = 50;
 // (touch/dial/internal 0x1700xxxx/0x1101xxxx) ALWAYS pass through untouched.
 volatile int  g_own   = 0;       // our UI claims key input (set by poll())
 volatile long g_hb_ms = 0;       // worker heartbeat (monotonic ms), refreshed each frame
-static const long HB_STALE_MS = 2000;   // fail-safe: consume only while heartbeat fresh
+// 4 s (input/0004). The heartbeat is refreshed by poll() AND by uicore::beat(), which the core calls
+// between the steps of every long pass (each loop phase, each menu row), so a live worker beats
+// even while a pass takes many seconds; only one single step blocking for > 4 s (a hung engine call)
+// lets keys through to the stock camera. With a poll-only heartbeat and 2 s, a live worker under
+// load (2.4-7.5 s iterations) passed keys to stock: the "first MENU also opens the stock menu" leak.
+static const long HB_STALE_MS = 4000;   // fail-safe: consume only while heartbeat fresh
 
 static long mono_ms() {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
@@ -132,37 +139,69 @@ typedef void (*evctor_fn)(void *, unsigned int, unsigned char, unsigned char);
 // (and keys while our UI is not alive -- fail-safe) is reconstructed exactly like the
 // stock function (new 0x10 + Event ctor; the glibc heap is shared, §21 proven) so the
 // engine/touch/dial path is never disturbed.
+#ifdef A5K_DEBUG
+// Debug trace (boot/0029 s5b): every 0x15xxxxxx event with the consume decision and the state it saw.
+struct KTrace { unsigned id; long ms; short own; short dec; long hbAge; short mapped; };
+static KTrace g_kt[256]; static volatile unsigned g_ktHead = 0; static unsigned g_ktTail = 0;
+static void ktRec(unsigned id, int dec) {
+    unsigned i = __sync_fetch_and_add(&g_ktHead, 1) & 255;
+    long now = mono_ms();
+    g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_hb_ms;
+    g_kt[i].mapped = codeToIsv((id >> 4) & 0xFFFu) >= 0;
+}
+#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x02u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && (((id) >> 4) & 0xFFFu) != 0x22u && (((id) >> 4) & 0xFFFu) != 0x23u) ktRec((id), (dec)); } while (0)
+#else
+#define KTRACE(id, dec) do { } while (0)
+#endif
+// Press/release pairing (boot/0029 s5b): a key is wholly ours or wholly stock's. The decision is made
+// on the press and the release follows it, whatever the ownership state is by the time the release
+// arrives (the press itself often changes it: our MENU opens a screen, an action hands off to stock).
+// 0 = no press seen, 1 = press passed to stock, 2 = press consumed. Indexed by the 12-bit key code.
+static volatile unsigned char g_pressDec[4096];
+static void *passEvent(unsigned int id, unsigned char type) {
+    void *e = malloc(0x10);                   // pass-through: reimplement the stock function
+    ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
+    return e;
+}
 __attribute__((used))
 static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
     (void)self;
     if ((id & 0xFFFF0000u) == 0x15010000u) {        // key namespace
-        g_ring[g_head++ & 511] = id;                // observe (lock-free SPSC)
+        { unsigned i = g_head; g_ringMs[i & 511] = mono_ms(); g_ring[i & 511] = id; g_head = i + 1; }   // observe (SPSC)
         unsigned code = (id >> 4) & 0xFFFu;
         // Shutter (S1 fan-out 0x02/0x25/0x2b, emulator half press 0x03): never consumed; noted for the
         // capture hold (display_rigel.cpp, boot/0029 item 5). Low nibble = edge (1 = release).
         if (code == 0x02u || code == 0x03u || code == 0x25u || code == 0x2bu)
             a5kinproc::shutterEvent((id & 0xFu) != 1u);
+        if ((id & 0xFu) == 1u) {                    // release: same fate as its press
+            int consumed = g_pressDec[code] == 2;   // no press seen (held before the hook) -> stock's
+            g_pressDec[code] = 0;
+            KTRACE(id, consumed ? 4 : 5);
+            if (consumed) return 0;
+            return passEvent(id, type);
+        }
         // Consume only the buttons we handle (the control-wheel rotation does not come
         // through createEvent -- it is read from event0, which we do not need to gate).
-        if (g_own && codeToIsv(code) >= 0 && (mono_ms() - g_hb_ms) < HB_STALE_MS)
+        if (g_own && codeToIsv(code) >= 0 && (mono_ms() - g_hb_ms) < HB_STALE_MS) {
+            KTRACE(id, 1);
+            g_pressDec[code] = 2;
             return 0;                               // CONSUME: caller null-checks -> stock drops it
+        }
         // Stock-shooting passthrough: input belongs to the stock camera (g_own=0), BUT we still
         // peek the MENU button so our UI can open. Consume only MENU (so the stock menu does not
         // also open); the id was recorded to the ring above, so poll() delivers it to our app.
-        if (!g_own && code == 0x11u && a5kinproc::stockShooting_active())
-            return 0;
+        if (!g_own && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = 2; return 0; }
         // DISP (display/0005 §3-§4①, 0008): a leaked DISP makes stock enter funcMode 23
         // (ViewShootingInfoDisp, path-B FbContainer submit) which our detour-swap cannot cover and
         // which then sticks. Swallow it while stock is in a native SHOOTING funcMode. On the a5000
         // DISP is the control-wheel UP tact key (KEY_TACT_UP = 0x07, same code codeToIsv maps to
         // NAV_UP) [UNVERIFIED on device: if DISP is another code, set A5K_DISP_KEY_CODE]. Never
         // consumed inside a stock view (funcMode 21/23) or when the mode is unknown.
-        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp())
-            return 0;
+        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp()) { KTRACE(id, 3); g_pressDec[code] = 2; return 0; }
+        g_pressDec[code] = 1;                       // passed to stock: its release goes to stock too
     }
-    void *e = malloc(0x10);                   // pass-through: reimplement the stock function
-    ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
-    return e;
+    KTRACE(id, 0);
+    return passEvent(id, type);
 }
 
 static bool patchCreateEvent(unsigned long libObj) {
@@ -324,6 +363,8 @@ public:
         if (!eng_ || !eng_->ok()) { logf("input: engine not resolved -> keys inert"); return true; }
         bool ok = patchCreateEvent(eng_->libObj());
         g_tail = g_head;                 // drop any pre-hook backlog
+        g_hb_ms = 0; g_polled = false;   // gaps are logged from the first poll on (g_own is 0 before it)
+        uicore::beat_set(hbBeat);        // long core passes keep the heartbeat fresh (input/0004)
         logf("input: createEvent hook @libObj+0x37F854 %s", ok ? "installed" : "FAILED");
         // Control-wheel ROTATION does NOT come through createEvent on the real
         // device (confirmed: dial-only rotation -> 0 createEvent events). It arrives
@@ -342,11 +383,36 @@ public:
         return true;
     }
 
+    // The worker's liveness beat (also installed as uicore::beat()). Logs the gaps that approach the
+    // fail-safe window (> 1.5 s) so the worst observed gap can be read from ui.log.
+    static void hbBeat() {
+        if (g_polled && !pthread_equal(pthread_self(), g_worker)) return;   // only the worker's own progress counts
+        long n0 = mono_ms(), gap = g_hb_ms ? n0 - g_hb_ms : 0;
+        g_hb_ms = n0;
+        static long worst = 0;
+        if (!g_polled) return;           // before the first poll g_own is 0: no key depends on the beat yet
+        if (gap > 1500) logf("input: heartbeat gap %ld ms%s", gap, gap > worst ? " (worst so far)" : "");
+        if (gap > worst) worst = gap;
+    }
+
+    static bool g_polled;
+    static pthread_t g_worker;       // the UI worker (the thread that polls): the only one whose beats count
     int poll(InputEvent *out, int max, int timeoutMs) {
         // Heartbeat + ownership: this runs once per app.run() frame on the worker.
         // Refreshing g_hb_ms here is the fail-safe -- if the loop stops, consume
         // self-disables and keys return to the stock camera.
-        g_hb_ms = mono_ms();
+        if (!g_polled) g_worker = pthread_self();
+        hbBeat();
+        g_polled = true;
+#ifdef A5K_DEBUG
+        while (g_ktTail != g_ktHead) {
+            KTrace &k = g_kt[g_ktTail & 255]; g_ktTail++;
+            logf("ktrace: id=0x%08x %s own=%d ours=%d hbAge=%ld at %ld", k.id,
+                 k.dec == 1 ? "CONSUMED" : k.dec == 2 ? "CONSUMED(ss-menu)" : k.dec == 3 ? "CONSUMED(disp)" :
+                 k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" : "PASSED",
+                 (int)k.own, (int)k.mapped, k.hbAge, k.ms % 100000);
+        }
+#endif
         // Hand-to-stock: while a stock view (openView) owns the panel, RELEASE input
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
         a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
@@ -417,6 +483,7 @@ public:
     }
 
     void shutdown() {
+        uicore::beat_set(0);
         g_own = 0;
         unpatchCreateEvent();                     // release input back to stock
         unpatchDialHook();                        // restore the stock dial callback
@@ -450,7 +517,7 @@ private:
         int n = 0;
         unsigned h = g_head;
         while (g_tail != h && n < max) {
-            unsigned id = g_ring[g_tail & 511]; g_tail++;
+            unsigned id = g_ring[g_tail & 511]; long idMs = g_ringMs[g_tail & 511]; g_tail++;
             if ((id & 0xFFFF0000u) != 0x15010000u) continue;   // our key namespace (skip 0x17005006 idle)
             unsigned code = (id >> 4) & 0xFFFu;
             unsigned edge = id & 0xFu;                          // 2 = key-down (press), 1 = key-up (release)
@@ -472,6 +539,7 @@ private:
             out[n].kind = EV_KEY; out[n].raw = raw;
             out[n].value = (edge == 1) ? 0 : 1;                 // key-DOWN (press, edge!=1) -> 1 (uicore acts on press)
             out[n].arg[0] = 0;
+            out[n].ageMs = (int)(mono_ms() - idMs);
             n++;
         }
         return n;
@@ -519,6 +587,8 @@ private:
     a5kinproc::Engine *eng_;
     int ev0fd_;        // /dev/input/event0, for the control-wheel rotation (525/526)
 };
+bool CreateEventInput::g_polled = false;
+pthread_t CreateEventInput::g_worker;
 
 } // namespace
 

@@ -278,6 +278,7 @@ public:
             avail_[i] = AV_UNKNOWN;
         }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
+        prepGen_ = 0; app_ = 0; memset(fresh_, 0, sizeof fresh_);
     }
     const char *title() const { return "MENU"; }
     Context context() const { return CTX_MENU; }
@@ -289,29 +290,42 @@ public:
     int nItems(int cat, int g) const { return grp(cat, g).count; }
     int curItem() const { return itemIdx(cat_, group_, item_); }
 
-    // Pull every row's live value and stock availability from the camera model.
+    // Rows are read from the camera model lazily (input/0004): opening the menu only starts the stock
+    // menu's preparation and marks every row stale; a row's stock availability and live value are read
+    // the first time it is drawn or tested (disabled / valueText / openable), so an open or a re-sync
+    // costs the rows on screen, not all MENU_ITEMS through CVPDM (measured 7.5-15 s on the emulator
+    // under load for the full pass, the worker -- and our input heartbeat -- stalled for all of it).
     void syncFromModel(App &app) {
+        app_ = &app;
         if (!app.model().online()) return;
         app.model().menuOpened();       // the stock menu's own preparation first (availability as in stock)
-        for (int i = 0; i < MENU_ITEMS; i++) {
-            avail_[i] = app.model().itemAvail(i, -1);
-            if (kMenuItems[i].type != MT_ENUM) continue;
-            int o = app.model().readOption(i);
+        prepGen_ = app.model().menuPrepGen();
+        memset(fresh_, 0, sizeof fresh_);
+    }
+    void ensure(int i) const {
+        if (i < 0 || i >= MENU_ITEMS || fresh_[i] || !app_ || !app_->model().online()) return;
+        fresh_[i] = 1;
+        avail_[i] = app_->model().itemAvail(i, -1);
+        if (kMenuItems[i].type == MT_ENUM) {
+            int o = app_->model().readOption(i);
             if (o >= 0 && o < optCount(i)) {
                 char raw[24], lab[48];
                 optAt(i, o, raw, lab, sizeof raw);
                 strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
             }
         }
+        beat();                         // keep the input heartbeat fresh between rows (input/0004)
     }
     // A row the user cannot open here: the stock menu greys or hides it in the current state.
     bool disabled(int idx) const {
+        ensure(idx);
         const MenuItem &it = kMenuItems[idx];
         if (it.flags & MF_DISABLED) return true;
         return avail_[idx] == AV_GREYED || avail_[idx] == AV_HIDDEN;
     }
 
     void valueText(int idx, char *out, int n) const {
+        ensure(idx);
         const MenuItem &it = kMenuItems[idx];
         if (it.type == MT_ACTION) { snprintf(out, n, "\xe2\x96\xb6"); return; }   // stock screen hand-off
         if (it.type == MT_INFO) { snprintf(out, n, "%s", it.def[0] ? it.def : "--"); return; }
@@ -545,6 +559,11 @@ public:
 
     void draw(Canvas &c, App &app) {
         const Gfx &g = app.gfx();
+        if (app.model().online() && app.model().menuPrepGen() != prepGen_) {   // prep finished after the open
+            prepGen_ = app.model().menuPrepGen();
+            memset(fresh_, 0, sizeof fresh_);                     // re-read the rows as they are drawn
+            dirty_ = true;
+        }
         {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints
             const CameraState &cs = app.model().state();
             if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_) dirty_ = true;
@@ -847,8 +866,11 @@ private:
     int  valSel_, n_;
     bool synced_;
     bool handoff_;                                     // a stock screen was opened from this menu
-    char val_[MENU_ITEMS][24];
-    int  avail_[MENU_ITEMS];                           // stock availability of each row (ItemAvail)
+    mutable char val_[MENU_ITEMS][24];
+    mutable int  avail_[MENU_ITEMS];                   // stock availability of each row (ItemAvail)
+    mutable unsigned char fresh_[MENU_ITEMS];          // row read since the last sync (lazy, input/0004)
+    App *app_;                                         // for the lazy row reads
+    int  prepGen_;                                     // menuPrepGen() seen at the last availability read
     enum { MAX_OPTS = 48 };
     int  optAv_[MAX_OPTS];                             // availability of the open picker's options
     int  pFocus_, pCat_, pGroup_, pItem_, pStartI_;   // previous-draw state (dirty-region)

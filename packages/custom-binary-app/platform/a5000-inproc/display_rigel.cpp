@@ -1020,8 +1020,10 @@ public:
             volatile u8 *dst = bufMap_[back_];
             if (!dst) return;
             int just = back_;                  // the buffer we just rendered
-            for (int y = 0; y < H; y++)
+            for (int y = 0; y < H; y++) {
                 convRow((volatile u16 *)(dst + (size_t)y * (W * 2)), src + (size_t)y * rowBytes, W);
+                if ((y & 63) == 63) uicore::beat();   // worker liveness inside a long present (input/0004)
+            }
             stampFC(dst, W, H);                // diagnostic bar into the back buffer
             // PUBLISH (release): the barrier ensures all the pixel writes above are
             // globally visible before the submit thread can observe the new phys.
@@ -1060,6 +1062,7 @@ public:
         struct timeval pt0; gettimeofday(&pt0, 0);
         int dirtyRows = 0; long dirtyPix = 0;
         for (int y = 0; y < H; y++) {
+            if ((y & 63) == 63) uicore::beat();                    // worker liveness inside a long present (input/0004)
             int cx0 = 0, cx1 = W - 1;
             if (!sweep && !c.rowDirty(y, &cx0, &cx1)) continue;    // UI says this row is clean
             const u8 *sp = src + (size_t)y * rowBytes;
@@ -1753,6 +1756,13 @@ void funcModeTick() {
     int m = e->currentFuncEventMode();
     g_funcMode = m;
     bool stockView = funcModeIsStockView(m) || !e->viewIsNative();
+#ifdef A5K_DEBUG
+    {   // debug trace (boot/0029 s5b): every funcMode / native-view change, 80 ms resolution
+        static int lastFm = -99, lastNat = -1;
+        int nat = e->viewIsNative() ? 1 : 0;
+        if (m != lastFm || nat != lastNat) { uicore::logf("fmtrace: funcMode %d -> %d native %d", lastFm, m, nat); lastFm = m; lastNat = nat; }
+    }
+#endif
     static int pdAtGate = 0;              // stock present-disable state when the gate engaged
     if (captureHoldTick(e, m, stockView, now, &pdAtGate)) return;
     if (stockView && !g_hts.active) {

@@ -76,6 +76,8 @@ void *liveStockView(Engine *eng, ResyncLog log);
 // answer yet, make the two calls ViewSettingMenu makes when it opens and the camera makes when it goes
 // back to shooting: setInitForPlay(<stored view mode>) and setInitForRec, on the view thread, from a
 // shooting screen only. 0 = already up, 1 = prepared now, -1 = not made / failed (logged).
+// 1 made, 0 not needed (@M010 answers), -2 not now (stock not on a shooting screen, view thread or
+// resync lock busy: retry later), -1 failed.
 int browserPrepare(Engine *eng, ResyncLog log);
 
 // Debug/diagnostic one-liner (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2).

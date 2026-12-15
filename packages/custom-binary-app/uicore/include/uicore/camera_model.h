@@ -40,6 +40,7 @@ public:
     int  itemAvail(int item, int opt) const;
     // The menu opens / re-reads: forwarded to the platform (CameraControl::menuOpened).
     void menuOpened();
+    int  menuPrepGen() const;
 
     void halfShutter(bool down);            // AF
     void fullShutter(bool down);            // capture (single: on press; burst: while held)

@@ -26,6 +26,7 @@ struct InputEvent {
     int       value;   // EV_KEY: 1 down, 0 up, 2 repeat
     int       x, y;    // EV_TOUCH
     char      arg[128];// EV_SHOT: output path
+    int       ageMs;   // EV_KEY: ms from the key event to this poll (-1 unknown; the core zeroes events, adapters may set)
 };
 
 class Input {
@@ -110,6 +111,9 @@ public:
     // The menu opens (and re-reads after a stock screen): the platform makes the preparation the stock
     // menu makes when it opens, so itemAvail answers as in the stock menu (a5000: docs/RE/menu/0013).
     virtual void menuOpened() {}
+    // Bumped each time that preparation completes (it may finish after the menu opened): the menu then
+    // re-reads availability.
+    virtual int  menuPrepGen() { return 0; }
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /
     // smaller aperture / higher value). EV / ISO are done by the model via setSetting.
