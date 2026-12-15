@@ -5,6 +5,10 @@ The goal is to replace the a5000's stock UI with a better custom UI while preser
 
 Confidence notation: `observed` (observed on the device) · `derived` (statically derived from binaries) · `inferred` (estimated).
 
+The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emulator.md>) tracks the
+stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)
+measures the stock exposure response to synthetic statistics.
+
 ## Categories
 
 | Category | One-line status | Notes |

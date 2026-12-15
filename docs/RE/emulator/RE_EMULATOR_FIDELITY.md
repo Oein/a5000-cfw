@@ -842,3 +842,24 @@ run had suspend times of 181 s (timeout), 114 s and 181 s, and two of the 20 `wk
 of about 15 s. Not reproduced in the 20 traced cycles, so the cause is not known. Next step: run `wk20`-style cycles
 with the lens traces (`a5k_lens_state`, `a5k_lens_block`) and on a cycle that does not suspend within 60 s dump BL
 Info (PA 0x83D707C8) and the sequencer; compare with the power-off sequence of §14.1 (block 16, P2.10).
+
+## 20. Live-view OPD results and exposure limits (2026-12-15)
+
+Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
+NAND in P mode with the kit lens, deterministic SMP, no card, and the stock shooting display. The
+clean NAND selects MF. Read shutter and aperture from the settled stock OSD.
+
+| `cxd90014-opd.lv-luma` | Lens properties | Stock OSD |
+|---|---|---|
+| 0 (live-view result disabled) | defaults | 30 s, F1.0 |
+| 512 | defaults | 1/4000 s, F1.0 |
+| 16 | defaults | 1/4000 s, F1.0 |
+| 16 | `aperture=350`, `focal-length=16` | 1/4000 s, F1.0; same settled frame as the default-lens run |
+
+Enabling the experimental result changes P-mode shutter selection from the long limit to the short
+limit. The property enables the entire result, including the `0x1000` kind at `+0xF48`, so these runs
+do not isolate the effect of the luma at `+0x600`. Both nonzero settings hit the same limit. The stock
+OSD still reports F1.0 with the experimental lens blocks enabled. AF drive was outside these runs.
+
+The next comparison needs a live-view result with the luma array held at zero and separate changes to
+the array and the rest of the result. Keep the exact pinned acceptance binary for the existing checks.
