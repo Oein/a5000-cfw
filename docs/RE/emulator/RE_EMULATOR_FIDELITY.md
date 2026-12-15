@@ -905,3 +905,10 @@ lens parser. The 6,563 Info1 frames began with block `0x03` and were 29 bytes lo
 missing drive was therefore already absent from the captured body-to-lens wire frames.
 The next trace should capture the received camera-engine message words and the AF-specific
 path alongside the confirmed AE trigger.
+
+The follow-up measured Backup `0x010700AF = 02` before a 5 s half-press.
+It recorded request `0x0102` at press and `0x0103` at release, correcting the
+earlier AF-start label on the latter. The 6,599 Info2 frames were all 22 bytes
+long, with zero drive events and zero hits on the probed peak search and drive
+send routines. The next branch to trace is the press-side `0x0102` handler at
+`0x4375B5A8`.
