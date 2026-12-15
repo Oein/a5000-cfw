@@ -269,7 +269,13 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    one shutter press produced two JPEGs from a count of zero. SA logged the main
    JPEG strips and the 1920 × 1080 preview encode. All twelve sampled frames
    showed shooting controls and the post-capture probe read funcMode 6.
-   The corresponding 10 s review trial is still pending.
+   In the same VM, the stock menu changed group 51 from 3 (Off) to 0 (10 s)
+   while drive stayed at 4. One further press increased JPEG count from two
+   to four. Frames 1–7 showed shooting controls and frames 8–12 showed the
+   automatic review overlay. The central 556 × 216 pixels were all black
+   in each review frame. The post-capture probe returned to funcMode 6.
+   This verifies that the black review reproduces even when the camera
+   saves both JPEGs. The displayed capture remains unresolved.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
