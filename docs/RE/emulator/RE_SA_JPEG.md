@@ -276,6 +276,15 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    in each review frame. The post-capture probe returned to funcMode 6.
    This verifies that the black review reproduces even when the camera
    saves both JPEGs. The displayed capture remains unresolved.
+
+   The stopped SD image contained four JPEG/ARW pairs, `_DSC6486` through
+   `_DSC6489`. Each JPEG's 5456 × 3064 primary frame, 1920 × 1080 MPF preview,
+   and 160 × 120 Exif thumbnail decoded offline. The preview luma and
+   thumbnail luma each ranged from 24 to 232 in all four files, including
+   the two saved while the panel showed a black review. The trace logged
+   the preview and thumbnail encodes and contained no SA `0x11` JPEG decode
+   in the sampled interval. The review source buffer and the active
+   display addresses during that overlay remain to be captured.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
