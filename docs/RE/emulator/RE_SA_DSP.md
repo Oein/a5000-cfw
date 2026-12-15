@@ -348,3 +348,23 @@ Where it stops next (not investigated further):
 Pre-rebase note: on the older base (`9c364ce`, without the evsel / SYSV-parity fix) one of four boots stopped at step 29
 (module 3 `0x25` vs `0x26`) with a black screen, and module 1 stayed `0x1A` at step 42 in the others. Not seen on
 `0779785`.
+
+### Sweep Panorama SA program fingerprint
+
+On pinned `ab6a319`, the native Panorama view (funcMode 12)
+accepted half-press and full shutter. It started SA0
+ten times at entry `0x11FA0200` with mailbox offsets
+`0x11A4E180` and `0x10A1B000`. The first 32 KiB at
+PA `0x91FA0000` matched `sa_apollo.bin` byte for byte.
+The earlier entry at `0x11FE8200` matched the entire
+3,204-byte `sa_zima_startup_zma0.bin` from PA `0x91FE8000`.
+The card directory listing was unchanged after the attempt.
+The ten Apollo starts do not establish that the separate
+`sa_sweep_panorama.bin` stitching program was loaded.
+
+The av-cam first and second Panorama transition calls
+return at `0x437D068E` and `0x437D06E6`. The Apollo
+wrapper at `0x43819FD4` calls SA at `0x4381A03A` and
+examines output through `0x4381A314`. A follow-up records
+those return values and the workspace pointers to locate
+the transition from Apollo processing to stitching.
