@@ -842,6 +842,8 @@ run had suspend times of 181 s (timeout), 114 s and 181 s, and two of the 20 `wk
 of about 15 s. Not reproduced in the 20 traced cycles, so the cause is not known. Next step: run `wk20`-style cycles
 with the lens traces (`a5k_lens_state`, `a5k_lens_block`) and on a cycle that does not suspend within 60 s dump BL
 Info (PA 0x83D707C8) and the sequencer; compare with the power-off sequence of §14.1 (block 16, P2.10).
+The regression harness now logs those physical RAM reads once when an APO cycle remains awake for
+60 s. It keeps waiting for auto power-off and retains the normal suspend and wake criteria.
 
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 

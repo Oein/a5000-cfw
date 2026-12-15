@@ -47,6 +47,13 @@ esac
 # A5K_XA: extra QEMU arguments (debug, e.g. a trace plugin), split on blanks
 [ -n "${A5K_XA:-}" ] && read -r -a _xa <<<"$A5K_XA" && XA+=("${_xa[@]}")
 mon(){ timeout 20 python3 -I "$E/tools/mon.py" $MONP "$1" 2>&1; }
+phys(){ mon "xp /$1 $2" | awk -F': ' '/^[[:xdigit:]]+: /{printf "%s ", $2}'; }
+sequencer(){
+  # RE_PLAYBACK_SWITCH.md §8. Keep both target and actual arrays for a stalled transition.
+  printf 'selector %s seq %s targets %s actuals %s' \
+    "$(phys 8xw 0x83DC70E0)" "$(phys 8xw 0x83DC7100)" \
+    "$(phys 16xh 0x83DC7120)" "$(phys 16xh 0x83DC7160)"
+}
 gsh(){ timeout ${T:-30} python3 -I "$E/tools/a5kshell.py" --port $SHP run "$1" 2>&1; }
 key(){ python3 -I "$E/tools/a5kkey.py" --mon $MONP key "$1" "${2:-300}"; sleep "${3:-4}"; }
 el(){ echo $(( $(date +%s) - T0 )); }
@@ -172,8 +179,17 @@ if [ "$N" -gt 0 ]; then
   key down 300 5; key down 300 5; key down 300 5; key ok 300 6; key menu 300 6; key menu 300 6
   pu=0; c=0; f0=$FAIL
   for c in $(seq 1 "$N"); do
-    t=$(date +%s); st=""
-    while [ $(( $(date +%s) - t )) -lt 600 ]; do st=$(mon 'info status'); case "$st" in *suspended*) break;; esac; sleep 2; done
+    t=$(date +%s); st=""; sampled=0
+    while [ $(( $(date +%s) - t )) -lt 600 ]; do
+      st=$(mon 'info status')
+      case "$st" in *suspended*) break;; esac
+      # RE_EMULATOR_FIDELITY.md §19.3: capture the live lens state before a late suspend.
+      if [ "$sampled" = 0 ] && [ $(( $(date +%s) - t )) -ge 60 ]; then
+        echo "[$(el)s] apo cycle $c still awake: lens BL $(phys 16xb 0x83D707C8); $(sequencer)"
+        sampled=1
+      fi
+      sleep 2
+    done
     case "$st" in *suspended*) ;; *) bad "apo: cycle $c did not suspend in 600 s"; break;; esac
     sleep 2; mon system_wakeup >/dev/null
     if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; shell_diag "apo $c"; break; fi
@@ -239,11 +255,7 @@ if [ $CAP = 1 ]; then
   # a press taken during a late write is ignored, so try up to 3 times
   for k in 1 2 3; do awake PLAY; key play 300 25; a=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
     [ $((a)) -ge $((0x9D000000)) ] && break
-    # path selector (RE_PLAYBACK_SWITCH.md 8): +0 done event, +4 next state, +0x18 request, +0x1C state
-    sq=$(mon 'xp /8xw 0x83DC70E0' | awk -F': ' '/:/{printf "%s ", $2}')
-    sq="$sq; seq $(mon 'xp /8xw 0x83DC7100' | awk -F': ' '/:/{printf "%s ", $2}')"
-    sq="$sq; targets $(mon 'xp /16xh 0x83DC7120' | awk -F': ' '/:/{printf "%s ", $2}')"
-    sq="$sq; actuals $(mon 'xp /16xh 0x83DC7160' | awk -F': ' '/:/{printf "%s ", $2}')"
+    sq=$(sequencer)
     echo "[$(el)s] note: PLAY $k not taken (ch51 still $a; $(mon 'info status' | tr -d '\r' | grep -o 'VM status.*'); selector $sq)"
     frame "play_fail$k" >/dev/null; done
   read -r hp _ <<<"$(frame play)"
