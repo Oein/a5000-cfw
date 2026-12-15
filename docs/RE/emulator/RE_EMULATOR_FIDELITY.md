@@ -922,7 +922,12 @@ alone left the half-press at the long limit. Numeric fields were
 intermittently absent across the sampled frames, so the 0/0 sample
 cannot establish a shutter value. The intermediate 25 s reading
 changes both inputs and does not yet establish the second sum's
-response between the limits. A follow-up holds the first sum at zero.
+response between the limits. The first follow-up held the first
+sum/count at zero and set the second to 1. The settled P-mode frame
+again showed 25 s, F1.0. All 99 result records matched the inputs.
+Together with the 0/512 run, this demonstrates two shutter readings
+with only the second sum varied. The remaining intermediate values
+are under test.
 
 
 ### 20.1 AF-S half-press trace
