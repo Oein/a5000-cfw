@@ -326,6 +326,18 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    uses IIB. The paired review traffic is therefore outside that
    implementation. The review trace did not observe any
    `cxd_aif_rot` data movement.
+
+   A pinned repeat with bars disabled and `-d unimp` enabled for
+   capture logged a `0x3` completion at `0xF30B1000` after the
+   second exposure. The model then reported that it had moved no
+   pixels for the 1024×516 to 640×360 job. Channel 0 used DRAM bus
+   address `0x0D19C000` with control `0x82001`, and channel 1 used
+   IIB address `0x60000000` with control `0x60801`. The enabled
+   YUV scanout subsequently pointed to `0x8D068000`, with all
+   1,245,184 dumped bytes zero. The second scanout address held
+   nonzero data. The trace locates a resize job that reports
+   completion without a pixel transfer. The link between its IIB
+   endpoint and the review scanout still needs to be traced.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
