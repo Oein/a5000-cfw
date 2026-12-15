@@ -883,9 +883,16 @@ runs first. A zone with denominator zero writes `0xFFFF` for both ratio outputs
 The marker-only trial kept the stock P-mode half-press at **30 s, F1.0**. An HMP dump of the full
 `0xF4A`-byte live-view result at the address read from OPD `+0x109C` contained only one nonzero
 byte, `0x10` at offset `0xF49`, encoding kind `0x1000`. The short-limit result therefore requires
-some of the populated grid fields in this setup. The next isolation step is to publish the
-exposure-cell data and the color-ratio records independently. These experiments use a separate
-binary.
+some of the populated grid fields in this setup.
+
+Two cold-boot follow-ups used a separate WIP binary to publish the exposure
+cells and color-ratio records independently. The memory checks verified that
+only the selected data region was populated in each run. The cells-only run
+showed **1/4000 s, F1.0** both before and during half-press. The ratios-only
+run showed **30 s, F1.0** in both frames. Exposure cells are sufficient to
+trigger the short limit with zero luma in this setup. The cell fields and
+values needed for a resolved exposure, and the aperture reporting issue,
+remain open.
 
 
 ### 20.1 AF-S half-press trace
