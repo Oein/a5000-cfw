@@ -868,8 +868,13 @@ public:
 
     void cardRect(Canvas &c, int x0, int y0, int x1, int y1) const {   // rounded card, 2px border (logical x)
         int px0 = LX(x0), px1 = LX(x1);
-        float r = 10.0f;
+        const float r = 10.0f;
+        // Every sample in this inset is opaque. Supersample just the border and corners.
+        const int innerX0 = px0 + 10, innerX1 = px1 - 10;
+        const int innerY0 = y0 + 12, innerY1 = y1 - 12;
+        c.fillRect(innerX0, innerY0, innerX1 - innerX0, innerY1 - innerY0, kCardBg);
         for (int py = y0; py < y1; py++) for (int px = px0; px < px1; px++) {
+            if (px == innerX0 && py >= innerY0 && py < innerY1) px = innerX1;
             int cov = 0, covIn = 0;
             for (int sy = 0; sy < 3; sy++) for (int sx = 0; sx < 3; sx++) {
                 float lx = (px + (sx + 0.5f) / 3.0f) * 4.0f / 3.0f, ly = py + (sy + 0.5f) / 3.0f;
