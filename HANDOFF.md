@@ -4,6 +4,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 
 ## Follow-up verification
 
+- G3 stock OSD measurement is complete on the pinned emulator. Shooting, tabbed menu, playback, capture samples, S57 search, S58 access-point error, and the Delete selector all used the same two OSD slots. See `docs/RE/display/0013` §7.
 - `45961f6` contains the working-tree batch from §5. Both ARM builds passed. The 15 host menu screenshots were byte-identical to the pre-change build. Six fresh injections on the pinned QEMU passed the M1 and M2 input checks, with no leaks and a worst measured heartbeat gap of 3.312 s. The 24-injection stress target remains open.
 - `cae6d1f` makes the regression harness use the kit lens by default for `-c`. The exact pinned QEMU passed the full three-wake capture regression, including MTP, SD removal and reinsertion, new JPEG and ARW files, playback, and a final shell check. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
 - `ebf60ef` returns to shooting after a completed S57/S58 stock hand-off. Both items now have one complete patched key run on the pinned emulator, including return to shooting and reopening the custom menu. The S58 dialog screenshots matched stock byte-for-byte. The five-repeat verdict is still open. See `docs/RE/menu/0013` §9.
