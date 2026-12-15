@@ -405,3 +405,17 @@ changed from `8f758000` to `9fd91000`. The fixed memory sample at
 entry and activity in the JPEG and composition paths. Identifying
 the destination of each thumbnail and its route into the active
 scanout buffers remains open.
+
+The next pinned run dumped the decoder buffer, fixed index canvas and
+both active display buffers during funcMode 22. The 160 × 120
+decoder sample at `0x92000000` changed from entirely zero to 19
+distinct luma byte values. The first 256 KiB of `0x8CA00000` contained
+only zero and the byte pairs `80 00`, consistent with the recorded SA
+fill rectangles. The sampled YUV scanout at `0x8CE00000` was zero
+throughout its first MiB. The OSD buffer contained drawn elements.
+The trace captured 128 AIF starts but none in the resize/rotate group
+`0xF30B1000`; there were also zero rotate or MDMA copy events. For
+this pinned path the missing pixels can already be seen in the index
+canvas before display composition. The next question is why the
+decoded thumbnail never reached the resize/rotate job observed in
+the earlier build.
