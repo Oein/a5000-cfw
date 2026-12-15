@@ -930,8 +930,12 @@ CPU 0 at watchdog expiry. The log records the exception
 monitor entering before the reset. This run reproduced the
 early sub-micro assert from §19.2 even with the first-slot-A
 gate. The 500 ms guard after the first slot-A exchange in
-candidate `2e2672f` is being evaluated in a separate
-30-wake run.
+candidate `2e2672f` passed 30 of 30 hot resumes, restored the
+five-minute power-save timer, and passed MTP and SD removal and
+reinsertion. The original harness reported a missing boot panel
+capture as a black panel and measured a jiffies ratio of 1.301
+before the wake loop. Those checks require a rerun with the updated
+harness.
 
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
