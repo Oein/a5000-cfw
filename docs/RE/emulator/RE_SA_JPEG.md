@@ -817,8 +817,12 @@ from the actual matrix coefficients and offset. This
 candidate has no shader address check. Its emulator run
 drops the shader instruction edits and retains the
 format-24 texture diagnostic and SA rotation implementation.
-The runtime result and general hardware semantics remain
-open.
+That build reached funcMode 22 and rendered all eight
+tiles, including the two rotated interiors. All four samples
+per tile again passed, with maximum channel error 27 across
+the grid. The clean build removes the format-24 address
+check as well. Its live result and general hardware
+semantics remain open.
 
 The clean QEMU candidate is on local branch
 `eng-index-textures`, commit `441300b` above the SA rotation
