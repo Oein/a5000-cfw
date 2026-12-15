@@ -175,10 +175,12 @@ key menu 300 8; read -r h2 _ <<<"$(frame back)"
 # 4. APO cycles (stock menu: Setup > page 2 > Power Save Start Time > 10 s; from a clean NAND
 #    MENU opens on the Setup tile, page 4)
 if [ "$N" -gt 0 ]; then
+  pu=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
   key menu 300 10; key ok 300 10; key left 300 6; key left 300 6; key ok 300 6
   key down 300 5; key down 300 5; key down 300 5; key ok 300 6; key menu 300 6; key menu 300 6
-  pu=0; c=0; f0=$FAIL
+  c=0; f0=$FAIL
   for c in $(seq 1 "$N"); do
+    if [[ ! "$pu" =~ ^[0-9]+$ ]]; then bad "apo: cycle $c missing pre-suspend uptime"; break; fi
     t=$(date +%s); st=""; sampled=0
     while [ $(( $(date +%s) - t )) -lt 600 ]; do
       st=$(mon 'info status')
@@ -194,8 +196,9 @@ if [ "$N" -gt 0 ]; then
     sleep 2; mon system_wakeup >/dev/null
     if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; shell_diag "apo $c"; break; fi
     u=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
-    if [ "${u:-0}" -lt "$pu" ]; then bad "apo: cycle $c uptime went back (cold boot)"; break; fi
-    pu=${u:-0}; echo "[$(el)s] apo cycle $c: suspended after $(( $(date +%s) - t ))s, HOT resume, uptime $u"
+    if [[ ! "$u" =~ ^[0-9]+$ ]]; then bad "apo: cycle $c missing uptime after wake"; break; fi
+    if [ "$u" -lt "$pu" ]; then bad "apo: cycle $c uptime went back (cold boot)"; break; fi
+    pu=$u; echo "[$(el)s] apo cycle $c: suspended after $(( $(date +%s) - t ))s, HOT resume, uptime $u"
   done
   [ $FAIL = $f0 ] && ok "apo: $N/$N suspend/wake cycles"
   # power-save time back to the NAND's 5 min: with 10 s the camera powers off in every
