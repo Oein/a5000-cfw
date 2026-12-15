@@ -839,8 +839,10 @@ ordering. Its optional `--packed-yc` checks read the even
 and odd luma values of a shared chroma pair in both linear
 and tiled layouts. Pinned QEMU returns its magenta fallback
 on all four added checks. The same checks and a three-wake
-capture/playback regression are queued against the clean
-candidate.
+capture/playback regression run against the clean candidate.
+The clean `441300b` build passed all nineteen P3D checks,
+including both luma positions in both texture layouts.
+The live grid and capture/playback results are pending.
 
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
