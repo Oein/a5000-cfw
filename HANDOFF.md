@@ -4,6 +4,10 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 
 ## Follow-up verification
 
+- The isolated HOT wake guard build `2e2672f` completed 30 resumes, restored the five-minute timeout and passed MTP, SD, capture, playback and the final shell check. The earlier harness reported two boot and timing failures. The updated harness passed both checks and three more HOT resumes. A separate inner branch `eng-display-wake-ac` at `ab6a319` combines the guard and AC power model with the verified Image Index and HDMI changes. Its full regression is in progress. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
+- S85 Demo Mode becomes available on both paths when slot A reports AC power. On the local `48cdf5d` machine model, the stock keys changed group 135 from 1 (Off) to 0 (On). The CFW key repeat and persistence check are pending.
+- S28 Auto Object Framing is inhibited by the native `@M096` response for feature `0x3F6`. The model's selector 2 exposes the factor list. A read-only probe has been built for a stock emulator run. See `docs/RE/menu/0012`.
+
 - G3 stock OSD measurement is complete on the pinned emulator. Shooting, tabbed menu, playback, capture samples, S57 search, S58 access-point error, and the Delete selector all used the same two OSD slots. See `docs/RE/display/0013` §7.
 - `45961f6` contains the working-tree batch from §5. Both ARM builds passed. The 15 host menu screenshots were byte-identical to the pre-change build. Six fresh injections on the pinned QEMU passed the M1 and M2 input checks, with no leaks and a worst measured heartbeat gap of 3.312 s. The later 24-injection stress run passed in one pinned VM and one `im.elf` process with zero input leaks (`16c0c2c`).
 - `cae6d1f` makes the regression harness use the kit lens by default for `-c`. The exact pinned QEMU passed the full three-wake capture regression, including MTP, SD removal and reinsertion, new JPEG and ARW files, playback, and a final shell check. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
