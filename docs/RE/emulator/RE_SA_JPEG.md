@@ -379,6 +379,21 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    reaches the layout stage. The existing FE and RC starts also
    occur in regular live view and cannot establish that delivery.
 
+   The pinned follow-up armed all six delivery probes and verified
+   group 51 at raw 0. It recorded two JPEGs with review Off and
+   two further JPEGs with review enabled. The visible review
+   selected `0x8CE00000`; all 1,245,184 sampled YUV bytes
+   were zero. The effect receiver and layout predicate each
+   ran once. The layout command, its parameter and begin
+   handlers, and the YC DMM open were absent in the measured
+   window. The runner exit was inconclusive because the probe
+   setup overwrote its review-Off exit-status variable. The
+   screenshot, file counts and entry probes were captured.
+   The corrected follow-up reads the layout lookup status at
+   `+0x102EBE` and the predicate return at `+0x102F0E` to
+   distinguish a missing layout parameter from a valid layout
+   that selects a different delivery path.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
