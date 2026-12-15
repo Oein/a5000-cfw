@@ -364,21 +364,24 @@ The ten Apollo starts do not establish that the separate
 
 The av-cam first and second Panorama transition calls
 return at `0x437D068E` and `0x437D06E6`. The Apollo
-wrapper at `0x43819FD4` calls SA at `0x4381A03A` and
-examines output through `0x4381A314`. A follow-up records
-those return values and the workspace pointers to locate
-the transition from Apollo processing to stitching.
+wrapper at `0x43819FD4` calls the SA start routine at
+`0x4381A014` and later releases its resources at
+`0x4381A03A`. It examines output through `0x4381A314`.
+The follow-up records the release return values and
+workspace pointers across that transition.
 
 In the follow-up, both Panorama transition call sites returned
-zero. The Apollo SA call also returned zero on every sampled
+zero. The Apollo SA release returned zero on every sampled
 invocation, and execution reached the output retrieval and
-cleanup functions. During the run the logged workspace pointer
+cleanup functions. The previously named `apollo_sa_result`
+probe sampled release, so the start return and SA status
+still need separate probes. During the run the logged workspace pointer
 `0x90A99800` resolved to an 8 KiB region with only two nonzero
 bytes. All eight cleanup hits had Thumb return address
 `0x43818B25`, from the call at `0x43818B20`. That
 call is reached only when output retrieval returns
-nonzero at `0x43818A9E`. The SA call can therefore
-complete successfully while the output retrieval fails.
+nonzero at `0x43818A9E`. Resource release therefore
+succeeded while the later output retrieval failed.
 
 The retrieval function opens the parameter, result and
 optional vector resources through `0x4389527C`, using
