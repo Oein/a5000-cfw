@@ -931,11 +931,14 @@ monitor entering before the reset. This run reproduced the
 early sub-micro assert from §19.2 even with the first-slot-A
 gate. The 500 ms guard after the first slot-A exchange in
 candidate `2e2672f` passed 30 of 30 hot resumes, restored the
-five-minute power-save timer, and passed MTP and SD removal and
-reinsertion. The original harness reported a missing boot panel
-capture as a black panel and measured a jiffies ratio of 1.301
-before the wake loop. Those checks require a rerun with the updated
-harness.
+five-minute power-save timer, and passed MTP, SD removal and
+reinsertion, JPEG/ARW capture, playback and the final shell check.
+The original harness reported two failures: a missing boot panel
+capture labelled as a black panel, and a jiffies ratio of 1.301
+before the wake loop. A three-wake rerun with the current harness
+read a lit boot panel (0.055), measured a jiffies ratio of
+0.994075–1.006665, passed the MENU frame check, and completed
+all three HOT resumes.
 
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
