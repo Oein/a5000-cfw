@@ -283,8 +283,20 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    thumbnail luma each ranged from 24 to 232 in all four files, including
    the two saved while the panel showed a black review. The trace logged
    the preview and thumbnail encodes and contained no SA `0x11` JPEG decode
-   in the sampled interval. The review source buffer and the active
-   display addresses during that overlay remain to be captured.
+   in the sampled interval.
+
+   A pinned repeat also captured the scanout registers and buffers while
+   the review overlay was visible. Drive stayed at 4. With review Off
+   the JPEG count rose from zero to two, and at 10 s it rose from two
+   to four. The center of the review frame was black both before and
+   after the memory dump. Panel control `0xF3440144` read
+   `0x01000233`, with YUV enabled. The full 1,245,184-byte dump
+   from the selected YUV address `0x8D068000` was zero. The OSD
+   buffer at `0x8F7EE000` had 23,170 nonzero bytes. Two resize AIF
+   channels referenced the YUV buffer's bus alias in the run, but
+   the trace did not identify a completed transfer of the captured
+   image into that buffer. The immediate failure is upstream of
+   scanout, where the selected YUV buffer remains empty.
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
