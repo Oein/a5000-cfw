@@ -93,6 +93,8 @@ public:
     // ---- M1 ----
     // Full snapshot (a5000: OpenCamera-once + 0x1002 + extras). Returns false on error.
     virtual bool readState(CameraState * /*out*/) { return false; }
+    // Read luma samples from the current live-view image while the histogram is visible.
+    virtual bool readLiveHistogram(unsigned * /*bins*/) { return false; }
     // Set one catalog setting. Returns true only if the new value was read back
     // (settings can be silently ignored depending on the exposure mode).
     virtual bool setSetting(int /*catalogId*/, int /*val*/) { return false; }

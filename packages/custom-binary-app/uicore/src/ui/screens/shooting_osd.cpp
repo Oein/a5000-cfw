@@ -15,6 +15,7 @@
 #include "uicore/keymap_shoot.h"
 #include "uicore/log.h"
 #include "../../../gen/icons.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -244,7 +245,8 @@ const char *driveLabelKo(int v) {
 
 class ShootingScreen : public Screen {
 public:
-    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), mfUntil_(0), lastMf_(1), infoOn_(true),
+    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), mfUntil_(0), lastMf_(1), disp_(DISP_GRAPHIC),
+                       histogramAt_(-1000), histogramVisible_(false),
                        qbOpen_(false), qbSel_(0), modal_(MOD_NONE), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
@@ -323,7 +325,7 @@ public:
             case SF_DRIVE_PICKER: openModal(MOD_DRIVE, m); break;
             case SF_PLAYBACK:     app.pushScreen(createPlaybackScreen()); break;
             case SF_MENU:         app.pushScreen(createMenuScreen());     break;
-            case SF_DISP:         infoOn_ = !infoOn_; break;             // hide / show the info rows
+            case SF_DISP:         cycleDisplay(m.state()); break;
             case SF_AE_LOCK: {                                           // toggle AE lock
                 int cur = 0; m.state().get(SET_AE_LOCK, &cur);
                 m.setSetting(SET_AE_LOCK, cur ? 0 : 1); break;
@@ -464,11 +466,16 @@ public:
             return;
         }
         drawFlash(c, app.model(), now);
-        if (infoOn_) {
-            drawTop(c, g, s, now);
-            drawBottom(c, g, s, app);
+        if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
+        if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
+        if (disp_ != DISP_NO_INFO || s.monitorDisplayMask) drawBottom(c, g, s, app);
+        if (disp_ == DISP_GRAPHIC) {
+            if (s.monitorDisplayMask) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
         }
+        if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
+        if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
+        else histogramVisible_ = false;
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
@@ -477,6 +484,84 @@ public:
     }
 
 private:
+    static unsigned displayMask(const CameraState &s) {
+        const unsigned enabled = s.monitorDisplayMask & ((1u << DISP_COUNT) - 1);
+        return enabled ? enabled : (1u << DISP_GRAPHIC) | (1u << DISP_NO_INFO);
+    }
+
+    void cycleDisplay(const CameraState &s) {
+        const unsigned enabled = displayMask(s);
+        do {
+            disp_ = (disp_ + 1) % DISP_COUNT;
+        } while (!(enabled & (1u << disp_)));
+        histogramAt_ = -1000;
+        histogramVisible_ = false;
+    }
+
+    static int exposureScale(double value, double low, double high) {
+        if (value <= low) return 0;
+        if (value >= high) return 1000;
+        return int(1000 * log(value / low) / log(high / low));
+    }
+
+    void drawExposureScales(Canvas &c, const Gfx &g, const CameraState &s) {
+        if (s.shutterNum > 0 && s.shutterDen > 0) {
+            char label[24];
+            fmtShutter(s, label, sizeof label);
+            const double speed = double(s.shutterDen) / s.shutterNum;
+            drawBar(c, g, 294, GF_OSD_21, "1/4", "1/4000",
+                    exposureScale(speed, 0.25, 4000), label);
+        }
+        if (s.apertureX100 > 0) {
+            char label[24];
+            const double aperture = s.apertureX100 / 100.0;
+            snprintf(label, sizeof label, "F%.1f", aperture);
+            drawBar(c, g, 326, GF_OSD_21, "F1.4", "F22",
+                    exposureScale(aperture, 1.4, 22), label);
+        }
+    }
+
+    void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s) {
+        int value;
+        char label[40];
+        if (s.get(SET_FOCUS_AREA, &value)) {
+            qbValueLabel(SET_FOCUS_AREA, value, label, sizeof label);
+            g.text(c, GF_OSD_21, 20, 160, label, kWhite);
+        }
+        if (s.get(SET_METERING, &value)) {
+            qbValueLabel(SET_METERING, value, label, sizeof label);
+            g.text(c, GF_OSD_21, 20, 194, label, kWhite);
+        }
+        if (s.get(SET_WB, &value)) {
+            qbValueLabel(SET_WB, value, label, sizeof label);
+            const int right = PANEL_W - 20;
+            g.text(c, GF_OSD_21, right - g.textWidth(GF_OSD_21, label), 160, label, kWhite);
+        }
+    }
+
+    void drawHistogram(Canvas &c, App &app, long now) {
+        if (now - histogramAt_ >= 250) {
+            histogramAt_ = now;
+            histogramVisible_ = app.camera() && app.camera()->readLiveHistogram(histogram_);
+        }
+        if (!histogramVisible_) return;
+        unsigned peak = 0;
+        for (int bin = 0; bin < LUMA_HISTOGRAM_BINS; ++bin) {
+            if (histogram_[bin] > peak) peak = histogram_[bin];
+        }
+        if (!peak) return;
+
+        const int barWidth = 4, height = 72;
+        const int width = barWidth * LUMA_HISTOGRAM_BINS;
+        const int x = PANEL_W - width - 24, bottom = PANEL_H - 68;
+        c.fillRect(x - 1, bottom - height - 1, width + 2, height + 2, rgba(0, 0, 0, 160));
+        c.rectOutline(x - 1, bottom - height - 1, width + 2, height + 2, rgba(255, 255, 255, 160));
+        for (int bin = 0; bin < LUMA_HISTOGRAM_BINS; ++bin) {
+            int h = histogram_[bin] * height / peak;
+            if (h) c.fillRect(x + bin * barWidth, bottom - h, barWidth, h, kWhite);
+        }
+    }
+
     // Track A quick bar: a bottom strip of setting cells (label over value), the selected cell in the
     // Sony accent (#D34100). Draw cost is deliberately cheap -- one opaque-ish strip blit over a bounded
     // bottom band plus a few small cell rects and short text runs; no supersampling or full-screen alpha.
@@ -951,7 +1036,10 @@ private:
     Target target_;
     long   lastUse_, zoomUntil_, mfUntil_;
     int    lastMf_;
-    bool   infoOn_;
+    int    disp_;
+    long   histogramAt_;
+    bool   histogramVisible_;
+    unsigned histogram_[LUMA_HISTOGRAM_BINS];
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)

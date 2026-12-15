@@ -36,6 +36,11 @@ enum CardSession { CARD_NONE = 0, CARD_UP, CARD_AWAY, CARD_DETACHED, CARD_LATCHE
 
 struct CameraEvent { int kind; int msgId; int a; int b; };
 
+enum MonitorDisplay {
+    DISP_GRAPHIC, DISP_ALL_INFO, DISP_NO_INFO, DISP_HISTOGRAM, DISP_COUNT
+};
+enum { LUMA_HISTOGRAM_BINS = 32 };
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -57,11 +62,13 @@ struct CameraState {
     int  nfcState;                     // NfcState (NFS_OFF when there is no NFC backend)
     int  cardSession;                  // CardSession
     bool settingsSyncPending;          // card settings reloaded, engine not yet re-synced (writes refused)
+    unsigned monitorDisplayMask;       // enabled Monitor DISP modes, zero when unavailable
     long stampMs;
 
     CameraState() { reset(); }
     void reset() {
         valid = false;
+        monitorDisplayMask = 0;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; focusState = FOCUS_IDLE; stampMs = 0;

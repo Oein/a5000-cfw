@@ -24,6 +24,9 @@
 #include "resync.h"
 #include "emunand_session.h"
 #include <unistd.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <sys/mman.h>
 #include <pthread.h>
 #include <string.h>
 #include <time.h>
@@ -528,12 +531,71 @@ public:
         return n;
     }
 
+    bool readLiveHistogram(unsigned *bins) {
+        int mem = open("/dev/mem", O_RDONLY);
+        if (mem < 0) return false;
+        void *mapping = mmap64(0, 0x2000, PROT_READ, MAP_SHARED, mem, 0xF3440000UL);
+        if (mapping == MAP_FAILED) {
+            close(mem);
+            return false;
+        }
+        const volatile uint32_t *vph = static_cast<const volatile uint32_t *>(mapping);
+        const bool enabled = vph[0x144 / 4] & 1;
+        const uint32_t width = vph[0x420 / 4] & 0xfff;
+        const uint32_t base = vph[0x1220 / 4];
+        const uint32_t bytes = vph[0x1224 / 4];
+        const uint64_t pitch = uint64_t(bytes) + vph[0x1228 / 4];
+        const uint64_t lines = uint64_t(vph[0x122c / 4]) + 1;
+        const uint64_t span = (lines - 1) * pitch + bytes;
+        const unsigned sampleBytes = bytes == 2 * width ? 2 : 1;
+        bool success = false;
+        if (enabled && width && bytes == width * sampleBytes && pitch <= 8192 &&
+            lines <= 2160 && base >= 0x80000000 && base + span <= 0xA0000000) {
+            const uint32_t offset = base & 0xfff;
+            void *frame = mmap64(0, offset + span, PROT_READ, MAP_SHARED, mem, base - offset);
+            if (frame != MAP_FAILED) {
+                const volatile unsigned char *pixels =
+                    static_cast<const volatile unsigned char *>(frame) + offset;
+                const unsigned yStep = (lines + 35) / 36;
+                const unsigned xStep = (width + 63) / 64;
+                unsigned counts[LUMA_HISTOGRAM_BINS] = {};
+                for (unsigned y = yStep / 2; y < lines; y += yStep) {
+                    const volatile unsigned char *row = pixels + y * pitch;
+                    for (unsigned x = xStep / 2; x < width; x += xStep) {
+                        ++counts[row[x * sampleBytes + sampleBytes - 1] >> 3];
+                    }
+                }
+                success = vph[0x1220 / 4] == base;
+                if (success) memcpy(bins, counts, sizeof counts);
+                munmap(frame, offset + span);
+            }
+        }
+        munmap(mapping, 0x2000);
+        close(mem);
+        return success;
+    }
+
     bool readState(CameraState *out) {
         if (!out || !eng_ || !eng_->ok()) return false;
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
         storeCheckPoll();
+        // Monitor DISP stores each enabled layout in its own Backup byte.
+        const unsigned dispProps[DISP_COUNT] = {
+            0x010706DE, 0x010706E2, 0x010706E1, 0x010706DF
+        };
+        unsigned dispMask = 0;
+        for (unsigned layout = 0; layout < DISP_COUNT; ++layout) {
+            unsigned char value[4];
+            if (!storeRead(dispProps[layout], value)) {
+                dispMask = 0;
+                break;
+            }
+            if (value[0] == 1) dispMask |= 1u << layout;
+        }
+        out->monitorDisplayMask = dispMask;
+
         {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside
             a5kinproc::SessionInfo si;
             a5kinproc::emunandSession(&si);
