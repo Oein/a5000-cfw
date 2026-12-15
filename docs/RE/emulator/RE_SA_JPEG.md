@@ -527,3 +527,10 @@ format 24 and 16 bits per pixel. The texture upload path at
 texture sampler has no format-24 conversion. An isolated packed-YC
 sampling experiment is queued conditional on observing format 24
 on an actual index canvas read.
+
+The exact-format run verified format 24 at the sampler on all eight
+observed canvas draws. Each read used storage word `0x1018` and
+fragment entry `0x44`. Bit 12 passes through the firmware's texture
+object flag, and the current sampler treats it as linear storage.
+The fixture still decoded eight thumbnails and populated the canvas.
+The isolated packed-YC conversion run is now using the same fixture.
