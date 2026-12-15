@@ -55,7 +55,7 @@ namespace a5000 {
 const uicore::Binding *bindings(int *count);
 uicore::Clock *createClock();
 uicore::Log   *createLog(const char *path);
-uicore::ShootKeymapStore *createKeymapStore(const char *path);
+uicore::ShootKeymapStore *createKeymapStore(const char *path, const char *legacy);
 }
 
 namespace {
@@ -274,7 +274,8 @@ void *worker(void *) {
     plat.clock   = a5000::createClock();
     plat.log     = log;
     plat.storage = 0;
-    plat.keymapStore = a5000::createKeymapStore("/android/mnt/sdcard/A5K/keymap.conf");   // persistent Custom Key map: SD card, never the internal NAND
+    plat.keymapStore = a5000::createKeymapStore("/android/mnt/sdcard/A5K/keymap.cfg",
+                                                     "/android/mnt/sdcard/A5K/keymap.conf");   // persistent Custom Key map: SD card, never the internal NAND
     plat.bindings = a5000::bindings(&plat.bindingCount);
     // Stock-shooting passthrough is OPT-IN (env A5K_STOCK_SHOOTING or /android/a5k/stock_shooting):
     // default = OUR UI draws both the shooting OSD and the menu (user: "osd도 우리껄 써"), made

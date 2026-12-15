@@ -1,5 +1,5 @@
 // a5000 system services: Clock (gettimeofday), Log (file + stderr), Storage (flat
-// key=int file on tmpfs), and the shooting Custom Key store (text conf under /setting).
+// key=int file on tmpfs), and the shooting Custom Key store (text file on the SD card).
 // All generic libc; no engine deps.
 #include "uicore/platform.h"
 #include "uicore/keymap_shoot.h"
@@ -55,15 +55,19 @@ private:
     char path_[256];
 };
 
-// Shooting Custom Key map: a small TEXT conf under /setting (rw FAT, reboot-recoverable, NOT flash
-// -> brick-0). read()/write() of the whole blob; the uicore layer parses/formats and falls back to
-// defaults on any failure, so a missing or garbage file is harmless.
+// Shooting Custom Key map. Write the 8.3 name for FuFsys card mounts and
+// keep reading the old long name on cards that already have a saved map.
 class FileKeymapStore : public ShootKeymapStore {
 public:
-    FileKeymapStore(const char *path) { path_[0] = 0; if (path) { strncpy(path_, path, sizeof path_ - 1); path_[sizeof path_ - 1] = 0; } }
+    FileKeymapStore(const char *path, const char *legacy) {
+        snprintf(path_, sizeof path_, "%s", path ? path : "");
+        snprintf(legacy_, sizeof legacy_, "%s", legacy ? legacy : "");
+    }
     bool read(char *buf, int n) {
         if (!path_[0] || !buf || n <= 0) return false;
-        FILE *f = fopen(path_, "r"); if (!f) return false;
+        FILE *f = fopen(path_, "r");
+        if (!f && legacy_[0]) f = fopen(legacy_, "r");
+        if (!f) return false;
         size_t r = fread(buf, 1, (size_t)n - 1, f);
         fclose(f);
         buf[r] = 0;
@@ -75,16 +79,16 @@ public:
         FILE *f = fopen(path_, "w"); if (!f) return false;
         size_t len = strlen(buf);
         size_t w = fwrite(buf, 1, len, f);
-        fclose(f);
-        return w == len;
+        int closed = fclose(f);
+        return w == len && closed == 0;
     }
 private:
-    void ensureDir() {                      // create the parent dir (e.g. /setting/a5k) if absent
+    void ensureDir() {
         char d[256]; strncpy(d, path_, sizeof d - 1); d[sizeof d - 1] = 0;
         char *slash = strrchr(d, '/');
         if (slash && slash != d) { *slash = 0; mkdir(d, 0777); }
     }
-    char path_[256];
+    char path_[256], legacy_[256];
 };
 
 } // namespace
@@ -93,5 +97,7 @@ namespace a5000 {
 uicore::Clock   *createClock()                    { return new SysClock(); }
 uicore::Log     *createLog(const char *path)      { return new FileLog(path); }
 uicore::Storage *createStorage(const char *path)  { return new FileStorage(path); }
-uicore::ShootKeymapStore *createKeymapStore(const char *path) { return new FileKeymapStore(path); }
+uicore::ShootKeymapStore *createKeymapStore(const char *path, const char *legacy) {
+    return new FileKeymapStore(path, legacy);
+}
 }
