@@ -780,8 +780,15 @@ for that command layout, including chroma pairing for packed
 4:2:2. The screen check samples the centered 62-pixel strip
 and expects rotated quadrants for these two tiles. Against
 the earlier run it correctly passed the six landscape tiles
-and rejected both black portrait tiles. The patched live
-result is pending.
+and rejected both black portrait tiles. A host test compiled
+the exact transfer function with address and undefined-behavior
+sanitizers. Its 4×2 packed fixture verified clockwise luma
+placement, chroma averaging, unequal row pitches, and untouched
+output for an odd width or an unsupported mode word. The SA
+implementation is saved on the local QEMU branch
+`eng-index-sa-rotate` at `2f22a33`, based on pinned
+`a1c673d`. The diagnostic VM also contains the separate shader
+probes. The patched live result is pending.
 
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
