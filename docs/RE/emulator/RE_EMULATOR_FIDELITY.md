@@ -843,6 +843,10 @@ the VM suspended again. The harness had sent the keys intended
 to restore the five-minute power-save timeout without reading
 the setting back. The post-wake failures need a repeat that
 verifies Backup `0x01070030` before running those checks.
+The same run recorded zero new JPEGs and stayed on the live-view
+channel after three PLAY requests. An in-place harness edit during
+execution also caused a parse error after those checks. The final
+shell check has no result for this run.
 
 **Open: an intermittent post-wake stall of the power-off.** One `-n 3 -c` run with this binary did not suspend after
 the first wake (600 s). Its state: selector request 0x300E (power-off), sequencer target for module 0x0C (lens)
