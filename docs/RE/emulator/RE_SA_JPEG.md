@@ -588,9 +588,19 @@ same RGBA `(0, 0, 255, 0)` in all 96 sampled fragments and target
 writes. The saved grid PNG again matched the black reference
 byte for byte. The PPF copied the same composition target into the
 OSD buffer selected in this run, `0x9FC65000`, in five traced
-transfers. The follow-up probe samples the converted texel values
-before shading and the second-pass texture reads, shader outputs,
-and destination pixels.
+transfers.
+
+The composition trace sampled 256 converted texels before fragment
+entry `0x44`. The converter returned 240 opaque white and 16
+opaque black texels. All 96 sampled fragment writes were still
+transparent blue. In the second pass, fragment entry `0x63` read
+1,608 format-0 texels across the eight intermediate targets. The
+sampled reads contained transparent black or transparent blue. The
+second-pass shader also produced one of those two values, and every
+sampled composition target pixel stayed zero after fragment
+operations. The final grid PNG matched the black reference again.
+The next trace targets entry `0x44` to locate the
+loss of alpha before the intermediate writes.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
