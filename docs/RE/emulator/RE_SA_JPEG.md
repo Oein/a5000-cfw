@@ -552,8 +552,12 @@ fragment produced RGBA `(0, 0, 255, 0)`, and each corresponding
 target pixel changed from `(0, 0, 0, 0)` to that value. The final
 grid PNG was byte-identical to the black reference. The probe
 establishes that the original sampler path writes zero-alpha
-pixels to the intermediate targets. The alpha values under the
-packed-YC conversion and transfer to scanout remain to be traced.
+pixels to the intermediate targets. In the separate binding trace,
+all eight intermediate targets were subsequently bound as textures
+in draws targeting `0x8D9C7600`. The PPF then copied 1,228,800 bytes
+from `0x8D9C7600` to the active OSD buffer at `0x9FD91000` on
+four observed transfers. The second-pass texel reads and the alpha
+values under the packed-YC conversion still need to be measured.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
