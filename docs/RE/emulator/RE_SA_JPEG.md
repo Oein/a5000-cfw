@@ -426,6 +426,18 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    descriptor from the successful resolver return to
    the first intended pixel transfer.
 
+   The AIF log from the same run shows output channel 3
+   at `0xF3881000` already targeting bus address
+   `0x0D068000` before the renderer's open-mode entry.
+   After entry, that channel targeted the same address.
+   A later channel-0 start at `0xF30B1000` used it as an
+   input with control `0x42001` and 1,024 bytes per line.
+   The consumer therefore had a programmed transfer from
+   one of the sampled zero buffers. These addresses alone
+   do not associate those jobs with handle `0xAC31`.
+   The transfer must be traced alongside the descriptor
+   to identify where review pixels disappear.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
