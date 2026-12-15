@@ -894,3 +894,12 @@ both clockwise portrait thumbnails. Maximum per-channel error
 was 27, with maximum per-tile mean error 11.25. The candidate also
 passed all 19 P3D checks. Still capture and wake regression
 coverage is tracked separately.
+
+The first three-wake regression of this binary completed all three
+hot resumes, restored the five-minute timeout, and passed MTP, SD
+removal and reinsertion, and the final shell check. It failed the
+jiffies/real-time bound (1.270), recorded no JPEG after the shutter
+for 304 seconds on the newly initialized card, and never selected
+a playback buffer in three PLAY attempts. It finished with three
+failed checks. A separate cold-start paired capture run uses the
+same seeded card under the pinned and dual-resize binaries.
