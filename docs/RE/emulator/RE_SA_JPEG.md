@@ -487,7 +487,13 @@ absent at `a1c673d`, the revision that adds pyramid-unit MMIO and
 IRQ handling. The trace comparison establishes where the observed
 behavior changes. It does not identify the runtime dependency between
 pyramid activity and the index request. A pinned repeat also captures
-the pyramid start and completion events.
+the pyramid start and completion events. It recorded 13 starts and
+12 completions during the sampled menu and index interval, with eight
+JPEG thumbnail decodes and no index resize/rotate requests. The
+selected canvas again contained only zero and fill. An isolated
+comparison keeps the pyramid registers and completion timer mapped
+while disconnecting IRQ 73 to distinguish interrupt delivery from
+the other effects of the device model.
 
 An instrumented `8756347` run retained the populated tile canvas.
 The DMP trace logged 276 P3D texture bindings at the canvas base
