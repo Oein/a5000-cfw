@@ -634,6 +634,8 @@ const OptBytes kMapLanguage[] = { { 1, { 0x00 } }, { 2, { 0x02 } }, { 3, { 0x04 
 // the previous session's power-off while the model still answers the NAND boot value. Group 181 raw value:
 // 0 = On, 1 = Off (menu/0011 S60, menu/0014 sw4); store bytes from the stock-only twin FN4 (On -> 01).
 const OptBytes kMapAirplane[] = { { 0, { 0x01 } }, { 1, { 0x00 } } };                      // 0x014D0000
+// Type01 PlaybackDisplay (menu/0014): Manual = 0, Off = 1 in Backup.
+const OptBytes kMapDisplayRotation[] = { { 1, { 0x00 } }, { 2, { 0x01 } } };               // 0x01070092 (4 B)
 #define A5K_N(a) (unsigned char)(sizeof a / sizeof a[0])
 const Cached kCached[] = {
     { 151, 0x01070021, 1, "folder name",     kMapFile01,   A5K_N(kMapFile01) },
@@ -642,12 +644,17 @@ const Cached kCached[] = {
     { 137, 0x01070046, 4, "CTRL FOR HDMI",   kMapHdmiCtl,  A5K_N(kMapHdmiCtl) },
     { 142, 0x01070076, 1, "language",        kMapLanguage, A5K_N(kMapLanguage) },
     { 181, 0x014D0000, 1, "airplane mode",   kMapAirplane, A5K_N(kMapAirplane) },
+    { 112, 0x01070092, 4, "display rotation", kMapDisplayRotation, A5K_N(kMapDisplayRotation) },
 };
 #undef A5K_N
 int repairModelCached(Engine *eng, ResyncLog log) {
     int n = 0;
     for (unsigned i = 0; i < sizeof kCached / sizeof kCached[0]; i++) {
         const Cached &c = kCached[i];
+        if (c.map == kMapDisplayRotation) {
+            int model = bkRead1(eng, 0x01070316);
+            if (model != 0x10 && model != 0x17) continue;
+        }
         unsigned char b[4]; int g = -1, want = -1;
         if (!bkReadN(eng, c.id, b) || !eng->cvpdmGroupRead(c.group, &g)) continue;
         for (unsigned k = 0; k < c.n; k++) if (!memcmp(c.map[k].b, b, c.len)) { want = c.map[k].opt; break; }
