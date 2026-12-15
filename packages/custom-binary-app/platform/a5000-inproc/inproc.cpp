@@ -47,6 +47,7 @@ void                   stockShooting_end();                   // route-b: re-eng
 uicore::Input         *createCreateEventInput(Engine *eng);   // §21 engine-input hook
 uicore::CameraControl *createInprocCamera(Engine *eng);
 void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng);   // no-op unless A5K_DEBUG
+void                   stopDebugChannel();
 uicore::Media         *createInprocMedia();                   // M3 playback: DCF card gallery (READ-ONLY)
 }
 // ---- reused a5000 platform pieces (data + generic sys) ----
@@ -270,7 +271,6 @@ void *worker(void *) {
     // env), so a bare manual inject can prove the SET->engine route. RAM-only, reversible.
     if (env_int("A5K_UI_FOCUSTEST", 0) || access("/android/a5k/focustest", F_OK) == 0)
         a5kinproc::runFocusTest(plat.camera, &eng);
-    a5kinproc::startDebugChannel(plat.camera, &eng);           // stub unless built with DEBUG=1
     plat.clock   = a5000::createClock();
     plat.log     = log;
     plat.storage = 0;
@@ -301,8 +301,13 @@ void *worker(void *) {
     uicore::logf("inproc: assets dir = %s", opt.assetsDir ? opt.assetsDir : "(none -> 5x7 fallback)");
     opt.testScreen = env_int("A5K_UI_TEST", 0) != 0;
 
-    static uicore::App app;
-    if (!app.init(opt, plat)) { uicore::logf("inproc: app init FAILED"); return 0; }
+    uicore::App *app = new uicore::App();
+    if (!app->init(opt, plat)) {
+        uicore::logf("inproc: app init FAILED");
+        delete app;
+        return 0;
+    }
+    a5kinproc::startDebugChannel(plat.camera, &eng);           // stub unless built with DEBUG=1
 
     // Own the panel: suppress the stock UI draw (reversible gate 2b). Suppression
     // is ON by default -- it MUST be, because env vars do not propagate to im.elf
@@ -325,14 +330,15 @@ void *worker(void *) {
     // on the emulator PLAY-key path, so the M3 gallery can be screendump-verified. Off by
     // default; production opens playback from the real PLAY button.
     if (env_int("A5K_UI_PLAYBACK", 0)) {
-        app.injectAction(uicore::ACT_PLAYBACK, 1);
+        app->injectAction(uicore::ACT_PLAYBACK, 1);
         uicore::logf("inproc: A5K_UI_PLAYBACK=1 -> opened playback gallery");
     }
-    app.run();
+    app->run();
 
     // Loop ended (runSeconds OR the /android/a5k/stop teardown file) -> restore the
     // stock UI + input hook (reversibility). Remove the stop file so a freshly
     // injected a5kinproc.so is not immediately torn down by a stale flag.
+    a5kinproc::stopDebugChannel();
     a5kinproc::handToStock_end();             // force-resume if we quit mid hand-off (restores present state)
     eng.restoreStock();
     if (plat.input) plat.input->shutdown();   // unpatch createEvent hook
@@ -341,6 +347,7 @@ void *worker(void *) {
     // leaked the stock-submit hook across injects and corrupted the next instance (dead input
     // poll / init not re-running) -- the symptom that forced a reboot. display/0005 §8.8.
     if (plat.display) { plat.display->shutdown(); delete plat.display; plat.display = 0; }
+    delete app;
     unlink("/android/a5k/stop");
     uicore::logf("inproc: loop ended, stock gate + input hook restored (stop file cleared)");
     return 0;

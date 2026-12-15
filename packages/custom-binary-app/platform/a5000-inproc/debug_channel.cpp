@@ -17,6 +17,7 @@ namespace a5kinproc {
 SdcomClient *debugSdcom(uicore::CameraControl *cam);   // camera_inproc.cpp (A5K_DEBUG only)
 #endif
 void startDebugChannel(uicore::CameraControl *cam, Engine *eng);
+void stopDebugChannel();
 int vdfStatus(char *buf, int n);   // display_rigel.cpp
 }
 
@@ -38,6 +39,9 @@ const char *kCmd = "/android/a5k/dbgcmd";
 const char *kOut = "/android/a5k/dbgout";
 
 struct Ctx { uicore::CameraControl *cam; Engine *eng; SdcomClient *sdc; };
+pthread_t debugThread;
+bool debugRunning;
+int debugStop;
 
 void out(const char *fmt, ...) {
     char buf[320];
@@ -172,8 +176,9 @@ void exec(Ctx *c, char *line) {
 void *dbgThread(void *arg) {
     Ctx *c = (Ctx *)arg;
     out("debug channel up (%s)", kCmd);
-    for (;;) {
+    while (!__sync_val_compare_and_swap(&debugStop, 0, 0)) {
         usleep(200 * 1000);
+        if (__sync_val_compare_and_swap(&debugStop, 0, 0)) break;
         int fd = open(kCmd, O_RDWR);
         if (fd < 0) continue;
         char buf[2048];
@@ -196,13 +201,21 @@ void *dbgThread(void *arg) {
 void startDebugChannel(uicore::CameraControl *cam, Engine *eng) {
     static Ctx ctx;
     ctx.cam = cam; ctx.eng = eng; ctx.sdc = debugSdcom(cam);
-    pthread_t t;
-    if (pthread_create(&t, 0, dbgThread, &ctx) == 0) pthread_detach(t);
+    __sync_lock_test_and_set(&debugStop, 0);
+    debugRunning = pthread_create(&debugThread, 0, dbgThread, &ctx) == 0;
+}
+
+void stopDebugChannel() {
+    if (!debugRunning) return;
+    __sync_lock_test_and_set(&debugStop, 1);
+    pthread_join(debugThread, 0);
+    debugRunning = false;
 }
 } // namespace a5kinproc
 
 #else  // !A5K_DEBUG : release stub, links to nothing
 namespace a5kinproc {
 void startDebugChannel(uicore::CameraControl *, Engine *) {}
+void stopDebugChannel() {}
 }
 #endif
