@@ -16,6 +16,16 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 - The pinned integrated run on `01dcda9` passed two guarded sessions with lever shutdown. A third cold boot restored the previous card settings and saw all 12 remaining JPEGs. The scripted quality input then wrapped from Standard to RAW and the three shutter presses produced no new JPEGs. The five-session gate remains open. The revised runner alternates Fine and Standard, validates the JPEG grade before capture, and saves the SD and NAND checkpoints after each passing session. See `docs/RE/boot/0029`.
 - The older debug reinjection retry passed 12 cycles in the same `im.elf`. The guest shell stopped responding during cycle 13 while HMP remained reachable. The `01dcda9` cleanup build then passed 24/24 in one pinned VM and one `im.elf` process, with no input leaks. Every teardown returned to 159 threads. Library mappings remained and reached 96 at cycle 24. See `docs/RE/input/0004`.
 
+- The corrected pinned integration run has passed four guarded sessions.
+  Session 4 left 22 JPEGs, all decoded from the SD image. Session 5 cold
+  booted stock with those 22 JPEGs and reached guard UP. The final
+  cold-boot continuity check remains pending. See `docs/RE/boot/0029`.
+- The pinned USBX constructor timeout case passed with the same camera
+  process and working menu and capture. The first two power cuts passed
+  NAND comparison, SD FAT checks, fresh stock boot and relaunch. The
+  second cut was timed from the shutter input. Card-absent power cut and
+  the Format retest remain open. See `docs/RE/boot/0029`.
+
 ## 1. Goal and definition of done
 
 - Active goal: **"CFW and emuNAND complete in the emulator, and the emulator itself working fully."**
