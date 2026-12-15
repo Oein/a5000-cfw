@@ -918,6 +918,21 @@ after the first press. REC was still visible 12 s after the second press. The ca
 no MP4 or MTS before or after the probe, and the shell stayed alive. The clip probe returned 1
 separately from the base regression, which reported zero failures.
 
+
+The vCPU-probe build `2fc7af3` passed four hot resumes and
+reset on the fifth. CPU 0 was at `0x401B2EF0` in
+`ambauart_console_read`, in the loop waiting for the RX FIFO,
+while CPUs 1–3 were in `cpu_v7_do_idle`. The retained kernel
+log recorded a NULL write at `0x439B193E` at guest time
+0.157733 s in `liro-kliro_99`. Its saved stack includes
+`0x4369C691` and `0x4369C84D`, and its stack page matches
+CPU 0 at watchdog expiry. The log records the exception
+monitor entering before the reset. This run reproduced the
+early sub-micro assert from §19.2 even with the first-slot-A
+gate. The 500 ms guard after the first slot-A exchange in
+candidate `2e2672f` is being evaluated in a separate
+30-wake run.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean

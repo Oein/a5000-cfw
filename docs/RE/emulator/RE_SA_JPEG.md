@@ -915,5 +915,6 @@ trial, so that capture failure remains open.
 The clean combined display branch `7b4bd4d` includes the
 Image Index and RC photo fixes. Its fresh ARM emulator build
 passed the RC 27/28-word qtest and all 19 P3D checks with
-packed YC tests enabled. The key-driven Image Index and
-HDMI runs of that combined binary are in progress.
+packed YC tests enabled. The key-driven stock grid also passed all eight
+reference comparisons with ten rotations on the combined binary. The
+combined HDMI run is in progress.
