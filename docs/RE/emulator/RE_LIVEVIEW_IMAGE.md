@@ -385,3 +385,17 @@ Notes:
   empty tile grid). Retries with the same build passed, so it is run-to-run variance and not caused by injection.
 * The OSD is not changed by the injected image. AE/AWB statistics are taken before the RC (§5), so the
   exposure values do not react to it, as expected.
+
+The pinned stock descriptor trace passed through shooting,
+×1.0, ×6.8, one Right pan, and return. It found the two
+ordinary frame bases and pitch 1152 in every phase.
+In both the zoom and pan windows, all 1,467 panel
+descriptors had origin `(0,0)` and size `1024 × 684`.
+The shooting descriptors used `1024 × 516`. The
+normal RC job at `0x437712E4` ran 985 times in the
+shooting window and 108 times in the return window.
+It had no hits in the zoom or pan windows, even though
+the panel descriptor continued to update. An older RC
+register sample may therefore describe the normal path
+before entry. The next trace needs to identify the
+producer selected while the magnifier is active.
