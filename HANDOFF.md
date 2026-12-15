@@ -85,6 +85,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
    - A: passed five consecutive guarded sessions and the final stock cold boot, with byte-identical NAND and clean FAT.
    - B: the negative and safety cases passed, including orderly detached shutdown and fresh recovery.
    - C: the 64-row persistence sweep passed with both guarded shutdowns. The full twin-walk regression remains open.
+     The current generic run names 84 of 101 rows on the stock side and 93 on the CFW side. Some named rows only open a view or check availability. Count the final result from the row evidence and the focused action runs. Fresh Image Index key parity has its own run, checking the 12-to-30 selection, the Backup byte and entry to the stock index view.
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
    Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
