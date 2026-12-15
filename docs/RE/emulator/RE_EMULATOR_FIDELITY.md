@@ -902,6 +902,28 @@ count and sum records alone can drive the shutter to its short limit in this
 setup. The mean-array-only half-press screenshot was byte-identical to the
 ratios-only screenshot.
 
+Five more cold boots varied the two sums in each grid record while
+leaving the count calculation unchanged. The HMP result checks verified
+all 99 records in every run. Each sum was the record's count times the
+specified value. The separate mean, luma and color-ratio regions were
+zero.
+
+| First sum/count | Second sum/count | Numeric exposure visible in a sampled frame |
+|---:|---:|---|
+| 0 | 0 | Shutter and aperture fields blank |
+| 1 | 1 | 25 s, F1.0 |
+| 16 | 16 | 1/4000 s, F1.0 |
+| 512 | 0 | 30 s, F1.0 during half-press |
+| 0 | 512 | 1/4000 s, F1.0 before and during half-press |
+
+The asymmetric pair shows that raising the second sum can drive the
+short limit with the first sum held at zero. Raising the first sum
+alone left the half-press at the long limit. Numeric fields were
+intermittently absent across the sampled frames, so the 0/0 sample
+cannot establish a shutter value. The intermediate 25 s reading
+changes both inputs and does not yet establish the second sum's
+response between the limits. A follow-up holds the first sum at zero.
+
 
 ### 20.1 AF-S half-press trace
 
