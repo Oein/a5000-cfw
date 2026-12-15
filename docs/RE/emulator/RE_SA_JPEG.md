@@ -88,7 +88,7 @@ Task 44 (`43ACB6DC`) accepts it only on a booted unit. Dispatch is in `439262BC`
 | 0x14 / 0x16 | encode (0x16 = page or extent mode) | 0x16: 1920×1080 preview and 160×120 thumbnail of each still |
 | 0x11 | decode | playback: the 1920×1080 preview (first try: the 160×120 thumbnail) |
 | 0x1B | estimate (codeLength = rpt + 8 + 0x24B) | — |
-| 0x12 | rotate | — |
+| 0x12 | rotate | Image Index portrait path |
 | 0x13 | fill | playback: 1920×1080, value 0x00800080 |
 | 0x18 / 0x19 | strip ("tanzaku") ready / encode | 3 pairs per still (16:9 L) |
 | 0x1A | strip sort (channel C) | once per still |
@@ -762,6 +762,26 @@ wrote near `0x94800000`; the second read near `0x95800000`,
 following a fill of that second buffer. The trace now enables
 SA command and SPICA events to look for the transfer between
 those steps.
+
+The next live trace captured SA0 command `0x12` between the
+resizes for both portrait tiles, with identical command buffers.
+It takes a 128×80 rectangle at bus `0x14800000` and hands off
+an 80×128 rectangle at `0x15800000`. Word `+0x20` is
+`0x00500080`, giving destination and source pitches of 80 and
+128 pixels. The first resize starts at source row 6 or 14
+under that pitch. For clockwise rotation, each 62-row extent
+maps to destination columns 12–73 or 4–65. The following
+AIF reads start at byte offsets 24 and 8 respectively,
+matching those columns. The existing SA0 model acknowledged
+the command without moving pixels.
+
+An isolated build now performs the measured clockwise transfer
+for that command layout, including chroma pairing for packed
+4:2:2. The screen check samples the centered 62-pixel strip
+and expects rotated quadrants for these two tiles. Against
+the earlier run it correctly passed the six landscape tiles
+and rejected both black portrait tiles. The patched live
+result is pending.
 
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
