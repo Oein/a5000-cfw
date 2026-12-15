@@ -869,6 +869,17 @@ but displayed black thumbnails. Eight type-0x11 decodes succeeded.
 The grid canvas held 19,584 zero words and 111,488 fill words.
 The diagnostic run with the same fixture recorded 20 channel starts
 and ten rotations in AIF group `0xf30b1000`. The clean run recorded zero
-starts in that group. Both AIF implementations have the same
-rotation logic, with an extra diagnostic print in the earlier build.
-The next comparison is upstream of AIF channel start.
+starts in that group. All 300 SA command, descriptor and decoder
+trace lines matched byte for byte. From the first SA command onward,
+all 20 resize channel starts matched in order, control, address, and
+line size after normalizing the AIF base. The clean run used
+`0xF30A1000` for all ten pairs and the diagnostic run used
+`0xF30B1000`. The clean run also used `0xF30A1000` for fourteen
+IIB pairs before the first SA command. Those pairs have different
+control, target, and line-size values from the thumbnail jobs.
+
+Pinned QEMU already connected IRQ 46 for `0xF30A1000` but assigned
+the resize engine and strip loader only to `0xF30B1000`. Candidate
+`426f8e9` connects both instances to the same model, with independent
+registers and load windows at each unit's offsets. It keeps the
+pyramid and IRQ 73 enabled. The stock-grid validation is in progress.
