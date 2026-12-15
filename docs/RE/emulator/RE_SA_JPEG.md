@@ -623,6 +623,19 @@ operations. The final grid PNG matched the black reference again.
 The next trace targets entry `0x44` to locate the
 loss of alpha before the intermediate writes.
 
+The first four live instruction traces at entry `0x44` preserve
+alpha 1 through TEX and MAX. At `0x48` an add restores 1 after
+the first multiply. The multiply at `0x49` produces alpha 0, and
+the interpreter then reads that same temporary for both operands
+at `0x4A`. The multiply at `0x4B` also produces alpha 0. The final
+add at `0x4C` takes the same post-multiply temporary twice, writing
+RGBA `(0, -0.3908, 3.87126, 0)` for the white samples. A standalone
+replay of the captured instructions also showed that changing
+uniform 5's alpha can change output alpha in this interpreter.
+The trace narrows the discrepancy to the arithmetic and register
+path after texture fetch. The intended register-bank behavior is
+still unverified.
+
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
 completions but no resize/rotate requests. The index canvas still
