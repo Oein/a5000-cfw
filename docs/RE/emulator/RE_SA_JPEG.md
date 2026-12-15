@@ -367,6 +367,18 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    frame path to trace. The common IIB address alone cannot
    identify which internal endpoint holds the pixels.
 
+   The userspace review path has a separate captured-image contract.
+   `libObj.so+0x16AB00` receives the AutoReview Deliver message
+   (`0x1002`) and checks the review layout at `+0x102E6C`.
+   Layout values 1 and 2 forward the message as category `0x3900`,
+   ID `0x601D`. The review execute handler at `+0xFFD78` reads the
+   capture ID, image number and YC dimensions. Its YC memory
+   handler at `+0xFFF30` retrieves the memory type and handle,
+   then opens DMM channel `0x35`. These are observation points
+   for a review-on capture to check if the captured-image handle
+   reaches the layout stage. The existing FE and RC starts also
+   occur in regular live view and cannot establish that delivery.
+
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
    (0x43E75216) → Exif {1,6,3,8} (0x43C0345F) [V: run]. The ADC returned 1023 on every channel (both bits set →
