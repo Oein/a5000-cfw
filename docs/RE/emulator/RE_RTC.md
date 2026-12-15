@@ -277,4 +277,5 @@ reload, the stock setter and getter returned 0 and read back +570/60. Read-only 
 (`2026-12-15T03:24:54Z`) and unchanged `base_us` (5698963). The session 2 Area Setting screenshot
 showed Adelaide/Darwin, GMT +9.5, and summer time On. The Date/Time Setting screenshot also
 showed summer time On, and the post-reload Backup snapshot held `3a02` and `3c00`.
-The session 2 shutdown check is pending.
+After the second power-off, QEMU reported `paused (suspended)` and bytewise comparison
+matched NAND to the session 2 guard-up snapshot as well.

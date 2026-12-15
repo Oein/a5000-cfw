@@ -60,7 +60,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 ### CFW (owner of the last work: the "CFW finish" agent)
 1. **Uncommitted batch in the working tree** (see §5): the first-MENU leak fix (heartbeat inside long passes, 4 s window, press/release pairing, menu-prep on its own thread with retry), lazy per-row menu reads, the canvas fill fast path. Verification was in progress (8/8 clean at last report, 24 planned). Rebuild, finish the verification, then commit together with `docs/RE/input/0004`.
 2. **S57 Send to Computer / S58 View on TV**: fixes are committed; the final 5× twin verdict is still pending (→ 101/101). Also seen: in some of our runs the Wi-Fi app exits into stock playback instead of shooting.
-3. **Area Setting / DST**: the values reach the card store but a boot-cached clock model shows the NAND values in session 2. No stock write route found yet. Display rotation was not judged.
+3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** still needs a stock comparison for Auto, Manual and Off.
 4. Movie-mode greying check (M and SCN done).
 5. Our UI's own capture path vs stock (twin), and re-judging the "SAME on availability only" items that the lens/capture now enable (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
