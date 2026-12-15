@@ -488,3 +488,10 @@ IRQ handling. The trace comparison establishes where the observed
 behavior changes. It does not identify the runtime dependency between
 pyramid activity and the index request. A pinned repeat also captures
 the pyramid start and completion events.
+
+An instrumented `8756347` run retained the populated tile canvas.
+The DMP trace logged 276 P3D texture bindings at the canvas base
+`0x8CA00000`. No PPF source address started at that base. This
+identifies the P3D texture path as a candidate for displaying the
+tiles. The trace reports bound state, so the next run records actual
+canvas texel reads and their raw values.
