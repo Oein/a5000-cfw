@@ -443,8 +443,13 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    result with `0x1002`, `0x1003` and `0x1018`.
    The `0x1002` path prepares display state and evaluates
    a guard before calling either `+0x2192DC` or
-   `+0x2190A0`. The next stock run traces the message ID
-   and each branch while repeating the buffer captures.
+   `+0x2190A0`. The follow-up stock trace captured
+   message `0x1002`, guard result 0 and one hit in
+   `+0x2190A0`. Open-mode selection ran between the
+   message-ID check and that guard result. The
+   `+0x2192DC` alternative did not run for that message.
+   This narrows the next trace to the direct renderer
+   path and its downstream display notifications.
 
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
