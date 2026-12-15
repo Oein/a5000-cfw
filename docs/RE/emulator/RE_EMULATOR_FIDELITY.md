@@ -878,3 +878,18 @@ byte, `0x10` at offset `0xF49`, encoding kind `0x1000`. The short-limit result t
 some of the populated grid fields in this setup. The next isolation step is to publish the
 exposure-cell data and the color-ratio records independently. These experiments use a separate
 binary.
+
+
+### 20.1 AF-S half-press trace
+
+In the separate kit-lens build with the experimental aperture and focal-length properties enabled,
+the stock Focus Mode menu changed MF to AF-S and Backup `0x010700AF` read `02`. A 5 s half-press
+reached `4375B4D0` and `43A5BB06` on both edges (`0x8301`/1, then `0x8302`/0).
+The latter probe was originally labelled AFAEStart. Its normal branch writes the requested state
+to the controller at offset `+0x124`, and the two diagnostic strings on that branch identify
+AE trigger on/off. Those hits therefore do not establish that the AF search started.
+
+Type-1 lens traffic continued during the half-press. The run recorded no hit on the probed
+focus-drive send or peak-search functions and no block `0x1D` drive event in the lens model.
+The next trace should capture the received camera-engine message words and the AF-specific
+path alongside the confirmed AE trigger.
