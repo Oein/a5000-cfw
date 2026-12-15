@@ -271,7 +271,7 @@ void prettyOf(const char *raw, char *out, int n) {
 class MenuScreen : public Screen {
 public:
     MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
-                   pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), dirty_(true),
+                   pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
             strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
@@ -592,11 +592,12 @@ public:
         // instead of the whole ~500ms software redraw. present() then blits only those
         // rows. (Full software redraw is far too slow on the a5000's single CPU; this is
         // the a5000-side answer to "only update what changed" until a GPU/Rigel path.)
-        bool layoutSame = !dirty_ && !modal_ && actModal_ == AMK_NONE && focus_ == pFocus_ && cat_ == pCat_
-                          && group_ == pGroup_ && startI == pStartI_;
+        int pickerSel = modal_ ? valSel_ : -1;
+        bool layoutSame = !dirty_ && actModal_ == AMK_NONE && focus_ == pFocus_ && cat_ == pCat_
+                          && group_ == pGroup_ && startI == pStartI_ && pickerSel == pPickerSel_;
         if (layoutSame && item_ == pItem_) return;        // nothing visible changed: keep canvas
 
-        if (layoutSame && focus_ == 2) {
+        if (layoutSame && !modal_ && focus_ == 2) {
             itemRow(c, g, k, startI, pItem_);             // old row loses the highlight
             itemRow(c, g, k, startI, item_);              // new row gains it
             redrawHeaderPos(c, g);
@@ -611,6 +612,7 @@ public:
             if (actModal_ != AMK_NONE) drawActModal(c, g);
         }
         pFocus_ = focus_; pCat_ = cat_; pGroup_ = group_; pItem_ = item_; pStartI_ = startI;
+        pPickerSel_ = pickerSel;
         dirty_ = false;
     }
 
@@ -895,6 +897,7 @@ private:
     enum { MAX_OPTS = 48 };
     int  optAv_[MAX_OPTS];                             // availability of the open picker's options
     int  pFocus_, pCat_, pGroup_, pItem_, pStartI_;   // previous-draw state (dirty-region)
+    int  pPickerSel_;                                  // previous picker selection, -1 when closed
     bool dirty_;                                       // force a full redraw next draw()
     // app-launch / action overlay (menu_actions)
     enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST };
