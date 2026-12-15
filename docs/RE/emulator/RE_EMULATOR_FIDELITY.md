@@ -857,6 +857,14 @@ confirmed a successful five-minute restore. The third cycle
 retains its failure verdict. The first HMP wake response was
 discarded by the runner, so this run cannot establish whether
 the command reached the monitor or the guest returned to sleep.
+MTP and SD insertion/removal passed after the verified restore.
+Capture added no JPEG, the three PLAY attempts did not yield a
+playback buffer, and the final shell check failed. The old
+runner printed a playback pass after the last ch51 read returned
+no address. It interpreted the missing address as zero in the
+memory-dump calculation and sampled unrelated RAM. The runner
+now requires ch51 to point into the playback range and checks
+the length of the luma dump before scoring it.
 
 **Open: an intermittent post-wake stall of the power-off.** One `-n 3 -c` run with this binary did not suspend after
 the first wake (600 s). Its state: selector request 0x300E (power-off), sequencer target for module 0x0C (lens)

@@ -295,16 +295,35 @@ if [ $CAP = 1 ]; then
   # PLAY moves VPH ch51 from the live-view buffers (0x8Cxxxxxx-0x8Dxxxxxx, three in turn)
   # to the playback display buffers (0x9D400000/0x9D800000/0x9DC00000, RE_SA_JPEG.md 7);
   # a press taken during a late write is ignored, so try up to 3 times
-  for k in 1 2 3; do awake PLAY; key play 300 25; a=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
-    [ $((a)) -ge $((0x9D000000)) ] && break
+  playback_addr=
+  for k in 1 2 3; do
+    awake PLAY
+    key play 300 25
+    a=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
+    if [[ "$a" =~ ^0x9[dD][[:xdigit:]]{6}$ ]]; then
+      playback_addr=$a
+      break
+    fi
     sq=$(sequencer)
-    echo "[$(el)s] note: PLAY $k not taken (ch51 still $a; $(mon 'info status' | tr -d '\r' | grep -o 'VM status.*'); selector $sq)"
-    frame "play_fail$k" >/dev/null; done
-  read -r hp _ <<<"$(frame play)"
-  mon "pmemsave $(( a + 0x80000000 * (a < 0x80000000) + 540 * 3840 )) 3840 \"$W/line.bin\"" >/dev/null; sleep 1
-  lit=$(python3 -I -c "import sys; d=open(sys.argv[1],'rb').read(); y=d[1::2]; print('%.2f' % (sum(1 for v in y if v > 8) / max(1, len(y))))" "$W/line.bin" 2>/dev/null)
-  awk -v l=${lit:-0} 'BEGIN{exit !(l > 0.5)}' && ok "playback: display buffer $a middle line $lit lit (frame $hp)" \
-    || bad "playback: display buffer ${a:-?} middle line ${lit:-?} lit"
+    echo "[$(el)s] note: PLAY $k not taken (ch51 ${a:-unreadable}; $(mon 'info status' | tr -d '\r' | grep -o 'VM status.*'); selector $sq)"
+    frame "play_fail$k" >/dev/null
+  done
+  if [ -z "$playback_addr" ]; then
+    bad "playback: ch51 never selected a playback buffer"
+  else
+    read -r hp _ <<<"$(frame play)"
+    mon "pmemsave $(( playback_addr + 540 * 3840 )) 3840 \"$W/line.bin\"" >/dev/null
+    lit=$(python3 -I -c '
+import sys
+with open(sys.argv[1], "rb") as line:
+    data = line.read()
+if len(data) != 3840:
+    raise SystemExit("incomplete playback luma line")
+print(f"{sum(v > 8 for v in data[1::2]) / 1920:.2f}")
+' "$W/line.bin" 2>/dev/null)
+    awk -v l=${lit:-0} 'BEGIN{exit !(l > 0.5)}' && ok "playback: display buffer $playback_addr middle line $lit lit (frame $hp)" \
+      || bad "playback: display buffer $playback_addr middle line ${lit:-unreadable} lit"
+  fi
   key half 300 8
 fi
 
