@@ -455,6 +455,8 @@ static const StoreExpect kStoreExpect[] = {
     { 132, 0, 0x01070030, 2, { 0x08, 0x07 } },        // power save 30 min: 0x0708 s (1800)
     { 112, 2, 0x01070092, 4, { 0x01, 0, 0, 0 } },  // display rotation (M3 stock run, menu/0012)
     { 128, 1, 0x01070AFA, 1, { 0x00 } },           // tile menu Off (M3 stock run)
+    { 135, 0, 0x0107003D, 1, { 0x03 } },           // Demo Mode On (menu/0012)
+    { 135, 1, 0x0107003D, 1, { 0x00 } },           // Demo Mode Off
     { 142, 21, 0x01070076, 1, { 0x0D } },          // language Korean -> Thai (stock S90: 0x0A -> 0x0D)
     { 216, 2, 0x0107000B, 1, { 0x05 } },           // zoom setting -> Digital Zoom (stock S46b)
     { 216, 0, 0x0107000B, 1, { 0x03 } },           // zoom setting -> Optical zoom only (stock S46c)
