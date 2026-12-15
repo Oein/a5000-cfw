@@ -899,5 +899,9 @@ AE trigger on/off. Those hits therefore do not establish that the AF search star
 
 Type-1 lens traffic continued during the half-press. The run recorded no hit on the probed
 focus-drive send or peak-search functions and no block `0x1D` drive event in the lens model.
+Across the captured trace, all 6,563 Info2 frames beginning with block `0x04` were 22 bytes
+long. A frame with a five-byte drive block appended needs at least 27 bytes in the experimental
+lens parser. The 6,563 Info1 frames began with block `0x03` and were 29 bytes long. The
+missing drive was therefore already absent from the captured body-to-lens wire frames.
 The next trace should capture the received camera-engine message words and the AF-specific
 path alongside the confirmed AE trigger.
