@@ -696,6 +696,15 @@ separate SD clone now holds eight baseline JPEG thumbnails with
 distinct colored quadrants. Only the embedded thumbnail bytes
 were replaced within their existing slots. The surrounding
 JPEG bytes were checked before running the same emulator probe.
+
+The first colored fixture displayed empty tiles. The trace
+contained no SA thumbnail decode requests, so it provided no
+color-renderer verdict. Offline comparison found that the
+replacement thumbnails used JFIF 4:2:0 with separate table
+markers, while the stock thumbnails used 4:2:2 with combined
+DQT and DHT markers ahead of SOF. The revised fixture uses
+the stock sampling and marker structure. All eight replacement
+thumbnails decoded offline and fit in their original slots.
 The trace narrows the discrepancy to the arithmetic and register
 path after texture fetch. The intended register-bank behavior is
 still unverified.
