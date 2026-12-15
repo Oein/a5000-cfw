@@ -448,8 +448,21 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    `+0x2190A0`. Open-mode selection ran between the
    message-ID check and that guard result. The
    `+0x2192DC` alternative did not run for that message.
-   This narrows the next trace to the direct renderer
-   path and its downstream display notifications.
+   The run added two JPEGs with review off and three
+   with review on. All four sampled video buffers were
+   still zero. The active video read at the review dump
+   was `0x8CF34000`, with 1,024 bytes per line and
+   516 lines. The separate OSD read was `0x8F7EE000`.
+
+   The direct helper first reads Backup byte `0x29005F`.
+   Its descriptor-copy branch loads the struct pointer
+   at input object offset `+4`, calls
+   `MWF::Struct::GetValue()` at `+0x219270` and
+   copies descriptor fields into renderer offsets
+   `+0x90..+0xA6`. The traced input object had a
+   nonzero pointer at `+4`. The next probe can check
+   whether the descriptor-copy branch runs and whether
+   the resulting values reach a pixel transfer.
 
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant
