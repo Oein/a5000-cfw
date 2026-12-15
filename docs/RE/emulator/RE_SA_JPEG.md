@@ -458,3 +458,15 @@ when entering the grid. The emulator compositor checks that bit before
 reading the YUV layer, so the nonzero sample cannot establish a visible
 thumbnail. The missing tile transfer was reproduced for both
 orientations.
+
+An isolated rebuild of `8756347` used the same Orientation 1 card
+image, clean NAND, lens configuration and key sequence as the pinned
+test. It reached funcMode 22 and produced the same eight thumbnail
+decodes and eight fills. Unlike the pinned run, it recorded 20 starts
+in the resize/rotate AIF group and 10 rotation jobs. The sampled
+decoder bytes matched the pinned run, and 81,982 pairs in the first
+256 KiB of the index canvas were neither zero nor fill. The grid
+still showed black cells. This reproduces the downstream display
+failure in the older revision and bounds the loss of tile transfer to
+the two subsequent revisions through `a1c673d`. The intermediate
+`096f4d9` build is ready for the same comparison.
