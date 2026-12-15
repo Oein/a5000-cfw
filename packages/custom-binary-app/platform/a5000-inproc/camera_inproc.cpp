@@ -1063,9 +1063,8 @@ public:
     int readAspect() { int v = -1; eng_->cvpdmRead(&v); return v; }
     // Generic CmnViewProcessDataMgr group SET + read-back (TRACKB §23). Writes the
     // internal value, waits for the pump, returns the value actually read back (or -1
-    // on a guarded failure). Reverts nothing -- the caller's apply IS the change. The write runs
-    // the stock Element::setValue, i.e. the stock menu's own code for this setting, which also
-    // stores the setting (Backup) exactly as a stock menu change does.
+    // on a guarded failure). Reverts nothing -- the caller's apply IS the change. The writes
+    // use the stock Element::setValue or the Volume view's model command.
     //
     // Whitelist-gated (storeWhitelisted): a group outside kStoreGroups is refused (-1). The read-back is
     // polled (the engine applies asynchronously; a single 200 ms read raced it and
@@ -1090,7 +1089,15 @@ public:
             }
             logf("cam: engine re-synced before the first setting write (%s)", why);
         }
-        int r = eng_->cvpdmGroupWrite(group, internalVal);   // ret 0 = engine refused (inhibited); read-back tells
+        int r;
+        if (group == 123) {
+            // The stock Volume view uses @M008 command 2 (viewUnified3+0x179F0).
+            // The Element exposes the same levels in reverse order, 15..0.
+            if (internalVal < 0 || internalVal > 15) return -1;
+            r = eng_->modelSet1("@M008", 2, 0x12008002, 16 - internalVal) == 0;
+        } else {
+            r = eng_->cvpdmGroupWrite(group, internalVal);
+        }
         int rb = -1;
         for (int i = 0; i < (r ? 50 : 3); i++) {             // refused write: short confirm only
             usleep(100 * 1000);
