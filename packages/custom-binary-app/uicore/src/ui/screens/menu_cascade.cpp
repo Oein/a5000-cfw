@@ -419,7 +419,10 @@ public:
         n_ = optCount(idx);
         valSel_ = 0;
         char raw[24], lab[48];
-        for (int i = 0; i < n_ && i < MAX_OPTS; i++) optAv_[i] = app.model().itemAvail(idx, i);
+        for (int i = 0; i < n_ && i < MAX_OPTS; i++) {
+            optAv_[i] = app.model().itemAvail(idx, i);
+            beat();
+        }
         for (int i = 0; i < n_; i++) { optAt(idx, i, raw, lab, sizeof raw); if (!strcmp(raw, val_[idx])) { valSel_ = i; break; } }
         if (optHidden(valSel_)) {
             int first = 0;
