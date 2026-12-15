@@ -834,6 +834,7 @@ face detection; input AIF ch21, output ch22, both in the existing AIF group 0xF3
 | Pinned `build-linux-acc/qemu-system-arm.a1c673d` (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks** in 423 s: APO 3/3 (17–24 s), MTP reports ILCE-5000, card in/out, first new JPEG after 5 s, 5 JPEG and 5 ARW after the burst (3 of each at the start), PLAY ch51 `0x9D400000` 100 % lit, shell alive at the end. |
 | 10 APO cycles, card in at boot (`wk19`) | 10/10 suspend, 10–23 s each |
 | 10 APO cycles, slot switch open at boot (`wk20`) | 10/10 suspend, 10–27 s, two cycles took 52 s |
+| Pinned binary (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), 10 APO cycles with kit lens and lens traces | 10/10 hot resumes in one VM. Suspend plus shell recovery took 17–23 s per cycle. Guest uptime increased from 171 s at the first wake to 370 s at the tenth. No cycle reached the 60 s lens diagnostic. |
 
 **Open: an intermittent post-wake stall of the power-off.** One `-n 3 -c` run with this binary did not suspend after
 the first wake (600 s). Its state: selector request 0x300E (power-off), sequencer target for module 0x0C (lens)
