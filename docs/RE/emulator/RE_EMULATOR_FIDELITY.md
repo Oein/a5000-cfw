@@ -866,6 +866,19 @@ final shell check failed while the ten-second timeout was
 still configured. Those results do not satisfy the post-wake
 acceptance gate.
 
+The timer-traced repeat measured jiffies at 1.000 times wall
+time and completed 27 hot resumes. Wake 28 again entered HOT,
+then the watchdog reset the board. Between the last watchdog
+feed write and the first expiry, timer channel 0 matched 50
+times with no acknowledge. Channels 2, 3 and 4 each matched
+and were acknowledged 50 times. The lens trace logged no
+events in that interval. The expiry callback ran about 66 μs
+late. The trace points to CPU 0's timer interrupt or its
+handler as the next boundary to inspect. It does not identify
+why CPU 0 stopped acknowledging. Local diagnostic commit
+`2fc7af3` adds vCPU register dumps to the branch that requests
+a reset on watchdog expiry. The repeat with that build is queued.
+
 The later three-cycle run verified the ten-second setting before
 the loop. The first two hot resumes passed at 18 s and 26 s.
 The third attempt reached the shell deadline with HMP reporting
