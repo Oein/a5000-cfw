@@ -495,6 +495,15 @@ comparison keeps the pyramid registers and completion timer mapped
 while disconnecting IRQ 73 to distinguish interrupt delivery from
 the other effects of the device model.
 
+With IRQ 73 disconnected in the isolated build, the same fixture
+again produced 20 resize/rotate AIF starts and 10 rotation jobs.
+The 512 KiB canvas was byte-identical to the two pre-pyramid builds.
+The grid still showed black cells. The pinned build's tile-transfer
+loss thus depends on the connected pyramid interrupt path in this
+comparison. Disconnecting it was only a diagnostic control. Another
+build keeps IRQ 73 connected and varies the modeled completion delay
+from 1 to 16 ms to test whether timing matters.
+
 An instrumented `8756347` run retained the populated tile canvas.
 The DMP trace logged 276 P3D texture bindings at the canvas base
 `0x8CA00000`. No PPF source address started at that base. This
@@ -510,3 +519,11 @@ revision, and the sampler saw both fill bytes and nonzero image
 data. This probe grouped several format codes under one label, so
 it cannot determine conversion semantics. A narrower probe records
 the exact format, storage flags and fragment program entry.
+
+The firmware's texture format setup at `libObj+0x62E380` maps
+format `0x8A1F` with types `0x85BA` or `0x85BB` to hardware
+format 24 and 16 bits per pixel. The texture upload path at
+`+0x63C810` uses the `0x8A1F` and `0x85BA` pair. The emulator's
+texture sampler has no format-24 conversion. An isolated packed-YC
+sampling experiment is queued conditional on observing format 24
+on an actual index canvas read.
