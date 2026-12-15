@@ -752,6 +752,23 @@ the 22 original shader checks still passed. The next emulator
 run uses the exact vertex-program probe without modifying the
 sampler coordinates. The general shader write rule remains open.
 
+The sampler-offset diagnostic completed the live grid run.
+Tiles 1, 2, 3, 6, 7 and 8 matched their own references in the
+expected quadrant order. Their maximum per-channel sample
+error was 27. Tiles 4 and 5 were black at all four sample
+points, which kept the all-eight comparison failing. Both
+black tiles took the two-pass portrait route. Its first resize
+wrote near `0x94800000`; the second read near `0x95800000`,
+following a fill of that second buffer. The trace now enables
+SA command and SPICA events to look for the transfer between
+those steps.
+
+A host-only trial generalized the shader changes to classes of
+multiply and add instructions. It passed the six new atlas
+coordinate and fragment cases but regressed the existing GLES1
+vertex color test. That broader rule is unfit for the shared
+interpreter. The live run uses the isolated stock program replay.
+
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
 completions but no resize/rotate requests. The index canvas still
