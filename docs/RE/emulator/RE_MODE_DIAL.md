@@ -93,11 +93,12 @@ Verified on the OSD (§4) and from the P-A-S-M case order 0x1C→0x1F:
 | 3 | 4 | **S** Shutter Priority | H (P-A-S-M case order) |
 | 4 | 5 | **M** Manual Exposure | **V** (OSD "M") |
 | 6 | 1 | **SCN** Scene Selection | **V** (default boot) |
-| 8 | word_12 | iAuto / Superior Auto [?] | `[?]` (also writes 0x1070A5E) |
-| 9 | 0x1070AB0 [?] | iAuto / Superior Auto [?] | `[?]` |
+| 8 | 0x12 | **Superior Auto** | **V** (gold i+ OSD, live group 193 value 1, Backup `08` and `12`) |
+| 9 | 0x1070AB0 [?] | iAuto [?] | `[?]` |
 
-The two Auto positions (enum 8/9) and panorama also write `0x1070A5E` / use `model/STILL_REC_PANORAMA`, so they
-are left `[?]` here (not needed to leave SCN for Gate-3).
+The Auto positions and panorama use additional Backup or model paths.
+The Superior Auto values above were read after navigating from P with
+the stock mode dial. The mode-9 mapping still needs a runtime check.
 
 ### Why Enter does not open the selector from the SCN shooting screen
 
