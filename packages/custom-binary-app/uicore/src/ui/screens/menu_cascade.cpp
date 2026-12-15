@@ -421,7 +421,13 @@ public:
         char raw[24], lab[48];
         for (int i = 0; i < n_ && i < MAX_OPTS; i++) optAv_[i] = app.model().itemAvail(idx, i);
         for (int i = 0; i < n_; i++) { optAt(idx, i, raw, lab, sizeof raw); if (!strcmp(raw, val_[idx])) { valSel_ = i; break; } }
-        modal_ = true;
+        if (optHidden(valSel_)) {
+            int first = 0;
+            while (first < n_ && optHidden(first)) ++first;
+            if (first == n_) return;
+            valSel_ = first;
+        }
+        modal_ = n_ > 0;
     }
 
     void pickerAction(Action a, App &app) {
@@ -435,7 +441,8 @@ public:
     }
 
     // Options the stock menu greys or does not offer in the current state are skipped / refused.
-    bool optOff(int i) const { return i >= 0 && i < MAX_OPTS && (optAv_[i] == AV_GREYED || optAv_[i] == AV_HIDDEN); }
+    bool optHidden(int i) const { return i >= 0 && i < MAX_OPTS && optAv_[i] == AV_HIDDEN; }
+    bool optOff(int i) const { return optHidden(i) || (i >= 0 && i < MAX_OPTS && optAv_[i] == AV_GREYED); }
     void pickMove(int d) {
         for (int k = 0; k < n_; k++) { valSel_ = (valSel_ + d + n_) % n_; if (!optOff(valSel_)) return; }
     }
@@ -778,8 +785,15 @@ public:
         const MenuItem &it = kMenuItems[idx];
         c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));          // modal scrim
         const int VISM = 6;
-        int start = clampStart(valSel_, n_, VISM), end = start + VISM < n_ ? start + VISM : n_;
-        bool up = start > 0, down = end < n_;
+        int visible = 0, selected = 0;
+        for (int i = 0; i < n_; i++) {
+            if (optHidden(i)) continue;
+            if (i == valSel_) selected = visible;
+            ++visible;
+        }
+        int start = clampStart(selected, visible, VISM);
+        int end = start + VISM < visible ? start + VISM : visible;
+        bool up = start > 0, down = end < visible;
         int rows = end - start;
         // card height: title 62 + rows*48.5 + more rows 20 + hint tail 54.5 (+ border)
         int H = 62 + (rows * 97) / 2 + (up ? MORE_H : 0) + (down ? MORE_H : 0) + 55;
@@ -790,8 +804,11 @@ public:
         int y = top + 62;
         if (up) { drawMore(c, g, x0, x1, y, true); y += MORE_H; }
         char cur[24]; strncpy(cur, val_[idx], sizeof cur - 1); cur[sizeof cur - 1] = 0;
-        for (int i = start; i < end; i++) {
-            int ry = y + ((i - start) * 97) / 2;
+        for (int i = 0, pos = 0; i < n_ && pos < end; i++) {
+            if (optHidden(i)) continue;
+            int row = pos++;
+            if (row < start) continue;
+            int ry = y + ((row - start) * 97) / 2;
             bool sel = i == valSel_;
             char raw[24], lab[48]; optAt(idx, i, raw, lab, sizeof raw);
             bool isCur = !strcmp(raw, cur), off = optOff(i);
