@@ -77,8 +77,8 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 
 ### CFW (owner of the last work: the "CFW finish" agent)
 1. **First-MENU fixes verified.** The original batch is in `45961f6`, and the later teardown build passed 24 consecutive cycles in one pinned VM without input leaks (`docs/RE/input/0004`).
-2. **S57 Send to Computer / S58 View on TV**: fixes are committed; the final 5× twin verdict is still pending (→ 101/101). Also seen: in some of our runs the Wi-Fi app exits into stock playback instead of shooting.
-3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). The updated build still needs a pinned real-key comparison.
+2. **S57 Send to Computer / S58 View on TV**: five pinned twin pairs per item passed, including CFW return to shooting and menu reopen (menu/0013 §9). The full 101-item repeat remains open.
+3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). Pinned CFW key input reproduced Manual → Off → Manual and the matching Backup values. The cold-boot cache repair still needs its repeat.
 4. Movie-mode greying check. M and SCN passed. Stock Movie P reached the shooting display, then three MENU attempts left it there (menu/0012).
 5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). Continue the value and action comparisons for the eight items previously judged on availability alone (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
