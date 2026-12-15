@@ -836,6 +836,7 @@ face detection; input AIF ch21, output ch22, both in the existing AIF group 0xF3
 | 10 APO cycles, slot switch open at boot (`wk20`) | 10/10 suspend, 10–27 s, two cycles took 52 s |
 | Pinned binary (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), 10 APO cycles with kit lens and lens traces | 10/10 hot resumes in one VM. Suspend plus shell recovery took 17–23 s per cycle. Guest uptime increased from 171 s at the first wake to 370 s at the tenth. No cycle reached the 60 s lens diagnostic. |
 | Same pinned binary, `a5k_regress.sh -n 30 -c -k` with kit lens, lens traces and SD slot switch open at boot | 30/30 hot resumes in one VM by 994 s of harness wall time. Final guest uptime was 929 s. No cycle reached the 60 s lens diagnostic. |
+| Same pinned binary, three cycles with HMP wake logging and verified SD attachment | **0 failed checks** in 468 s. Three hot resumes, verified five-minute timer restoration, MTP, SD removal and reinsertion, two JPEG/ARW pairs, and a live final shell. The replay buffer was `0x9D400000` with a fully lit middle line. Both new JPEGs decoded from the FAT image. |
 
 The 30-wake run subsequently timed out during the MTP query and
 failed the SD reinsert check. The capture preflight then found
