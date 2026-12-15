@@ -894,6 +894,14 @@ trigger the short limit with zero luma in this setup. The cell fields and
 values needed for a resolved exposure, and the aperture reporting issue,
 remain open.
 
+Two further cold runs split the exposure cells. One populated only the 99
+count and sum records at `+0x000` and displayed **1/4000 s, F1.0** during
+half-press. The other populated only the 99 means at `+0x538` and displayed
+**30 s, F1.0**. Both `0xF4A`-byte OPD dumps verified the selected region. The
+count and sum records alone can drive the shutter to its short limit in this
+setup. The mean-array-only half-press screenshot was byte-identical to the
+ratios-only screenshot.
+
 
 ### 20.1 AF-S half-press trace
 
