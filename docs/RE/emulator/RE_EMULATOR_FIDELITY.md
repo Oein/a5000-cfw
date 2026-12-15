@@ -870,6 +870,11 @@ occurs with zero luma. `439ABEF8` copies 0x18C bytes from `+0x600`; `439AC034` s
 two per-zone ratios from the records at `+0x78C`. The luma copy at `439ABF2C–439ABF3A` is
 conditional: the selector must be 1 and both output pointers must be present. The ratio calculation
 runs first. A zone with denominator zero writes `0xFFFF` for both ratio outputs
-(`439AC0A0–439AC0B6`); nonzero denominators produce rounded and clamped ratios. A marker-only
-trial will distinguish the effect of
-publishing kind `0x1000` from the synthetic grid contents. These experiments use a separate binary.
+(`439AC0A0–439AC0B6`); nonzero denominators produce rounded and clamped ratios.
+
+The marker-only trial kept the stock P-mode half-press at **30 s, F1.0**. An HMP dump of the full
+`0xF4A`-byte live-view result at the address read from OPD `+0x109C` contained only one nonzero
+byte, `0x10` at offset `0xF49`, encoding kind `0x1000`. The short-limit result therefore requires
+some of the populated grid fields in this setup. The next isolation step is to publish the
+exposure-cell data and the color-ratio records independently. These experiments use a separate
+binary.
