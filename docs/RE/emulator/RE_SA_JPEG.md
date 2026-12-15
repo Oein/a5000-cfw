@@ -705,9 +705,22 @@ markers, while the stock thumbnails used 4:2:2 with combined
 DQT and DHT markers ahead of SOF. The revised fixture uses
 the stock sampling and marker structure. All eight replacement
 thumbnails decoded offline and fit in their original slots.
-The trace narrows the discrepancy to the arithmetic and register
-path after texture fetch. The intended register-bank behavior is
-still unverified.
+
+With the revised fixture, SA0 decoded all eight 160×120
+thumbnails and the resize work addressed eight distinct offsets
+in the canvas at `0x8CA00000`. The final canvas dump contained
+different sample hashes in six of the eight slot interiors. Two
+interiors held the same neutral fill over the sampled region.
+At the output, however, all eight screen tiles reproduced the
+same four color samples from tile 1. The first tile's samples
+differed from the authored colors by at most 24 channel values,
+while the eight-tile comparison reached a maximum error of
+205 and a mean absolute error of 82.75. This rules out eight
+identical source tiles as the explanation for the repeated
+screen output. The next trace needs per-draw texture base and
+horizontal coordinate origin for each slot, and a check of the
+two fill-only regions before compositing. The intended GPU
+register-bank behavior is still unverified.
 
 The separate pyramid timing build kept IRQ 73 connected and increased
 completion delay to 16 ms. It recorded 11 pyramid starts and 11
