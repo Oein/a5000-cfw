@@ -5,19 +5,28 @@ runs), writes hand-built shader programs, vertex data and command lists
 into RAM, kicks them through the GPU registers (+0x1804 / +0x1800) and
 reads the colour / depth buffers back.  Covers the fixed-function parts the
 stock UI lists do not exercise yet: depth and stencil test, points and
-lines, mip levels / LOD bias / linear mip filter, border wrap.  Register
+lines, mip levels / LOD bias / linear mip filter, border wrap, and packed
+4:2:2 texture reads. Register
 meanings: docs/RE/emulator/RE_GPU_P3D_CMD.md.  No firmware data is used except the
 NAND image run.sh needs to build the machine.
 
 usage: python3 -I emulator/tools/test_dmp_p3d.py <qemu-system-arm> <nand>
-       [qtest port, default 46073]
+       [qtest port, default 46073] [--packed-yc]
 """
+import argparse
 import os, socket, struct, subprocess, sys, time
 
-QEMU, NAND = sys.argv[1], sys.argv[2]
+parser = argparse.ArgumentParser(description="Run synthetic a5000 P3D checks")
+parser.add_argument("qemu", help="QEMU executable")
+parser.add_argument("nand", help="disposable NAND image")
+parser.add_argument("port", nargs="?", type=int, default=46073)
+parser.add_argument("--packed-yc", action="store_true",
+                    help="exercise packed texture format 24")
+args = parser.parse_args()
+QEMU, NAND = args.qemu, args.nand
 RUN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    'run.sh')
-PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 46073
+PORT = args.port
 env = dict(os.environ, A5K_NAND=NAND, A5K_QEMU=QEMU)
 proc = subprocess.Popen([RUN, '-display', 'none', '-serial', 'none', '-accel', 'qtest',
                          '-qtest', 'tcp:127.0.0.1:%d,server=on,wait=off' % PORT,
@@ -33,7 +42,10 @@ f = sk.makefile('rw')
 def cmd(c):
     f.write(c + '\n'); f.flush()
     while True:
-        l = f.readline().strip()
+        line = f.readline()
+        if not line:
+            raise RuntimeError(f'qtest disconnected during {c}')
+        l = line.strip()
         if l.startswith(('OK', 'ERR', 'FAIL')):
             return l
 
@@ -65,6 +77,15 @@ def kick(lst):
     wmem(LST, data)
     cmd('writel 0x%x 0x%x' % (GPU + 0x1804, LST))
     cmd('writel 0x%x %d' % (GPU + 0x1800, len(lst.e)))
+    # The worker still owns the command and vertex buffers until this IRQ.
+    deadline = time.monotonic() + 2
+    while True:
+        status = int(cmd('readl 0x%x' % (GPU + 0x34)).split()[1], 16)
+        if status & (1 << 31):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError('P3D job did not complete')
+        time.sleep(0.001)
     cmd('writel 0x%x 0' % (GPU + 0x1000))
 
 D0 = (0xF << 26) | (0xE4 << 13) | 0xE4
@@ -185,6 +206,26 @@ clear()
 draw(quad(-1, -1, -0.5, -0.5, 0, RED, ((1.5, 1.5), (2, 1.5), (1.5, 2), (2, 2))), 0x20, 1,
      texregs(1 | 1 << 12 | 1 << 8, 0))
 check('CLAMP_TO_BORDER outside = border colour', px(1, 1), (0, 0, 255, 255))
+# 6 Packed format 24: different lumas with shared Cb/Cr in each pair.
+# Sample both parities in row 1 to exercise linear and tiled addressing.
+if args.packed_yc:
+    for linear in (True, False):
+        data = bytearray(8 * 8 * 2)
+        for x, pixel in enumerate(((78, 92), (203, 157))):
+            index = 8 + x if linear else tiled(x, 1, 8)
+            data[index * 2:index * 2 + 2] = bytes(pixel)
+        wmem(TEX, data)
+        storage = 24 | (0x1000 if linear else 0)
+        regs = texregs(1, 0) + [(0x586, 8 << 16 | 8),
+                                (0x587, 8 << 16 | 8),
+                                (0x58F, storage)]
+        layout = "linear" if linear else "tiled"
+        for x, luma in enumerate((92, 157)):
+            clear()
+            uv = ((x + 0.5) / 8, 1.5 / 8)
+            draw(quad(-1, -1, -0.5, -0.5, 0, RED, (uv,) * 4), 0x20, 1, regs)
+            check(f'format 24: {layout} texel {x}', px(1, 1), (203, luma, 78, 255))
+
 print('%d passed, %d failed' % (sum(res), len(res) - sum(res)))
 proc.terminate()
 sys.exit(0 if all(res) else 1)

@@ -820,6 +820,16 @@ with the two stock program libraries. A clean build and an
 eight-tile key-driven run are queued separately from the
 diagnostic run.
 
+The synthetic P3D test now waits for the draw-complete status
+before reusing the command and vertex buffers. On pinned
+`a1c673d` the original fifteen checks all pass with that
+ordering. Its optional `--packed-yc` checks read the even
+and odd luma values of a shared chroma pair in both linear
+and tiled layouts. Pinned QEMU returns its magenta fallback
+on all four added checks. The same checks and a three-wake
+capture/playback regression are queued against the clean
+candidate.
+
 A host-only trial generalized the shader changes to classes of
 multiply and add instructions. It passed the six new atlas
 coordinate and fragment cases but regressed the existing GLES1
