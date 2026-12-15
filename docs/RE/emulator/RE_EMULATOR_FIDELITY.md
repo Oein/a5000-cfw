@@ -942,6 +942,19 @@ then passed all three HOT resumes, timeout restoration, MTP, SD,
 JPEG/ARW capture, playback and the final shell check. It finished
 with zero failed checks.
 
+The combined Image Index, HDMI, HOT guard and AC model candidate
+`ab6a319` completed `a5k_regress.sh -n 30 -c` with zero failed
+checks and exit status 0. It passed the boot panel and MENU
+frame checks, measured a jiffies ratio of 0.993912–1.006691,
+and completed 30 HOT resumes. It restored the five-minute timer,
+reported ILCE-5000 via MTP, handled SD removal and reinsertion,
+recorded two JPEGs and two ARWs, replayed a lit image and
+answered the final shell probe. SD insertion and removal had
+identical sampled frames. The media state and shell checks
+passed. The tested binary is
+`build-linux-acc/qemu-system-arm.ab6a319` (MD5
+`9683de7968befc214499b2f0b275e1ab`).
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
