@@ -956,3 +956,13 @@ earlier AF-start label on the latter. The 6,599 Info2 frames were all 22 bytes
 long, with zero drive events and zero hits on the probed peak search and drive
 send routines. The next branch to trace is the press-side `0x0102` handler at
 `0x4375B5A8`.
+
+The follow-up verified AF-S again before the half-press. Request
+`0x0102` reached `0x4375B5A8` with request word `+0x0C = 1`.
+The controller query returned 1, and the request entered the
+general path at `0x4375B5DA`. Its transition helper called the
+`0x3012` synchronous request path and returned 0. The wrapper
+returns 0 after passing the request to the selector, so the
+return alone gives no AF completion evidence. All 6,588 Info2
+frames were 22 bytes and the focus-drive and peak-search probes
+recorded zero hits.
