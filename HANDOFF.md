@@ -24,8 +24,10 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 - The pinned USBX constructor timeout case passed with the same camera
   process and working menu and capture. The first two power cuts passed
   NAND comparison, SD FAT checks, fresh stock boot and relaunch. The
-  second cut was timed from the shutter input. Card-absent power cut and
-  the Format retest remain open. See `docs/RE/boot/0029`.
+  second cut was timed from the shutter input. The card-absent cut then
+  passed after a nonzero backlog was verified. Format refusal passed with
+  the guard up and clean NAND and SD FAT. Detached cold recovery passed;
+  orderly detached shutdown still needs a repeat. See `docs/RE/boot/0029`.
 
 ## 1. Goal and definition of done
 
@@ -76,7 +78,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 ### CFW (owner of the last work: the "CFW finish" agent)
 1. **First-MENU fixes verified.** The original batch is in `45961f6`, and the later teardown build passed 24 consecutive cycles in one pinned VM without input leaks (`docs/RE/input/0004`).
 2. **S57 Send to Computer / S58 View on TV**: fixes are committed; the final 5× twin verdict is still pending (→ 101/101). Also seen: in some of our runs the Wi-Fi app exits into stock playback instead of shooting.
-3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** still needs a stock comparison for Auto, Manual and Off.
+3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). The updated build still needs a pinned real-key comparison.
 4. Movie-mode greying check. M and SCN passed. Stock Movie P reached the shooting display, then three MENU attempts left it there (menu/0012).
 5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). Continue the value and action comparisons for the eight items previously judged on availability alone (S05 S06 S28 S45 S50 S80 S85 S76).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
