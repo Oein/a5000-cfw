@@ -878,6 +878,10 @@ handler as the next boundary to inspect. It does not identify
 why CPU 0 stopped acknowledging. Local diagnostic commit
 `2fc7af3` adds vCPU register dumps to the branch that requests
 a reset on watchdog expiry. The repeat with that build is queued.
+The timer-traced run finished with three failed checks in
+1,080 s: the cold restart, the still-short power-save timer,
+and playback. MTP, SD removal/reinsertion, capture of two
+JPEG/ARW pairs and the final shell check passed.
 
 The later three-cycle run verified the ten-second setting before
 the loop. The first two hot resumes passed at 18 s and 26 s.

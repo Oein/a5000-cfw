@@ -594,14 +594,15 @@ public:
         // the a5000-side answer to "only update what changed" until a GPU/Rigel path.)
         int pickerSel = modal_ ? valSel_ : -1;
         bool layoutSame = !dirty_ && actModal_ == AMK_NONE && focus_ == pFocus_ && cat_ == pCat_
-                          && group_ == pGroup_ && startI == pStartI_ && pickerSel == pPickerSel_;
-        if (layoutSame && item_ == pItem_) return;        // nothing visible changed: keep canvas
+                          && group_ == pGroup_ && startI == pStartI_;
+        if (layoutSame && item_ == pItem_ && pickerSel == pPickerSel_) return;
 
-        if (layoutSame && !modal_ && focus_ == 2) {
+        if (layoutSame && !modal_ && pPickerSel_ < 0 && focus_ == 2) {
             itemRow(c, g, k, startI, pItem_);             // old row loses the highlight
             itemRow(c, g, k, startI, item_);              // new row gains it
             redrawHeaderPos(c, g);
-        } else {
+        } else if (!(layoutSame && modal_ && pPickerSel_ >= 0 && item_ == pItem_
+                     && drawPicker(c, g, true))) {
             c.clear(kBg);
             drawHeader(c, g);
             drawBody(c, g, k, startI, endI, nI);
@@ -785,10 +786,9 @@ public:
     }
 
     // ---------------------------------------------------------- value picker (modal card)
-    void drawPicker(Canvas &c, const Gfx &g) const {
+    bool drawPicker(Canvas &c, const Gfx &g, bool optionsOnly = false) const {
         int idx = curItem();
         const MenuItem &it = kMenuItems[idx];
-        c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));          // modal scrim
         const int VISM = 6;
         int visible = 0, selected = 0;
         for (int i = 0; i < n_; i++) {
@@ -803,10 +803,27 @@ public:
         // card height: title 62 + rows*48.5 + more rows 20 + hint tail 54.5 (+ border)
         int H = 62 + (rows * 97) / 2 + (up ? MORE_H : 0) + (down ? MORE_H : 0) + 55;
         int top = (PANEL_H - H) / 2;
-        int x0 = 161, x1 = 691;
-        cardRect(c, x0, top, x1, top + H);
-        textL(c, g, GF_UI_27, 192, top + 43, it.label, kWhite);
+        const int x0 = 161, x1 = 691;
         int y = top + 62;
+        if (optionsOnly) {
+            // A fixed-size picker can reuse the scrim and card border. Keep
+            // every repainted label inside the card's opaque inset.
+            if (up || down || !rows) return false;
+            const int left = LX(x0) + 10;
+            const int right = LX(x1) - 10;
+            for (int i = 0; i < n_; i++) {
+                if (optHidden(i)) continue;
+                char raw[24], lab[48];
+                optAt(idx, i, raw, lab, sizeof raw);
+                if (LX(249) + g.textWidth(GF_UI_27, lab) + 4 > right)
+                    return false;
+            }
+            c.fillRect(left, y, right - left, ((rows - 1) * 97) / 2 + 50, kCardBg);
+        } else {
+            c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
+            cardRect(c, x0, top, x1, top + H);
+            textL(c, g, GF_UI_27, 192, top + 43, it.label, kWhite);
+        }
         if (up) { drawMore(c, g, x0, x1, y, true); y += MORE_H; }
         char cur[24]; strncpy(cur, val_[idx], sizeof cur - 1); cur[sizeof cur - 1] = 0;
         for (int i = 0, pos = 0; i < n_ && pos < end; i++) {
@@ -827,11 +844,13 @@ public:
             }
             textL(c, g, GF_UI_27, 249, ry + 34, lab, off ? kDisabled : sel ? kWhite : kDim);
         }
+        if (optionsOnly) return true;
         y += (rows * 97) / 2;
         if (down) { drawMore(c, g, x0, x1, y, false); y += MORE_H; }
         const char *h = "\xe2\x96\xb2\xe2\x96\xbc \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xed\x99\x95\xec\xa0\x95   MENU \xeb\x92\xa4\xeb\xa1\x9c";
         int w = g.textWidth(GF_UI_20, h);
         g.text(c, GF_UI_20, LX(659) - w, y + 30, h, kDim, false);
+        return true;
     }
 
     // Action confirm / toast card. CONFIRM = destructive action gate (취소 / 실행 rows, 실행 in red);
