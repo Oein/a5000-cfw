@@ -363,17 +363,26 @@ Create?" dialog; the script confirms it, waits for the build and closes "Done.".
 - PLAY (retried up to 3 times while VPH ch51 still reads the live-view buffer), then the middle line of the buffer VPH ch51 reads (`0xF3441220`) must be lit (> 50 % luma > 8);
 - a half press returns to shooting.
 
-With APO cycles (`-n` > 0) the power-save time is 10 s from check 4 on. A key does not wake a suspended VM, so
-before OK, the shutter and PLAY the script wakes the camera (`system_wakeup`) if it is suspended, as check 4 does.
+Check 4 sets the power-save time to 10 s. After its APO cycles the script sets it back to the NAND's 5 min (MENU →
+OK → OK → up ×3 → OK, verified by screendumps). The keys are MENU, OK reopens Setup page 2 on the item, and the
+list cursor is on 10 s. If the camera is suspended anyway, the script wakes it (`system_wakeup`) before OK, the
+shutter and PLAY. PLAY counts as taken when VPH ch51 moves to a playback display buffer (≥ 0x9D000000). The live
+view cycles through three buffers (0x8CE00000, 0x8CF34000, 0x8D068000), so "ch51 changed" is not a test.
 
-**Open (found 2026-12-14): PLAY is not taken after an APO HOT resume.** With `-n 3` and `-n 10` the capture
-passes, but all three PLAY presses leave ch51 on the live-view buffer; with `-n 0` the check passes. Isolated with
-one VM and a card holding stills:
-- PLAY works at first, and still works after the power-save menu edit;
-- after one suspend and `system_wakeup`, PLAY does nothing (ch51 stays on live view; the screen stays in shooting);
-- the same happens with a build from before the playback work (scratch `qemu-t5`), so the bug predates it.
-Cause not investigated. Candidates: the resume path re-arms only part of the key input; PLAY is also a power-on
-key (`Play(Hot)` in `RE_WARM_RESUME.md`). Until it is fixed, run `-c` with `-n 0` for the playback check.
+**Correction (2026-12-15): "PLAY is not taken after an APO HOT resume" was a harness artefact, not a camera bug.**
+Traced with the stop-chain probes (`RE_PLAYBACK_SWITCH.md` §8):
+- After a wake the camera restarts (selector request 0x3003, done about 8 s later). PLAY then works: ch51 moves
+  to 0x9D400000 and request 0x3007 runs.
+- With 10 s power save, the camera starts the next power-off (0x3007 stop, 0x300E) about 10 s after the last
+  key. After a capture this is about 26 s after the press, because the writes count as activity.
+- A key that arrives during that power-down sequence is dropped, and the camera then suspends.
+- Check 7's PLAY fell into exactly that window. The ch51 test missed it because the live view rotates buffers.
+- Keys that arrive while the camera is suspended wake it as modelled: S, MENU and PLAY after an idle off.
+
+**Second correction (2026-12-15): the PLAY failure after the APO cycles had a second, real cause.** With the power-save
+time restored, `-n 3 -c` still failed: the capture after the cycles never left path-selector state 0x3B. Cause: the
+unmodelled face-detection pyramid unit (0xF3040000, IRQ 73) leaked one 833 KB DMM unit per live-view session until face
+allocation failed (§19.1). Fixed in inner `eng` a1c673d; `-n 3 -c` then passes with 0 failed checks.
 
 Why M: AE metering is not modelled. The auto modes and P settle on 30″ (with long-exposure NR), so one still takes
 minutes. The NAND's M setting (1/640) writes the JPG about 5 s after the press. Results (0 failed checks with a
@@ -756,3 +765,79 @@ Nothing else in the kernel reads sysctl +0x30. [V by inference; the register its
   VM. The underlying race is still in the guest kernel. A loader that ends with `echo b > /proc/sysrq-trigger`
   instead of `reboot -f` would skip the CPU unplug entirely (`provision/loader.sh`, not changed here).
 
+
+## 19. Capture dead after a few power-save wakes: the face-detection pyramid unit, and the 7 s lens delay after a HOT wake (2026-12-15)
+
+**Symptom.** With `a5k_regress.sh -n 3 -c` (three APO suspend / wake cycles, then check 7) the full press wrote its
+files, but the camera never left the capture: the path selector (PA 0x83DC70E0, `RE_PLAYBACK_SWITCH.md` §8) stayed at
+request 0x3015 (S2), state 0x3B, so PLAY and a second press were not taken. The guest log had about 1000 lines of
+"Face Memory Alloc Error :%d" (string 0x43BF138D, logged by `4354770E` after 0x3C failed allocations in a row). The
+correction in §11 (the 10 s power-save window) was right about its own case, but this is a second, real stall.
+
+### 19.1 One 833 KB DMM unit lost per live-view session
+
+* `/proc/udm/dmm_units`: each live-view session, the cold boot's first one included, keeps one more unit of type
+  0x00030700 (0xCB700 bytes) for good. After about four sessions the pool has no room. Face allocations fail and
+  the next still capture stalls in state 0x3B [V, traced handles: 0x481, 0x180C, 0xD07F in three sessions].
+* Trace (a5ktrace probes on AllocNew `438954D8` / OK `43895506`, DmmFree `43895024`, free wrapper `43A96FB2`, frame
+  cleanup `437DC86C`): for every face frame, task 101 allocates the unit into the frame object (+0x94), copies the
+  object into a pooled job object and posts it. One of the Sequence_Face worker tasks (74, 75, 76, 115) releases the
+  job about 1 ms later, which frees the unit. Only the first frame of each session was never released.
+* Static (av-cam.bin):
+  * EE stage `43546E40` (task 101) allocates (`435476F4`), copies (`437DC938`) and posts the job with functor
+    **`437E02D8` "Sequence_Face"** to msgq 0x25 (dispatcher 0x43D8955C). Five tasks serve that queue: 0x49..0x4C
+    and 0x73 (73, 74, 75, 76, 115).
+  * `437E02D8` uses two globals as a one-in-flight lock (msgq id 0x43DD2C74, message 0x43DD2C88). If they are set
+    it returns at once and the job (and its unit) is released. This is the 1 ms pattern above.
+  * Otherwise it opens the RC resize unit and the **unit at 0xF3040000**. It arms that unit (`436ADF34`, callback
+    `437E02C1`) and starts it (+0x110 bit 0), then **waits on the queue with no timeout** (`437E0656`).
+  * Only the IRQ 73 handler `436ADFEC` sends that message. It reads +0x004 & 0xF and, with bit 1 set, calls the
+    callback and writes the status back (W1C).
+  * The model had no device at 0xF3040000 and no IRQ 73 source (`RE_AVCAM_IRQ_BOOT.md` lists the ISR). The first
+    job therefore parked task 73 for good, holding the unit and the unit semaphore 0x20. The live-view stop steps
+    release the RC / 0xF3040000 units only if `twai_sem(0x20, 0)` succeeds, so that release was skipped too.
+* Not explained in detail: why the lock is free again at the next session (one leak per session, not one per boot).
+  The fix makes the question moot.
+
+**Fix (inner `eng`, `hw/misc/cxd90014_pyr.c`).** A model of the 0xF3040000 unit (the live-view image pyramid for
+face detection; input AIF ch21, output ch22, both in the existing AIF group 0xF3041000):
+* +0x004 status [3:0] W1C, +0x008 enable, +0x100 power, +0x110 bit 0 START [V, driver accessors `436AE068`..`436AE180`].
+* A START completes after 1 ms [H]. START then reads 0, status bit 1 sets, and GIC 73 = status & enable.
+* Every other register reads back as written. No image data is written: the planes keep what was in memory, so
+  face detection finds nothing [H: real completion time and plane content].
+
+### 19.2 Live view 7 s late after every HOT wake
+
+* After a wake the mode sequencer (`0x43DC7104`) waited about 7 s at step 21 (live-view step array 0x43B709C6) for
+  module id 0x0C (the lens): target 0x0C01, actual 0x0C00. Live view came back 7.5 s after the wake (cold boot: the
+  lens is ready 2.3 s after BL init).
+* Cause: the lens BL state (`0x43D707C8`, state 0xF0) waits for two sub-micro slot-B exchanges before it requests
+  lens power (`436B79EC(1)`). The p0.12 strobes for slot B come from the board's sub-micro tick, which every reset
+  (HOT included) re-armed **8 s** after power-on. That is a bring-up value for the cold boot.
+* First attempt: start the tick 50 ms after a HOT power-on. Every wake then ended in a watchdog reset. A p0.12 edge
+  reached av-cam's sub-micro link before it had re-initialised, and its assert (`439B193C`) oopsed task 99 (stack in
+  `4369C691` / `4369C84D`; captured with a CPU dump at WDT expiry and a DDR `pmemsave` of the kernel log).
+* Fix (`hw/arm/sony_a5000.c`): after a HOT power-on the tick waits for the CPU. It starts 1 ms after the CPU clocks
+  its first slot-A frame (`a5k_submicro_xfer`), the point where the CPU side of the link is up again. Cold / SS
+  power-on keeps the 8 s start. [H: that the real micro waits for the CPU's first frame. It is the event that makes
+  both the early-strobe oops and the 7 s delay disappear.]
+* Measured (3 cycles): selector 0x3003 to sequencer done in **0.8 s** after each wake (before: about 7 s). Lens
+  power was requested at once, with no oops and no watchdog reset.
+
+### 19.3 Measured (inner `eng` a1c673d, binary `f3a657b4…`, `A5K_DET=1`, `A5K_LENS=ekit`)
+
+| Run | Result |
+|---|---|
+| Before (binary `a5c6cbcc…` = §19.2 only), `a5k_regress.sh -n 3 -c` | APO 3/3, USB, card in/out, capture pass; PLAY not taken 3×, selector request 0x3015 state 0x3B |
+| 3 APO cycles, `dmm_units` after each wake | no 0x30700 unit held (before: one more per session); 0 "Face Memory Alloc Error"; 8912 pyramid completions |
+| `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks**: APO 3/3 (16–24 s), USB, card in/out, capture 5 s, PLAY ch51 0x9D400000 100 % lit |
+| 10 APO cycles, card in at boot (`wk19`) | 10/10 suspend, 10–23 s each |
+| 10 APO cycles, slot switch open at boot (`wk20`) | 10/10 suspend, 10–27 s, two cycles took 52 s |
+
+**Open: an intermittent post-wake stall of the power-off.** One `-n 3 -c` run with this binary did not suspend after
+the first wake (600 s). Its state: selector request 0x300E (power-off), sequencer target for module 0x0C (lens)
+0x0C06, actual 0x0C07, and USB, capture and PLAY failed after it. The same symptom in a milder form: a 3-cycle trace
+run had suspend times of 181 s (timeout), 114 s and 181 s, and two of the 20 `wk19`/`wk20` cycles took 52 s instead
+of about 15 s. Not reproduced in the 20 traced cycles, so the cause is not known. Next step: run `wk20`-style cycles
+with the lens traces (`a5k_lens_state`, `a5k_lens_block`) and on a cycle that does not suspend within 60 s dump BL
+Info (PA 0x83D707C8) and the sequencer; compare with the power-off sequence of §14.1 (block 16, P2.10).

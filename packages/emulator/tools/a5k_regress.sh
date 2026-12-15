@@ -41,6 +41,8 @@ case $MODE in
   det) XA=(); export A5K_DET=1;;       # flag bundle lives in run.sh (DET_ARGS)
   *) echo "mode mttcg|det"; exit 64;;
 esac
+# A5K_XA: extra QEMU arguments (debug, e.g. a trace plugin), split on blanks
+[ -n "${A5K_XA:-}" ] && read -r -a _xa <<<"$A5K_XA" && XA+=("${_xa[@]}")
 mon(){ timeout 20 python3 -I "$E/tools/mon.py" $MONP "$1" 2>&1; }
 gsh(){ timeout ${T:-30} python3 -I "$E/tools/a5kshell.py" --port $SHP run "$1" 2>&1; }
 key(){ python3 -I "$E/tools/a5kkey.py" --mon $MONP key "$1" "${2:-300}"; sleep "${3:-4}"; }
@@ -177,6 +179,11 @@ if [ "$N" -gt 0 ]; then
     pu=${u:-0}; echo "[$(el)s] apo cycle $c: suspended after $(( $(date +%s) - t ))s, HOT resume, uptime $u"
   done
   [ $FAIL = $f0 ] && ok "apo: $N/$N suspend/wake cycles"
+  # power-save time back to the NAND's 5 min: with 10 s the camera powers off in every
+  # idle wait of the later checks and keys sent while it powers down are lost.  MENU
+  # reopens on the Setup tile, OK reopens page 2 on the item, the list cursor is on 10 s
+  key menu 300 8; key ok 300 8; key ok 300 6; key up 300 4; key up 300 4; key up 300 4
+  key ok 300 6; key menu 300 6; key menu 300 6
 fi
 
 # 5. USB MTP query (after the APO cycles: a USB session changes the UI state) over the virtual cable
@@ -198,8 +205,7 @@ if [ -n "$SD" ]; then
 else echo "[$(el)s] SKIP sd: no -s image"; fi
 
 # 7. capture -> file -> playback
-# After check 4 the power-save time is 10 s, so the camera suspends during every idle wait
-# here; keys do not wake a suspended VM, so wake it (as the APO check does) before a key
+# Guard: if the camera is in power save anyway, wake it (as the APO check does) before a key
 awake(){ case "$(mon 'info status')" in *suspended*) mon system_wakeup >/dev/null
   echo "[$(el)s] note: woke from power save before $1"; shell_up 180 || bad "capture: no shell after wake"; sleep 5;; esac; }
 if [ $CAP = 1 ]; then
@@ -225,17 +231,23 @@ if [ $CAP = 1 ]; then
     if [ "$c1" = "${a1:-0}" ] && [ "$prev" = "$c1" ]; then n=$((n+1)); [ $n -ge 2 ] && break; else n=0; fi
     prev=$c1; sleep 10; done
   echo "[$(el)s] card settled: $c1 JPG, ${a1:-0} ARW"
-  # PLAY moves VPH ch51 off the live-view buffer; a press taken during a late write is
-  # ignored, so try up to 3 times
-  lv=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
+  # PLAY moves VPH ch51 from the live-view buffers (0x8Cxxxxxx-0x8Dxxxxxx, three in turn)
+  # to the playback display buffers (0x9D400000/0x9D800000/0x9DC00000, RE_SA_JPEG.md 7);
+  # a press taken during a late write is ignored, so try up to 3 times
   for k in 1 2 3; do awake PLAY; key play 300 25; a=$(mon 'xp /1wx 0xF3441220' | awk '/:/{print $2}')
-    [ "$a" != "$lv" ] && break; echo "[$(el)s] note: PLAY $k not taken (ch51 still $a)"; done
+    [ $((a)) -ge $((0x9D000000)) ] && break
+    # path selector (RE_PLAYBACK_SWITCH.md 8): +0 done event, +4 next state, +0x18 request, +0x1C state
+    sq=$(mon 'xp /8xw 0x83DC70E0' | awk -F': ' '/:/{printf "%s ", $2}')
+    sq="$sq; seq $(mon 'xp /8xw 0x83DC7100' | awk -F': ' '/:/{printf "%s ", $2}')"
+    sq="$sq; targets $(mon 'xp /16xh 0x83DC7120' | awk -F': ' '/:/{printf "%s ", $2}')"
+    sq="$sq; actuals $(mon 'xp /16xh 0x83DC7160' | awk -F': ' '/:/{printf "%s ", $2}')"
+    echo "[$(el)s] note: PLAY $k not taken (ch51 still $a; $(mon 'info status' | tr -d '\r' | grep -o 'VM status.*'); selector $sq)"
+    frame "play_fail$k" >/dev/null; done
   read -r hp _ <<<"$(frame play)"
   mon "pmemsave $(( a + 0x80000000 * (a < 0x80000000) + 540 * 3840 )) 3840 \"$W/line.bin\"" >/dev/null; sleep 1
   lit=$(python3 -I -c "import sys; d=open(sys.argv[1],'rb').read(); y=d[1::2]; print('%.2f' % (sum(1 for v in y if v > 8) / max(1, len(y))))" "$W/line.bin" 2>/dev/null)
   awk -v l=${lit:-0} 'BEGIN{exit !(l > 0.5)}' && ok "playback: display buffer $a middle line $lit lit (frame $hp)" \
     || bad "playback: display buffer ${a:-?} middle line ${lit:-?} lit"
-  [ "$a" = "$lv" ] && [ "$N" -gt 0 ] && echo "[$(el)s] note: known open: PLAY is not taken after an APO HOT resume (RE_EMULATOR_FIDELITY.md §11); run -c with -n 0 for the playback check"
   key half 300 8
 fi
 

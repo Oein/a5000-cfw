@@ -353,7 +353,7 @@ full-range BT.601 [H: range and matrix]. Live view (1 B per pixel) is unchanged.
 
 | Run | Result |
 |---|---|
-| `a5k_regress.sh -c -s <cc card> -n 10` | APO 10/10 HOT, USB, card in/out, capture pass. Playback failed. This was first put down to PLAY during the burst write. The later runs show the real cause: PLAY is not taken after an APO HOT resume (`RE_EMULATOR_FIDELITY.md` §11, open). |
+| `a5k_regress.sh -c -s <cc card> -n 10` | APO 10/10 HOT, USB, card in/out, capture pass. Playback failed. This was first put down to PLAY during the burst write. Causes (found 2026-12-15): the 10 s power-save time from check 4 powered the camera down around the PLAY press (`RE_EMULATOR_FIDELITY.md` §11), and the face-detection DMM leak stalled the capture after several sessions (§19). |
 | `a5k_regress.sh -c -s <cc card>` (with the "settled" wait) | **0 failed checks**. `_DSC6489.JPG` came 5 s after the press. The card settled at 5 JPG / 5 ARW. PLAY: ch51 reads 0x9D800000, middle line 100 % lit. |
 | `a5k_regress.sh -c -s <blank mksd card>` | **0 failed checks**. The DB dialog was confirmed, `_DSC6486.JPG` came 5 s after the press, the card settled at 2 / 2, and PLAY showed the picture. |
 | Capture loop: card at boot, M mode, 10 presses of 800 ms | 10/10 presses wrote files within 3–6 s; 3 → 27 JPG + 27 ARW. Every JPG is 524288 B and starts with FFD8. The shell is alive. |
@@ -375,5 +375,5 @@ After the orientation fix (`eng` 8756347, binary `58248166…`):
 | `a5k_regress.sh -c -s <blank card>` | Capture (5 s), card settled 2 / 2, playback pass (ch51 reads 0x9D400000 = the decode buffer itself, 100 % lit). `jiffies/real 1.205` failed on that run (host load; 0.995–1.000 on the runs before and after). |
 | `a5k_regress.sh -c -s <cc card>` (final script) | **0 failed checks**. Capture 5 s, settled 5 / 5, PLAY: ch51 0x9D400000, 100 % lit. |
 | `a5k_regress.sh -n 5` (no card, lens kit) | **0 failed checks**, APO 5/5 HOT. |
-| `a5k_regress.sh -c -s <cc card> -n 10` and `-n 3` (×3) | APO, USB, card in/out pass; capture passes in 2 of the 3 `-n 3` runs and in the `-n 10` run. The run where it failed had no wake guard; whether the camera was suspended then was not recorded. PLAY is not taken after the APO cycles (open, above). |
+| `a5k_regress.sh -c -s <cc card> -n 10` and `-n 3` (×3) | APO, USB, card in/out pass; capture passes in 2 of the 3 `-n 3` runs and in the `-n 10` run. The run where it failed had no wake guard; whether the camera was suspended then was not recorded. PLAY failed after the APO cycles: partly the 10 s power-save window (fixed in the script), and a real stall: the capture after about four live-view sessions never left selector state 0x3B (face-detection DMM leak, `RE_EMULATOR_FIDELITY.md` §19). |
 

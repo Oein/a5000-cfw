@@ -1001,10 +1001,10 @@ index 8b4b61ee..7659e951 100644
          return;
      case 0xF60:
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index b1d8d8e5..ecc2046c 100644
+index b1d8d8e5..59652c03 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -161,3 +161,20 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+@@ -161,3 +161,21 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
  
  # HPPA devices
  system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
@@ -1022,14 +1022,15 @@ index b1d8d8e5..ecc2046c 100644
 +system_ss.add(when: 'CONFIG_CXD90014_SA', if_true: files('cxd90014_sa.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_idt.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_opd.c'))
++system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_pyr.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_IDT', if_true: files('cxd90014_spica.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index e3f64c0f..311cacfb 100644
+index e3f64c0f..d2162503 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -403,3 +403,67 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
+@@ -403,3 +403,71 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
  i2c_echo_event(const char *id, const char *event) "%s: %s"
  i2c_echo_recv(const char *id, uint8_t data) "%s: recv 0x%02" PRIx8
  i2c_echo_send(const char *id, uint8_t data) "%s: send 0x%02" PRIx8
@@ -1087,6 +1088,10 @@ index e3f64c0f..311cacfb 100644
 +cxd90014_cec_tx(unsigned len, unsigned hdr, int op, unsigned result) "TX len %u hdr 0x%02x op %d -> status 0x%x"
 +cxd90014_cec_tx_done(unsigned result) "TX done status 0x%x"
 +cxd90014_cec_rx(unsigned len, unsigned hdr, int op) "RX len %u hdr 0x%02x op %d"
++# cxd90014_pyr.c
++cxd_pyr_start(uint32_t power, uint32_t geom, uint32_t plane0) "start: power 0x%x geometry 0x%x plane0 0x%08x"
++cxd_pyr_done(uint32_t status, uint32_t enable) "done: status 0x%x enable 0x%x"
++
 +# cxd90014_lens.c
 +a5k_lens_state(int from, int to) "state %d -> %d (0 off, 1 handshake, 2 uart)"
 +a5k_lens_frame(uint64_t len, int type, int b4, int id, int64_t us) "body frame len %" PRIu64 " type %d b4 0x%02x first block 0x%02x t=%" PRId64

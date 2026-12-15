@@ -144,6 +144,7 @@ struct A5KMachineState {
     QEMUTimer *submicro_t;
     int submicro_step;
     bool submicro;
+    bool submicro_wait_cpu;         /* HOT: strobes wait for the CPU */
     uint8_t *submicro_frames;
     /* CA (Darwin) side of the release handshake (a5k_ca_*) */
     bool ca_s2req;                  /* p10.3, CPU output */
@@ -1164,6 +1165,13 @@ static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
     }
     /* buf holds the CPU's TX packet(s) until it is overwritten below */
     s->slot_b_due = len == 128 && buf[0] != 0x31;
+    if (s->submicro_wait_cpu && buf[0] != 0x31) {
+        /* first CPU slot-A frame after a HOT power-on: link is up */
+        s->submicro_wait_cpu = false;
+        s->submicro_step = 0;
+        timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  SCALE_MS);
+    }
     if (buf[0] == 0x31) {
         a5k_submicro_slot_b(s, buf, out);
     } else {
@@ -2217,8 +2225,26 @@ out:
     s->rtc_ack = 0;
     if (s->submicro_t && s->submicro) {
         s->submicro_step = 0;
-        timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  8 * NANOSECONDS_PER_SECOND);
+        s->submicro_wait_cpu = hot;
+        if (hot) {
+            /*
+             * HOT power-on: the kernel is back within ~0.1 s.  The micro
+             * does not strobe until the CPU has clocked its first slot-A
+             * frame (a5k_submicro_xfer): a p0.12 edge 50 ms after the wake
+             * reached av-cam's link before it was set up again and its
+             * assert (439B193C) oopsed task 99 [H: the real micro's start
+             * condition is not known; "first CPU frame = link up" is the
+             * event that fits].  The old fixed 8 s start held the lens
+             * power request (slot-B TLV 0x0A) back for 7 s after every
+             * wake (RE_EMULATOR_FIDELITY.md section 19).
+             */
+            timer_del(s->submicro_t);
+        } else {
+            /* cold / SS power-on: start once the kernel is up (bring-up
+             * value, unchanged) */
+            timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      8 * NANOSECONDS_PER_SECOND);
+        }
     }
 }
 
@@ -2735,6 +2761,13 @@ static void a5k_init(MachineState *ms)
             qdev_connect_gpio_out_named(aif[13 + k], "done", 0,
                                         qdev_get_gpio_in(dev, 0));
         }
+        /* live-view pyramid for face detection, IRQ 73 (its AIF group
+         * 0xF3041000 is above); RE_EMULATOR_FIDELITY.md section 19 */
+        dev = qdev_new("cxd90014-pyr");
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3040000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(73)]);
+
         dev = qdev_new("cxd90014-opd");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3030000);
