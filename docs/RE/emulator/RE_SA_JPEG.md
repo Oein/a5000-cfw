@@ -882,4 +882,15 @@ Pinned QEMU already connected IRQ 46 for `0xF30A1000` but assigned
 the resize engine and strip loader only to `0xF30B1000`. Candidate
 `426f8e9` connects both instances to the same model, with independent
 registers and load windows at each unit's offsets. It keeps the
-pyramid and IRQ 73 enabled. The stock-grid validation is in progress.
+pyramid and IRQ 73 enabled.
+
+The clean candidate completed all ten `0xF30A1000` resize jobs
+and rendered all eight thumbnails. The 512 KiB canvas and the
+grid PNG match the earlier diagnostic run byte for byte. The
+grid SHA-256 is
+`9000ca61e1fb681c5ca5eb1ec9331275788080b780729106ddb3529333910d4e`.
+Four RGB samples per tile checked content and order, including
+both clockwise portrait thumbnails. Maximum per-channel error
+was 27, with maximum per-tile mean error 11.25. The candidate also
+passed all 19 P3D checks. Still capture and wake regression
+coverage is tracked separately.
