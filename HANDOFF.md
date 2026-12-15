@@ -5,7 +5,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 ## Follow-up verification
 
 - The isolated HOT wake guard build `2e2672f` completed 30 resumes, restored the five-minute timeout and passed MTP, SD, capture, playback and the final shell check. The earlier harness reported two boot and timing failures. The updated harness completed the full three-wake capture regression with zero failed checks. A separate inner branch `eng-display-wake-ac` at `ab6a319` combines the guard and AC power model with the verified Image Index and HDMI changes. Its full regression is in progress. See `docs/RE/emulator/RE_EMULATOR_FIDELITY.md` §19.3.
-- S85 Demo Mode becomes available on both paths when slot A reports AC power. On the local `48cdf5d` machine model, the stock keys changed group 135 from 1 (Off) to 0 (On). The CFW key repeat and persistence check are pending.
+- S85 Demo Mode becomes available on both paths when slot A reports AC power. On the local `48cdf5d` machine model, stock and CFW physical keys changed group 135 from 1 (Off) to 0 (On) and live Backup `0x0107003D` from `00` to `03`. The cold-reload test is in progress.
 - S28 Auto Object Framing is inhibited by the native `@M096` response for feature `0x3F6`. The model's selector 2 exposes the factor list. A read-only probe has been built for a stock emulator run. See `docs/RE/menu/0012`.
 
 - G3 stock OSD measurement is complete on the pinned emulator. Shooting, tabbed menu, playback, capture samples, S57 search, S58 access-point error, and the Delete selector all used the same two OSD slots. See `docs/RE/display/0013` §7.
