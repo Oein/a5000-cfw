@@ -38,8 +38,12 @@ enum ShootKey {
 
 struct ShootKeymap {
     unsigned char f[SK_COUNT];                 // ShootFunc per key
+    unsigned overrideMask;
     ShootFunc func(ShootKey k) const { return (ShootFunc)f[k]; }
-    void      set(ShootKey k, ShootFunc fn) { f[k] = (unsigned char)fn; }
+    void set(ShootKey k, ShootFunc fn) {
+        f[k] = (unsigned char)fn;
+        overrideMask |= 1u << k;
+    }
 };
 
 // Labels (Korean, UTF-8) for the settings UI, and stable ASCII tokens for the conf file.

@@ -266,7 +266,8 @@ CATS = [
             E("S83", "delete-confirm", "삭제 확인", 129, [(0, "삭제 먼저"), (1, "취소 먼저")]),
         ]),
         ("전원/연결", [
-            E("S84", "power-save", "절전 시작 시간", 132, [(0, "30분"), (1, "5분"), (2, "2분"), (3, "1분")]),
+            E("S84", "power-save", "절전 시작 시간", 132, [(0, "30분"), (1, "5분"), (2, "2분"), (3, "1분"), (5, "10초")],
+              "10 s is stock group value 5"),
             E("S85", "demo-mode", "데모 모드", 135, onoff()),
             E("S86", "hdmi-resolution", "HDMI 해상도", 136, [(0, "자동"), (1, "1080p"), (2, "1080i")]),
             E("S87", "hdmi-control", "HDMI 제어", 137, onoff()),
@@ -318,6 +319,15 @@ def check():
     its = items()
     sids = [i["s"] for i in its]
     assert len(sids) == len(set(sids)), "duplicate stock id"
+    primary = {f"S{number:02d}" for number in range(1, 102)}
+    # These two stock screens expose their child settings as separate CFW rows.
+    children = {"S52b", "S52c", "S52d", "S52e", "S55b", "S55c"}
+    expected = primary | children
+    actual = set(sids)
+    assert actual == expected, (
+        f"menu inventory mismatch: missing {sorted(expected - actual)}, "
+        f"unexpected {sorted(actual - expected)}"
+    )
     keys = [i["key"] for i in its]
     assert len(keys) == len(set(keys)), "duplicate key"
     for i in its:
@@ -327,5 +337,6 @@ def check():
 
 
 if __name__ == "__main__":
-    n = check()
-    print("%d items, stock ids %s" % (n, sorted(int(i["s"][1:]) for i in items()) == list(range(1, 102))))
+    rows = check()
+    stock_items = sum(item["s"][1:].isdigit() for item in items())
+    print(f"{rows} rows covering {stock_items} stock items")

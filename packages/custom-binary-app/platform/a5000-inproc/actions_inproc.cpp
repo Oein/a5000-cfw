@@ -218,8 +218,8 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
             int g = arg ? atoi(arg) : -1;
             if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
-            // Send to Computer and View on TV close to the stock shooting screen.
-            handToStock_begin(eng, g == 174 || g == 175);
+            // Send to Computer, View on TV and Focus Magnifier close to shooting.
+            handToStock_begin(eng, g == 174 || g == 175 || g == 184);
             // On the view thread, like the stock menu (menu/0012 s3.8: Send to Computer / View on TV
             // called from our thread hung at "checking the image database file"). Direct call only
             // when the view thread cannot take it.

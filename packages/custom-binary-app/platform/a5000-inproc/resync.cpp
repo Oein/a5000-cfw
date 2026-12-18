@@ -448,9 +448,7 @@ int bpOnView(void *p) {
     void *bmu = ((get_fn)((eng->vu() + OFF_BMU_getInstance) | 1))(0);
     if ((unsigned long)bmu != eng->vu() + OFF_BMU_object) return -3;
     if (c->step == 0) {
-        char vmObj[4] = { 0 }; int mode = 10;                  // CmnViewViewMode has no state
-        typedef int (*gvm_fn)(void *, int *);
-        ((gvm_fn)((eng->vu() + OFF_VM_getFromBackup) | 1))(vmObj, &mode);
+        int mode = stockPlaybackViewMode(eng);
         c->mode = mode;
         if (mode < 0 || mode > 9) return -4;                    // 10 = no stored view mode: leave it
         typedef int (*sip_fn)(void *, void *, int, int, int);
@@ -464,6 +462,15 @@ bool browserReady(Engine *eng) {
     return eng->readModelParam("@M010", 6, 0x403, &v) && v == 0;
 }
 }  // namespace
+
+int stockPlaybackViewMode(Engine *eng) {
+    if (!eng || !eng->ok()) return -1;
+    unsigned dummy = 0;                                       // CmnViewViewMode has no state
+    int mode = 10;
+    typedef int (*GetMode)(void *, int *);
+    ((GetMode)((eng->vu() + OFF_VM_getFromBackup) | 1))(&dummy, &mode);
+    return mode;
+}
 
 int browserPrepare(Engine *eng, ResyncLog log) {
     if (!log) log = nolog;
@@ -669,15 +676,19 @@ int repairModelCached(Engine *eng, ResyncLog log) {
     return n;
 }
 
-// The stock Area and Summer Time actions pass a null date and a six-byte zone
-// record. This updates udate's cached zone without changing the UTC clock.
-void repairClockZone(Engine *eng, ResyncLog log) {
+bool guardIsUp() {
     FILE *guard = fopen("/proc/a5k_emunand", "r");
-    if (!guard) return;
+    if (!guard) return false;
     char state[64];
     bool up = fgets(state, sizeof state, guard) && !strncmp(state, "state=UP sub=- ", 15);
     fclose(guard);
-    if (!up) return;
+    return up;
+}
+
+// The stock Area and Summer Time actions pass a null date and a six-byte zone
+// record. This updates udate's cached zone without changing the UTC clock.
+void repairClockZone(Engine *eng, ResyncLog log) {
+    if (!guardIsUp()) return;
 
     unsigned char area[4], summer[4];
     if (!bkReadN(eng, 0x00900001, area) || !bkReadN(eng, 0x00900000, summer)) return;
@@ -773,6 +784,30 @@ int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails,
     return r;
 }
 
+void restorePowerSaveTimer(Engine *eng, ResyncLog log) {
+    // Let the launcher report resync and finish USBX/UI startup before
+    // arming a restored interval as short as ten seconds.
+    while (access("/android/a5k/launch.lock", F_OK) == 0) {
+        if (!guardIsUp()) return;
+        msleep(250);
+    }
+    int lock = lockAcquire();
+    if (lock < 0) return;
+    const char *done = "/android/a5k/power-save.done";
+    const int group = 132;
+    int raw = -1;
+    // The getter already sees the reloaded Backup. The stock setter
+    // replaces the timer that was created from the boot-time value.
+    if (access(done, F_OK) != 0 && guardIsUp() &&
+        eng->cvpdmGroupRead(group, &raw) && raw >= 0 && raw <= 5) {
+        int accepted = eng->cvpdmGroupWrite(group, raw);
+        if (accepted) touch(done, "");
+        log("resync: power save timer group %d raw %d, stock write %s",
+            group, raw, accepted ? "accepted" : "refused");
+    }
+    lockRelease(lock);
+}
+
 namespace {
 struct WatchArgs { Engine *eng; ResyncLog log; };
 void *watchThread(void *vp) {
@@ -780,6 +815,7 @@ void *watchThread(void *vp) {
     char why[160] = "";
     int r = resyncWatch(a->eng, a->log, why, sizeof why, 10, false);
     a->log("resync: UI watcher: %s: %s", r == RESYNC_OK ? "OK" : r == RESYNC_NOT_NOW ? "NOT NOW" : "FAILED", why);
+    if (r == RESYNC_OK) restorePowerSaveTimer(a->eng, a->log);
     return 0;
 }
 }  // namespace

@@ -139,7 +139,17 @@ int App::run() {
         InputEvent evs[32];
         for (int i = 0; i < 32; i++) evs[i].ageMs = -1;
         long tp0 = plat_.clock->nowMs();
-        int n = plat_.input ? plat_.input->poll(evs, 32, timeout) : 0;
+        int n = 0;
+        if (plat_.input) {
+            const CameraState &state = model_.state();
+            unsigned nativeKeys = 0;
+            if (nScreens_ && screens_[nScreens_ - 1]->acceptsNativeShootingKeys() &&
+                state.valid && !state.settingsSyncPending) {
+                nativeKeys = state.nativeShootingKeys & ~shootKeymap().overrideMask;
+            }
+            plat_.input->setNativeShootingKeys(nativeKeys);
+            n = plat_.input->poll(evs, 32, timeout);
+        }
         long tp1 = plat_.clock->nowMs(), tIn = 0, tR1 = 0, tTick = 0, tR2 = 0;
         bool inputHandled = false;
         int keyAge = -1, keyRaw = 0;         // the oldest key press of this poll, for the key->paint log

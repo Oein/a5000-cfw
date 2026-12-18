@@ -166,6 +166,7 @@ void *worker(void *) {
     const char *tag = r == a5kinproc::RESYNC_OK ? "OK" : "FAIL";
     rlog("a5kresync: %s: %s", tag, why);
     result(tag, why);
+    if (r == a5kinproc::RESYNC_OK) a5kinproc::restorePowerSaveTimer(&g_eng, rlog);
     return 0;
 }
 

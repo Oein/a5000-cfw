@@ -39,7 +39,7 @@ docker run --rm -v "$PWD":/work a5k-cross make -C /work/emunand <target>
 
 ### SD store helper (`tools/a5kstore.c`)
 Static ARM tool that prepares/locates the store extent (boot/0017 §3):
-`arm-linux-gnueabi-gcc -D_LARGEFILE64_SOURCE -O2 -Wall -static -march=armv7-a -o build/a5kstore tools/a5kstore.c`
+`arm-linux-gnueabi-gcc -D_LARGEFILE64_SOURCE -O2 -Wall -static -march=armv7-a -o build/a5kstore tools/a5kstore.c -lrt`
 
 | command | effect |
 |---|---|

@@ -35,6 +35,7 @@ public:
     virtual bool init() = 0;
     // Block up to timeoutMs, fill out[] with up to max events, return count.
     virtual int  poll(InputEvent *out, int max, int timeoutMs) = 0;
+    virtual void setNativeShootingKeys(unsigned /*mask*/) {}
     virtual void shutdown() = 0;
 };
 
@@ -113,8 +114,7 @@ public:
     // The menu opens (and re-reads after a stock screen): the platform makes the preparation the stock
     // menu makes when it opens, so itemAvail answers as in the stock menu (a5000: docs/RE/menu/0013).
     virtual void menuOpened() {}
-    // Bumped each time that preparation completes (it may finish after the menu opened): the menu then
-    // re-reads availability.
+    // Changes when preparation completes or a stock view can have changed cached menu rows.
     virtual int  menuPrepGen() { return 0; }
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /

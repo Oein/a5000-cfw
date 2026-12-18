@@ -30,6 +30,7 @@ static inline int dp(int v) { return (v * 17 + 5) / 10; }
 const Color kActive   = { 0xff, 0xd4, 0x00, 255 };
 const Color kDisabled = { 0x6e, 0x6e, 0x6e, 255 };
 const Color kWhite    = { 255, 255, 255, 255 };
+const long kExposureGuideMs = 2500;
 const long  kTargetTimeoutMs = 6000;
 const long  kZoomShowMs = 2000;
 const long  kMfShowMs = 3000;       // NEAR--FAR bar stays this long after a focus change
@@ -246,11 +247,14 @@ const char *driveLabelKo(int v) {
 class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), mfUntil_(0), lastMf_(1), disp_(DISP_GRAPHIC),
-                       histogramAt_(-1000), histogramVisible_(false),
+                       histogramAt_(-1000), histogramVisible_(false), exposureGuideUntil_(0),
                        qbOpen_(false), qbSel_(0), modal_(MOD_NONE), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
     Context context() const { return CTX_SHOOTING; }
+    bool acceptsNativeShootingKeys() const {
+        return modal_ == MOD_NONE && !qbOpen_;
+    }
 
     Axis mainAxis(const CameraState &s) const {
         int mv = 0; s.get(SET_EXPOSURE_MODE, &mv);
@@ -286,7 +290,10 @@ public:
             case ACT_CUSTOM_1: dispatchKey(SK_C1, now, app, m); break;   // customizable (default: DISP)
             case ACT_DIAL_MAIN_CW:  case ACT_DIAL_MAIN_CCW: {
                 lastUse_ = now;
-                m.step((Axis)activeAxis(m.state()), a == ACT_DIAL_MAIN_CW ? +1 : -1);
+                const Axis axis = static_cast<Axis>(activeAxis(m.state()));
+                if (m.state().exposureGuide && axis == AXIS_PROGRAM)
+                    exposureGuideUntil_ = now + kExposureGuideMs;
+                m.step(axis, a == ACT_DIAL_MAIN_CW ? +1 : -1);
                 break;
             }
             case ACT_DIAL_SUB_CW: case ACT_DIAL_SUB_CCW: {   // 2nd dial (a6400): aperture / EV
@@ -465,6 +472,7 @@ public:
             g.text(c, GF_OSD_16, 20, 40, app.cameraConnected() ? "READING CAMERA..." : "CAMERA NOT CONNECTED", rgb(255, 160, 80));
             return;
         }
+        drawGrid(c, s.monitorGrid);
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
         if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
@@ -472,6 +480,9 @@ public:
         if (disp_ == DISP_GRAPHIC) {
             if (s.monitorDisplayMask) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
+            if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && modal_ == MOD_NONE &&
+                shootKeymap().func(SK_CENTER) == SF_MODE_PICKER)
+                g.text(c, GF_UI_24, 345, 279, "촬영 모드 전환", kWhite);
         }
         if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
@@ -484,6 +495,42 @@ public:
     }
 
 private:
+    static void gridPixel(Canvas &c, int x, int y) {
+        u8 *p = c.pixels() + (y * c.width() + x) * 4;
+        p[0] = p[1] = p[2] = 17;
+        p[3] = 136;
+    }
+
+    static void drawGrid(Canvas &c, MonitorGrid mode) {
+        if (mode == GRID_OFF) return;
+        const int width = c.width(), height = c.height();
+        // The canvas has just been cleared. Write straight RGBA so the panel compositor
+        // blends the guide over live view after RGBA4444 conversion.
+        const int columns = mode == GRID_THIRDS ? 3 : 6;
+        const int rows = mode == GRID_THIRDS ? 3 : 4;
+        for (int col = 1; col < columns; ++col) {
+            const int x = col * width / columns;
+            for (int y = 0; y < height; ++y) {
+                gridPixel(c, x - 1, y);
+                gridPixel(c, x, y);
+            }
+        }
+        for (int row = 1; row < rows; ++row) {
+            const int y = row * height / rows;
+            for (int x = 0; x < width; ++x) {
+                gridPixel(c, x, y - 1);
+                gridPixel(c, x, y);
+            }
+        }
+        if (mode == GRID_DIAGONAL_SQUARE) {
+            for (int y = 0; y < height; ++y) {
+                const int x = y * (width - 1) / (height - 1);
+                gridPixel(c, x, y);
+                gridPixel(c, width - 1 - x, y);
+            }
+        }
+    }
+
     static unsigned displayMask(const CameraState &s) {
         const unsigned enabled = s.monitorDisplayMask & ((1u << DISP_COUNT) - 1);
         return enabled ? enabled : (1u << DISP_GRAPHIC) | (1u << DISP_NO_INFO);
@@ -760,7 +807,12 @@ private:
         s.get(SET_FOCUS_MODE, &fm); s.get(SET_AF_MODE, &af);
         int mi = modeIcon(mv);
         int x = 17;
-        if (g.hasIcons() && mi >= 0) {
+        if (s.superiorAuto) {
+            const char *label = "AUTO+";
+            const int width = g.textWidth(GF_OSD_16, label) + 12;
+            c.rectOutline(x, 16, width, 30, kActive);
+            g.text(c, GF_OSD_16, x + 6, 38, label, kActive);
+        } else if (g.hasIcons() && mi >= 0) {
             g.icon(c, mi, x, 10);
         } else {                                    // boxed text fallback (Track A: 16sp bold, 2dp white box)
             const char *t = modeText(mv);
@@ -791,7 +843,11 @@ private:
             drawBattery(c, rx - bw, rowCy - bh / 2, bw, bh, s.batteryPct);
             rx -= bw + dp(12);
         }
-        if (s.wifiStatus != WIFI_NONE) {              // group order: [REC] shots  wifi  battery pct
+        if (s.airplaneMode) {
+            const int width = 29;
+            drawAirplane(c, rx - width / 2 - 1, rowCy - 16);
+            rx -= width + dp(12);
+        } else if (s.wifiStatus != WIFI_NONE) {
             int ww = wifiWidth(g, s.wifiStatus);
             drawWifi(c, g, s.wifiStatus, now, rx - ww, rowCy);
             rx -= ww + dp(12);
@@ -813,6 +869,15 @@ private:
         if (s.get(SET_AE_LOCK, &ael) && ael) {         // AE lock tag under the mode icon
             c.rectOutline(17, 70, 52, 28, kWhite);
             g.text(c, GF_OSD_21, 23, 91, "AEL", kWhite);
+        }
+        if (s.liveViewEffectsOff && s.movieState == MOVIE_IDLE) {
+            const ExposureKind kind = exposureKindOf(mv);
+            if (kind == EXK_PROGRAM || kind == EXK_APERTURE || kind == EXK_SHUTTER || kind == EXK_MANUAL) {
+                const int x = (c.width() - 42) / 2 + 13;
+                c.fillRect(x, 87, 42, 24, kWhite);
+                const int textWidth = g.textWidth(GF_OSD_16, "VIEW");
+                g.text(c, GF_OSD_16, x + (42 - textWidth) / 2, 105, "VIEW", rgb(0, 0, 0));
+            }
         }
         drawCardSession(c, g, s);
     }
@@ -883,6 +948,25 @@ private:
             wifiPass(c, x, y, litMask, kWhite, 0);
         } else wifiPass(c, x, y, 7, kWhite, 0);
         if (st == WIFI_AP) g.text(c, GF_OSD_21, x + WIFI_W + 3, cy + 7, "AP", kWhite);
+    }
+
+    static void drawAirplane(Canvas &c, int cx, int y) {
+        c.fillRect(cx - 1, y,     3, 2,  kWhite);
+        c.fillRect(cx - 2, y + 2, 5, 25, kWhite);
+        c.fillRect(cx - 1, y + 27, 3, 4, kWhite);
+        for (int row = 0; row < 7; ++row) {
+            int half = 2 + 2 * row;
+            c.fillRect(cx - half, y + 10 + row, 2 * half + 1, 1, kWhite);
+        }
+        for (int row = 0; row < 3; ++row) {
+            int inner = 4 + 3 * row;
+            c.fillRect(cx - 14, y + 17 + row, 14 - inner, 1, kWhite);
+            c.fillRect(cx + inner + 1, y + 17 + row, 14 - inner, 1, kWhite);
+        }
+        for (int row = 0; row < 4; ++row) {
+            int half = 2 + row;
+            c.fillRect(cx - half, y + 28 + row, 2 * half + 1, 1, kWhite);
+        }
     }
 
     static void fmtTime(int sec, char *out, int n) {   // 0:12, 29:00, 1:05:00
@@ -1039,6 +1123,7 @@ private:
     int    disp_;
     long   histogramAt_;
     bool   histogramVisible_;
+    long   exposureGuideUntil_;
     unsigned histogram_[LUMA_HISTOGRAM_BINS];
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot

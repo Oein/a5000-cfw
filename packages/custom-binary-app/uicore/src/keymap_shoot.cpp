@@ -54,6 +54,7 @@ ShootKey shootKeyFromToken(const char *s, bool *ok) {
 
 void defaultsInto(ShootKeymap *km) {
     if (!km) return;
+    km->overrideMask = 0;
     // The shipped scheme: UP = quick bar, DOWN = exposure target, LEFT = drive picker,
     // RIGHT = ISO/EV, CENTER = mode picker, C1 = DISP. (Every exposure target stays reachable:
     // DOWN cycles shutter<->aperture, RIGHT toggles ISO<->EV; pickers/menu/playback unchanged.)

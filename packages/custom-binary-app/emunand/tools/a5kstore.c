@@ -50,7 +50,7 @@ static int fd; static uint32_t bps, spc_bytes, fat_off, heap_off, nclus;
 static uint64_t pbase; static int direct;
 static int rd_direct(uint64_t off, void *buf, size_t n);
 
-/* optional 64 KiB read window for the many small FAT / bitmap reads of `watch` (off by default) */
+/* Optional 64 KiB read window for the many small FAT / bitmap reads of an extent check. */
 static int rcache_on; static uint64_t rc_base = (uint64_t)-1; static uint8_t rc_buf[65536];
 static int rd(uint64_t off, void *buf, size_t n)
 {
@@ -400,7 +400,9 @@ static int resolve_core(const char *dev, const char *path, struct res *out, char
 static int cmd_resolve(const char *dev, const char *path)
 {
     struct res r; char err[160]; int rc;
+    rcache_on = 1; rc_base = (uint64_t)-1;
     rc = resolve_core(dev, path, &r, err, sizeof err);
+    rcache_on = 0;
     if (fd >= 0) { close(fd); fd = -1; }
     if (rc) { fprintf(stderr, "%s\n", err); return 1; }
     printf("fs=%s part_lba=%llu lba=%llu bytes=%llu sectors=%llu contiguous=%d extents=%u\n",

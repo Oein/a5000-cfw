@@ -89,7 +89,7 @@ idx	stock	key	label	method	route	group	values	note
 86	S81	audio-signals	오디오 신호	inproc	group	124	0=켬,1=끔	
 87	S82	tile-menu	타일 메뉴	inproc	group	128	0=켬,1=끔	
 88	S83	delete-confirm	삭제 확인	inproc	group	129	0=삭제 먼저,1=취소 먼저	
-89	S84	power-save	절전 시작 시간	inproc	group	132	0=30분,1=5분,2=2분,3=1분	
+89	S84	power-save	절전 시작 시간	inproc	group	132	0=30분,1=5분,2=2분,3=1분,5=10초	10 s is stock group value 5
 90	S85	demo-mode	데모 모드	inproc	group	135	0=켬,1=끔	
 91	S86	hdmi-resolution	HDMI 해상도	inproc	group	136	0=자동,1=1080p,2=1080i	
 92	S87	hdmi-control	HDMI 제어	inproc	group	137	0=켬,1=끔	

@@ -40,6 +40,9 @@ extern const char *const RESYNC_STATE_FILE;      // one line, rewritten on every
 // marker makes it return RESYNC_OK at once (nothing called).
 int engineResync(Engine *eng, ResyncLog log, char *why, int whyLen, unsigned flags = 0);
 
+// After publishing a successful resync, re-arm the stock timer when launch ends.
+void restorePowerSaveTimer(Engine *eng, ResyncLog log);
+
 // The shooting-screen allow-list of the gate (getCurrentFuncEventMode codes, settings/0006 §5).
 bool resyncFuncModeAllowed(int funcMode);
 
@@ -79,6 +82,7 @@ void *liveStockView(Engine *eng, ResyncLog log);
 // 1 made, 0 not needed (@M010 answers), -2 not now (stock not on a shooting screen, view thread or
 // resync lock busy: retry later), -1 failed.
 int browserPrepare(Engine *eng, ResyncLog log);
+int stockPlaybackViewMode(Engine *eng);
 
 // Debug/diagnostic one-liner (funcMode, native, store 08B9/08BF/0009, engine groups 0/1/2).
 int resyncStateLine(Engine *eng, char *out, int n);

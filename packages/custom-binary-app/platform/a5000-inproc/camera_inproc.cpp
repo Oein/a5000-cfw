@@ -15,6 +15,7 @@
 // and renders the shooting OSD from a representative, fully-formed CameraState.
 // Each live value that becomes mappable can be dropped in here with zero UI change.
 #include "uicore/platform.h"
+#include "uicore/keymap_shoot.h"
 #include "uicore/camera_state.h"
 #include "uicore/catalog.h"
 #include "uicore/menu_gen.h"
@@ -104,6 +105,10 @@ enum {
     EV_FOCUSMODE = 13,
     EV_EXPCOMP   = 20,
     EV_METERING  = 22,
+    EV_GRID_LINE = 49,
+    EV_AIRPLANE_MODE = 181,
+    EV_LIVE_VIEW_DISPLAY = 56,
+    EV_EXPOSURE_GUIDE = 215,
     EV_FOCUSAREA = 187,  // WrapperFocusArea::getFocusArea (0x21F412): vtable[3](mgr,187,&raw)
 };
 
@@ -445,6 +450,7 @@ static const StoreExpect kStoreExpect[] = {
     { 138, 1, 0x0107001F, 1, { 0x02 } },
     { 139, 1, 0x0107001E, 1, { 0x02 } },
     { 146, 1, 0x01070020, 1, { 0x01 } },
+    { 151, 0, 0x01070021, 1, { 0x00 } },
     { 151, 1, 0x01070021, 1, { 0x01 } },
     { 159, 1, 0x010709E0, 1, { 0x00 } },
     { 167, 1, 0x0107085F, 1, { 0x05 } },
@@ -453,6 +459,7 @@ static const StoreExpect kStoreExpect[] = {
     { 194, 8, 0x010701B9, 1, { 0x07 } },
     { 215, 1, 0x01070C75, 1, { 0x01 } },
     { 132, 0, 0x01070030, 2, { 0x08, 0x07 } },        // power save 30 min: 0x0708 s (1800)
+    { 132, 5, 0x01070030, 4, { 0x0A, 0x00, 0x00, 0x00 } },
     { 112, 2, 0x01070092, 4, { 0x01, 0, 0, 0 } },  // display rotation (M3 stock run, menu/0012)
     { 128, 1, 0x01070AFA, 1, { 0x00 } },           // tile menu Off (M3 stock run)
     { 135, 0, 0x0107003D, 1, { 0x03 } },           // Demo Mode On (menu/0012)
@@ -476,7 +483,7 @@ static const StoreGroup kStoreGroups[] = {
     { 22, 'M' }, { 24, 'M' }, { 32, 'M' }, { 41, 'M' }, { 46, 'M' }, { 49, 'M' }, { 120, 'M' },
     { 187, 'M' }, { 208, 'M' },
     // menu/0012: groups whose stock footprint was MEASURED in docs/RE/menu/0011 s5 (all subsystem 0x107,
-    // or -- airplane 181 -- no stored property at all). 8 (flash mode) moved here from static evidence;
+    // or suspend-only 0x014D0000 for Airplane Mode). 8 (flash mode) moved here from static evidence;
     // 26 (picture effect) left the list: its Element stores more than the stock screen does, the row is a
     // stock hand-off now.
     { 5, 'M' }, { 6, 'M' }, { 8, 'M' }, { 16, 'M' }, { 21, 'M' }, { 23, 'M' }, { 28, 'M' },
@@ -597,6 +604,33 @@ public:
             if (value[0] == 1) dispMask |= 1u << layout;
         }
         out->monitorDisplayMask = dispMask;
+        // Read the live guide choice from the same native group as the menu.
+        int grid = -1;
+        if (eng_->cvpdmGroupRead(EV_GRID_LINE, &grid) && grid >= GRID_THIRDS && grid <= GRID_OFF)
+            out->monitorGrid = static_cast<MonitorGrid>(grid);
+        int guide = -1, view = -1;
+        out->exposureGuide = eng_->cvpdmGroupRead(EV_EXPOSURE_GUIDE, &guide) && guide == 0;
+        out->liveViewEffectsOff = eng_->cvpdmGroupRead(EV_LIVE_VIEW_DISPLAY, &view) && view == 1;
+        // The Backup byte updates on suspend. Use the live menu group for the shooting icon.
+        int airplane = -1;
+        out->airplaneMode = eng_->cvpdmGroupRead(EV_AIRPLANE_MODE, &airplane) && airplane == 0;
+        // S52's property reset bytes keep the default CFW bindings for unmodified native keys.
+        static const struct {
+            unsigned property;
+            unsigned char reset;
+            ShootKey key;
+        } nativeKeys[] = {
+            { 0x01070AC4, 0x32, SK_C1 },
+            { 0x01070678, 0x1F, SK_CENTER },
+            { 0x01070A06, 0x02, SK_LEFT },
+            { 0x0107067A, 0x08, SK_RIGHT },
+            { 0x01070AB8, 0x01, SK_DOWN },
+        };
+        for (unsigned i = 0; i < sizeof nativeKeys / sizeof nativeKeys[0]; ++i) {
+            unsigned char assignment[4];
+            if (storeRead(nativeKeys[i].property, assignment) && assignment[0] != nativeKeys[i].reset)
+                out->nativeShootingKeys |= 1u << nativeKeys[i].key;
+        }
 
         {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside
             a5kinproc::SessionInfo si;
@@ -623,6 +657,7 @@ public:
         bool gotAsp  = eng_->cvpdmRead(&aspect);
         int uiMode = gotMode ? modeDtoUicore(modeD) : 16;
         setV(out, SET_EXPOSURE_MODE, uiMode);                                  // LIVE (enum re-derivation still open [?])
+        out->superiorAuto = gotMode && modeD == 8;
 
         // --- focus MODE / AF-mode: PATH B eventId 13 (LIVE; labels RE-fixed) --
         // The eventId-13 raw is the engine focus value and EQUALS the stock menu
@@ -1012,7 +1047,16 @@ public:
     int readSettingOption(int item) {
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
-        if (mi.route == MR_PB) return -1;   // stock playback list: options are screens, not a stored value
+        if (mi.route == MR_PB) {
+            if (mi.group != 110) return -1;
+            // Stock playback initialization modes map to the S70 action codes.
+            const int modeToCode[] = { 9, 10, 11, 8 };
+            int mode = a5kinproc::stockPlaybackViewMode(eng_);
+            if (mode < 0 || mode >= 4) return -1;
+            for (int i = 0; i < mi.nOpts; ++i)
+                if (mi.opts[i].eng == modeToCode[mode]) return i;
+            return -1;
+        }
         if (mi.type == MT_ENUM && mi.route == MR_MODEL) {
             int raw = modelPageRead(mi);
             for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
@@ -1041,7 +1085,7 @@ public:
             int r = a5kinproc::browserPrepare(eng, lg);
             if (r != -2) {                                // made / not needed / hard failure: done
                 if (i > 0) logf("menu-prep: result %d on retry %d", r, i);
-                if (r == 1) __sync_fetch_and_add(&s_prepGen, 1);
+                if (r == 1) invalidateMenuRows();
                 break;
             }
             struct timespec t = { 1, 0 }; nanosleep(&t, 0);
@@ -1059,7 +1103,8 @@ public:
         if (pthread_create(&t, 0, prepThread, eng_) == 0) pthread_detach(t);
         else s_prepRunning = 0;
     }
-    int menuPrepGen() { return s_prepGen; }
+    static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
+    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
     // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide
@@ -1099,28 +1144,33 @@ public:
     // Whitelist-gated, read-back-checked group write for the self-tests (same path as the menu).
     int checkedGroup(int group, int raw) { return groupSetChecked(group, raw); }
 
-    // Relative exposure shift (dial in shooting mode). Native in-process path, RE-PROVEN
-    // (2026-11-17, WrapperShutterSpeed::setShutterSpeed @0x224588 / WrapperAperture::
-    // setAperture @0x21C7CC): requestModelExecute("@M00B", cmd, ParamList{ shiftParamId =
-    // +1|-1 }) -- the SAME proven in-proc enqueue path exposure-mode uses, one relative
-    // step per call. shutter cmd 0x2C paramId 0x1A8, aperture cmd 0x2D paramId 0x1A7. The
-    // model polls the read-back (now real, issue-3 fix) to confirm the async apply. Program
-    // shift has no RE'd native paramId yet -> honest false. RAM-only, reversible, brick-safe.
+    // Use the stock enqueue path for relative still-exposure adjustments.
     bool exposureStep(int axis, int steps) {
         if (!eng_ || !eng_->ok() || steps == 0) return false;
-        unsigned long cmd; unsigned int pid;
+        unsigned long cmd;
+        unsigned int pid;
         switch (axis) {
             case AXIS_SHUTTER:  cmd = 0x2C; pid = 0x1A8; break;
             case AXIS_APERTURE: cmd = 0x2D; pid = 0x1A7; break;
-            default: logf("cam: exposureStep axis=%d -> no native route (program shift unmapped)", axis); return false;
+            case AXIS_PROGRAM:  cmd = 0x3B; pid = 0x18D; break;
+            default: return false;
         }
-        int dir = steps > 0 ? 1 : -1;
-        int n = steps > 0 ? steps : -steps;
-        if (n > 16) n = 16;                                   // clamp a queued burst
+        const int dir = steps > 0 ? 1 : -1;
+        const int n = steps < -16 || steps > 16 ? 16 : steps * dir;
         int r = 0;
-        for (int i = 0; i < n && r >= 0; i++) r = eng_->modelSet1("@M00B", cmd, pid, dir);
-        logf("cam: exposureStep axis=%d steps=%d -> @M00B cmd0x%lx {0x%x=%d} x%d ret=%d",
-             axis, steps, cmd, pid, dir, n, r);
+        const char *model = axis == AXIS_PROGRAM ? "@M00F" : "@M00B";
+        if (axis == AXIS_PROGRAM) {
+            // Native still-P helper builds both PrmNumbers (signed step and timeout).
+            typedef void (*program_shift_fn)(int timeout, int step);
+            const unsigned long entry = eng_->vu() + 0x18A53D;
+            if (!eng_->inVu(entry)) return false;
+            program_shift_fn shift = (program_shift_fn)entry;
+            for (int i = 0; i < n; i++) shift(0, dir);
+        } else {
+            for (int i = 0; i < n && r >= 0; i++) r = eng_->modelSet1(model, cmd, pid, dir);
+        }
+        logf("cam: exposureStep axis=%d steps=%d -> %s cmd0x%lx {0x%x=%d} x%d ret=%d",
+             axis, steps, model, cmd, pid, dir, n, r);
         return r >= 0;
     }
 
@@ -1162,8 +1212,11 @@ public:
         } else {
             r = eng_->cvpdmGroupWrite(group, internalVal);
         }
+        // The Focus Mode Element returns zero even after posting an asynchronous
+        // model update. Wait for its live value before the menu caches the readback.
+        const int readAttempts = (r || group == EV_FOCUSMODE) ? 50 : 3;
         int rb = -1;
-        for (int i = 0; i < (r ? 50 : 3); i++) {             // refused write: short confirm only
+        for (int i = 0; i < readAttempts; i++) {
             usleep(100 * 1000);
             uicore::beat();                                   // the worker waits here: keep the heartbeat (input/0004)
             if (eng_->cvpdmGroupRead(group, &rb) && rb == readVal) break;
@@ -1247,6 +1300,10 @@ volatile int InprocCamera::s_prepGen = 0;
 } // namespace
 
 namespace a5kinproc {
+
+void invalidateMenuRows() {
+    InprocCamera::invalidateMenuRows();
+}
 
 static int checkedGroupWrite(CameraControl *cam, int group, int raw) {
     return cam ? static_cast<InprocCamera *>(cam)->checkedGroup(group, raw) : -1;

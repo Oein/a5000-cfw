@@ -270,7 +270,7 @@ void prettyOf(const char *raw, char *out, int n) {
 
 class MenuScreen : public Screen {
 public:
-    MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
+    MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
@@ -302,15 +302,23 @@ public:
         prepGen_ = app.model().menuPrepGen();
         memset(fresh_, 0, sizeof fresh_);
     }
+    void refreshModelRows(App &app) {
+        if (!app.model().online()) return;
+        int generation = app.model().menuPrepGen();
+        if (generation == prepGen_) return;
+        prepGen_ = generation;
+        memset(fresh_, 0, sizeof fresh_);
+        dirty_ = true;
+    }
     void ensure(int i) const {
         if (i < 0 || i >= MENU_ITEMS || fresh_[i] || !app_ || !app_->model().online()) return;
         fresh_[i] = 1;
         avail_[i] = app_->model().itemAvail(i, -1);
-        if (kMenuItems[i].type == MT_ENUM) {
+        if (kMenuItems[i].type == MT_ENUM && kMenuItems[i].route != MR_PB) {
             int o = app_->model().readOption(i);
             if (o >= 0 && o < optCount(i)) {
                 char raw[24], lab[48];
-                optAt(i, o, raw, lab, sizeof raw);
+                optAt(i, o, raw, lab);
                 strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
             }
         }
@@ -347,10 +355,16 @@ public:
         if (it.type == MT_RANGE) return it.rmax >= it.rmin ? it.rmax - it.rmin + 1 : 0;
         return it.nOpts;
     }
-    void optAt(int idx, int i, char *raw, char *label, int n) const {
+    void optAt(int idx, int i, char (&raw)[24], char (&label)[48]) const {
         const MenuItem &it = kMenuItems[idx];
-        if (it.type == MT_RANGE) { snprintf(raw, n, "%d", it.rmin + i); snprintf(label, n, "%d", it.rmin + i); return; }
-        snprintf(raw, n, "%s", it.opts[i].raw); snprintf(label, n, "%s", it.opts[i].label);
+        if (it.type == MT_RANGE) { snprintf(raw, sizeof raw, "%d", it.rmin + i); snprintf(label, sizeof label, "%d", it.rmin + i); return; }
+        snprintf(raw, sizeof raw, "%s", it.opts[i].raw);
+        const char *text = it.opts[i].label;
+        if (folderScope_ && it.route == MR_PB) {
+            if ((it.group == 109 || it.group == 116) && i == 1) text = "이 폴더의 전체";
+            if (it.group == 116 && i == 2) text = "이 폴더의 전체 취소";
+        }
+        snprintf(label, sizeof label, "%s", text);
     }
     bool openable(int idx) const {
         const MenuItem &it = kMenuItems[idx];
@@ -365,6 +379,7 @@ public:
         if (a == ACT_RETURN_TO_SHOOTING) { app.popScreen(); return; }
         if (!synced_) { syncFromModel(app); synced_ = true; }
         if (value == 0 && a != ACT_NONE) return;              // act on key down / repeat only
+        refreshModelRows(app);
         if (a == ACT_DIAL_MAIN_CW || a == ACT_DIAL_SUB_CW) a = ACT_NAV_DOWN;
         if (a == ACT_DIAL_MAIN_CCW || a == ACT_DIAL_SUB_CCW) a = ACT_NAV_UP;
         if (actModal_ != AMK_NONE) { actModalAction(a, app); return; }
@@ -416,6 +431,15 @@ public:
         if (disabled(idx)) return;
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
         if (!openable(idx)) return;
+        folderScope_ = false;
+        if (it.route == MR_PB && (it.group == 109 || it.group == 116)) {
+            int viewItem = menuItemIndex("view-mode");
+            int option = app.model().readOption(viewItem);
+            if (option >= 0 && option < kMenuItems[viewItem].nOpts) {
+                int code = kMenuItems[viewItem].opts[option].eng;
+                folderScope_ = code == 9 || code == 10;  // stock still and MP4 folder views
+            }
+        }
         n_ = optCount(idx);
         valSel_ = 0;
         char raw[24], lab[48];
@@ -423,7 +447,11 @@ public:
             optAv_[i] = app.model().itemAvail(idx, i);
             beat();
         }
-        for (int i = 0; i < n_; i++) { optAt(idx, i, raw, lab, sizeof raw); if (!strcmp(raw, val_[idx])) { valSel_ = i; break; } }
+        for (int i = 0; i < n_; i++) { optAt(idx, i, raw, lab); if (!strcmp(raw, val_[idx])) { valSel_ = i; break; } }
+        if (it.route == MR_PB) {
+            int option = app.model().readOption(idx);
+            if (option >= 0 && option < n_) valSel_ = option;
+        }
         if (optHidden(valSel_)) {
             int first = 0;
             while (first < n_ && optHidden(first)) ++first;
@@ -470,11 +498,13 @@ public:
             MenuActionDesc d; memset(&d, 0, sizeof d);
             d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = pbArg; d.title = mi.label; d.group = mi.group;
             modal_ = false;
-            logf("menu: %s option %d (%s) -> stock playback list call %s", mi.key, valSel_, mi.opts[valSel_].label, pbArg);
+            char raw[24], label[48];
+            optAt(idx, valSel_, raw, label);
+            logf("menu: %s option %d (%s) -> stock playback list call %s", mi.key, valSel_, label, pbArg);
             startAction(app, d);
             return;
         }
-        optAt(idx, valSel_, raw, lab, sizeof raw);
+        optAt(idx, valSel_, raw, lab);
         strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
         // Every picker commit goes through the generic apply path (conversion table). Catalog-backed
         // items still reach setSetting() via the default executor; the rest use the platform's routes.
@@ -488,7 +518,7 @@ public:
         if (kMenuItems[idx].type != MT_RANGE) {
             int o = app.model().readOption(idx);
             if (o >= 0 && o < optCount(idx)) {
-                optAt(idx, o, raw, lab, sizeof raw);
+                optAt(idx, o, raw, lab);
                 strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
             }
         }
@@ -570,11 +600,7 @@ public:
 
     void draw(Canvas &c, App &app) {
         const Gfx &g = app.gfx();
-        if (app.model().online() && app.model().menuPrepGen() != prepGen_) {   // prep finished after the open
-            prepGen_ = app.model().menuPrepGen();
-            memset(fresh_, 0, sizeof fresh_);                     // re-read the rows as they are drawn
-            dirty_ = true;
-        }
+        refreshModelRows(app);
         {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints
             const CameraState &cs = app.model().state();
             if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_) dirty_ = true;
@@ -814,7 +840,7 @@ public:
             for (int i = 0; i < n_; i++) {
                 if (optHidden(i)) continue;
                 char raw[24], lab[48];
-                optAt(idx, i, raw, lab, sizeof raw);
+                optAt(idx, i, raw, lab);
                 if (LX(249) + g.textWidth(GF_UI_27, lab) + 4 > right)
                     return false;
             }
@@ -832,7 +858,7 @@ public:
             if (row < start) continue;
             int ry = y + ((row - start) * 97) / 2;
             bool sel = i == valSel_;
-            char raw[24], lab[48]; optAt(idx, i, raw, lab, sizeof raw);
+            char raw[24], lab[48]; optAt(idx, i, raw, lab);
             bool isCur = !strcmp(raw, cur), off = optOff(i);
             if (sel) fillL(c, 191, ry, 660, ry + 50, off ? kSelDim : kSel);
             Color rc = off ? kDisabled : sel ? kWhite : (isCur ? kAccent : kDim);
@@ -909,7 +935,7 @@ public:
 
 private:
     int  focus_, cat_, group_, item_;
-    bool modal_;
+    bool modal_, folderScope_;
     int  valSel_, n_;
     bool synced_;
     bool handoff_;                                     // a stock screen was opened from this menu
@@ -917,7 +943,7 @@ private:
     mutable int  avail_[MENU_ITEMS];                   // stock availability of each row (ItemAvail)
     mutable unsigned char fresh_[MENU_ITEMS];          // row read since the last sync (lazy, input/0004)
     App *app_;                                         // for the lazy row reads
-    int  prepGen_;                                     // menuPrepGen() seen at the last availability read
+    int  prepGen_;                                     // generation of the cached menu rows
     enum { MAX_OPTS = 48 };
     int  optAv_[MAX_OPTS];                             // availability of the open picker's options
     int  pFocus_, pCat_, pGroup_, pItem_, pStartI_;   // previous-draw state (dirty-region)

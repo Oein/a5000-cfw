@@ -24,6 +24,7 @@
 // demo only worked because a deliberate 400 ms HOLD also delivered the release edge.
 // Fixed below: key-DOWN (edge!=1, i.e. 2) -> value 1.
 #include "uicore/platform.h"
+#include "uicore/keymap_shoot.h"
 #include "uicore/log.h"
 #include "engine.h"
 #include <string.h>
@@ -38,7 +39,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down); }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -70,6 +71,7 @@ enum { OFF_InfraDialRecv  = 0x710370,    // InfraDial::eventReceiveCallback (Thu
 // --- SPSC ring: producer = my_createEvent (engine thread), consumer = poll() -----
 volatile unsigned g_ring[512];
 volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
+static volatile bool g_ringHalfPress[512];
 volatile unsigned g_head;        // producer cursor
 unsigned          g_tail;        // consumer cursor (poll thread only)
 
@@ -156,8 +158,21 @@ static void ktRec(unsigned id, int dec) {
 // Press/release pairing (boot/0029 s5b): a key is wholly ours or wholly stock's. The decision is made
 // on the press and the release follows it, whatever the ownership state is by the time the release
 // arrives (the press itself often changes it: our MENU opens a screen, an action hands off to stock).
-// 0 = no press seen, 1 = press passed to stock, 2 = press consumed. Indexed by the 12-bit key code.
+enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS };
 static volatile unsigned char g_pressDec[4096];
+static unsigned g_nativeShootingKeys;
+
+static unsigned nativeShootingKeyBit(unsigned code) {
+    switch (code) {
+        case 0x06: return 1u << SK_CENTER;
+        case 0x08: return 1u << SK_DOWN;
+        case 0x09: return 1u << SK_RIGHT;
+        case 0x0a: return 1u << SK_LEFT;
+        case 0x10: return 1u << SK_C1;   // The ?/Delete button is a custom key only in shooting.
+        default: return 0;
+    }
+}
+
 static void *passEvent(unsigned int id, unsigned char type) {
     void *e = malloc(0x10);                   // pass-through: reimplement the stock function
     ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
@@ -167,38 +182,70 @@ __attribute__((used))
 static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
     (void)self;
     if ((id & 0xFFFF0000u) == 0x15010000u) {        // key namespace
-        { unsigned i = g_head; g_ringMs[i & 511] = mono_ms(); g_ring[i & 511] = id; g_head = i + 1; }   // observe (SPSC)
         unsigned code = (id >> 4) & 0xFFFu;
-        // Shutter (S1 fan-out 0x02/0x25/0x2b, emulator half press 0x03): never consumed; noted for the
+        bool down = (id & 0xFu) != 1u;
+        long now = mono_ms();
+        const bool own = g_own && now - g_hb_ms < HB_STALE_MS;
+        // A native custom gesture goes straight to stock, including its release.
+        // Do not put either edge in the CFW event ring.
+        if (g_pressDec[code] == NATIVE_CUSTOM_PRESS) {
+            if (!down) g_pressDec[code] = NO_PRESS;
+            KTRACE(id, down ? 6 : 7);
+            return passEvent(id, type);
+        }
+        unsigned nativeKeys = __sync_fetch_and_or(&g_nativeShootingKeys, 0u);
+        if (down && own && g_pressDec[code] == NO_PRESS &&
+            (nativeKeys & nativeShootingKeyBit(code))) {
+            g_pressDec[code] = NATIVE_CUSTOM_PRESS;
+            KTRACE(id, 6);
+            return passEvent(id, type);
+        }
+        bool shutterPressEdge = false;
+        // Observe the primary S1 code and the full-press S2 code. The other
+        // S1 codes fan out to stock views and can repeat while held.
+        if (code == 0x02u || code == 0x03u) {
+            static bool held[2];
+            bool &wasHeld = held[code - 0x02u];
+            shutterPressEdge = down && !wasHeld;
+            wasHeld = down;
+        }
+        unsigned i = g_head;
+        g_ringMs[i & 511] = now;
+        g_ring[i & 511] = id;
+        g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
+        g_head = i + 1;
+        // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
         // capture hold (display_rigel.cpp, boot/0029 item 5). Low nibble = edge (1 = release).
         if (code == 0x02u || code == 0x03u || code == 0x25u || code == 0x2bu)
-            a5kinproc::shutterEvent((id & 0xFu) != 1u);
-        if ((id & 0xFu) == 1u) {                    // release: same fate as its press
-            int consumed = g_pressDec[code] == 2;   // no press seen (held before the hook) -> stock's
-            g_pressDec[code] = 0;
+            a5kinproc::shutterEvent(down, code == 0x03u && shutterPressEdge);
+        if (!down) {                              // release: same fate as its press
+            int consumed = g_pressDec[code] == CFW_PRESS;   // no press seen (held before the hook) -> stock's
+            g_pressDec[code] = NO_PRESS;
             KTRACE(id, consumed ? 4 : 5);
             if (consumed) return 0;
             return passEvent(id, type);
         }
         // Consume only the buttons we handle (the control-wheel rotation does not come
         // through createEvent -- it is read from event0, which we do not need to gate).
-        if (g_own && codeToIsv(code) >= 0 && (mono_ms() - g_hb_ms) < HB_STALE_MS) {
+        if (own && codeToIsv(code) >= 0) {
+            // This input may open a menu or an on-screen picker before the next poll.
+            __sync_lock_test_and_set(&g_nativeShootingKeys, 0u);
             KTRACE(id, 1);
-            g_pressDec[code] = 2;
+            g_pressDec[code] = CFW_PRESS;
             return 0;                               // CONSUME: caller null-checks -> stock drops it
         }
         // Stock-shooting passthrough: input belongs to the stock camera (g_own=0), BUT we still
         // peek the MENU button so our UI can open. Consume only MENU (so the stock menu does not
         // also open); the id was recorded to the ring above, so poll() delivers it to our app.
-        if (!g_own && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = 2; return 0; }
+        if (!g_own && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = CFW_PRESS; return 0; }
         // DISP (display/0005 §3-§4①, 0008): a leaked DISP makes stock enter funcMode 23
         // (ViewShootingInfoDisp, path-B FbContainer submit) which our detour-swap cannot cover and
         // which then sticks. Swallow it while stock is in a native SHOOTING funcMode. On the a5000
         // DISP is the control-wheel UP tact key (KEY_TACT_UP = 0x07, same code codeToIsv maps to
         // NAV_UP) [UNVERIFIED on device: if DISP is another code, set A5K_DISP_KEY_CODE]. Never
         // consumed inside a stock view (funcMode 21/23) or when the mode is unknown.
-        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp()) { KTRACE(id, 3); g_pressDec[code] = 2; return 0; }
-        g_pressDec[code] = 1;                       // passed to stock: its release goes to stock too
+        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp()) { KTRACE(id, 3); g_pressDec[code] = CFW_PRESS; return 0; }
+        g_pressDec[code] = STOCK_PRESS;           // passed to stock: its release goes to stock too
     }
     KTRACE(id, 0);
     return passEvent(id, type);
@@ -332,11 +379,9 @@ static bool patchDialHook(unsigned long libObj) {
 // IMPORTANT (real-device log interpretation): the "burst" of 0x22/0x23/0x25/0x2b/0x02
 // that looked like unmapped directions is NOT directions -- 0x22=TELE(zoom), 0x23=WIDE
 // (zoom), and 0x02/0x25/0x2b are the SAME physical key, shutter half-press S1 (hw 0x1F1),
-// fanned out to three view categories. The camera boots with the shutter electrically
-// held (RE_ENGINE_TICK §12), so S1 is sprayed. We deliberately DO NOT map those: they
-// return -1 so they are neither fed to our UI nor consumed -- they pass through to the
-// stock engine (which needs S1/zoom for AF/capture). Only the primary code per UI action
-// is mapped (no fan-out double-dispatch).
+// fanned out to three view categories. S1 and zoom are never mapped to a consumed key.
+// The primary S1 press edge separately requests a menu exit while stock still sees
+// the shutter press and release it needs for AF and capture.
 // Control-wheel ROTATION reuses the a5000 keymap's dial scan codes (keymap.cpp:
 // CTX_MENU CW->NAV_DOWN / CCW->NAV_UP, CTX_SHOOTING -> exposure step).
 enum { ISV_DIAL_CW = 525, ISV_DIAL_CCW = 526 };
@@ -397,6 +442,10 @@ public:
 
     static bool g_polled;
     static pthread_t g_worker;       // the UI worker (the thread that polls): the only one whose beats count
+    void setNativeShootingKeys(unsigned mask) {
+        __sync_lock_test_and_set(&g_nativeShootingKeys, mask);
+    }
+
     int poll(InputEvent *out, int max, int timeoutMs) {
         // Heartbeat + ownership: this runs once per app.run() frame on the worker.
         // Refreshing g_hb_ms here is the fail-safe -- if the loop stops, consume
@@ -409,7 +458,8 @@ public:
             KTrace &k = g_kt[g_ktTail & 255]; g_ktTail++;
             logf("ktrace: id=0x%08x %s own=%d ours=%d hbAge=%ld at %ld", k.id,
                  k.dec == 1 ? "CONSUMED" : k.dec == 2 ? "CONSUMED(ss-menu)" : k.dec == 3 ? "CONSUMED(disp)" :
-                 k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" : "PASSED",
+                 k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" :
+                 k.dec == 6 ? "PASSED(native custom)" : k.dec == 7 ? "PASSED(native custom release)" : "PASSED",
                  (int)k.own, (int)k.mapped, k.hbAge, k.ms % 100000);
         }
 #endif
@@ -518,7 +568,13 @@ private:
         int n = 0;
         unsigned h = g_head;
         while (g_tail != h && n < max) {
-            unsigned id = g_ring[g_tail & 511]; long idMs = g_ringMs[g_tail & 511]; g_tail++;
+            unsigned slot = g_tail++ & 511;
+            unsigned id = g_ring[slot];
+            long idMs = g_ringMs[slot];
+            if (g_ringHalfPress[slot]) {
+                out[n++].kind = EV_RETURN_TO_SHOOTING;
+                continue;
+            }
             if ((id & 0xFFFF0000u) != 0x15010000u) continue;   // our key namespace (skip 0x17005006 idle)
             unsigned code = (id >> 4) & 0xFFFu;
             unsigned edge = id & 0xFu;                          // 2 = key-down (press), 1 = key-up (release)
@@ -532,7 +588,8 @@ private:
                 // file saturates the single-core engine and makes ALL input crawl.
                 // Drop those silently; log only *other* unmapped codes, sparsely, so the
                 // real-device dial / unknown keys can still be reverse-engineered.
-                if (code != 0x02u && code != 0x22u && code != 0x23u && code != 0x25u && code != 0x2bu)
+                if (code != 0x02u && code != 0x03u && code != 0x22u && code != 0x23u &&
+                    code != 0x25u && code != 0x2bu)
                     logf("input: UNMAPPED id=0x%08x code=0x%x edge=%u", id, code, edge);
                 continue;
             }

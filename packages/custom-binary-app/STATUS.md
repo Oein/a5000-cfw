@@ -2,7 +2,15 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-12-14
+Last updated: 2026-12-17
+
+## Current emulator verification
+
+- Guarded acceptance passed five sessions and the final cold reload. The 64-row settings persistence sweep passed. The historical menu comparison reached 99 of 101 under its original scope, which included availability-only checks. The current host build reproduced all 15 earlier menu PNGs byte for byte. The integrated physical-key behavior walk remains open. [Acceptance and menu evidence](../../docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
+- On candidate `0bce3f4`, half-press closed the CFW menu and full press saved two color JPEG/ARW pairs. After a cold boot the guarded CFW gallery showed both color thumbnails. A second lever shutdown preserved all four file bytes and the guard-up NAND hash. [Capture and cold reload evidence](../../docs/RE/emulator/RE_RAW_DEVELOP.md)
+- Stock and guarded CFW matched 4K output and recovered the internal panel after leaving UHD playback with MENU and disconnecting HDMI. [Playback evidence](../../docs/RE/menu/0013.%20playback-items-root-cause-and-wiring.md)
+
+- Stock and guarded CFW saved matching decoded Standard/Right and Up/Standard panoramas from emulated scene input. The Up guarded shutdown preserved the NAND hash and retained the size and direction in a clean overlay, which the guard restored on cold boot. [Panorama evidence](../../docs/RE/imaging/0014.%20sweep-panorama-notification-and-save-path.md)
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).

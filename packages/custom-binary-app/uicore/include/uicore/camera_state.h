@@ -39,6 +39,7 @@ struct CameraEvent { int kind; int msgId; int a; int b; };
 enum MonitorDisplay {
     DISP_GRAPHIC, DISP_ALL_INFO, DISP_NO_INFO, DISP_HISTOGRAM, DISP_COUNT
 };
+enum MonitorGrid { GRID_THIRDS, GRID_SQUARE, GRID_DIAGONAL_SQUARE, GRID_OFF };
 enum { LUMA_HISTOGRAM_BINS = 32 };
 
 struct CameraState {
@@ -59,20 +60,32 @@ struct CameraState {
     int  mfDistMm;                     // MF focus distance: 0 unknown, -1 infinity, else mm
     int  mfNearestMm;                  // lens minimum focus distance (mm), 0 unknown
     int  wifiStatus;                   // WifiStatus
+    bool airplaneMode;
     int  nfcState;                     // NfcState (NFS_OFF when there is no NFC backend)
     int  cardSession;                  // CardSession
     bool settingsSyncPending;          // card settings reloaded, engine not yet re-synced (writes refused)
     unsigned monitorDisplayMask;       // enabled Monitor DISP modes, zero when unavailable
+    MonitorGrid monitorGrid;
+    bool superiorAuto;
+    bool exposureGuide;
+    bool liveViewEffectsOff;
+    unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
     long stampMs;
 
     CameraState() { reset(); }
     void reset() {
         valid = false;
         monitorDisplayMask = 0;
+        monitorGrid = GRID_OFF;
+        nativeShootingKeys = 0;
+        superiorAuto = false;
+        exposureGuide = false;
+        liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; focusState = FOCUS_IDLE; stampMs = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
+        airplaneMode = false;
         wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfDistMm = 0; mfNearestMm = 0;
     }
     bool get(int id, int *out) const {

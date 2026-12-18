@@ -1459,6 +1459,8 @@ VdfDisplay *VdfDisplay::s_self = 0;
 } // namespace
 
 namespace a5kinproc {
+
+void invalidateMenuRows();
 uicore::Display *createRigelDisplay(Engine *eng) { return new RigelDisplay(eng); }
 uicore::Display *createVdfDisplay(Engine *eng) { return new VdfDisplay(eng); }
 uicore::Display *createFbcDisplay(Engine *eng) { return new FbcDisplay(eng); }
@@ -1653,23 +1655,41 @@ bool stockShooting_consumeDisp() {
 // newer than the last hold or hand-off starts a hold (the half press that leaves playback does not).
 static volatile long g_shutMs = 0;      // last shutter event (engine thread writes, UI thread reads)
 static volatile int  g_shutDown = 0;    // 1 = shutter held
+static volatile long g_fullShutPressMs = 0;
 static volatile int  g_shutArmed = 0;   // a release was seen
 static int  g_capHold = 0, g_capPd = 0;
 static long g_capStart = 0, g_capEndMs = 0;
 static const long CAP_IDLE_MS = 8000;   // shutter idle before the screen comes back (JPG ~3-6 s after S2)
 static const long CAP_MAX_MS  = 60000;  // the stock never freed the buffer: take it back anyway
-void shutterEvent(int down) {
+void shutterEvent(int down, bool fullPress) {
     g_shutMs = hts_mono_ms();
     g_shutDown = down;
+    if (fullPress) g_fullShutPressMs = g_shutMs;
     if (down) g_shutPressMs = g_shutMs; else g_shutArmed = 1;
 }
 static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdAtGate) {
     static int off = -1;                 // marker /android/a5k/nocaphold: no hold (A/B measurement)
     if (off < 0) off = ::access("/android/a5k/nocaphold", F_OK) == 0 ? 1 : 0;
-    if (off || (g_vdfOwnPlane && !g_capHold)) return false;   // own plane: nothing to hand back
+    if (off) return false;
+    const int driveGroup = 7;
+    const int selfPortraitDrive = 6; // Native group 7 while the panel is flipped with the timer enabled.
+    int drive = -1;
+    const bool selfPortrait = m >= 0 && !stockView && (!g_hts.active || g_capHold) &&
+                              e->cvpdmGroupRead(driveGroup, &drive) && drive == selfPortraitDrive;
     if (!g_capHold) {
-        if (g_hts.active || stockView) { g_capEndMs = now; return false; }   // a press during a hand-off is stock's
-        if (!g_shutArmed || g_shutPressMs <= g_capEndMs || m < 0 || now - g_shutPressMs > 3000) return false;
+        if (g_hts.active || stockView) { g_capEndMs = now; return false; }
+        if (!selfPortrait) {
+            const bool ownPlane = g_vdfOwnPlane;
+            const long pressMs = ownPlane ? g_fullShutPressMs : g_shutPressMs;
+            if (pressMs <= g_capEndMs || m < 0 || now - pressMs > 3000 || (!ownPlane && !g_shutArmed))
+                return false;
+            if (ownPlane) {
+                // Stock submits the review OSD before the regular playback mode gate sees it.
+                const int autoReviewGroup = 51;
+                int review = -1;
+                if (!e->cvpdmGroupRead(autoReviewGroup, &review) || review < 0 || review > 2) return false;
+            }
+        }
         g_capHold = 1; g_capStart = now;
         g_capPd = g_pdSet || g_pdPending;
         g_hts.eng = e;
@@ -1680,7 +1700,8 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
         presentDisableCancelPending();
         presentDisable(false);
         handToStock_forceReleaseInput();
-        uicore::logf("hts: CAPTURE HOLD begin (shutter, funcMode %d): grm_sens_work + panel + keys to stock", m);
+        uicore::logf("hts: CAPTURE HOLD begin (%s, funcMode %d): grm_sens_work + panel + keys to stock",
+                     selfPortrait ? "self-portrait drive" : "shutter", m);
         return true;
     }
     unsigned long lo = e->libObj();
@@ -1693,6 +1714,7 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
         uicore::logf("hts: CAPTURE HOLD -> stock view (funcMode %d), handed to the funcMode gate", m);
         return true;
     }
+    if (selfPortrait) return true; // The panel is still in the native self-portrait drive.
     long held = now - g_capStart;
     bool idle = !g_shutDown && now - g_shutMs >= CAP_IDLE_MS;
     if ((idle && flag == 0) || (idle && held >= CAP_MAX_MS)) {
@@ -1786,6 +1808,8 @@ void funcModeTick() {
     } else if (!stockView && g_hts.autoStock) {
         g_hts.autoStock = 0;
         if (!g_hts.passthrough) {
+            // A stock view can change which rows are available, including HDMI playback actions.
+            invalidateMenuRows();
             g_hts.active = 0;
             __sync_synchronize();
             // put the stock present back the way it was: re-disable it only if it was disabled

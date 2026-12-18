@@ -556,6 +556,7 @@ const MenuOpt kO89[] = {   // S84 power-save
     { "1", "5분", 1 },
     { "2", "2분", 2 },
     { "3", "1분", 3 },
+    { "5", "10초", 5 },
 };
 const MenuOpt kO90[] = {   // S85 demo-mode
     { "0", "켬", 0 },
@@ -724,7 +725,7 @@ const MenuItem kMenuItems[107] = {
     { "audio-signals", "오디오 신호", MT_ENUM, 0, 2, kO86, 0, 0, "0", 81, 124, MR_GROUP, 0 },   // S81
     { "tile-menu", "타일 메뉴", MT_ENUM, 0, 2, kO87, 0, 0, "0", 82, 128, MR_GROUP, 0 },   // S82
     { "delete-confirm", "삭제 확인", MT_ENUM, 0, 2, kO88, 0, 0, "0", 83, 129, MR_GROUP, 0 },   // S83
-    { "power-save", "절전 시작 시간", MT_ENUM, 0, 4, kO89, 0, 0, "0", 84, 132, MR_GROUP, 0 },   // S84
+    { "power-save", "절전 시작 시간", MT_ENUM, 0, 5, kO89, 0, 0, "0", 84, 132, MR_GROUP, 0 },   // S84
     { "demo-mode", "데모 모드", MT_ENUM, 0, 2, kO90, 0, 0, "0", 85, 135, MR_GROUP, 0 },   // S85
     { "hdmi-resolution", "HDMI 해상도", MT_ENUM, 0, 3, kO91, 0, 0, "0", 86, 136, MR_GROUP, 0 },   // S86
     { "hdmi-control", "HDMI 제어", MT_ENUM, 0, 2, kO92, 0, 0, "0", 87, 137, MR_GROUP, 0 },   // S87
