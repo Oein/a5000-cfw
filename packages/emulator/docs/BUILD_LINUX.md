@@ -49,13 +49,15 @@ and enabled/default-off AudioIp channel 1 playback.
 See `canonical-Dec18-review/` in recovery.
 
 The checked-in overlay adds the panel hinge and the optional Zebra
-preview to that build. A separate clean build of the exact overlay
-passed the same suite with zero failed checks, with the VM files on
-tmpfs. An earlier run of the same binary failed the capture and
-playback checks while the host disk was saturated: the guest shell
-needed 154 seconds to answer instead of 12, monitor reads timed out,
-and the failure did not repeat. Keep `TMPDIR` on tmpfs when the host
-is busy. See `canonical-Dec18-final/` in recovery.
+preview to that build. A clean build of the exact overlay passed the
+same suite with zero failed checks, after an earlier run of the same
+binary failed the capture and playback checks. In a simultaneous A/B
+run with the VM files on tmpfs, the overlay build passed and the
+previously passing December 18 build failed those same two checks.
+The post-wake capture failure is therefore intermittent on both
+builds and remains open (RE_SA_JPEG section 6). Do not read a single
+pass as proof that it is gone. See `canonical-Dec18-final/{run,ab/new,ab/old}.log`
+in recovery.
 
 ## Boot headless (no display, no real hardware)
 Firmware artifacts live under `packages/data/` (gitignored); point `A5K_FW` at them and
