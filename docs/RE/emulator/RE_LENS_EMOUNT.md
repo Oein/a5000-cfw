@@ -1284,3 +1284,63 @@ after a same-card cold boot. Both physical pickers showed
 Off and agreed with both saved Backup bytes.
 Stabilization of a moving image requires separate modeling.
 See the S29 runs in [the acceptance report](../boot/0029.%20card-cfw-final-acceptance-emulator.md).
+
+### Why the power-off stalls at BL 7/00 or 7/0E
+
+Static analysis of av-cam 1.10, checked against the live stalled
+specimen in `lens-c06-c02-stall-specimen/` (recovery). The refused
+call itself has not been traced.
+
+**One timer, two users.** Channel 10 (`0xF2403A00`, 1 us per count)
+serves both the UART1 transmit tail and every delay of the lens state
+machine (BL):
+
+| User | Arm site | Counts | Callback |
+|---|---|---|---|
+| UART tail, stage 1 | `0x43993828` | 450 or 225 | `0x43993C7C` |
+| UART tail, stage 2 | `0x43993C9C` | 300 | `0x43A4A52B`, event 3 |
+| BL, P2.10 re-poll | `0x436B7C1A` | 5,000 | `0x43A4A861`, event `0xFF` |
+| BL, after the P2.10 low sample | `0x436B97CE` | 30,000 | `0x43A4A861`, event `0xFF` |
+
+Stage 2 is armed before `0x43993AD4(0)` drops P5.4. The 300 us
+tail and the lens turnaround therefore start at the same edge.
+
+**A busy channel is dropped silently.** The shared wrapper
+`0x43AE2088` calls setup `0x439193B0` and start `0x43919404`.
+Each returns -3 when CTRL bit 12 (START) reads 1. The wrapper
+ignores both results, and there is no retry or log. Setup writes the
+compare value and the callback slot only when it succeeds.
+
+**Nothing recovers the state machine.** BL state 7 advances only on
+type-2 events through `0x43A4AA00`: the timer's `0xFF` or a lens
+reply. Event 3 from the UART tail goes to `0x43A4A680` instead.
+After the block-16 reply no further reply is expected, so a lost
+delay leaves BL where it is.
+
+**The specimen.** Channel 10 holds compare `0x12C` with START
+clear, and its callback slot `0x43E0CC0C` holds `0x43A4A52B`:
+the last accepted arm was the UART tail. BL at `0x43D707C8` is
+in state 7 with the processed-state word also 7 and substate 0.
+That combination is left only by `0x436B797C`, which is followed
+directly by the 30,000-count arm (the configuration word at
+`0x43CC5BB4` is `0x12C`, not zero). The arm was therefore
+reached and did not take effect. A refusal of the 5,000-count
+re-poll would leave substate `0E` in the same way, which matches
+the older C05 stall.
+
+**Why the emulator can hit it.** Two model properties shorten the
+distance between the users:
+
+- `cxd4115_timer.c` clears START in the QEMU timer callback. When
+  the callback runs late, a CTRL read after the match still shows
+  a busy channel. The hardware one-shot ends at the match.
+- The lens model answers 50 us after P5.4 falls. A 10-byte
+  block-16 reply at 750 kbaud plus the UART receive timeout ends
+  about 226 us after the edge, inside the 300 us tail, and P2.10
+  falls with it. Only guest task latency then keeps the users apart.
+
+The firmware has no interlock between the two users. That a real
+lens replies or releases P2.10 later is an inference; its
+turnaround was not captured. The busy exits `0x439193F4` (setup)
+and `0x4391944E` (start) are the probes that would show the
+refusal directly.
