@@ -376,7 +376,6 @@ public:
 
     // ---------------------------------------------------------- input
     void onAction(Action a, int value, App &app) {
-        if (a == ACT_RETURN_TO_SHOOTING) { app.popScreen(); return; }
         if (!synced_) { syncFromModel(app); synced_ = true; }
         if (value == 0 && a != ACT_NONE) return;              // act on key down / repeat only
         refreshModelRows(app);

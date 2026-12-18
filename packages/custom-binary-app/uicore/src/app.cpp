@@ -70,7 +70,11 @@ void App::dispatch(Action a, int value, int raw) {
     count_++;
     logf("action: %s raw=%d value=%d", action_name(a), raw, value);
     int sc0 = nScreens_;
-    if (a != ACT_NONE && nScreens_ > 0) screens_[nScreens_ - 1]->onAction(a, value, *this);
+    if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
+        while (nScreens_ > 1) delete screens_[--nScreens_];
+    } else if (a != ACT_NONE && nScreens_ > 0) {
+        screens_[nScreens_ - 1]->onAction(a, value, *this);
+    }
     if (popPending_) {                                  // screen asked to be closed (never the last one)
         popPending_ = false;
         if (nScreens_ > 1) { delete screens_[--nScreens_]; }
