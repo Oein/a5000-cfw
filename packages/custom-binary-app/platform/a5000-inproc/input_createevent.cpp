@@ -151,7 +151,7 @@ static void ktRec(unsigned id, int dec) {
     g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_hb_ms;
     g_kt[i].mapped = codeToIsv((id >> 4) & 0xFFFu) >= 0;
 }
-#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x02u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && (((id) >> 4) & 0xFFFu) != 0x22u && (((id) >> 4) & 0xFFFu) != 0x23u) ktRec((id), (dec)); } while (0)
+#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && (((id) >> 4) & 0xFFFu) != 0x22u && (((id) >> 4) & 0xFFFu) != 0x23u) ktRec((id), (dec)); } while (0)
 #else
 #define KTRACE(id, dec) do { } while (0)
 #endif

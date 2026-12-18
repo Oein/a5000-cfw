@@ -643,6 +643,10 @@ const OptBytes kMapLanguage[] = { { 1, { 0x00 } }, { 2, { 0x02 } }, { 3, { 0x04 
 const OptBytes kMapAirplane[] = { { 0, { 0x01 } }, { 1, { 0x00 } } };                      // 0x014D0000
 // Type01 PlaybackDisplay (menu/0014): Manual = 0, Off = 1 in Backup.
 const OptBytes kMapDisplayRotation[] = { { 1, { 0x00 } }, { 2, { 0x01 } } };               // 0x01070092 (4 B)
+// Volume (boot/0029): @M008 reads its level at boot only. Level 1..16 in the store is raw 15..0.
+const OptBytes kMapVolume[] = {
+    { 15, { 1 } }, { 14, { 2 } }, { 13, { 3 } }, { 12, { 4 } }, { 11, { 5 } }, { 10, { 6 } }, { 9, { 7 } }, { 8, { 8 } },
+    { 7, { 9 } }, { 6, { 10 } }, { 5, { 11 } }, { 4, { 12 } }, { 3, { 13 } }, { 2, { 14 } }, { 1, { 15 } }, { 0, { 16 } } };   // 0x0107004A
 #define A5K_N(a) (unsigned char)(sizeof a / sizeof a[0])
 const Cached kCached[] = {
     { 151, 0x01070021, 1, "folder name",     kMapFile01,   A5K_N(kMapFile01) },
@@ -652,6 +656,7 @@ const Cached kCached[] = {
     { 142, 0x01070076, 1, "language",        kMapLanguage, A5K_N(kMapLanguage) },
     { 181, 0x014D0000, 1, "airplane mode",   kMapAirplane, A5K_N(kMapAirplane) },
     { 112, 0x01070092, 4, "display rotation", kMapDisplayRotation, A5K_N(kMapDisplayRotation) },
+    { 123, 0x0107004A, 1, "volume",          kMapVolume,   A5K_N(kMapVolume) },
 };
 #undef A5K_N
 int repairModelCached(Engine *eng, ResyncLog log) {

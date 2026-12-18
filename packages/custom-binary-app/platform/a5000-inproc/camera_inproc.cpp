@@ -1203,15 +1203,7 @@ public:
             }
             logf("cam: engine re-synced before the first setting write (%s)", why);
         }
-        int r;
-        if (group == 123) {
-            // The stock Volume view uses @M008 command 2 (viewUnified3+0x179F0).
-            // The Element exposes the same levels in reverse order, 15..0.
-            if (internalVal < 0 || internalVal > 15) return -1;
-            r = eng_->modelSet1("@M008", 2, 0x12008002, 16 - internalVal) == 0;
-        } else {
-            r = eng_->cvpdmGroupWrite(group, internalVal);
-        }
+        int r = eng_->cvpdmGroupWrite(group, internalVal);
         // The Focus Mode Element returns zero even after posting an asynchronous
         // model update. Wait for its live value before the menu caches the readback.
         const int readAttempts = (r || group == EV_FOCUSMODE) ? 50 : 3;

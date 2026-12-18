@@ -442,6 +442,11 @@ public:
     // the setting is inhibited in the current shooting mode -- stock parity).
     int cvpdmGroupWrite(int group, int val) {
         if (!ok_ || !cvpdmConstructed()) return 0;
+        if (group == 123) {
+            // Volume: the Element does not apply a write. The stock view uses @M008 command 2
+            // (viewUnified3+0x179F0); the Element reads the same levels 1..16 as raw 15..0.
+            return val >= 0 && val <= 15 && modelSet1("@M008", 2, 0x12008002, 16 - val) == 0;
+        }
         void **obj = (void **)(vu_ + OFF_CVPDM_obj);
         unsigned long vt = (unsigned long)*obj;
         if (!inVu(vt)) return 0;
