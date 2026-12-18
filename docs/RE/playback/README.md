@@ -19,3 +19,5 @@ The [pinned stock MP4 trace](<0001. video-playback.md#8-pinned-stock-mp4-playbac
 The [stock-recorded MP4 gallery replay](<0001. video-playback.md#816-stock-recorded-mp4-first-sample-admission>) identified an earlier issue in the recorder output: the empty video sync-sample table causes first-sample rejection despite decodable IDR access units.
 
 [YC compression on the panel path](<0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>) corrects the luma-only reading of movie frames: the one-byte-per-pixel panel format is hardware-compressed colour, written through `F3802000` (movie) or `F388E000` (live view) and expanded by the VPH reader at `F3442000`.
+
+[End of a clip](<0001. video-playback.md#end-of-a-clip-the-stop-reply-contract-and-what-fails-after-it>) corrects attention `0x36` to DEC_FAIL (the AUD_STREAM name belongs to `0x35`), gives the D701 stop reply contract, and shows that natural end and early MENU both fail one step after a successful Stop, in codec operation `0x0D`.
