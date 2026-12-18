@@ -107,7 +107,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
 #define LENS_UART_DR        0xF2001000u     /* UART1 DR (1.2) */
 #define LENS_NS_PER_BYTE    13333           /* 10 bits at 750 kbaud */
 #define LENS_ECHO_NS        (1 * SCALE_MS)  /* hypothesis */
-#define LENS_TURN_NS        (50 * SCALE_US) /* P5.4 fall -> start bit, hyp. */
+/*
+ * P5.4 fall -> start bit [hypothesis: the value; the lower bound is not].
+ * av-cam starts a 300 us one-shot on timer channel 10 right before it drops
+ * P5.4 (43993c9c, callback 43a4a52b) and uses the same channel, with the
+ * busy result ignored, for the next step of the power-off sequence
+ * (436b97ce, 436b7c1a).  A lens that answered within the 300 us would make
+ * the body lose that step, so the reply starts after it.  The earlier
+ * 50 us let the 10-byte block 16 reply end about 180 us after the edge and
+ * stalled some power-offs (docs/RE/emulator/RE_LENS_EMOUNT.md).
+ */
+#define LENS_TURN_NS        (350 * SCALE_US)
 #define LENS_RX_BURST       8               /* UART1 IFLS RX 1/2 = 8 B */
 #define LENS_MAXF           1024
 /* blocks 05 / 06 incl. id, stock field bitmap (lens_sync) */

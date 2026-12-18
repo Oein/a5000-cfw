@@ -1344,3 +1344,21 @@ lens replies or releases P2.10 later is an inference; its
 turnaround was not captured. The busy exits `0x439193F4` (setup)
 and `0x4391944E` (start) are the probes that would show the
 refusal directly.
+
+### Fix: a later lens answer and an exact one-shot end
+
+`cxd90014_lens.c` now starts its reply 350 us after P5.4 falls, so a reply cannot complete inside the 300 us tail.
+`cxd4115_timer.c` takes an overdue one-shot match before the guest reads the channel, so a late host callback no longer
+looks like a busy channel. The 350 us value is a hypothesis; only the lower bound follows from the firmware.
+
+Timer probes recorded the distance between the events at every lever-off, on a busy host:
+
+| Build | Start | Power-offs | Stalls | Busy exits | Least time from tail arm to next step | Least time from tail callback to next step |
+|---|---|---|---|---|---|---|
+| `b5663e8` | playback | 25 | 0 | 0 | 319 us | 95 us |
+| `b5663e8` | shooting | 30 | 0 | 0 | 301 us | 88 us |
+| fixed | shooting | 30 | 0 | 0 | 327 us | 290 us |
+
+The stall did not reproduce on the old build in these runs, so they do not prove that it is gone. They show that the old
+build left about 90 us for the guest tasks between the two users of channel 10, and the fixed build leaves about 290 us.
+The logs are in `emu-track/po-*` in recovery.

@@ -252,6 +252,26 @@ static void chan_set_ctrl(CXDChan *c, uint32_t v)
     chan_rearm(c);
 }
 
+/*
+ * The hardware ends a one-shot at the match: START reads 0 and the flag is
+ * set from then on.  The QEMU timer callback can run later than that (host
+ * load), and a guest that reads CTRL in between would still see a busy
+ * channel.  av-cam's setup and start (439193b0 / 43919404) then return -3,
+ * which the channel 10 wrapper 43ae2088 drops, so the arm is lost.  Take an
+ * overdue match before the guest looks (docs/RE/emulator/RE_LENS_EMOUNT.md).
+ */
+static void chan_sync_oneshot(CXDChan *c)
+{
+    const uint32_t mode = CTRL_RELOAD | CTRL_ONESHT;
+
+    if (c->running && (c->ctrl & mode) == mode && !(c->ctrl & CTRL_FREE) &&
+        timer_pending(c->timer) &&
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= c->deadline_ns) {
+        timer_del(c->timer);
+        chan_tick(c);
+    }
+}
+
 static uint64_t cxd_read(void *opaque, hwaddr off, unsigned size)
 {
     CXD4115TimerState *s = opaque;
@@ -261,6 +281,7 @@ static uint64_t cxd_read(void *opaque, hwaddr off, unsigned size)
         return 0;
     }
     CXDChan *c = &s->ch[n];
+    chan_sync_oneshot(c);
     switch (off & 0xff) {
     case 0x0: return c->ctrl;
     case 0x4: return c->pending;
