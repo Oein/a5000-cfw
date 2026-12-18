@@ -925,6 +925,12 @@ callers, return values, timer writes and matches, and IRQ dispatch.
 The snapshot leaves the first missing edge unresolved. See
 `ccnr-300e-timer-plan/` and `ccnr-overlay-default-shutter-diagnostic/`.
 
+**Likely cause (static analysis of a later C06/C02 specimen).** The
+30,000-count arm was reached while the 300 us transmit tail still
+owned channel 10, and the refusal was ignored. The refused call has
+not been traced. See "Why the power-off stalls at BL 7/00 or 7/0E"
+in [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md).
+
 After the pinned 10-wake run, MTP identified the camera, SD insertion/removal passed, a new JPEG
 appeared after 6 s, and playback ch51 at `0x9D400000` had a fully lit middle line. The card settled
 at 7 JPEG and 7 ARW files. The added MOVIE probe showed red REC without an elapsed timer 16 s
