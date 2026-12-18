@@ -7,9 +7,10 @@
  *   +0x40/44/48 output latch
  * Input data = output latch on output pins, external level on inputs.
  * External levels are set through qdev GPIO inputs (32 per port, port-major)
- * by board-level models (keys, sub-micro handshake).  Reset levels: P5.2,
- * P10.10 and the shutter lines P0.1/P0.11/P0.13/P1.5 high (active-low keys
- * released).
+ * by board-level models (keys, sub-micro handshake). P5.2 is the active-low
+ * panel hinge switch (input.ko key 0x70a6). It starts high and retains its
+ * external level through a guest reset. P10.10 and the shutter lines
+ * P0.1/P0.11/P0.13/P1.5 reset high (active-low keys released).
  * P0.9 is the E-mount lens-detect line (active low, av-cam 439939C0); it
  * idles high (empty mount) unless the "lens-attached" property is set
  * (docs/RE/emulator/RE_LENS_EMOUNT.md section 5.1).
@@ -173,6 +174,8 @@ static const MemoryRegionOps gpio_ops = {
 static void gpio_reset(DeviceState *dev)
 {
     GpioState *s = CXD_GPIO(dev);
+    uint32_t panel_level = s->ext[5] & (1u << 2);
+
     memset(s->dir, 0, sizeof(s->dir)); memset(s->ien, 0, sizeof(s->ien));
     memset(s->mode, 0, sizeof(s->mode)); memset(s->out, 0, sizeof(s->out));
     memset(s->misc, 0, sizeof(s->misc));
@@ -189,7 +192,7 @@ static void gpio_reset(DeviceState *dev)
      */
     s->dir[10] |= 1u << 3;
     s->dir[7] |= (1u << 15) | (1u << 13);
-    s->ext[5] |= 1u << 2;           /* key (active low) released */
+    s->ext[5] = panel_level;
     s->ext[10] |= 1u << 10;         /* key (active low) released */
     /*
      * Shutter release, active low (av-cam 436FC740 reads the level and
@@ -213,6 +216,7 @@ static void gpio_reset(DeviceState *dev)
 static void gpio_init(Object *obj)
 {
     GpioState *s = CXD_GPIO(obj);
+    s->ext[5] = 1u << 2;            /* Panel starts upright. */
     memory_region_init_io(&s->mr, obj, &gpio_ops, s, "cxd-gpio", 0x100 * NPORT);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     for (int i = 0; i < NIRQ; i++) {

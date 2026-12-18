@@ -67,6 +67,8 @@ static const float sh_rom[4] = { 0.0f, 0.5f, 1.0f, 2.0f };
 typedef struct ShCtx {
     DmpVec4 x[SH_NWREG];
     DmpVec4 y[SH_NWREG];
+    DmpVec4 accumulator[SH_NWREG]; /* Y before a multiply by a uniform */
+    uint16_t accumulator_valid;
     DmpVec4 v[SH_NV];           /* inputs (attributes / varyings) */
     DmpVec4 o[SH_NV];           /* outputs */
     const DmpShaderProg *p;
@@ -222,10 +224,11 @@ bool dmp_shader_run(DmpShaderStage stage, const DmpShaderProg *prog,
     c.p = prog;
     c.fs = stage == DMP_SH_FRAGMENT;
     c.a0 = 0;
+    c.accumulator_valid = 0;
     memset(c.cond, 0, sizeof(c.cond));
     memcpy(c.x, prog->funif, sizeof(c.x));
     memcpy(c.y, prog->funif, sizeof(c.y));
-    QEMU_BUILD_BUG_ON(SH_NV > SH_NWREG);
+    _Static_assert(SH_NV <= SH_NWREG, "input registers must fit the working bank");
     memset(c.v, 0, sizeof(c.v));
     for (unsigned i = 0; i < nin && i < SH_NV; i++) {
         c.v[i] = in[i];
@@ -291,7 +294,21 @@ bool dmp_shader_run(DmpShaderStage stage, const DmpShaderProg *prog,
         float a[4], b[4], r[4];
         bool ok;
 
-        sh_swz(sh_src1(&c, w0, w1), (d >> 13) & 0xff, (d >> 21) & 0x1f, a);
+        const float *left = sh_src1(&c, w0, w1);
+        unsigned index = (w0 >> 28) | ((w1 & 7) << 4);
+        unsigned selector = (w0 >> 24) & 0xf;
+        /* In the observed packed matrix programs, the paired ADD reads
+         * the running Y value and the newest X product. A single Y
+         * read still sees the normal register write. */
+        bool dual_add = selector == 1 ||
+            (selector == 0 && (w1 & 0x10000020u) == 0x10000020u);
+
+        if (op == 1 && dual_add && !(w1 & 0x80) &&
+            ((w0 >> 21) & 7) == 0 && index == ((w0 >> 12) & 0x1ff) &&
+            index < SH_NWREG && (c.accumulator_valid & (1u << index))) {
+            left = c.accumulator[index].v;
+        }
+        sh_swz(left, (d >> 13) & 0xff, (d >> 21) & 0x1f, a);
         sh_swz(sh_src2(&c, w0), d & 0xff, (d >> 8) & 0x1f, b);
 
         switch (op) {
@@ -367,6 +384,15 @@ bool dmp_shader_run(DmpShaderStage stage, const DmpShaderProg *prog,
             goto done;
         default:
             return sh_unimp(pc, w0, w1, "opcode");
+        }
+        if (!(w1 & 0x00080000u) || c.fs) {
+            unsigned destination = (w1 >> 8) & 0xf;
+            if (!(w1 & 0x00080000u) && op == 3 && ((w0 >> 21) & 7) == 4) {
+                c.accumulator[destination] = c.y[destination];
+                c.accumulator_valid |= 1u << destination;
+            } else {
+                c.accumulator_valid &= ~(1u << destination);
+            }
         }
         sh_write(&c, w1, mask, r);
 #ifdef DMP_SHADER_TRACE

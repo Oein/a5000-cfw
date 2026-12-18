@@ -143,12 +143,13 @@ struct LensState {
     size_t next_len;
     QEMUTimer *next_t;
     uint32_t sync_frames;
+    bool stabilization_support;
     uint8_t power_class;        /* property: block 7 [1] bits1:0 */
     uint8_t drive_mode;         /* property: block 9 [1] bits1:0 */
     uint16_t aperture;          /* property: desired F-number x100 (0 = off) */
     uint16_t focal_length;      /* property: desired focal length mm (0 = off) */
-    bool poff_notice;           /* 16 01 answered, reply still on the wire */
-    bool released;              /* TX line (P2.10) released after 16 01 */
+    bool poff_notice;           /* block 16 shutdown reply still on the wire */
+    bool released;              /* TX line (P2.10) released after block 16 */
 };
 
 /* block table at 0x43ED86E0 (3.2): {A body->lens, B lens->body}, id incl. */
@@ -387,7 +388,7 @@ static void lens_in(void *opaque, int n, int level)
             /*
              * An unpowered lens no longer drives its TX line (P2.10)
              * [H: no decay time].  Normally the line is already low here
-             * (released after 16 01, lens_tail_cb).
+             * (released after block 16, lens_tail_cb).
              */
             if (s->echo[1]) {
                 s->echo[1] = 0;
@@ -451,6 +452,10 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
         break;
     case 0x07:
         o[1] = s->power_class;  /* lensInfo[34] bits1:0 (436B7E5C) */
+        break;
+    case 0x08:
+        /* lensInfo +0x50 feeds Lens Information uc_AS_Support. */
+        o[0x0c] = s->stabilization_support;
         break;
     case 0x09:
         o[1] = s->drive_mode;   /* class 2 only: 1 -> mode 5, 2 -> 2 */
@@ -619,8 +624,9 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
             memcpy(r + o, b + pos, a);
             o += a;
         } else if (bl && o + bl + 3 <= LENS_MAXF) {
-            if (id == 0x16 && b[pos + 1] == 0x01) {
-                s->poff_notice = true;      /* body: lens power-off next */
+            if (id == 0x16 && (b[pos + 1] == 0x01 || b[pos + 1] == 0x03)) {
+                /* Stock uses 03 for C05 and 01 for the other off route. */
+                s->poff_notice = true;
             }
             o += lens_put_block(s, r + o, id);
         } else if (!bl) {
@@ -684,6 +690,8 @@ static void lens_init(Object *obj)
 static const Property lens_props[] = {
     DEFINE_PROP_LINK("mdma", LensState, mdma, TYPE_DEVICE, DeviceState *),
     DEFINE_PROP_LINK("uart", LensState, uart, TYPE_CHARDEV, Chardev *),
+    DEFINE_PROP_BOOL("stabilization-support", LensState,
+                     stabilization_support, false),
     DEFINE_PROP_UINT8("power-class", LensState, power_class, 1),
     DEFINE_PROP_UINT8("drive-mode", LensState, drive_mode, 0),
     /*

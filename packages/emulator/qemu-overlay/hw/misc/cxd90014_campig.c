@@ -110,6 +110,9 @@ struct CamPigState {
     /* Sgc1 sync generator (input unit) */
     QEMUTimer *sg;
     bool sg_run;
+    qemu_irq long_sg_active;
+    bool hold_armed_completion;
+    bool sweep_sync;
     bool sg_b;                          /* next event is the frame end */
     bool sg_hold;                       /* frame end waits for the A ack */
     int64_t sg_t0;                      /* frame start, ns */
@@ -150,6 +153,8 @@ static void sg_frame_start(CamPigState *s, int64_t t0)
     s->sg_t0 = t0;
     s->sg_b = false;
     s->sg_run = true;
+    qemu_set_irq(s->long_sg_active,
+                 R(0x210) == 1 && v == 1336 && h == 7868 && l == 1335);
     trace_cxd_campig_sg_start(s->base, R(0x210), v, h, l, s->sg_len / 1000);
     timer_mod(s->sg, t0 + s->sg_a);
 }
@@ -196,6 +201,7 @@ static void sg_frame_end(CamPigState *s)
     iif_frame_end(s);
     s->st4c |= 1;                       /* event B */
     trace_cxd_campig_sg_event(s->base, 'B');
+    qemu_set_irq(s->long_sg_active, 0);
     if (R(0x210) & 0x100) {
         sg_frame_start(s, MAX(s->sg_t0 + s->sg_len, now));
     } else {
@@ -212,7 +218,7 @@ static void pig_vd(void *opaque)
     if (s->input_unit && !s->sg_run) {
         iif_frame_end(s);
     }
-    if (s->armed) {
+    if (s->armed && !s->hold_armed_completion) {
         trace_cxd_campig_frame(s->base, s->armed);
         s->st48 |= s->armed;
         s->armed = 0;
@@ -290,6 +296,7 @@ static void pig_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
                 timer_del(s->sg);
                 s->sg_run = s->sg_hold = false;
                 trace_cxd_campig_sg_stop(s->base);
+                qemu_set_irq(s->long_sg_active, 0);
             }
         }
         break;
@@ -333,8 +340,16 @@ static void pig_reset(DeviceState *dev)
     s->st48 = s->st4c = s->armed = 0;
     timer_del(s->sg);
     s->sg_run = s->sg_b = s->sg_hold = false;
+    s->hold_armed_completion = false;
+    qemu_set_irq(s->long_sg_active, 0);
     timer_mod(s->vd, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               FRAME_US * SCALE_US);
+}
+
+static void pig_hold_armed_completion(void *opaque, int line, int level)
+{
+    CamPigState *s = opaque;
+    s->hold_armed_completion = s->sweep_sync && level;
 }
 
 static void pig_init(Object *obj)
@@ -342,6 +357,10 @@ static void pig_init(Object *obj)
     CamPigState *s = CXD_CAMPIG(obj);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
     qdev_init_gpio_out(DEVICE(obj), &s->frame, 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->long_sg_active,
+                            "long-sg-active", 1);
+    qdev_init_gpio_in_named(DEVICE(obj), pig_hold_armed_completion,
+                           "hold-armed-completion", 1);
     s->vd = timer_new_ns(QEMU_CLOCK_VIRTUAL, pig_vd, s);
     s->sg = timer_new_ns(QEMU_CLOCK_VIRTUAL, sg_event, s);
 }
@@ -357,6 +376,7 @@ static void pig_realize(DeviceState *dev, Error **errp)
 static const Property pig_props[] = {
     DEFINE_PROP_UINT64("base", CamPigState, base, 0),   /* log only */
     /* 0xF3120000: Sgc1 sync generator + Iif (see header) */
+    DEFINE_PROP_BOOL("sweep-sync", CamPigState, sweep_sync, false),
     DEFINE_PROP_BOOL("input-unit", CamPigState, input_unit, false),
 };
 

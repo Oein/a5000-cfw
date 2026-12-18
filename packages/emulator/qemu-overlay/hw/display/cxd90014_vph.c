@@ -53,13 +53,18 @@ struct VphState {
     uint32_t vph[VPH_SIZE / 4];
     uint32_t sysv[0x1000 / 4];
     uint32_t frame;
+    int64_t frame_started_ns;
     QEMUTimer *tick, *lower, *vtick, *vlower;
     qemu_irq irq_sysv, irq_v101, irq_v102;
+    qemu_irq irq_syshs;
     qemu_irq vd_out;                /* -> evsel engine frame (source 29) */
     QemuConsole *con;
     uint32_t w, h;
     QemuConsole *hdmi_con;          /* line output (HDMI) */
     bool hdmi_tmds;
+    bool syshs_frame_pulse;
+    bool sysv_subcount;
+    bool zebra_preview;
 };
 
 #define R(o) (s->vph[(o) / 4])
@@ -81,6 +86,7 @@ static void vph_vlower(void *opaque)
 {
     VphState *s = opaque;
     qemu_set_irq(s->irq_sysv, 0);
+    qemu_set_irq(s->irq_syshs, 0);
     qemu_set_irq(s->vd_out, 0);
 }
 
@@ -90,8 +96,13 @@ static void vph_vtick(void *opaque)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     s->frame++;
+    s->frame_started_ns = now;
     qemu_set_irq(s->irq_sysv, 1);
     qemu_set_irq(s->vd_out, 1);
+    if (s->syshs_frame_pulse && (s->sysv[0x4c / 4] & 1)) {
+        /* Diagnostic cadence. The HS compare phase is still unknown. */
+        qemu_set_irq(s->irq_syshs, 1);
+    }
     timer_mod(s->vlower, now + 200 * SCALE_US);
     timer_mod(s->vtick, now + V_US * SCALE_US);
 }
@@ -154,13 +165,62 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
          */
         uint32_t yw = ky == 0 ? (R(0x420) & 0xfff) : 0;
         bool yc = yw && lb >= 2 * yw;
+        /*
+         * The panel width includes the trailing pad from the formatter.
+         * In portrait playback the DMA reads 1472 pixels, while SA fills
+         * only the 1440 active pixels. Exclude the programmed pad from
+         * scaling and keep the DMA row length and pitch.
+         */
+        if (ky == 0 && yc) {
+            uint32_t trailing_pad = (R(0x424) >> 16) & 0xff;
+            if (trailing_pad < yw) {
+                yw -= trailing_pad;
+            }
+        }
+        uint32_t line_half = R(0x450) & 0xfff;
+        uint32_t aux_base = R(0x15a0);
+        uint32_t aux_bytes = R(0x15a4);
+        uint32_t aux_pitch = aux_bytes + R(0x15a8);
+        uint32_t aux_lines = R(0x15ac) + 1;
+        uint32_t overlap_start = aux_base - base;
+        bool split_line = ky == 1 && H == 2160 && line_half && !(line_half & 1) &&
+                          overlap_start <= line_half &&
+                          line_half <= lb && 2 * line_half <= pitch &&
+                          2 * line_half - overlap_start <= aux_bytes &&
+                          aux_pitch == pitch && aux_lines == lines;
+        if (split_line || (ky == 1 && line_half && !(line_half & 1) &&
+                           lb == 2 * line_half)) {
+            /*
+             * The line input width is at +0x450. The ordinary packed
+             * playback row fits in channel 52. UHD uses byte spans
+             * from two DMA channels.
+             */
+            yw = line_half;
+            yc = true;
+        }
+        uint32_t row_bytes = split_line ? 2 * line_half : lb;
+
+        /* Stock LCD IRE window. The stripe geometry is a test pattern. */
+        uint32_t zebra_ctrl = R(0x5120);
+        bool zebra = s->zebra_preview && ky == 0 && !yc &&
+                     (R(0x144) >> 24) == 1 && (zebra_ctrl & BIT(20));
+        uint8_t zebra_min = zebra_ctrl;
+        uint8_t zebra_max = zebra_ctrl >> 8;
+
         if (base && lb && lb <= 8192 && lines < 4096) {
-            g_autofree uint8_t *row = g_malloc(lb);
+            g_autofree uint8_t *row = g_malloc(MAX(lb, row_bytes));
             for (uint32_t y = 0; y < H; y++) {
                 uint32_t sy = (uint64_t)y * lines / H;
                 address_space_read(&address_space_memory,
                                    base + (uint64_t)sy * pitch,
                                    MEMTXATTRS_UNSPECIFIED, row, lb);
+                if (split_line) {
+                    address_space_read(&address_space_memory,
+                                       aux_base + (uint64_t)sy * aux_pitch +
+                                       line_half - overlap_start,
+                                       MEMTXATTRS_UNSPECIFIED, row + line_half,
+                                       line_half);
+                }
                 for (uint32_t x = 0; x < W; x++) {
                     if (yc) {
                         uint32_t px = (uint64_t)x * yw / W, p = px & ~1u;
@@ -175,6 +235,10 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
                         dst[y * W + x] = 0xff000000u | r << 16 | g << 8 | b;
                     } else {
                         uint8_t l = row[(uint64_t)x * lb / W];
+                        if (zebra && l >= zebra_min && l <= zebra_max &&
+                            ((x + y) & 4)) {
+                            l /= 4;
+                        }
                         dst[y * W + x] = 0xff000000u | l << 16 | l << 8 | l;
                     }
                 }
@@ -317,6 +381,12 @@ static void vph_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
 static uint64_t sysv_read(void *opaque, hwaddr off, unsigned size)
 {
     VphState *s = opaque;
+    if (off == 0x94 && s->sysv_subcount) {
+        /* AVC timing converts this count to microseconds at 180 kHz. */
+        int64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
+                          s->frame_started_ns;
+        return MIN(elapsed, V_US * SCALE_US) * 180 / SCALE_MS;
+    }
     if (off == 0x98) {
         return s->frame;
     }
@@ -358,6 +428,7 @@ static void vph_reset(DeviceState *dev)
     memset(s->vph, 0, sizeof(s->vph));
     memset(s->sysv, 0, sizeof(s->sysv));
     s->frame = 0;
+    s->frame_started_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_mod(s->tick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               NANOSECONDS_PER_SECOND / 60);
     timer_mod(s->vtick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -391,14 +462,22 @@ static void vph_init(Object *obj)
     s->vtick = timer_new_ns(QEMU_CLOCK_VIRTUAL, vph_vtick, s);
     s->vlower = timer_new_ns(QEMU_CLOCK_VIRTUAL, vph_vlower, s);
     qdev_init_gpio_out(DEVICE(obj), &s->vd_out, 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->irq_syshs, "sysv-hs", 1);
     qdev_init_gpio_in_named(DEVICE(obj), vph_hdmi_tmds, "hdmi-tmds", 1);
 }
+
+static const Property vph_properties[] = {
+    DEFINE_PROP_BOOL("syshs-frame-pulse", VphState, syshs_frame_pulse, false),
+    DEFINE_PROP_BOOL("sysv-subcount", VphState, sysv_subcount, false),
+    DEFINE_PROP_BOOL("x-zebra-preview", VphState, zebra_preview, false),
+};
 
 static void vph_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     dc->realize = vph_realize;
     device_class_set_legacy_reset(dc, vph_reset);
+    device_class_set_props(dc, vph_properties);
 }
 
 static const TypeInfo vph_info = {

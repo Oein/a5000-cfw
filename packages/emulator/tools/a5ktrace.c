@@ -78,6 +78,7 @@ static char *ts_str(void)
 }
 static GHashTable *fnset;          /* pc -> FnProbe */
 static gint64 fn_mtime, fn_checked;
+static gint64 fn_rescan_mtime;
 static qemu_plugin_id_t self_id;
 typedef struct { uint64_t pc; int hits; int cap; char label[48]; } FnProbe;
 /*
@@ -579,7 +580,11 @@ static bool fn_reload(void)
             continue;
         }
         if (*l == '?') {
-            vma_rescan = true;
+            /* Finding the mappings forces a reload of this same file. */
+            if (fn_rescan_mtime != fn_mtime) {
+                fn_rescan_mtime = fn_mtime;
+                vma_rescan = true;
+            }
             continue;
         }
         if (*l == '!' && npokes < 8) {      /* "!OFF VAL": poke libObj+OFF */

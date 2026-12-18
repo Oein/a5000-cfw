@@ -55,9 +55,12 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/cutils.h"
+#include "hw/dma/cxd90014_aif.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/misc/a5k_capture.h"
 #include "hw/qdev-properties.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
@@ -75,6 +78,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(AifState, CXD_AIF)
 #define AIF_SIZE  CH(AIF_MAXCH)
 
 #define AIF_LD_WORDS 30
+/* Up to one descriptor per pair of items in a 65-item MDMA chain. */
+#define AIF_LD_QUEUE_DEPTH 32
+#define AIF_RC_PHOTO_WORDS 28
 
 struct AifState {
     SysBusDevice parent_obj;
@@ -85,37 +91,147 @@ struct AifState {
     uint32_t nch;
     uint32_t delay_us;
     bool frame_sync;
+    bool spica_output_marker;
     QEMUTimer *done;
     qemu_irq irq[AIF_MAXCH];
+    qemu_irq spica_pair_done;
     qemu_irq done_out;              /* "done": pulse per group completion */
     /* debug live-view source (see header) */
     char *lv_source;
+    char *sweep_source;
+    char *raw_source;                /* still scene: 8-bit PGM or sensor RGB PPM */
+    bool ccnr_rc_crop;
+    bool ccnr_atlas_gray;
+    bool ccnr_iib_identity;
+    AifState *ccnr_receiver;
+    AifState *ccnr_thumb;
+    AifState *ccnr_crop;
+    AifState *ccnr_source;
+    unsigned ccnr_prefix, ccnr_atlas_prefix;
+    MemoryRegion apl_start_mr, apl_irq_mr;
+    qemu_irq apl_irq;
+    uint32_t apl_start, apl_status, apl_mask, ccnr_wait;
+    bool apl_pending, apl_spica_consumed;
+    bool thumbnail_consumed;
+    unsigned apl_bytes, apl_route;
+    uint32_t apl_bus, apl_x, thumbnail_bus;
+    uint8_t *iib_pixels;
+
     int32_t lv_ch;
     int lv_mode;                    /* LV_* */
-    uint8_t *lv_img;                /* file: luma, lv_w x lv_h */
+    uint8_t *lv_img;                /* packed scene samples, lv_w x lv_h */
     uint32_t lv_w, lv_h;
+    unsigned scene_components;     /* 1 for PGM, 3 for PPM */
     uint32_t lv_frame;
+    int lv_sweep_step;
+    bool lv_sweep_vertical;
+    bool vfx_primary_irq;
     bool lv_c_warned;
+    uint32_t review_buffers[4];
     uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
     uint32_t rot_wait;              /* delays waited for the channel pair */
     MemoryRegion ld_mr;             /* rot unit +0x9000 strip loader window */
-    uint32_t ld[AIF_LD_WORDS];      /* next strip's parameter block */
+    uint32_t ld[AIF_LD_WORDS];      /* parameter block being written */
     uint32_t ld_mask;               /* words of it written */
+    uint32_t ld_queue[AIF_LD_QUEUE_DEPTH][AIF_LD_WORDS];
+    unsigned ld_head;
+    unsigned ld_count;
 };
 
-enum { LV_NONE, LV_BARS, LV_RAMP, LV_FILE };
+enum { LV_NONE, LV_BARS, LV_RAMP, LV_FILE, LV_SWEEP };
+
+bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene)
+{
+    if (!dev) {
+        return false;
+    }
+    AifState *s = CXD_AIF(dev);
+    if (s->base != 0xf3002000 || !s->raw_source || !s->lv_img) {
+        return false;
+    }
+    *scene = (CxdAifScene) {
+        .pixels = s->lv_img,
+        .width = s->lv_w,
+        .height = s->lv_h,
+        .components = s->scene_components,
+    };
+    return true;
+}
+
+bool cxd_aif_sweep_rgb(DeviceState *dev)
+{
+    if (!dev) {
+        return false;
+    }
+    AifState *s = CXD_AIF(dev);
+    return s->lv_mode == LV_SWEEP && s->lv_img && s->scene_components == 3;
+}
 
 #define R(o) (s->r[(o) / 4])
 
 static void aif_update(AifState *s)
 {
+    bool primary = s->vfx_primary_irq &&
+                   (s->base == 0xf3800000 || s->base == 0xf3900000);
+
     for (int k = 0; k < s->nch; k++) {
-        qemu_set_irq(s->irq[k], (R(0) & R(8) & (0xfu << (4 * k))) != 0);
+        bool pending = (R(0) & R(8) & (0xfu << (4 * k))) != 0;
+        qemu_set_irq(s->irq[k], pending && (!primary || k == 3));
     }
 }
 
 /* luma of the 75 % colour bars (BT.601, full range, black 0x10) */
 static const uint8_t lv_bars[8] = { 191, 170, 134, 112, 79, 57, 22, 16 };
+
+static uint8_t lv_sweep_luma(uint32_t x, uint32_t y)
+{
+    /* Repeatable, nonuniform texture.  Motion comes from sampling it at x. */
+    uint32_t hash = x * 0x9e3779b1u ^ y * 0x85ebca6bu;
+    hash ^= hash >> 16;
+    hash *= 0x7feb352du;
+    hash ^= hash >> 15;
+    return 32 + hash % 192;
+}
+
+static uint32_t sweep_wrap(int64_t value, uint32_t extent)
+{
+    int64_t position = value % extent;
+    return position < 0 ? position + extent : position;
+}
+
+static const uint8_t *sweep_rgb_pixel(AifState *s, uint32_t x, uint32_t y,
+                                      uint32_t width, uint32_t height)
+{
+    int64_t shift = (int64_t)s->lv_frame * s->lv_sweep_step;
+    uint32_t column, row;
+
+    if (s->lv_sweep_vertical) {
+        column = (uint64_t)x * s->lv_w / width;
+        row = sweep_wrap(y + shift, s->lv_h);
+    } else {
+        column = sweep_wrap(x + shift, s->lv_w);
+        row = (uint64_t)y * s->lv_h / height;
+    }
+    return s->lv_img + ((size_t)row * s->lv_w + column) * 3;
+}
+
+static uint8_t sweep_rgb_yc(AifState *s, uint32_t x, uint32_t y,
+                            uint32_t bytes, uint32_t height)
+{
+    uint32_t pair = (x / 4) * 2, width = bytes / 2;
+    const uint8_t *p = sweep_rgb_pixel(s, x / 2, y, width, height);
+    if (x & 1) {
+        return (77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8;
+    }
+
+    const uint8_t *a = sweep_rgb_pixel(s, pair, y, width, height);
+    const uint8_t *b = sweep_rgb_pixel(s, pair + 1, y, width, height);
+    int r = a[0] + b[0], g = a[1] + b[1], blue = a[2] + b[2];
+    /* Full-range BT.601 chroma averaged across a packed YC pair. */
+    int value = (x & 2) ? 128 + ((128 * r - 107 * g - 21 * blue + 256) >> 9)
+                        : 128 + ((-43 * r - 85 * g + 128 * blue + 256) >> 9);
+    return CLAMP(value, 0, 255);
+}
 
 static uint8_t lv_sample(AifState *s, uint32_t x, uint32_t y,
                          uint32_t w, uint32_t h)
@@ -127,6 +243,36 @@ static uint8_t lv_sample(AifState *s, uint32_t x, uint32_t y,
         /* diagonal gradient that moves 4 levels per frame */
         return (uint8_t)(((uint64_t)x * 256 / w + (uint64_t)y * 64 / h +
                           s->lv_frame * 4) & 0xff);
+    case LV_SWEEP:
+        if (s->lv_img && s->scene_components == 3) {
+            return sweep_rgb_yc(s, x, y, w, h);
+        }
+        if (!(x & 1)) {
+            return 128;
+        }
+        if (s->lv_sweep_vertical) {
+            int64_t position = y + (int64_t)s->lv_frame * s->lv_sweep_step;
+            if (s->lv_img) {
+                int64_t row = position % s->lv_h;
+                if (row < 0) {
+                    row += s->lv_h;
+                }
+                return s->lv_img[row * s->lv_w +
+                                 (uint64_t)(x / 2) * s->lv_w / (w / 2)];
+            }
+            return lv_sweep_luma(x / 2, (uint32_t)position);
+        }
+        if (s->lv_img) {
+            int64_t position = x / 2 + (int64_t)s->lv_frame * s->lv_sweep_step;
+            int64_t column = position % s->lv_w;
+
+            if (column < 0) {
+                column += s->lv_w;
+            }
+            return s->lv_img[(uint64_t)y * s->lv_h / h * s->lv_w + column];
+        }
+        return lv_sweep_luma(x / 2 + s->lv_frame *
+                            (uint32_t)s->lv_sweep_step, y);
     case LV_FILE:
         return s->lv_img[(uint64_t)y * s->lv_h / h * s->lv_w +
                          (uint64_t)x * s->lv_w / w];
@@ -163,6 +309,10 @@ static void aif_lv_inject(AifState *s, int k)
     if (lines > 16384) {
         return;
     }
+    if (s->lv_mode == LV_SWEEP &&
+        (sz != 0x6f0 || ofs[0] != 0x10 || lines != 0x250)) {
+        return;
+    }
     trace_cxd_aif_inject(s->base, k, a, sz, (uint32_t)lines);
 
     g_autofree uint8_t *row = g_malloc(sz);
@@ -190,7 +340,7 @@ static void aif_lv_inject(AifState *s, int k)
 
 /*
  * Resize / rotate unit data move [H], groups with rot-unit set (the board:
- * 0xF30B1000 = unit 0xF30B0000, GIC 47).  Seen in playback
+ * 0xF30A1000 / 0xF30B1000, GIC 46 / 47).  Seen in playback
  * (docs/RE/emulator/RE_SA_JPEG.md 7): the unit reads the decoded
  * 1920 x 1080 YC 4:2:2 image (packed Cb Y Cr Y, 2 bytes per pixel) through
  * channel 0 and writes the display buffer through channel 1, one vertical
@@ -303,18 +453,19 @@ static void aif_rot_move(AifState *s)
  *   applied
  * The later blocks' ctrl words carry bit 0 (start), and channel 1 of every
  * strip but the last has ctrl bit 13 set [V: run]; whether bit 13 is the
- * interrupt hold is not known.  Model: the window holds one block; when a
- * strip completes with a whole block waiting, the block is applied and its
- * channels start, and that strip raises no status/interrupt.
+ * interrupt hold is not known.  MDMA can fill the window several times
+ * before the first strip finishes. Queue complete blocks in arrival order,
+ * apply one at each strip boundary, and raise status after the final strip.
  */
 static bool aif_ld_next(AifState *s)
 {
-    uint32_t *w = s->ld;
-
-    if (s->ld_mask != (1u << AIF_LD_WORDS) - 1) {
+    if (!s->ld_count) {
         return false;
     }
-    s->ld_mask = 0;
+
+    const uint32_t *w = s->ld_queue[s->ld_head];
+    s->ld_head = (s->ld_head + 1) % AIF_LD_QUEUE_DEPTH;
+    s->ld_count--;
     for (int k = 0; k < 2; k++) {
         R(CH(k)) &= ~1u;
         R(CH(k) + 4) &= ~0x80000000u;
@@ -327,7 +478,7 @@ static bool aif_ld_next(AifState *s)
                             MEMTXATTRS_UNSPECIFIED, &v, 4);
     }
     for (int k = 0; k < 2; k++) {
-        uint32_t *b = w + 5 * k;
+        const uint32_t *b = w + 5 * k;
         R(CH(k) + 0x20) = b[1];
         R(CH(k) + 0x24) = b[2];
         R(CH(k) + 0x28) = b[3];
@@ -357,6 +508,20 @@ static void aif_ld_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
     AifState *s = opaque;
     s->ld[off / 4] = v;
     s->ld_mask |= 1u << (off / 4);
+    if (!s->rot_unit || s->ld_mask != (1u << AIF_LD_WORDS) - 1) {
+        return;
+    }
+
+    s->ld_mask = 0;
+    if (s->ld_count == AIF_LD_QUEUE_DEPTH) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "cxd90014-aif: rotate strip queue full\n");
+        return;
+    }
+
+    unsigned tail = (s->ld_head + s->ld_count) % AIF_LD_QUEUE_DEPTH;
+    memcpy(s->ld_queue[tail], s->ld, sizeof(s->ld));
+    s->ld_count++;
 }
 
 static const MemoryRegionOps aif_ld_ops = {
@@ -365,12 +530,876 @@ static const MemoryRegionOps aif_ld_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/*
+ * The photo line resizer describes its output in bytes. Consume the
+ * programmed strips and preserve the packed YC pairs for HDMI scanout.
+ */
+static bool aif_rc_photo_fits(const uint32_t *input, const uint32_t *output,
+                              uint32_t in, uint32_t out)
+{
+    uint32_t iw = in >> 16, ih = in & 0xffff;
+    uint32_t ow = out >> 16, oh = out & 0xffff;
+    uint64_t ip = (uint64_t)input[2] + input[3];
+    uint64_t op = (uint64_t)output[2] + output[3];
+
+    return (input[0] & ~0x2002u) == 1 && (output[0] & ~0x2002u) == 1 &&
+           ih == 1080 && oh == 2160 &&
+           input[4] == ih - 1 && output[4] == oh - 1 &&
+           iw >= 2 && !(iw & 1) && 2 * iw == input[2] &&
+           ow && !(ow & 1) && ow <= output[2] &&
+           ip <= 8192 && op <= 8192 &&
+           input[1] + ip * (ih - 1) + input[2] <= 0x20000000 &&
+           output[1] + op * (oh - 1) + output[2] <= 0x20000000;
+}
+
+static void aif_rc_photo_strip(uint32_t a0, uint32_t a3, uint32_t lb0,
+                               uint32_t pitch0, uint32_t pitch3, uint32_t in,
+                               uint32_t out,
+                               uint32_t hs, uint32_t vs, int32_t ho, int32_t vo)
+{
+    uint32_t iw = in >> 16, ih = in & 0xffff;
+    uint32_t ow = out >> 16, oh = out & 0xffff;
+    g_autofree uint8_t *input = g_malloc(lb0);
+    g_autofree uint8_t *output = g_malloc(ow);
+    int previous_y = -1;
+    for (uint32_t y = 0; y < oh; y++) {
+        int sy = CLAMP(((int64_t)vo + (int64_t)y * vs) >> 12, 0, ih - 1);
+        if (sy != previous_y) {
+            address_space_read(&address_space_memory,
+                               0x80000000ull + a0 + (uint64_t)sy * pitch0,
+                               MEMTXATTRS_UNSPECIFIED, input, lb0);
+            previous_y = sy;
+        }
+        for (uint32_t x = 0; x < ow; x++) {
+            int sx = CLAMP(((int64_t)ho + (int64_t)x * hs) >> 12, 0, iw - 1);
+            if (x & 1) {
+                output[x] = input[2 * sx + 1];
+            } else {
+                unsigned pair = (unsigned)sx & ~1u;
+                output[x] = input[2 * pair + (x & 2)];
+            }
+        }
+        address_space_write(&address_space_memory,
+                            0x80000000ull + a3 + (uint64_t)y * pitch3,
+                            MEMTXATTRS_UNSPECIFIED, output, ow);
+    }
+}
+
+static void aif_rc_photo_move(AifState *s)
+{
+    uint32_t input[] = {
+        R(CH(0)), R(CH(0) + 0x20), R(CH(0) + 0x24),
+        R(CH(0) + 0x28), R(CH(0) + 0x2c),
+    };
+    uint32_t output[] = {
+        R(CH(3)), R(CH(3) + 0x20), R(CH(3) + 0x24),
+        R(CH(3) + 0x28), R(CH(3) + 0x2c),
+    };
+    uint32_t *next = s->ld;
+
+    /* RC jobs load 0x70 bytes. The rotate loader uses 0x78 bytes. */
+    uint32_t required = (1u << AIF_RC_PHOTO_WORDS) - 1;
+    if ((s->ld_mask & required) != required || !input[1] || !output[1]) {
+        return;
+    }
+    s->ld_mask = 0;
+    uint32_t unit = 0xf3880000;
+    uint32_t in = aif_bus_rd(unit + 0x2028);
+    uint32_t out = aif_bus_rd(unit + 0x202c);
+    uint32_t hs = aif_bus_rd(unit + 0x2018);
+    uint32_t vs = aif_bus_rd(unit + 0x201c);
+    if (!hs || !vs || !next[13] || !next[14] ||
+        !aif_rc_photo_fits(input, output, in, out) ||
+        !aif_rc_photo_fits(next, next + 5, next[17], next[18])) {
+        return;
+    }
+
+    uint32_t ip = input[2] + input[3], op = output[2] + output[3];
+    if (next[1] < input[1] || next[1] - input[1] >= input[2] ||
+        ((next[1] - input[1]) & 3) ||
+        next[1] - input[1] + next[2] > ip ||
+        next[6] != output[1] + (out >> 16) ||
+        (out >> 16) + (next[18] >> 16) > op ||
+        next[2] + next[3] != ip || next[7] + next[8] != op) {
+        return;
+    }
+
+    aif_rc_photo_strip(input[1], output[1], input[2], ip, op, in, out,
+                       hs, vs, aif_bus_rd(unit + 0x2020),
+                       aif_bus_rd(unit + 0x2024));
+    aif_rc_photo_strip(next[1], next[6], next[2], ip, op, next[17], next[18],
+                       next[13], next[14], next[15], next[16]);
+}
+/*
+ * In default synthetic mode SA produces a still preview without an RC
+ * input surface. Supply its luma to the measured one-shot RC output and
+ * clear the same destination when ordinary live view reuses it.
+ */
+static void aif_review_output(AifState *s)
+{
+    const uint32_t output = CH(3);
+    const uint32_t bus = R(output + 0x20);
+    const uint32_t rows = R(output + 0x2c) + 1;
+    const uint32_t pitch = 1024 + R(output + 0x28);
+    unsigned preview_width = 0;
+    uint32_t *slot = NULL;
+
+    if (s->lv_mode != LV_NONE || R(CH(0)) != 0x2803 ||
+        R(CH(0) + 0x20) != 0x60000000 || R(output + 0x24) != 1024 ||
+        pitch < 1024 || pitch > 4096 || !rows || rows > 684 ||
+        !bus || bus + (uint64_t)(rows - 1) * pitch + 1024 > 0x20000000 ||
+        R(output + 0x34) || R(output + 0x3c) || R(output + 0x44)) {
+        return;
+    }
+
+    if (R(output) == 0x10003 && R(CH(0) + 0x24) == 0xaa8) {
+        switch (rows) {
+        case 576:
+            preview_width = 1920;
+            break;
+        case 684:
+            preview_width = 1616;
+            break;
+        default:
+            return;
+        }
+    } else if (R(output) != 3 || R(CH(0) + 0x24) != 0xd80) {
+        return;
+    }
+
+    for (size_t i = 0; i < ARRAY_SIZE(s->review_buffers); i++) {
+        uint32_t *buffer = &s->review_buffers[i];
+
+        if (*buffer == bus) {
+            slot = buffer;
+            break;
+        }
+        if (!slot && !*buffer) {
+            slot = buffer;
+        }
+    }
+    if (!slot || (!preview_width && !*slot)) {
+        return;
+    }
+
+    uint8_t row[1024] = { 0 };
+    trace_cxd_aif_inject(s->base, 3, bus, sizeof(row), rows);
+    for (uint32_t y = 0; y < rows; y++) {
+        if (preview_width) {
+            const unsigned mcu_y = y * 1080 / rows / 8;
+
+            for (uint32_t x = 0; x < sizeof(row); x++) {
+                const unsigned mcu_x = x * preview_width / sizeof(row) / 16;
+
+                row[x] = 128 + a5k_capture_luma_offset(mcu_x, mcu_y,
+                                                      preview_width / 16);
+            }
+        }
+        address_space_write(&address_space_memory,
+                            0x80000000ull + bus + (uint64_t)y * pitch,
+                            MEMTXATTRS_UNSPECIFIED, row, sizeof(row));
+    }
+    *slot = preview_width ? bus : 0;
+}
+
+/* One ARW2 block encodes sixteen samples of the same CFA parity. */
+static void aif_pack_arw2(uint8_t *packet, const uint16_t samples[16])
+{
+    unsigned hi = 0, lo = 0;
+
+    for (unsigned i = 1; i < 16; i++) {
+        if (samples[i] > samples[hi]) {
+            hi = i;
+        }
+        if (samples[i] < samples[lo]) {
+            lo = i;
+        }
+    }
+    if (hi == lo) {
+        lo = 1;
+    }
+    uint32_t max = samples[hi];
+    uint32_t min = samples[lo];
+    unsigned shift = 0;
+    while (shift < 4 && max - min >= (128u << shift)) {
+        shift++;
+    }
+    stl_le_p(packet, max | (min << 11) | (hi << 22) | (lo << 26));
+    unsigned bit = 30;
+    for (unsigned i = 0; i < 16; i++) {
+        if (i == hi || i == lo) {
+            continue;
+        }
+        const uint32_t delta = (samples[i] - min) >> shift;
+        packet[bit / 8] |= delta << (bit % 8);
+        if (bit % 8 > 1) {
+            packet[bit / 8 + 1] |= delta >> (8 - bit % 8);
+        }
+        bit += 7;
+    }
+}
+
+static void aif_raw_still_frame(AifState *s)
+{
+    enum { channel = 3, width = 5504, height = 3656 };
+    const unsigned ch = CH(channel);
+    const uint64_t dst = R(ch + 0x20);
+    const size_t size = width * height;
+
+    if (s->base != 0xf3002000 || !s->raw_source || !s->lv_img ||
+        !(s->busy & (1u << channel)) || R(ch) != 3 ||
+        R(ch + 0x24) != width || R(ch + 0x28) ||
+        R(ch + 0x2c) != height - 1 ||
+        R(ch + 0x30) || R(ch + 0x34) || R(ch + 0x38) || R(ch + 0x3c) ||
+        R(ch + 0x40) || R(ch + 0x44) ||
+        dst < 0x80000000 || dst + size > 0xa0000000) {
+        return;
+    }
+
+    g_autofree uint8_t *image = g_malloc0(size);
+    const unsigned components = s->scene_components;
+    for (unsigned y = 0; y < height; y++) {
+        const uint8_t *source = s->lv_img +
+            (y * s->lv_h / height) * s->lv_w * components;
+        uint8_t *row = image + y * width;
+        for (unsigned x = 0; x < width; x += 32) {
+            for (unsigned parity = 0; parity < 2; parity++) {
+                /* Even Bayer rows are R/G, odd rows are G/B. */
+                const unsigned color = components == 3 ? (y & 1) + parity : 0;
+                uint16_t samples[16];
+                for (unsigned i = 0; i < 16; i++) {
+                    const unsigned sx = (x + 2 * i + parity) * s->lv_w / width;
+                    samples[i] = 128 + 6 * source[components * sx + color];
+                }
+                aif_pack_arw2(row + x + 16 * parity, samples);
+            }
+        }
+    }
+    MemTxResult rc = address_space_write(&address_space_memory, dst,
+                                         MEMTXATTRS_UNSPECIFIED, image, size);
+    qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: still scene DMA to 0x%08" PRIx64
+                  " size %zu returned %d\n", dst, size, rc);
+}
+
+/*
+ * The S76 UHD still path starts a packed Cb Y Cr Y VFX transfer from
+ * channel 0 to channel 3. Its HDMI line uses 1920 pixels per source row
+ * at the original 2160-row height. Use nearest horizontal sampling for
+ * the observed 2:1 geometry. The VFX filter coefficients are unknown.
+ */
+static void aif_vfx_photo_move(AifState *s)
+{
+    uint32_t src = R(CH(0) + 0x20), dst = R(CH(3) + 0x20);
+    uint32_t src_bytes = R(CH(0) + 0x24), dst_bytes = R(CH(3) + 0x24);
+    uint64_t src_pitch = (uint64_t)src_bytes + R(CH(0) + 0x28);
+    uint64_t dst_pitch = (uint64_t)dst_bytes + R(CH(3) + 0x28);
+    const uint32_t rows = 2160;
+    uint64_t src_end = src + src_pitch * (rows - 1) + src_bytes;
+    uint64_t dst_end = dst + dst_pitch * (rows - 1) + dst_bytes;
+
+    if (R(CH(0)) != 1 || R(CH(3)) != 1 ||
+        src_bytes != 3840 * 2 || dst_bytes != 1920 * 2 ||
+        R(CH(0) + 0x2C) != rows - 1 || R(CH(3) + 0x2C) != rows - 1 ||
+        R(CH(0) + 0x34) || R(CH(0) + 0x3C) || R(CH(0) + 0x44) ||
+        R(CH(3) + 0x34) || R(CH(3) + 0x3C) || R(CH(3) + 0x44) ||
+        src_pitch > 8192 || dst_pitch > 8192 ||
+        ((src | dst) & 3) || src < 0x80000000 || dst < 0x80000000 ||
+        src_end > 0xA0000000 || dst_end > 0xA0000000 ||
+        (src < dst_end && dst < src_end)) {
+        return;
+    }
+
+    trace_cxd_aif_vfx_photo(s->base, src, dst);
+    g_autofree uint8_t *input = g_malloc(src_bytes);
+    g_autofree uint8_t *output = g_malloc(dst_bytes);
+    for (uint32_t y = 0; y < rows; y++) {
+        if (address_space_read(&address_space_memory, src + y * src_pitch,
+                               MEMTXATTRS_UNSPECIFIED, input,
+                               src_bytes) != MEMTX_OK) {
+            return;
+        }
+        for (uint32_t x = 0; x < dst_bytes; x += 4) {
+            const uint8_t *pair = input + 2 * x;
+
+            output[x] = pair[0];     /* Cb for the output pair */
+            output[x + 1] = pair[1]; /* left luma, source pixel 0 */
+            output[x + 2] = pair[2]; /* Cr for the output pair */
+            output[x + 3] = pair[5]; /* right luma, source pixel 2 */
+        }
+        if (address_space_write(&address_space_memory, dst + y * dst_pitch,
+                                MEMTXATTRS_UNSPECIFIED, output,
+                                dst_bytes) != MEMTX_OK) {
+            return;
+        }
+    }
+}
+
+/* The observed CCNR preparation uses fixed-point unity steps and crops
+ * 284 rows from each end. The active AIF pair already specifies the
+ * horizontal slice and both memory layouts.
+ */
+enum { CCNR_ATLAS_BYTES = 10912 };
+
+static void aif_ccnr_rc_crop(AifState *s)
+{
+    enum {
+        source = CH(2), destination = CH(3), max_row_bytes = 144,
+        source_pitch = 10912, destination_pitch = 480,
+        source_rows = 3632, destination_rows = 3064,
+    };
+    const uint32_t row_bytes = R(source + 0x24);
+    const uint32_t src_bus = R(source + 0x20);
+    const uint32_t dst_bus = R(destination + 0x20);
+    const uint32_t strip_offset = dst_bus - 0x401d8000;
+    const bool atlas_strip = strip_offset < CCNR_ATLAS_BYTES &&
+        strip_offset + row_bytes <= CCNR_ATLAS_BYTES &&
+        src_bus == 0x14800000 + strip_offset &&
+        strip_offset + row_bytes <= s->ccnr_atlas_prefix;
+    const uint64_t src_limit = (uint64_t)src_bus +
+        (source_rows - 1) * source_pitch + row_bytes;
+    const uint64_t dst_limit = (uint64_t)dst_bus +
+        (destination_rows - 1) * destination_pitch + row_bytes;
+
+    if (!s->ccnr_rc_crop || s->base != 0xf3891000 || s->busy != 0xc ||
+        R(source) != 0x2001 || R(destination) != 1 ||
+        (row_bytes != 136 && row_bytes != max_row_bytes &&
+         !(atlas_strip && (row_bytes == 56 || row_bytes == 96))) ||
+        R(destination + 0x24) != row_bytes ||
+        R(source + 0x28) != source_pitch - row_bytes ||
+        R(destination + 0x28) != destination_pitch - row_bytes ||
+        R(source + 0x2c) != source_rows - 1 ||
+        R(destination + 0x2c) != destination_rows - 1 ||
+        src_limit > 0x20000000 || dst_bus < 0x40000000 ||
+        dst_limit > 0x41000000) {
+        return;
+    }
+
+    const uint64_t first = 0x80000000ull + src_bus +
+        ((source_rows - destination_rows) / 2) * source_pitch;
+    const uint64_t output = 0x80000000ull + dst_bus;
+    uint8_t row[max_row_bytes];
+
+    if (atlas_strip && !strip_offset) {
+        s->ccnr_prefix = 0;
+    }
+
+    for (unsigned y = 0; y < destination_rows; y++) {
+        if (address_space_read(&address_space_memory, first + y * source_pitch,
+                               MEMTXATTRS_UNSPECIFIED, row, row_bytes) ||
+            address_space_write(&address_space_memory,
+                                output + y * destination_pitch,
+                                MEMTXATTRS_UNSPECIFIED, row, row_bytes)) {
+            return;
+        }
+    }
+
+    if (atlas_strip && strip_offset == s->ccnr_prefix) {
+        s->ccnr_prefix += row_bytes;
+    }
+
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "cxd90014-aif: CCNR RC copied %u rows of %u bytes from 0x%08" PRIx64
+                  " to 0x%08" PRIx64 "\n", destination_rows, row_bytes, first, output);
+}
+
+/* Decode the grayscale scene packets emitted by aif_raw_still_frame.
+ * The two parity packets each store a 30-bit header and fourteen deltas.
+ */
+static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
+{
+    const uint8_t *p = row + (x & ~31u) + (x & 1u) * 16;
+    const uint32_t header = ldl_le_p(p);
+    const unsigned high = header & 0x7ff;
+    const unsigned low = (header >> 11) & 0x7ff;
+    const unsigned high_at = (header >> 22) & 15;
+    const unsigned low_at = (header >> 26) & 15;
+    const unsigned at = (x >> 1) & 15;
+    unsigned sample;
+
+    if (at == low_at) {
+        sample = low;
+    } else if (at == high_at) {
+        sample = high;
+    } else {
+        const unsigned slot = at - (at > low_at) - (at > high_at);
+        const unsigned bit = 30 + 7 * slot;
+        const unsigned byte = bit / 8;
+        unsigned word = p[byte];
+        if (bit % 8 > 1) {
+            word |= p[byte + 1] << 8;
+        }
+        const unsigned delta = (word >> (bit % 8)) & 127;
+        unsigned shift = 0;
+        while (shift < 4 && high > low && high - low >= (128u << shift)) {
+            shift++;
+        }
+        sample = low + (delta << shift);
+    }
+
+    return sample > 128 ? MIN((sample - 128) / 6, 255u) : 0;
+}
+
+/* Diagnostic for the three measured CamCore/RC still strips. Produce a
+ * neutral packed 4:2:2 atlas from the opt-in grayscale RAW scene, with
+ * a centered crop of the visible RAW image. This substitutes for the
+ * unresolved native color development and packed sample order.
+ */
+static void aif_ccnr_gray_atlas(AifState *s)
+{
+    enum { raw_pitch = 5504, raw_rows = 3656, atlas_rows = 3632,
+           atlas_pitch = 10912, raw_visible = 5472, atlas_width = 5456 };
+    static const struct {
+        unsigned out_x, raw_x, raw_bytes, iib_bytes, output_bytes;
+    } strips[] = {
+        { 0,      0,      0x8a0, 0x10a0, 0x1098 },
+        { 0x1098, 0x800,  0x8e0, 0x10a0, 0x1090 },
+        { 0x2128, 0x1060, 0x500, 0x980,  0x978 },
+    };
+    const uint32_t input = R(CH(0));
+    const uint32_t dst_bus = R(CH(1) + 0x20);
+    const unsigned out_x = dst_bus & 0x3fff;
+    const uint32_t output_bytes = R(CH(1) + 0x24);
+
+    if (!s->ccnr_atlas_gray || !s->raw_source || !*s->raw_source ||
+        s->base != 0xf3891000 || s->busy != 3 ||
+        (input != 0x2801 && input != 0x12801) || R(CH(1)) != 1 ||
+        R(CH(0) + 0x20) != 0x60000000 ||
+        R(CH(0) + 0x2c) != atlas_rows - 1 ||
+        R(CH(1) + 0x2c) != atlas_rows - 1 ||
+        output_bytes + R(CH(1) + 0x28) != atlas_pitch ||
+        (uint64_t)dst_bus + atlas_rows * atlas_pitch > 0x20000000) {
+        return;
+    }
+
+    /* CamCore's producer has started the corresponding IIB burst.
+     * Its group IRQ follows the RC's, so do the data move before RC done.
+     */
+    const uint64_t raw_ch = 0xf3102200;
+    const uint64_t iib_ch = 0xf3102400;
+    const uint32_t raw_addr = aif_bus_rd(raw_ch + 0x20);
+    const uint32_t iib_bytes = aif_bus_rd(iib_ch + 0x24);
+    if (aif_bus_rd(raw_ch) != 3 || aif_bus_rd(iib_ch) != ((input & 0x10000) | 0x803) ||
+        aif_bus_rd(iib_ch + 0x20) != 0x60000000 ||
+        aif_bus_rd(iib_ch + 0x2c) != atlas_rows - 1 ||
+        aif_bus_rd(raw_ch + 0x2c) != raw_rows - 1 ||
+        R(CH(0) + 0x24) != iib_bytes) {
+        return;
+    }
+
+    unsigned strip;
+    for (strip = 0; strip < ARRAY_SIZE(strips); strip++) {
+        if (strips[strip].out_x == out_x) {
+            break;
+        }
+    }
+    if (strip == ARRAY_SIZE(strips) || strips[strip].iib_bytes != iib_bytes ||
+        strips[strip].output_bytes != output_bytes ||
+        strips[strip].raw_bytes != aif_bus_rd(raw_ch + 0x24) ||
+        strips[strip].raw_bytes + aif_bus_rd(raw_ch + 0x28) != raw_pitch ||
+        raw_addr < 0x80000000 + strips[strip].raw_x) {
+        return;
+    }
+
+    const uint64_t raw_base = raw_addr - strips[strip].raw_x;
+    if (raw_base + raw_pitch * raw_rows > 0xa0000000) {
+        return;
+    }
+
+    if (!out_x) {
+        s->ccnr_atlas_prefix = 0;
+    }
+
+    uint8_t raw[raw_pitch];
+    uint8_t yc[0x1098];
+    const unsigned left = (raw_visible - atlas_width) / 2 + out_x / 2;
+    const uint64_t top = raw_base + ((raw_rows - atlas_rows) / 2) * raw_pitch;
+    const uint64_t dest = 0x80000000ull + dst_bus;
+    for (unsigned y = 0; y < atlas_rows; y++) {
+        if (address_space_read(&address_space_memory, top + y * raw_pitch,
+                               MEMTXATTRS_UNSPECIFIED, raw, sizeof(raw))) {
+            return;
+        }
+        for (unsigned x = 0; x < output_bytes / 2; x++) {
+            const unsigned gray = aif_gray_scene_sample(raw, left + x);
+            yc[2 * x] = 128;
+            yc[2 * x + 1] = 16 + (219 * gray + 127) / 255;
+        }
+        if (address_space_write(&address_space_memory, dest + y * atlas_pitch,
+                                MEMTXATTRS_UNSPECIFIED, yc, output_bytes)) {
+            return;
+        }
+    }
+
+    if (out_x == s->ccnr_atlas_prefix) {
+        s->ccnr_atlas_prefix += output_bytes;
+    }
+
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "cxd90014-aif: CCNR atlas strip %u, %u bytes x %u rows, "
+                  "RAW 0x%08x to DDR 0x%08" PRIx64 "\n",
+                  strip, output_bytes, atlas_rows, raw_addr, dest);
+}
+
+enum {
+    APL_ROWS = 3064, APL_ROW_BYTES = 48, APL_SOURCE_PITCH = 480,
+    APL_IRQ_DONE = 1, /* Diagnostic status bit, not measured on hardware. */
+};
+
+static void apl_irq_update(AifState *s)
+{
+    qemu_set_irq(s->apl_irq, (s->apl_status & s->apl_mask) != 0);
+}
+
+static uint64_t apl_start_read(void *opaque, hwaddr off, unsigned size)
+{
+    AifState *s = opaque;
+    return s->apl_start;
+}
+
+static void ccnr_vfx_on_ready(AifState *owner);
+
+static void apl_start_write(void *opaque, hwaddr off, uint64_t value,
+                            unsigned size)
+{
+    AifState *s = opaque;
+    const unsigned width = aif_bus_rd(0xf3850024);
+    const unsigned left = aif_bus_rd(0xf3851818);
+    const unsigned right = aif_bus_rd(0xf385181c);
+    const unsigned x = aif_bus_rd(0xf38500f4);
+    const uint32_t output = aif_bus_rd(0xf38504a4);
+    if (!value) {
+        s->apl_pending = false;
+        s->apl_spica_consumed = false;
+        g_clear_pointer(&s->iib_pixels, g_free);
+        if (s->ccnr_thumb) {
+            s->ccnr_thumb->thumbnail_consumed = false;
+        }
+    } else if (value == 1 && s->apl_start == 0 &&
+               (output == 0x61000020 || output == 0x60000020) &&
+               aif_bus_rd(0xf3850028) == APL_ROWS &&
+               aif_bus_rd(0xf3851828) == APL_SOURCE_PITCH / 2 &&
+               ((width == 24 && left == 44 && !right) ||
+                (width == 72 && ((!left && right == 44) ||
+                                 (x == 5384 && left == 44 && !right))) ||
+                (width == 64 && left == 44 && right == 44))) {
+        s->apl_bytes = 2 * width;
+        s->apl_route = (output >> 24) & 0xf;
+        s->apl_bus = aif_bus_rd(0xf38504a0);
+        s->apl_x = x;
+        s->apl_pending = true;
+    }
+    if (value == 1 && (width == 72 || x > 5100)) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "CCNR edge start: source %08x width %u x %u trim %u/%u pending %u\n",
+                      aif_bus_rd(0xf38504a0), width, x, left, right, s->apl_pending);
+    }
+    s->apl_start = value;
+    if (value == 1 && s->apl_pending) {
+        ccnr_vfx_on_ready(s);
+    }
+}
+
+static uint64_t apl_irq_read(void *opaque, hwaddr off, unsigned size)
+{
+    AifState *s = opaque;
+    return off ? s->apl_mask : s->apl_status;
+}
+
+static void apl_irq_write(void *opaque, hwaddr off, uint64_t value,
+                          unsigned size)
+{
+    AifState *s = opaque;
+    if (off) {
+        s->apl_mask = value;
+    } else {
+        s->apl_status &= ~value;
+    }
+    apl_irq_update(s);
+}
+
+static const MemoryRegionOps apl_start_ops = {
+    .read = apl_start_read, .write = apl_start_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+
+static const MemoryRegionOps apl_irq_ops = {
+    .read = apl_irq_read, .write = apl_irq_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+
+static bool ccnr_vfx_match(AifState *s)
+{
+    const unsigned bytes = R(CH(0) + 0x24);
+    const uint32_t input = R(CH(0));
+    if (s->base != 0xf3800000 || !s->ccnr_receiver ||
+        !s->ccnr_receiver->ccnr_iib_identity ||
+        (input != 0x10801 && input != 0x801) ||
+        R(CH(3)) != 0x20801 ||
+        R(CH(0) + 0x20) != 0x60000000 || R(CH(3) + 0x20) != 0x60000000 ||
+        R(CH(3) + 0x24) != bytes || R(CH(0) + 0x2c) != APL_ROWS - 1 ||
+        R(CH(3) + 0x2c) != APL_ROWS - 1) {
+        return false;
+    }
+    return (bytes == 48 && s->busy == 9) ||
+        ((bytes == 144 || bytes == 128) && s->busy == 0x19 && R(CH(4)) == 0x40801 &&
+         R(CH(4) + 0x20) == 0x60000000 &&
+         R(CH(4) + 0x24) == bytes && R(CH(4) + 0x2c) == APL_ROWS - 1);
+}
+
+/* The downstream channels can arm before the APL start. Validate the
+ * producer route only when checking whether those channels can consume it. */
+static bool ccnr_vfx_source_ready(const AifState *vfx, const AifState *owner)
+{
+    return owner->apl_pending &&
+        owner->apl_bytes == vfx->r[(CH(0) + 0x24) / 4] &&
+        owner->apl_route == ((vfx->r[CH(0) / 4] >> 16) & 0xf);
+}
+
+static bool ccnr_spica_match(AifState *s)
+{
+    const unsigned in = R(CH(0) + 0x24);
+    const unsigned out = R(CH(1) + 0x24);
+    return s->base == 0xf3811000 && s->ccnr_iib_identity &&
+        s->busy == 3 && R(CH(0)) == 0x20803 && R(CH(1)) == 0x30803 &&
+        R(CH(0) + 0x20) == 0x60000000 && R(CH(1) + 0x20) == 0x60000000 &&
+        ((in == 48 * APL_ROWS && out == 0x17f00) ||
+         (in == 144 * APL_ROWS && out == 0x5fc00) ||
+         (in == 128 * APL_ROWS && out == 0x47d00));
+}
+
+static bool ccnr_thumb_match(AifState *s)
+{
+    return s && s->base == 0xf30a1000 && s->ccnr_iib_identity &&
+        s->busy == 3 && R(CH(0)) == 0x42801 && R(CH(1)) == 1 &&
+        R(CH(0) + 0x20) == 0x60000000 &&
+        R(CH(0) + 0x2c) == APL_ROWS - 1 && R(CH(1) + 0x2c) == 1079 &&
+        ((R(CH(0) + 0x24) == 144 &&
+          (R(CH(1) + 0x24) == 48 || R(CH(1) + 0x24) == 44)) ||
+         (R(CH(0) + 0x24) == 128 &&
+          (R(CH(1) + 0x24) == 32 || R(CH(1) + 0x24) == 36)));
+}
+
+static bool ccnr_thumb_geometry(AifState *s, const AifState *owner)
+{
+    if (!ccnr_thumb_match(s) ||
+        R(CH(0) + 0x24) != owner->apl_bytes) {
+        return false;
+    }
+
+    const uint32_t dst = R(CH(1) + 0x20) - 0x1dc00000;
+    const uint32_t bytes = R(CH(1) + 0x24);
+    const uint32_t pitch = R(CH(1) + 0x28) + bytes;
+    const uint32_t crop_left = aif_bus_rd(0xf3851818);
+    const uint32_t start = owner->apl_bus - 0x401d8000;
+    if (!owner->ccnr_crop || dst >= 3840 || (dst & 3) ||
+        pitch != 3840 || dst + bytes > pitch || start >= CCNR_ATLAS_BYTES ||
+        start + 2 * crop_left != owner->apl_x * 2 ||
+        start + 2 * crop_left + owner->apl_bytes > owner->ccnr_crop->ccnr_prefix) {
+        return false;
+    }
+
+    const int64_t phase = 0x107c + (dst / 2) * 0x2d77 -
+        (int64_t)owner->apl_x * 4096;
+    return phase >= 0 && phase == aif_bus_rd(0xf30a2020);
+}
+
+/* Apply the matched thumbnail window with nearest-neighbor luma sampling.
+ * The grayscale diagnostic has neutral chroma.
+ */
+static bool ccnr_thumb_write(AifState *s, const AifState *owner,
+                             const uint8_t *pixels)
+{
+    if (!ccnr_thumb_geometry(s, owner)) {
+        return false;
+    }
+
+    const uint64_t dst = R(CH(1) + 0x20);
+    const unsigned in_bytes = R(CH(0) + 0x24);
+    const unsigned out_bytes = R(CH(1) + 0x24);
+    const uint64_t pitch = R(CH(1) + 0x28) + (uint64_t)out_bytes;
+    const uint32_t x_step = aif_bus_rd(0xf30a2018);
+    const uint32_t y_step = aif_bus_rd(0xf30a201c);
+    const uint32_t x_start = aif_bus_rd(0xf30a2020);
+    const uint32_t y_start = aif_bus_rd(0xf30a2024);
+    if (x_step != 0x2d77 || y_step != 0x2d64 ||
+        y_start != 0xfc2 ||
+        ((y_start + y_step * 1079) >> 12) >= APL_ROWS ||
+        ((x_start + x_step * (out_bytes / 2 - 1)) >> 12) >= in_bytes / 2 ||
+        pitch != 3840 || dst + 1079 * pitch + out_bytes > 0x20000000) {
+        return false;
+    }
+
+    uint8_t row[48];
+    for (unsigned y = 0; y < 1080; y++) {
+        const unsigned source_row = (y_start + y_step * y) >> 12;
+        for (unsigned x = 0; x < out_bytes / 2; x++) {
+            const unsigned source_x = (x_start + x_step * x) >> 12;
+            row[x * 2] = 128;
+            row[x * 2 + 1] = pixels[source_row * in_bytes + source_x * 2 + 1];
+        }
+        if (address_space_write(&address_space_memory,
+                                0x80000000ull + dst + y * pitch,
+                                MEMTXATTRS_UNSPECIFIED, row, out_bytes)) {
+            return false;
+        }
+    }
+    s->thumbnail_bus = owner->apl_bus;
+    s->thumbnail_consumed = true;
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "CCNR route 4 wrote 1080 rows at 0x%08" PRIx64
+                  " with pitch %" PRIu64 "\n", (uint64_t)(0x80000000ull + dst), pitch);
+    return true;
+}
+
+/* Scoped diagnostic: carry actual right-edge pixels through the matched
+ * VFX pair to the SPICA input. F385/F380 pixel processing is replaced by
+ * identity and SPICA output remains outside this model.
+ */
+static void aif_complete(AifState *s);
+
+static void ccnr_iib_transport(AifState *s)
+{
+    if (ccnr_vfx_match(s) && ccnr_vfx_source_ready(s, s->ccnr_receiver) &&
+        ccnr_spica_match(s->ccnr_receiver)) {
+        AifState *receiver = s->ccnr_receiver;
+        const unsigned bytes = receiver->apl_bytes;
+        const unsigned left = 2 * aif_bus_rd(0xf3851818);
+        const uint32_t bus = receiver->apl_bus;
+        const uint64_t end = (uint64_t)bus + left +
+            (APL_ROWS - 1) * APL_SOURCE_PITCH + bytes;
+
+        if (bus < 0x40000000 || end > 0x41000000 || receiver->iib_pixels ||
+            R(CH(0) + 0x24) != bytes ||
+            receiver->r[(CH(0) + 0x24)/4] != APL_ROWS * bytes ||
+            (bytes != 48 && !ccnr_thumb_geometry(receiver->ccnr_thumb, receiver))) {
+            return;
+        }
+        g_autofree uint8_t *pixels = g_malloc(APL_ROWS * bytes);
+        const uint64_t source = 0x80000000ull + bus + left;
+        for (unsigned y = 0; y < APL_ROWS; y++) {
+            if (address_space_read(&address_space_memory,
+                                   source + y * APL_SOURCE_PITCH,
+                                   MEMTXATTRS_UNSPECIFIED,
+                                   pixels + y * bytes, bytes)) {
+                return;
+            }
+        }
+        if (bytes != 48 &&
+            !ccnr_thumb_write(receiver->ccnr_thumb, receiver, pixels)) {
+            return;
+        }
+        receiver->iib_pixels = g_steal_pointer(&pixels);
+        if (bytes != 48) {
+            /* The route-4 sink consumed this stream and stored every row.
+             * Retire its active DMA pair before descriptors are reused. */
+            AifState *thumb = receiver->ccnr_thumb;
+            timer_del(thumb->done);
+            thumb->ccnr_wait = 0;
+            aif_complete(thumb);
+        }
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "CCNR identity: VFX forwarded %u bytes from %08" PRIx64
+                      " to SPICA\n", APL_ROWS * bytes, source);
+    }
+
+    if (!s->apl_pending) {
+        return;
+    }
+    if (ccnr_spica_match(s) && s->iib_pixels) {
+        const unsigned length = APL_ROWS * s->apl_bytes;
+        g_autofree char *sum = g_compute_checksum_for_data(
+            G_CHECKSUM_SHA256, s->iib_pixels, length);
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "CCNR identity: SPICA consumed %u bytes, sha256 %s\n",
+                      length, sum);
+        g_clear_pointer(&s->iib_pixels, g_free);
+        s->apl_spica_consumed = true;
+    }
+    if (s->apl_spica_consumed &&
+        (s->apl_bytes == 48 ||
+         (s->ccnr_thumb && s->ccnr_thumb->thumbnail_consumed &&
+          s->ccnr_thumb->thumbnail_bus == s->apl_bus))) {
+        s->apl_pending = false;
+        s->apl_status |= APL_IRQ_DONE;
+        apl_irq_update(s);
+    }
+}
+
+/*
+ * Schedule the existing transport outside the MMIO callback once the
+ * preceding width-change source is armed. Its timer checks the native
+ * mate descriptors and only completes after the actual transport.
+ */
+static void ccnr_vfx_on_ready(AifState *owner)
+{
+    AifState *vfx = owner->ccnr_source;
+    if (owner->apl_x != 5336 || !owner->apl_pending ||
+        !vfx || owner->iib_pixels || !ccnr_vfx_match(vfx) ||
+        !ccnr_vfx_source_ready(vfx, owner)) {
+        return;
+    }
+    timer_mod(vfx->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "CCNR source-ready timer at x %u\n", owner->apl_x);
+}
+
+/* Diagnostic marker for the observed single-block movie output transfer. */
+static void aif_mark_spica_output(AifState *s)
+{
+    uint32_t ch = CH(2);
+    uint32_t addr = R(ch + 0x20);
+    uint32_t size = R(ch + 0x24);
+
+    if (R(ch) != 3 || size != 0x157c0 ||
+        addr < 0x1d400000 || addr > 0x1e200000 || (addr & 0x1fffff) ||
+        R(ch + 0x28) || R(ch + 0x2c) || R(ch + 0x30) || R(ch + 0x34) ||
+        R(ch + 0x38) || R(ch + 0x3c) || R(ch + 0x40) || R(ch + 0x44)) {
+        return;
+    }
+    g_autofree uint8_t *marker = g_malloc(size);
+    memset(marker, 0x5a, size);
+    cpu_physical_memory_write(0x80000000ull + addr, marker, size);
+}
+
 static void aif_complete(AifState *s)
 {
     if (!s->busy) {
         return;
     }
+    bool spica_pair = s->busy == 7 &&
+        (s->base == 0xF3811000 || s->base == 0xF3911000);
+    if (s->ccnr_iib_identity && s->base == 0xf30a1000 &&
+        s->busy == 3 && R(CH(0)) == 0x42801 &&
+        R(CH(0) + 0x20) == 0x60000000 && R(CH(1)) == 1) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "CCNR route 4: source %u bytes x %u rows, "
+                      "destination %08x %u bytes x %u rows pitch %u, "
+                      "resize steps %08x/%08x starts %08x/%08x, "
+                      "sizes %08x/%08x\n",
+                      R(CH(0) + 0x24), R(CH(0) + 0x2c) + 1,
+                      R(CH(1) + 0x20), R(CH(1) + 0x24),
+                      R(CH(1) + 0x2c) + 1,
+                      R(CH(1) + 0x24) + R(CH(1) + 0x28),
+                      aif_bus_rd(0xf30a2018), aif_bus_rd(0xf30a201c),
+                      aif_bus_rd(0xf30a2020), aif_bus_rd(0xf30a2024),
+                      aif_bus_rd(0xf30a2028), aif_bus_rd(0xf30a202c));
+    }
+    ccnr_iib_transport(s);
     trace_cxd_aif_done(s->base, s->busy);
+    if (s->spica_output_marker && s->base == 0xF3811000 && (s->busy & 4)) {
+        aif_mark_spica_output(s);
+    }
+    if (s->base == 0xf3881000 && (s->busy & 9) == 9) {
+        aif_rc_photo_move(s);
+        aif_review_output(s);
+    }
+    if ((s->base == 0xf3800000 || s->base == 0xf3900000) && s->busy == 9) {
+        aif_vfx_photo_move(s);
+    }
+    aif_raw_still_frame(s);
+    aif_ccnr_rc_crop(s);
     if (s->lv_mode != LV_NONE && s->lv_ch >= 0 && s->lv_ch < s->nch &&
         (s->busy & (1u << s->lv_ch))) {
         /* chroma is not invented: report a second write channel (ch25 =
@@ -399,12 +1428,57 @@ static void aif_complete(AifState *s)
     }
     s->busy = 0;
     aif_update(s);
+    if (spica_pair) {
+        qemu_irq_pulse(s->spica_pair_done);
+    }
     qemu_irq_pulse(s->done_out);
+}
+
+static bool ccnr_rc_half_pair(AifState *s)
+{
+    if (!s->ccnr_rc_crop || s->base != 0xf3891000 ||
+        (s->busy != 4 && s->busy != 8)) {
+        return false;
+    }
+    const bool source = s->busy == 4;
+    const unsigned ch = CH(source ? 2 : 3);
+    const uint32_t bus = R(ch + 0x20) -
+        (source ? 0x14800000 : 0x401d8000);
+    const unsigned bytes = R(ch + 0x24);
+    return bus >= 0x1098 && bus < CCNR_ATLAS_BYTES &&
+        bus + bytes <= CCNR_ATLAS_BYTES &&
+        (bytes == 56 || bytes == 96) &&
+        bytes + R(ch + 0x28) == (source ? 10912 : 480) &&
+        R(ch + 0x2c) == (source ? 3631 : 3063) &&
+        R(ch) == (source ? 0x2001 : 1);
 }
 
 static void aif_timer(void *opaque)
 {
     AifState *s = opaque;
+
+    const unsigned width = R(CH(0) + 0x24);
+    const bool vfx_wait = ccnr_vfx_match(s) &&
+        (!ccnr_vfx_source_ready(s, s->ccnr_receiver) ||
+         (width != 48 &&
+          !ccnr_thumb_geometry(s->ccnr_receiver->ccnr_thumb,
+                               s->ccnr_receiver)));
+    const bool spica_wait = ccnr_spica_match(s) &&
+        (!s->iib_pixels || s->apl_bytes * APL_ROWS != width);
+    const bool thumb_wait = ccnr_thumb_match(s);
+    const bool rc_wait = ccnr_rc_half_pair(s);
+    if ((vfx_wait || spica_wait || thumb_wait || rc_wait) && s->ccnr_wait < 50) {
+        s->ccnr_wait++;
+        timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  (int64_t)s->delay_us * SCALE_US);
+        return;
+    }
+    if (vfx_wait || spica_wait || thumb_wait || rc_wait) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "CCNR wait expired for AIF 0x%08" PRIx64
+                      " with incoming width %u\n", s->base, width);
+    }
+    s->ccnr_wait = 0;
 
     /*
      * A resize/rotate job needs its input and output channel: the driver
@@ -468,11 +1542,24 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
         if ((v & 1) && !was) {
             trace_cxd_aif_start(s->base, k, (uint32_t)v, R(off + 0x20),
                                 R(off + 0x24));
+            if (s->base == 0xF3811000 && k == 2) {
+                trace_cxd_aif_spica_layout(R(off + 0x20), R(off + 0x24),
+                    R(off + 0x28), R(off + 0x2c), R(off + 0x30),
+                    R(off + 0x34), R(off + 0x38), R(off + 0x3c),
+                    R(off + 0x40), R(off + 0x44));
+            }
             s->busy |= 1u << k;
             R(off + 4) |= 0x80000000u;
+            /* Capture matching RC and CamCore descriptors while both are
+             * armed. CamCore can retire before the RC completion timer. */
+            aif_ccnr_gray_atlas(s);
             if (!s->frame_sync) {
                 timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                           (int64_t)s->delay_us * SCALE_US);
+            }
+            AifState *owner = s->base == 0xf3811000 ? s : s->ccnr_receiver;
+            if (owner) {
+                ccnr_vfx_on_ready(owner);
             }
         } else if (!(v & 1) && was) {
             /* stopped by the driver (43896614) */
@@ -502,15 +1589,28 @@ static void aif_reset(DeviceState *dev)
 {
     AifState *s = CXD_AIF(dev);
     memset(s->r, 0, sizeof(s->r));
+    memset(s->review_buffers, 0, sizeof(s->review_buffers));
     s->busy = 0;
     s->rot_wait = 0;
+    s->ccnr_wait = s->apl_start = s->apl_status = s->apl_mask = 0;
+    s->apl_pending = false;
+    s->apl_spica_consumed = false;
+    s->thumbnail_consumed = false;
+    s->ccnr_prefix = s->ccnr_atlas_prefix = 0;
+    g_clear_pointer(&s->iib_pixels, g_free);
+    if (s->base == 0xf3811000) {
+        apl_irq_update(s);
+    }
     s->ld_mask = 0;
+    s->ld_head = 0;
+    s->ld_count = 0;
     timer_del(s->done);
     aif_update(s);
 }
 
-/* binary PGM: "P5" ws width ws height ws maxval single-ws data (# comments) */
-static bool lv_load_pgm(AifState *s, const char *path, Error **errp)
+/* Binary Netpbm accepted by the configured scene producer. */
+static bool aif_load_scene(AifState *s, const char *path, bool allow_rgb,
+                           Error **errp)
 {
     g_autofree char *buf = NULL;
     gsize len;
@@ -519,14 +1619,17 @@ static bool lv_load_pgm(AifState *s, const char *path, Error **errp)
     size_t p = 2;
 
     if (!g_file_get_contents(path, &buf, &len, &gerr)) {
-        error_setg(errp, "cxd90014-aif: lv-source: %s", gerr->message);
+        error_setg(errp, "cxd90014-aif: scene source: %s", gerr->message);
         return false;
     }
-    if (len < 2 || buf[0] != 'P' || buf[1] != '5') {
-        error_setg(errp, "cxd90014-aif: lv-source: '%s' is not a binary "
-                   "PGM (P5)", path);
+    if (len < 3 || buf[0] != 'P' ||
+        (buf[1] != '5' && (!allow_rgb || buf[1] != '6')) ||
+        !g_ascii_isspace(buf[2])) {
+        error_setg(errp, "cxd90014-aif: '%s' must be %s", path,
+                   allow_rgb ? "binary PGM (P5) or PPM (P6)" : "binary PGM (P5)");
         return false;
     }
+    const unsigned components = buf[1] == '6' ? 3 : 1;
     for (int i = 0; i < 3; i++) {
         for (;;) {
             while (p < len && g_ascii_isspace(buf[p])) {
@@ -541,8 +1644,7 @@ static bool lv_load_pgm(AifState *s, const char *path, Error **errp)
             break;
         }
         if (p >= len || !g_ascii_isdigit(buf[p])) {
-            error_setg(errp, "cxd90014-aif: lv-source: '%s': bad PGM "
-                       "header", path);
+            error_setg(errp, "cxd90014-aif: scene source: '%s': bad header", path);
             return false;
         }
         v[i] = 0;
@@ -551,30 +1653,32 @@ static bool lv_load_pgm(AifState *s, const char *path, Error **errp)
         }
     }
     if (p >= len || !g_ascii_isspace(buf[p])) {
-        error_setg(errp, "cxd90014-aif: lv-source: '%s': bad PGM header",
+        error_setg(errp, "cxd90014-aif: scene source: '%s': bad header",
                    path);
         return false;
     }
     p++;
     if (!v[0] || !v[1] || v[0] > 16384 || v[1] > 16384) {
-        error_setg(errp, "cxd90014-aif: lv-source: '%s': bad size %lux%lu",
+        error_setg(errp, "cxd90014-aif: scene source: '%s': bad size %lux%lu",
                    path, v[0], v[1]);
         return false;
     }
     if (!v[2] || v[2] > 255) {
-        error_setg(errp, "cxd90014-aif: lv-source: '%s': maxval %lu "
-                   "(only 8-bit PGM is supported)", path, v[2]);
+        error_setg(errp, "cxd90014-aif: scene source: '%s': maxval %lu "
+                   "(expected 1 to 255)", path, v[2]);
         return false;
     }
-    if (len - p < (size_t)v[0] * v[1]) {
-        error_setg(errp, "cxd90014-aif: lv-source: '%s': truncated "
-                   "(%zu of %lu data bytes)", path, len - p, v[0] * v[1]);
+    const size_t bytes = (size_t)v[0] * v[1] * components;
+    if (len - p < bytes) {
+        error_setg(errp, "cxd90014-aif: scene source: '%s': truncated "
+                   "(%zu of %zu data bytes)", path, len - p, bytes);
         return false;
     }
     s->lv_w = v[0];
     s->lv_h = v[1];
-    s->lv_img = g_malloc((size_t)s->lv_w * s->lv_h);
-    for (size_t i = 0; i < (size_t)s->lv_w * s->lv_h; i++) {
+    s->scene_components = components;
+    s->lv_img = g_malloc(bytes);
+    for (size_t i = 0; i < bytes; i++) {
         s->lv_img[i] = MIN(255u, (uint8_t)buf[p + i] * 255u / v[2]);
     }
     return true;
@@ -583,6 +1687,10 @@ static bool lv_load_pgm(AifState *s, const char *path, Error **errp)
 static void aif_realize(DeviceState *dev, Error **errp)
 {
     AifState *s = CXD_AIF(dev);
+    if (s->base == 0xf3800000 && s->ccnr_receiver) {
+        s->ccnr_receiver->ccnr_source = s;
+    }
+
     if (s->nch < 1 || s->nch > AIF_MAXCH) {
         error_setg(errp, "cxd90014-aif: nch must be 1..%d", AIF_MAXCH);
         return;
@@ -594,29 +1702,65 @@ static void aif_realize(DeviceState *dev, Error **errp)
             s->lv_mode = LV_BARS;
         } else if (!strcmp(s->lv_source, "ramp")) {
             s->lv_mode = LV_RAMP;
+        } else if (strstart(s->lv_source, "sweep:", &path)) {
+            if (qemu_strtoi(path, NULL, 10, &s->lv_sweep_step) ||
+                s->lv_sweep_step < -48 || s->lv_sweep_step > 48) {
+                error_setg(errp, "cxd90014-aif: sweep step must be -48..48");
+                return;
+            }
+            s->lv_mode = LV_SWEEP;
         } else if (strstart(s->lv_source, "file:", &path) && *path) {
             s->lv_mode = LV_FILE;
             /* -global reaches every group: load only where it is used */
-            if (s->lv_ch >= 0 && !lv_load_pgm(s, path, errp)) {
+            if (s->lv_ch >= 0 && !aif_load_scene(s, path, false, errp)) {
                 return;
             }
         } else {
             error_setg(errp, "cxd90014-aif: lv-source must be empty, "
-                       "'bars', 'ramp' or 'file:PATH' (got '%s')",
+                       "'bars', 'ramp', 'file:PATH' or 'sweep:STEP' (got '%s')",
                        s->lv_source);
+            return;
+        }
+    }
+    if (s->lv_ch >= 0 && s->sweep_source && *s->sweep_source) {
+        if (s->lv_mode != LV_SWEEP) {
+            error_setg(errp, "cxd90014-aif: sweep-source requires lv-source=sweep:STEP");
+            return;
+        }
+        if (!aif_load_scene(s, s->sweep_source, true, errp)) {
+            return;
+        }
+    }
+    if (s->base == 0xf3002000 && s->raw_source && *s->raw_source) {
+        if (s->lv_img) {
+            error_setg(errp, "cxd90014-aif: still and live sources share this instance");
+            return;
+        }
+        if (!aif_load_scene(s, s->raw_source, true, errp)) {
             return;
         }
     }
     memory_region_init_io(&s->mr, OBJECT(dev), &aif_ops, s, "aif",
                           CH(s->nch));
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mr);
-    if (s->rot_unit) {
+    if (s->rot_unit || s->base == 0xf3881000) {
         memory_region_init_io(&s->ld_mr, OBJECT(dev), &aif_ld_ops, s,
                               "aif-rot-loader", AIF_LD_WORDS * 4);
         sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ld_mr);
     }
     for (int k = 0; k < AIF_MAXCH; k++) {
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[k]);
+    }
+    if (s->base == 0xf3811000) {
+        memory_region_init_io(&s->apl_start_mr, OBJECT(dev), &apl_start_ops,
+                              s, "f385-apl-diagnostic-start", 4);
+        memory_region_init_io(&s->apl_irq_mr, OBJECT(dev), &apl_irq_ops,
+                              s, "f385-apl-diagnostic-irq", 8);
+        memory_region_set_enabled(&s->apl_start_mr, s->ccnr_iib_identity);
+        memory_region_set_enabled(&s->apl_irq_mr, s->ccnr_iib_identity);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->apl_start_mr);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->apl_irq_mr);
+        sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->apl_irq);
     }
 }
 
@@ -625,6 +1769,8 @@ static void aif_init(Object *obj)
     AifState *s = CXD_AIF(obj);
     qdev_init_gpio_in(DEVICE(obj), aif_frame, 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->done_out, "done", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->spica_pair_done,
+                            "spica-pair-done", 1);
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, aif_timer, s);
 }
 
@@ -633,8 +1779,22 @@ static const Property aif_props[] = {
     DEFINE_PROP_UINT32("nch", AifState, nch, AIF_MAXCH),
     DEFINE_PROP_UINT32("delay-us", AifState, delay_us, 2000),
     DEFINE_PROP_BOOL("frame-sync", AifState, frame_sync, false),
+    DEFINE_PROP_BOOL("spica-output-marker", AifState, spica_output_marker, false),
     /* debug, not hardware: live-view frame source (see header) */
+    DEFINE_PROP_BOOL("vfx-primary-irq", AifState, vfx_primary_irq, false),
     DEFINE_PROP_STRING("lv-source", AifState, lv_source),
+    DEFINE_PROP_STRING("sweep-source", AifState, sweep_source),
+    DEFINE_PROP_BOOL("sweep-vertical", AifState, lv_sweep_vertical, false),
+    DEFINE_PROP_BOOL("ccnr-iib-identity", AifState, ccnr_iib_identity, false),
+    DEFINE_PROP_LINK("ccnr-receiver", AifState, ccnr_receiver,
+                     TYPE_CXD_AIF, AifState *),
+    DEFINE_PROP_LINK("ccnr-thumb", AifState, ccnr_thumb,
+                     TYPE_CXD_AIF, AifState *),
+    DEFINE_PROP_LINK("ccnr-crop", AifState, ccnr_crop,
+                     TYPE_CXD_AIF, AifState *),
+    DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
+    DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
+    DEFINE_PROP_STRING("raw-source", AifState, raw_source),
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
     DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */
 };

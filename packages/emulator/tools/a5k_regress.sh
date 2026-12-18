@@ -139,9 +139,14 @@ shell_diag(){
   python3 -I "$E/tools/klog.py" $MONP 2>/dev/null | tail -6 | sed 's/^/  klog: /'
 }
 # JPGs in DCIM/*MSDCF of the SD image (host side; QEMU writes the image file through):
-# prints "count newest_name newest_size newest_starts_ffd8 avf_info_present arw_count"
-jpgs(){ python3 -I - "$1" <<'PY'
-import struct, sys
+# Prints counts, JPEG details, and (with a baseline) the new pair counts.
+jpgs(){ python3 -I - "$@" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import sys
 f = open(sys.argv[1], 'rb'); mbr = f.read(512)
 base = struct.unpack_from('<I', mbr, 454)[0] * 512 if mbr[510:512] == b'\x55\xaa' and mbr[450] in (0xb, 0xc) else 0
 f.seek(base); bs = f.read(512)
@@ -166,17 +171,42 @@ def ls(c):
                   struct.unpack_from('<I', e, 28)[0], e[11]))
     return r
 js = []; avf = 0; arw = 0
+media = {}
 for n, x, c, sz, at in ls(root):
     avf |= n == 'AVF_INFO' and at & 0x10
     if n == 'DCIM' and at & 0x10:
         for n2, x2, c2, _, at2 in ls(c):
-            if n2.endswith('MSDCF') and at2 & 0x10:
+            if at2 & 0x10 and re.fullmatch(r'[1-9][0-9]{2}[A-Z0-9_]{5}', n2):
                 e2 = ls(c2)
-                js += [(n3, c3, sz3) for n3, x3, c3, sz3, _ in e2 if x3 == 'JPG']
+                js += [(n3, c3, sz3, f'{n2}/{n3}.JPG')
+                       for n3, x3, c3, sz3, _ in e2 if x3 == 'JPG']
                 arw += sum(1 for e in e2 if e[1] == 'ARW')
-if not js: print('0 - 0 0', int(bool(avf)), arw); sys.exit()
-n, c, sz = sorted(js)[-1]
-print(len(js), n, sz, int(rd(c, 1)[:2] == b'\xff\xd8'), int(bool(avf)), arw)
+                for name, ext, _, size, attrs in e2:
+                    if ext in {'JPG', 'ARW'} and not attrs & 0x18:
+                        media[f'{n2}/{name}.{ext}'] = size
+new = None
+if len(sys.argv) > 2:
+    baseline = Path(sys.argv[2])
+    if len(sys.argv) > 3 and sys.argv[3] == 'save':
+        baseline.write_text(json.dumps(media))
+    else:
+        original = json.loads(baseline.read_text())
+        new = {name: size for name, size in media.items() if name not in original}
+selected = js if new is None else [entry for entry in js if entry[3] in new]
+if selected:
+    n, c, sz, _ = max(selected)
+    fields = [len(js), n, sz, int(rd(c, 1)[:2] == b'\xff\xd8')]
+else:
+    fields = [len(js), '-', 0, 0]
+fields += [int(bool(avf)), arw]
+if new is not None:
+    pairs = sum(
+        name.endswith('.JPG') and size > 0 and new.get(name[:-3] + 'ARW', 0) > 0
+        for name, size in new.items()
+    )
+    signature = hashlib.sha256(json.dumps(new, sort_keys=True).encode()).hexdigest()
+    fields += [pairs, len(new) - 2 * pairs, signature]
+print(*fields)
 PY
 }
 jiffies_sample(){
@@ -315,11 +345,21 @@ else echo "[$(el)s] SKIP usb: no Sony-PMCA-RE checkout ($PMCA)"; fi
 # 6. SD card in / out (last: an inserted card opens the stock "create image
 #    database?" dialog, as on the camera)
 sd_checkpoint(){
-  local stage=$1 expected=$2 slot block
-  slot=$(mon 'qom-get /machine sd-card')
-  block=$(mon 'info block sd0')
+  local stage=$1 expected=$2 slot block attempt readable=0
+  # A busy monitor can time out without reporting either device state.
+  for attempt in 1 2 3; do
+    slot=$(mon 'qom-get /machine sd-card')
+    if [[ "$slot" == true || "$slot" == false ]]; then
+      block=$(mon 'info block sd0')
+      if [[ "$block" == *sd0:* || "$block" == *'sd0 ('* ]]; then
+        readable=1
+        break
+      fi
+    fi
+    [ "$attempt" = 3 ] || sleep 2
+  done
   printf '[%ss] SD %s: slot=%s; %s\n' "$(el)" "$stage" "${slot:-unreadable}" "${block%%$'\n'*}"
-  [ "$slot" = "$expected" ] || return 1
+  [ "$readable" = 1 ] && [ "$slot" = "$expected" ] || return 1
   if [ "$expected" = true ]; then
     grep -Fq -- "$W/sd.img" <<<"$block"
   else
@@ -371,21 +411,50 @@ if [ $CAP = 1 ]; then
       echo "[$(el)s] note: no AVF_INFO within 120s of the final OK"
     fi
   fi
+  baseline="$W/capture-baseline.json"
+  if inventory=$(jpgs "$W/sd.img" "$baseline" save); then
+    read -r j0 _ <<<"$inventory"
+  else
+    bad "capture: could not record the pre-shutter inventory"
+    exit "$FAIL"
+  fi
   awake "the shutter"; key half 300 6
   key full 800 2; t=$(date +%s); j1=$j0   # S1 then S2: a shorter press ends before AF releases
-  while [ $(( $(date +%s) - t )) -lt 300 ]; do read -r j1 jn js jf _ <<<"$(jpgs "$W/sd.img")"
-    [ "$j1" -gt "$j0" ] && break; sleep 5; done
-  if [ "$j1" -gt "$j0" ] && [ $((js % 32768)) = 0 ] && [ "$jf" = 1 ]; then
+  jn=-
+  while [ $(( $(date +%s) - t )) -lt 300 ]; do
+    if inventory=$(jpgs "$W/sd.img" "$baseline"); then
+      read -r j1 jn js jf _ <<<"$inventory"
+      [ "$jn" != - ] && break
+    fi
+    sleep 5
+  done
+  if [ "$jn" != - ] && [ $((js % 32768)) = 0 ] && [ "$jf" = 1 ]; then
     ok "capture: $jn.JPG written after $(( $(date +%s) - t ))s ($js B, FFD8, 32 KiB multiple; $j1 JPGs)"
   else bad "capture: JPGs $j0 -> $j1 in $(( $(date +%s) - t ))s (${jn:-} ${js:-} ffd8=${jf:-})"; fi
   # PLAY is not taken while the camera still writes (the NAND's drive mode is continuous:
-  # one press = 2-3 RAW+JPEG pairs, 20 MB per ARW): wait until JPG = ARW count, unchanged
-  # over 20 s
+  # one press = 2-3 RAW+JPEG pairs, 20 MB per ARW). Require the new
+  # filenames and sizes to stay stable over 20 s.
   t=$(date +%s); prev=""; n=0
-  while [ $(( $(date +%s) - t )) -lt 240 ]; do read -r c1 _ _ _ _ a1 <<<"$(jpgs "$W/sd.img")"
-    if [ "$c1" = "${a1:-0}" ] && [ "$prev" = "$c1" ]; then n=$((n+1)); [ $n -ge 2 ] && break; else n=0; fi
-    prev=$c1; sleep 10; done
-  echo "[$(el)s] card settled: $c1 JPG, ${a1:-0} ARW"
+  c1=0; a1=0; pairs=0; unpaired=0
+  while [ "$jn" != - ] && [ $(( $(date +%s) - t )) -lt 240 ]; do
+    if inventory=$(jpgs "$W/sd.img" "$baseline"); then
+      read -r c1 _ _ _ _ a1 pairs unpaired signature <<<"$inventory"
+      if [ "$pairs" -gt 0 ] && [ "$unpaired" = 0 ] && [ "$prev" = "$signature" ]; then
+        n=$((n+1)); [ $n -ge 2 ] && break
+      else
+        n=0
+      fi
+      prev=$signature
+    else
+      prev=""; n=0
+    fi
+    sleep 10
+  done
+  if [ "$n" -ge 2 ]; then
+    echo "[$(el)s] card settled: $c1 JPG, $a1 ARW ($pairs new pairs)"
+  elif [ "$jn" != - ]; then
+    bad "capture: new files did not settle as JPEG/ARW pairs ($pairs pairs, $unpaired unpaired)"
+  fi
   # PLAY moves VPH ch51 from the live-view buffers (0x8Cxxxxxx-0x8Dxxxxxx, three in turn)
   # to the playback display buffers (0x9D400000/0x9D800000/0x9DC00000, RE_SA_JPEG.md 7);
   # a press taken during a late write is ignored, so try up to 3 times

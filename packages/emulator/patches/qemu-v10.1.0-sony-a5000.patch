@@ -625,10 +625,10 @@ index 5125e1a4..32be3251 100644
  
  static const TypeInfo tcg_accel_type = {
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 2aa4b5d7..2c503c93 100644
+index 2aa4b5d..d5602d9 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
-@@ -692,3 +692,27 @@ config ARMSSE
+@@ -692,3 +692,28 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -638,6 +638,7 @@ index 2aa4b5d7..2c503c93 100644
 +    default y
 +    depends on TCG && ARM
 +    select A9MPCORE
++    select OR_IRQ
 +    select ARM_MPTIMER
 +    select PL011 # UART
 +    select PL310 # L2 cache controller
@@ -881,10 +882,9 @@ index cc7810be..50434c1e 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_mdma.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_aif.c'))
 diff --git a/hw/dma/trace-events b/hw/dma/trace-events
-index 4c09790f..82267fb5 100644
 --- a/hw/dma/trace-events
 +++ b/hw/dma/trace-events
-@@ -47,3 +47,18 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
+@@ -47,3 +47,20 @@
  
  # xilinx_axidma.c
  xilinx_axidma_loading_desc_fail(uint32_t res) "error:%u"
@@ -895,6 +895,7 @@ index 4c09790f..82267fb5 100644
 +
 +# cxd90014_aif.c
 +cxd_aif_start(uint64_t base, int ch, uint32_t ctrl, uint32_t addr, uint32_t size) "group 0x%08" PRIx64 " ch%d start ctrl 0x%x addr 0x%08x size 0x%x"
++cxd_aif_vfx_photo(uint64_t base, uint32_t src, uint32_t dst) "group 0x%08" PRIx64 " VFX UHD photo 0x%08x -> 0x%08x"
 +cxd_aif_done(uint64_t base, uint32_t mask) "group 0x%08" PRIx64 " channels 0x%x done"
 +cxd_aif_status(uint64_t base, uint32_t v) "group 0x%08" PRIx64 " status read 0x%x"
 +cxd_aif_rot(uint64_t base, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh, uint32_t src, uint32_t dst, int rev) "group 0x%08" PRIx64 " rotate unit %ux%u -> %ux%u src bus 0x%08x dst bus 0x%08x reversed %d"
@@ -903,6 +904,7 @@ index 4c09790f..82267fb5 100644
 +cxd_mdma_periph_done(int ch, int64_t us) "ch%d tx done t=%" PRId64
 +cxd_mdma_periph_rx_arm(int ch, uint32_t dst, uint64_t len) "ch%d fifo -> 0x%08x armed len %" PRIu64
 +cxd_mdma_periph_rx(int ch, uint32_t dst, uint64_t len) "ch%d fifo -> 0x%08x %" PRIu64 " bytes"
++cxd_aif_spica_layout(uint32_t a, uint32_t sz, uint32_t o0, uint32_t n0, uint32_t o1, uint32_t n1, uint32_t o2, uint32_t n2, uint32_t o3, uint32_t n3) "SPICA AIF output addr 0x%08x size 0x%x offset/count %08x/%x %08x/%x %08x/%x %08x/%x"
 diff --git a/hw/gpio/meson.build b/hw/gpio/meson.build
 index 74840619..bde66bbd 100644
 --- a/hw/gpio/meson.build
@@ -941,16 +943,17 @@ index 899f1333..5304f45b 100644
      }
      return 0;
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index 4e356574..7452c9c7 100644
+index 4e35657..5635374 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
-@@ -236,3 +236,18 @@ config XLNX_VERSAL_TRNG
+@@ -236,3 +236,19 @@ config XLNX_VERSAL_TRNG
      bool
  
  source macio/Kconfig
 +
 +config CXD90014_SA
 +    bool
++    select CXD90014_DMAC
 +
 +config CXD90014_IDT
 +    bool
@@ -1027,10 +1030,9 @@ index b1d8d8e5..59652c03 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index e3f64c0f..d2162503 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -403,3 +403,71 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
+@@ -403,3 +403,78 @@
  i2c_echo_event(const char *id, const char *event) "%s: %s"
  i2c_echo_recv(const char *id, uint8_t data) "%s: recv 0x%02" PRIx8
  i2c_echo_send(const char *id, uint8_t data) "%s: send 0x%02" PRIx8
@@ -1074,6 +1076,7 @@ index e3f64c0f..d2162503 100644
 +cxd_sa_cmd(uint32_t core, int ch, uint32_t w0, uint32_t w1, int done) "SA%u doorbell ch %d word0 0x%08x cmdbuf 0x%08x done %d"
 +cxd_sa_jpeg(uint32_t core, uint32_t type, uint32_t w, uint32_t h, uint32_t out, uint32_t n, uint32_t rpt) "SA%u JPEG HLE type 0x%x %ux%u out PA 0x%08x scan %u bytes rpt 0x%08x"
 +cxd_sa_cbdump(int core, unsigned type, unsigned off, uint32_t a, uint32_t b, uint32_t c, uint32_t d) "SA%d type 0x%x cmd +0x%03x: %08x %08x %08x %08x"
++cxd_sa_aac_setup(uint32_t shared, uint32_t pcm, uint32_t es, uint32_t reports) "SA3 AAC setup shared=0x%08x PCM=0x%08x ES=0x%08x reports=0x%08x"
 +
 +# cxd90014_idt.c
 +cxd_idt_start(uint32_t n, uint32_t en, uint32_t geom, uint32_t mode) "frame #%u start, +0x444 0x%x +0xC0C 0x%08x +0x418 0x%x"
@@ -1102,6 +1105,12 @@ index e3f64c0f..d2162503 100644
 +# cxd90014_spica.c
 +cxd_spica_start(uint32_t base, uint32_t job, int path, uint32_t r24, uint32_t r100, uint32_t r38) "0x%08x job %u path %d +0x24 0x%x +0x100 0x%x +0x38 0x%x"
 +cxd_spica_done(uint32_t base, uint32_t job, int fallback, uint32_t st, uint32_t en) "0x%08x job %u fallback %d status 0x%x enable 0x%x"
++cxd_sa_avc_rd(uint32_t off, unsigned size, uint32_t value) "SA0 AVC read +0x%03x size %u value 0x%08x"
++cxd_sa_avc_input(uint32_t seq, uint32_t source, unsigned nonzero) "SA0 AVC input %u source 0x%08x nonzero bytes %u"
++
++# cxd90014_regfile.c
++cxd_audioip_capture_mode(int64_t host_us, int64_t virtual_ns, uint32_t mode, uint32_t base, uint32_t size) "host=%" PRId64 " virtual=%" PRId64 " mode=0x%02x base=0x%08x size=0x%x"
++cxd_audioip_capture_position(int64_t host_us, int64_t virtual_ns, uint32_t size, uint32_t address) "host=%" PRId64 " virtual=%" PRId64 " size=0x%x current=0x%08x"
 diff --git a/hw/net/meson.build b/hw/net/meson.build
 index e6759e26..665cf75e 100644
 --- a/hw/net/meson.build

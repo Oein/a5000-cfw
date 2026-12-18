@@ -32,6 +32,7 @@
 #include "cpu.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/or-irq.h"
 #include "hw/boards.h"
 #include "hw/loader.h"
 #include "hw/char/pl011.h"
@@ -159,7 +160,9 @@ struct A5KMachineState {
     uint8_t ca_setting[22];         /* last CaptureSettingNotfy */
     int adc_key[4];                 /* qcode holding each ADC key ladder */
     bool key_shift;                 /* host Shift held (zoom speed) */
-    bool key_s2;                    /* shutter fully pressed */
+    bool key_shutter_s;             /* host S held */
+    bool key_shutter_shift_s;       /* Shift was held when S was pressed */
+    bool key_shutter_space;         /* host Space held */
     DeviceState *adc[2];
     DeviceState *jog;               /* control-wheel counter */
     char *submicro_file;
@@ -211,6 +214,9 @@ struct A5KMachineState {
     char *wbi_snapshot;             /* -M wbi-snapshot=DIR (ram.bin+map.tsv):
                                      * SS factory-snapshot boot (device-private,
                                      * loaded at runtime; docs/RE/emulator/RE_WARM_RESUME) */
+    bool ac_power;
+    bool ccnr_gray;
+    bool ac_power_override;         /* Keep replayed power fields by default. */
     bool hdmi;                      /* -M hdmi=on|off: cable plugged */
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
     DeviceState *hdmi_tx, *cec;
@@ -223,6 +229,8 @@ struct A5KMachineState {
     bool handoff_live;              /* blob holds a live page copy */
     bool ss_after_stage1;           /* SS chosen: snapshot after stage 1 */
     bool flash_up;                  /* flash head popped up (key F) */
+    bool panel_flipped;
+    bool key_panel;
     GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
     bool gic_kept;                  /* config below valid for the next HOT */
     bool gic_edge[GIC_MAXIRQ];
@@ -736,6 +744,11 @@ static void a5k_submicro_slot_a(A5KMachineState *s, const uint8_t *tx,
         a5k_submicro_mem_reply(s, out);
     } else {
         memcpy(out, s->submicro_frames, 128);
+        if (s->ac_power_override) {
+            /* ACV status valid; 439113A8 decodes 0x20 as AC power. */
+            out[0x28] |= 1;
+            out[0x38] = (out[0x38] & ~0x30) | (s->ac_power ? 0x20 : 0x10);
+        }
         out[6] = 2;                 /* clock valid (bit 1 = write ack) */
         if (s->rtc_ack > 0) {
             s->rtc_ack--;
@@ -801,6 +814,12 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
         s->poff_req = t[1] & 0x42;
     }
     memcpy(out, s->submicro_frames + 128, 128);
+    if (s->flash_up && (t = a5k_submicro_tlv(out, 0x0b, 1)) &&
+        (t[0] & 7) == 2) {
+        /* Slot B provides the popup feedback separately from the Slot A key. */
+        t[0] = (t[0] & ~7) | 1;
+        dirty = true;
+    }
     if (s->lens_ekit && s->lens_pwr_req &&
         (t = a5k_submicro_tlv(out, 0x03, 4))) {
         t[3] |= 1;
@@ -1166,11 +1185,15 @@ static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
     /* buf holds the CPU's TX packet(s) until it is overwritten below */
     s->slot_b_due = len == 128 && buf[0] != 0x31;
     if (s->submicro_wait_cpu && buf[0] != 0x31) {
-        /* first CPU slot-A frame after a HOT power-on: link is up */
+        /*
+         * The first slot-A transfer can precede av-cam's link restart.
+         * Allow its callbacks to settle before driving the first edge.
+         * See RE_EMULATOR_FIDELITY.md section 19.3.
+         */
         s->submicro_wait_cpu = false;
         s->submicro_step = 0;
         timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  SCALE_MS);
+                  500 * SCALE_MS);
     }
     if (buf[0] == 0x31) {
         a5k_submicro_slot_b(s, buf, out);
@@ -1226,8 +1249,9 @@ static void a5k_submicro_tick(void *opaque)
  *   sub-micro slot A byte 28 bit 2 MENU (0x1AB), bit 1 PLAY (0x1F7)
  *   GPIO p0.1/p0.11 S1 (0x1F1), p1.5/p0.13 S2 (0xA7), all active low
  * Host keys: arrows, Enter = centre, M = MENU, P = PLAY, O = power lever,
- * Delete/Backspace = delete, R = MOVIE, T/W = zoom tele/wide (slow; with
- * Shift held = fast), S = shutter half press, Shift+S or S+Space = full.
+ * Delete/Backspace = delete, R = MOVIE, H = panel flip, T/W = zoom
+ * tele/wide (slow; with Shift held = fast), S = shutter half press,
+ * Shift+S or S+Space = full.
  * Band mid-points are used.
  */
 static void a5k_adc_key(A5KMachineState *s, int ch, int qcode, bool down,
@@ -1327,22 +1351,19 @@ static void a5k_key_event(DeviceState *dev, QemuConsole *src,
     }
     switch (qcode) {
     case Q_KEY_CODE_S:
-        /* S = half press, Shift+S = full press (passes through S1) */
-        if (down) {
-            s->key_s2 = s->key_shift;
-            a5k_shutter(s, true, s->key_s2);
-        } else {
-            s->key_s2 = false;
-            a5k_shutter(s, false, false);
-        }
-        break;
     case Q_KEY_CODE_SPC:
-        /* Space while S is held = full press */
-        s->key_s2 = down;
-        a5k_shutter(s, true, down);
-        if (!down) {
-            a5k_shutter(s, false, false);
+        if (qcode == Q_KEY_CODE_S) {
+            if (down && !s->key_shutter_s) {
+                s->key_shutter_shift_s = s->key_shift;
+            }
+            s->key_shutter_s = down;
+        } else {
+            s->key_shutter_space = down;
         }
+        /* Releasing either host key must leave the other switch held. */
+        a5k_shutter(s, s->key_shutter_s || s->key_shutter_space,
+                    s->key_shutter_space ||
+                    (s->key_shutter_s && s->key_shutter_shift_s));
         break;
     case Q_KEY_CODE_BRACKET_RIGHT:
     case Q_KEY_CODE_BRACKET_LEFT:
@@ -1394,6 +1415,15 @@ static void a5k_key_event(DeviceState *dev, QemuConsole *src,
             a5k_submicro_front_key(s, A5K_FLASH_DOWN_BIT, !s->flash_up);
             info_report("sony-a5000: flash %s", s->flash_up ? "up" : "down");
         }
+        break;
+    case Q_KEY_CODE_H:
+        if (down && !s->key_panel && s->gpio) {
+            /* input.ko maps PANEL_ARM_DET (0x70a6) to active-low P5.2. */
+            s->panel_flipped = !s->panel_flipped;
+            qemu_set_irq(qdev_get_gpio_in(s->gpio, 5 * 32 + 2),
+                         !s->panel_flipped);
+        }
+        s->key_panel = down;
         break;
     case Q_KEY_CODE_R:
         if (s->gpio) {
@@ -2052,6 +2082,11 @@ static void a5k_boot_reset(void *opaque)
      */
     uint32_t prev_sus_error = ldl_le_phys(as, A5K_HANDOFF_SUS_ERR);
     bool stage2 = ldl_le_phys(as, A5K_LOADER_DESC) == A5K_DESC_MAGIC;
+
+    s->key_shutter_s = false;
+    s->key_shutter_shift_s = false;
+    s->key_shutter_space = false;
+
     /*
      * The SS boot runs in two steps, like the bootloader's own work: first
      * the NAND duties (stage 1: MUMIN hand-off at 0x80000000, the RAM copy
@@ -2348,6 +2383,8 @@ static void a5k_init(MachineState *ms)
     MemoryRegion *sysmem = get_system_memory();
     unsigned int ncpu = ms->smp.cpus;
     DeviceState *mp, *dev;
+    DeviceState *still_aif = NULL;
+    DeviceState *sweep_aif = NULL;
     qemu_irq pic[A5K_NUM_IRQ - 32];
 
     if (ms->ram_size != A5K_DDR_SIZE) {
@@ -2665,6 +2702,7 @@ static void a5k_init(MachineState *ms)
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3440000);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0xF3402000);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(98)]);
+    qdev_connect_gpio_out_named(dev, "sysv-hs", 0, pic[GIC_ID(99)]);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 1, pic[GIC_ID(101)]);
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 2, pic[GIC_ID(102)]);
 
@@ -2697,7 +2735,10 @@ static void a5k_init(MachineState *ms)
          * frame end, the others complete after a delay.  irq1/irq3 = GIC
          * line of channel 1 / 3 (0 = none): ISRs 438CB804.. watch these
          * channels' status nibbles (RC objects, docs/RE/emulator/RE_SENSOR_ISP.md §7.1) */
-        static const struct { hwaddr base; int nch, irq1, irq3; } aifg[] = {
+        static const struct {
+            hwaddr base;
+            int nch, irq1, irq3, group_irq;
+        } aifg[] = {
             { 0xF3002000, 6 }, { 0xF3102000, 6 }, { 0xF3131000, 1 },
             { 0xF3020000, 4 }, { 0xF3041000, 2 },
             { 0xF3881000, 4, 40, 41 }, { 0xF3891000, 4, 42, 43 },
@@ -2705,29 +2746,95 @@ static void a5k_init(MachineState *ms)
             { 0xF30B1000, 2, 47 }, { 0xF31A1000, 2, 48 },
             { 0xF31B1000, 2, 49 }, { 0xF31C1000, 2, 50 },
             { 0xF3811000, 3 }, { 0xF3911000, 3 },
-            { 0xF3800000, 5 }, { 0xF3900000, 5 }, { 0xF31D0000, 3 },
+            { .base = 0xF3800000, .nch = 5, .group_irq = 77 },
+            { .base = 0xF3900000, .nch = 5, .group_irq = 78 },
+            { 0xF31D0000, 3 },
         };
         DeviceState *aif[ARRAY_SIZE(aifg)];
+        DeviceState *ccnr_spica = NULL, *ccnr_rc = NULL, *ccnr_thumb = NULL;
+
+        if (s->ccnr_gray) {
+            for (int i = 0; i < ARRAY_SIZE(aifg); i++) {
+                aif[i] = qdev_new("cxd90014-aif");
+                switch (aifg[i].base) {
+                case 0xF3811000:
+                    ccnr_spica = aif[i];
+                    break;
+                case 0xF3891000:
+                    ccnr_rc = aif[i];
+                    break;
+                case 0xF30A1000:
+                    ccnr_thumb = aif[i];
+                    break;
+                }
+            }
+        }
+
         for (int i = 0; i < ARRAY_SIZE(aifg); i++) {
-            aif[i] = qdev_new("cxd90014-aif");
-            qdev_prop_set_uint64(aif[i], "base", aifg[i].base);
+            hwaddr base = aifg[i].base;
+            bool resize = base == 0xF30A1000 || base == 0xF30B1000;
+
+            if (!s->ccnr_gray) {
+                aif[i] = qdev_new("cxd90014-aif");
+            }
+            qdev_prop_set_uint64(aif[i], "base", base);
             qdev_prop_set_uint32(aif[i], "nch", aifg[i].nch);
             qdev_prop_set_bit(aif[i], "frame-sync", i < 2);
-            if (aifg[i].base == 0xF3881000) {
+            if (base == 0xF3881000) {
                 /* RC output ch26 = nibble 3 writes the ch51 live-view
                  * buffer; debug lv-source frames go there only
                  * (docs/RE/emulator/RE_LIVEVIEW_IMAGE.md §2.1, §4) */
                 qdev_prop_set_int32(aif[i], "lv-ch", 3);
+                sweep_aif = aif[i];
             }
-            if (aifg[i].base == 0xF30B1000) {
-                /* playback resize/rotate unit (RE_SA_JPEG.md 7) */
-                qdev_prop_set_uint64(aif[i], "rot-unit", 0xF30B0000);
+            if (resize) {
+                /* Both playback resize/rotate instances (RE_SA_JPEG.md). */
+                qdev_prop_set_uint64(aif[i], "rot-unit", base - 0x1000);
+            }
+            if (s->ccnr_gray) {
+                if (aif[i] == ccnr_rc) {
+                    qdev_prop_set_bit(aif[i], "ccnr-rc-crop", true);
+                    qdev_prop_set_bit(aif[i], "ccnr-atlas-gray", true);
+                }
+                if (base == 0xF3800000 || aif[i] == ccnr_thumb) {
+                    qdev_prop_set_bit(aif[i], "ccnr-iib-identity", true);
+                    object_property_set_link(OBJECT(aif[i]), "ccnr-receiver",
+                                             OBJECT(ccnr_spica), &error_fatal);
+                }
+                if (aif[i] == ccnr_spica) {
+                    qdev_prop_set_bit(aif[i], "ccnr-iib-identity", true);
+                    object_property_set_link(OBJECT(aif[i]), "ccnr-thumb",
+                                             OBJECT(ccnr_thumb), &error_fatal);
+                    object_property_set_link(OBJECT(aif[i]), "ccnr-crop",
+                                             OBJECT(ccnr_rc), &error_fatal);
+                }
             }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
-            sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 0, aifg[i].base);
-            if (aifg[i].base == 0xF30B1000) {
-                /* its strip loader window, unit +0x9000 (RE_SA_JPEG.md 7.3) */
-                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, 0xF30B9000);
+            if (base == 0xF3002000) {
+                still_aif = aif[i];
+            }
+            sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 0, base);
+            if (s->ccnr_gray && aif[i] == ccnr_spica) {
+                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, 0xF3850500);
+                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 2, 0xF3850610);
+                sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), 8, pic[GIC_ID(74)]);
+            }
+            if (aifg[i].group_irq) {
+                /* Each VFX ISR handles the enabled channels of one group. */
+                DeviceState *orgate = qdev_new(TYPE_OR_IRQ);
+
+                qdev_prop_set_uint16(orgate, "num-lines", aifg[i].nch);
+                qdev_realize_and_unref(orgate, NULL, &error_fatal);
+                qdev_connect_gpio_out(orgate, 0,
+                                      pic[GIC_ID(aifg[i].group_irq)]);
+                for (int ch = 0; ch < aifg[i].nch; ch++) {
+                    sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), ch,
+                                       qdev_get_gpio_in(orgate, ch));
+                }
+            }
+            if (resize || base == 0xF3881000) {
+                /* Strip loader at unit +0x9000 (RE_SA_JPEG.md 7.3). */
+                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, base + 0x8000);
             }
             if (aifg[i].irq1) {
                 sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), 1,
@@ -2760,6 +2867,8 @@ static void a5k_init(MachineState *ms)
             assert(aifg[13 + k].base == 0xF3811000 + k * 0x100000);
             qdev_connect_gpio_out_named(aif[13 + k], "done", 0,
                                         qdev_get_gpio_in(dev, 0));
+            qdev_connect_gpio_out_named(aif[13 + k], "spica-pair-done", 0,
+                                        qdev_get_gpio_in(dev, 1));
         }
         /* live-view pyramid for face detection, IRQ 73 (its AIF group
          * 0xF3041000 is above); RE_EMULATOR_FIDELITY.md section 19 */
@@ -2780,6 +2889,7 @@ static void a5k_init(MachineState *ms)
         static const struct { hwaddr base; int irq; } pig[] = {
             { 0xF3000000, 36 }, { 0xF3100000, 37 }, { 0xF3120000, 35 },
         };
+        DeviceState *pig_unit0 = NULL;
         for (int i = 0; i < ARRAY_SIZE(pig); i++) {
             dev = qdev_new("cxd90014-campig");
             qdev_prop_set_uint64(dev, "base", pig[i].base);
@@ -2792,6 +2902,14 @@ static void a5k_init(MachineState *ms)
             qdev_connect_gpio_out(dev, 0, i < 2 ?
                                   qdev_get_gpio_in(aif[i], 0) :
                                   qdev_get_gpio_in(sif, 0));
+            if (i == 0) {
+                pig_unit0 = dev;
+            } else if (i == 2) {
+                qdev_connect_gpio_out_named(
+                    dev, "long-sg-active", 0,
+                    qdev_get_gpio_in_named(pig_unit0,
+                                           "hold-armed-completion", 0));
+            }
         }
     }
 
@@ -2810,11 +2928,22 @@ static void a5k_init(MachineState *ms)
             { 0xF34C0000, { 61, 62, 63 }, "SA0_V1.0SA5_V1.0" },
             { 0xF35C0000, { 64, 65, 66 }, "SA1_V1.0SA5_V1.0" },
         };
+        DeviceState *apollo_source = NULL;
         for (int i = 0; i < ARRAY_SIZE(sa); i++) {
             dev = qdev_new("cxd90014-sa");
             qdev_prop_set_uint32(dev, "index", i);
             qdev_prop_set_uint64(dev, "base", sa[i].base);
             qdev_prop_set_string(dev, "core-id", sa[i].id);
+            object_property_set_link(OBJECT(dev), "still-aif",
+                                     OBJECT(still_aif), &error_fatal);
+            if (i == 0) {
+                apollo_source = dev;
+                object_property_set_link(OBJECT(dev), "sweep-aif",
+                                         OBJECT(sweep_aif), &error_fatal);
+            } else if (i == 2) {
+                object_property_set_link(OBJECT(dev), "apollo-source",
+                                         OBJECT(apollo_source), &error_fatal);
+            }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, sa[i].base);
             for (int k = 0; k < 3; k++) {
@@ -3074,10 +3203,15 @@ static void a5k_init(MachineState *ms)
     if (ms->kernel_cmdline && *ms->kernel_cmdline) {
         cmd = ms->kernel_cmdline;
     } else if (con) {
-        g_autoptr(GString) g = g_string_new(a5k_default_cmdline);
-        g_string_replace(g, "console=ttynull", con, 1);
-        dbg = g_string_free(g_steal_pointer(&g), false);
-        cmd = dbg;
+        const char token[] = "console=ttynull";
+        const char *pos = strstr(a5k_default_cmdline, token);
+        if (pos) {
+            dbg = g_strdup_printf("%.*s%s%s",
+                                  (int)(pos - a5k_default_cmdline),
+                                  a5k_default_cmdline, con,
+                                  pos + sizeof(token) - 1);
+            cmd = dbg;
+        }
     }
     if (prov_len) {
         s->cmdline = g_strdup_printf("%s a5k.provlen=0x%" PRIx64, cmd, prov_len);
@@ -3235,6 +3369,16 @@ static void a5k_set_smcf(Object *o, const char *v, Error **errp)
  * recomputed.  Used to locate which slot-A fields carry which inputs; never
  * set by default.
  */
+static bool a5k_get_ccnr_gray(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->ccnr_gray;
+}
+
+static void a5k_set_ccnr_gray(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->ccnr_gray = enabled;
+}
+
 /* "hdmi" can be changed at run time (qom-set /machine hdmi on): hot-plug */
 static bool a5k_get_hdmi(Object *o, Error **errp)
 {
@@ -3260,6 +3404,18 @@ static void a5k_set_hdmi(Object *o, bool v, Error **errp)
  * card out|in does both).  docs/RE/emulator/RE_EMULATOR_FIDELITY.md
  * section 8.
  */
+static bool a5k_get_ac_power(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->ac_power;
+}
+
+static void a5k_set_ac_power(Object *o, bool value, Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+    s->ac_power = value;
+    s->ac_power_override = true;
+}
+
 static bool a5k_get_sdcard(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->sd_card;
@@ -3461,6 +3617,10 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
+    object_class_property_add_bool(oc, "ac-power", a5k_get_ac_power,
+                                   a5k_set_ac_power);
+    object_class_property_set_description(oc, "ac-power",
+        "Report AC power when on or battery power when off through slot A");
     object_class_property_add_bool(oc, "submicro", a5k_get_smc, a5k_set_smc);
     object_class_property_set_description(oc, "submicro",
         "Sub-micro (power micro) HLE replaying the real camera's frames");
@@ -3555,6 +3715,10 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "sd-card",
         "SD slot card switch at run time (qom-set /machine sd-card on|off); "
         "pair with HMP eject -f sd0 / change sd0 FILE for the medium");
+    object_class_property_add_bool(oc, "ccnr-gray", a5k_get_ccnr_gray,
+                                   a5k_set_ccnr_gray);
+    object_class_property_set_description(oc, "ccnr-gray",
+        "Enable grayscale CCNR still development at boot (default off)");
     object_class_property_add_bool(oc, "hdmi", a5k_get_hdmi, a5k_set_hdmi);
     object_class_property_set_description(oc, "hdmi",
         "HDMI cable plugged into a virtual 1080p TV (default off = no "

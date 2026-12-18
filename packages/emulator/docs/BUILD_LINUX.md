@@ -24,6 +24,39 @@ Confirm the machine + model are in: `./qemu-system-arm -M help | grep a5000` →
 `build-linux/` lives under the gitignored `qemu/` tree, so it is not committed; this file
 is the reproducible recipe.
 
+## Integrated model verification
+
+The overlay and QEMU v10.1.0 patch now include the integrated playback
+and HDMI paths from local QEMU revision `0ac42a8` and the geometry-based
+ZIMA estimate command `0x1B`. The estimate uses the synthetic scan
+model with no output buffer, including when scene input is enabled.
+Applying the bundled patch to the upstream tag reproduced every patched
+file in the tested source. On the Linux build, the serial stock suite
+`a5k_regress.sh -n 3 -c -k` passed in 366 seconds with zero failures.
+Set `PMCA_PY` to a Linux Python environment with the Sony-PMCA-RE USB
+and Crypto imports available before testing MTP.
+
+A later clean build applied the package overlay and patch
+to the local `v10.1.0` tree. It configured with
+`--target-list=arm-softmmu --enable-plugins --disable-docs --disable-tools --disable-download --enable-fdt=internal`.
+The stock three-wake suite passed in 381 seconds with
+zero failed checks. MTP, SD reinsertion, playback and the
+final shell probe all passed. Two new 5456 × 3064 JPEGs
+and two 5504 × 3656 ARWs decoded. The four original stills
+and both FAT32 copies matched the seed. Separate QTests
+passed for shutter switch overlap, 16:9 and 3:2 Auto Review
+and enabled/default-off AudioIp channel 1 playback.
+See `canonical-Dec18-review/` in recovery.
+
+The checked-in overlay adds the panel hinge and the optional Zebra
+preview to that build. A separate clean build of the exact overlay
+passed the same suite with zero failed checks, with the VM files on
+tmpfs. An earlier run of the same binary failed the capture and
+playback checks while the host disk was saturated: the guest shell
+needed 154 seconds to answer instead of 12, monitor reads timed out,
+and the failure did not repeat. Keep `TMPDIR` on tmpfs when the host
+is busy. See `canonical-Dec18-final/` in recovery.
+
 ## Boot headless (no display, no real hardware)
 Firmware artifacts live under `packages/data/` (gitignored); point `A5K_FW` at them and
 `A5K_QEMU` at the fresh binary:
@@ -116,3 +149,235 @@ a real SA *capture request* (the `[procmodel]` probe in `sa_decode_request`), wh
 APO/shutter-hold gated. Together: the model is **unit-tested standalone (34/34)**,
 **compiled into the running emulator**, and **verified executing at emulator runtime
 (PASS)**; only its invocation on live capture-request data remains behind the APO blocker.
+
+## Rebuild the verified 4K candidate
+
+Use the engineering QEMU repository containing commit `0ac42a8`.
+The local `eng-s76-vfx-recovery` branch points to this commit.
+It includes the VFX interrupt wiring, packed pixel transfer and
+resize loader queue. Create a separate checkout for the build.
+
+```bash
+git -C /path/to/a5k-qemu-eng worktree add --detach /path/to/a5k-qemu-4k 0ac42a8
+mkdir /path/to/a5k-qemu-4k/build-linux
+cd /path/to/a5k-qemu-4k/build-linux
+../configure --target-list=arm-softmmu --disable-werror --enable-debug
+ninja qemu-system-arm
+./qemu-system-arm -machine help | rg sony-a5000
+```
+
+Pass the resulting executable to the project runner with `A5K_QEMU`.
+The stock and guarded CFW test evidence is in
+[menu/0013](../../../docs/RE/menu/0013.%20playback-items-root-cause-and-wiring.md).
+
+The general `-n 3 -c` regression on this binary recorded
+three HOT resumes, successful USB MTP identification, playback
+of the existing card media, and a responsive final shell.
+It also recorded failures in the early panel capture, clock
+ratio, power-save timer readback, SD checkpoint, and fresh
+capture. The test did not save a new JPEG within 301 seconds and
+finished with five failed checks.
+The run overlapped other emulator and storage activity, and
+the cause of these failures has not been isolated. See
+`s76-default-regression.clAfWC/run.log` under emulator recovery.
+
+The matching `0bce3f4` control in
+`s76-regression-control.KBwWde/run.log` also failed the early
+panel and guest-clock checks. Its panel dump was black and its
+clock ratio was below the accepted range. All three MENU dumps
+matched and it could not verify the initial ten-second timer
+setting. The candidate had a
+capture timeout and a ratio above the accepted range. The control passed USB MTP and the first card insertion/removal,
+then failed to read the slot after reinsertion before capture. It
+also produced no new JPEG within 302 seconds. Neither run
+isolates the cause of the capture failure.
+
+The control displayed an existing photo before its shell
+script exited with status 2. The harness was edited during
+that run and Bash encountered a parse error near the end,
+so the final shell check was unverified. The follow-up at
+`s76-sd-retry-regression.k3XxBT/` executes a saved copy of
+the harness to keep the running input stable.
+
+The saved-harness follow-up confirmed SD insertion, removal
+and reinsertion, including the mounted image path. The SD
+check still failed at its guest shell liveness condition.
+With the image reinserted and the slot reported present,
+the capture check found no additional JPEG after 301 seconds.
+The follow-up also failed to select a playback buffer after
+three PLAY attempts. Its final guest shell check passed, and
+`run.rc` reports six failed checks.
+
+A separate cold-start diagnostic at
+`s76-cold-capture-diagnostic.q35b1p/run.log` ran the same
+candidate and SD fixture with `-n 0 -c`. Its SD checkpoint
+passed and stock shooting saved two new JPEG/ARW pairs.
+The first JPEG appeared 40 seconds after the shutter.
+The early panel, guest-clock and MENU checks still failed.
+The third PLAY attempt selected a visible playback buffer.
+An independent read of the SD image listed both new pairs,
+and both JPEG headers reported 5456×3064.
+
+After NAND archival finished, the full `-n 3 -c` run at
+`s76-post-archive-regression.V24UB5/run.log` reported zero
+failed checks in 394 seconds. It passed boot display, clock
+rate, MENU, three HOT wakes, the restored five-minute timer,
+MTP, SD, two new JPEG/ARW pairs, playback, and the final
+shell check. The temporary VM directory was removed.
+The outer command session ended with status 143 after the
+summary and did not write its separate `run.rc`.
+
+### Sweep Panorama in QEMU
+
+The overlay includes opt-in Apollo motion, sweep synchronization and
+VFX primary-write interrupt handling. The Standard/Right run used
+a 26-pixel translation of the live-view luma fixture for each frame:
+
+```sh
+A5K_QEMU=packages/emulator/qemu/build-linux-acc/qemu-system-arm.integrated-panorama \
+    packages/emulator/run.sh \
+    -global cxd90014-aif.lv-source=sweep:26 \
+    -global cxd90014-sa.apollo-motion=on \
+    -global cxd90014-sa.apollo-jpeg-scene=on \
+    -global cxd90014-campig.sweep-sync=on \
+    -global cxd90014-aif.vfx-primary-irq=on
+```
+
+The pinned binary SHA-256 is
+`90edc056c3dee84be18c93dfe6a2dcb0fdf85765f97f49c0e01c803d1145e8af`.
+Stock and guarded CFW saved identical decoded 8192 × 1856
+panoramas, and the guarded NAND hash matched through shutdown.
+A serial regression with the options off finished with zero
+failed checks in 488 seconds, including three HOT resumes,
+MTP, SD reinsertion, and strict JPEG/ARW decode. It required
+one extra physical shutter input after the first input produced
+no new files. This intermittent first-shot behavior remains open.
+See [the sweep panorama evidence](../../../docs/RE/imaging/0014.%20sweep-panorama-notification-and-save-path.md).
+
+To inject a separate grayscale scene, use
+`qemu-system-arm.panorama-pgm` and add
+`-global cxd90014-aif.sweep-source=/path/to/scene.pgm`.
+The Wide/Left test used `lv-source=sweep:-42` and produced a strictly
+decodable 12416 × 1856 frame from the PGM. The pinned binary SHA-256 is
+`e9d9953bb4f739951cdc20a05c436207477870ef8619cd2ede60644cf4ad0dd6`.
+
+For Up/Standard, use `qemu-system-arm.panorama-vertical` with
+the Standard/Right command above, replace the live-view option with
+`-global cxd90014-aif.lv-source=sweep:-22`, and add both
+`-global cxd90014-aif.sweep-vertical=on` and
+`-global cxd90014-sa.apollo-vertical=on`. Select Up and Standard
+on the stock shooting menu before pressing the shutter. The pinned
+binary SHA-256 is
+`176970d9994f9e3224472f6b3a53b3b0440f98b84237af582eb7c43831531a76`.
+The stock replay saved a decodable 3872 × 2160 JPEG with EXIF
+Orientation 6 and retained all four existing card media hashes.
+
+To use RGB input, run `qemu-system-arm.panorama-color` and
+pass a binary PPM through `-global cxd90014-aif.sweep-source=/path/to/scene.ppm`.
+For Wide/Left use `lv-source=sweep:-42` with the same motion,
+scene, synchronization and IRQ options as the horizontal example.
+The stock trial produced a 12416 × 1856 JPEG from 55 input
+frames. Sampled decoded RGB differed from the PPM by a mean
+absolute error of 0.803 per channel. The pinned binary SHA-256 is
+`1be428ecaad552b6755c05fa03b88179eeb0b34395f24fb76ebc4978efa85445`.
+With the panorama options off, the same binary passed the
+371-second stock regression with zero failures, three HOT
+resumes, MTP, SD reinsertion and native playback. The first
+shutter input saved two JPEG/ARW pairs. Both JPEGs decoded
+and both ARWs unpacked independently.
+
+### Grayscale timer stills
+
+With the current a5000 overlay, pass `-M ccnr-gray=on` and
+`-global cxd90014-aif.raw-source=/path/to/scene.pgm` to
+`run.sh`. The option is off by default and is applied at
+machine creation. Select Landscape and the two-second drive
+timer in the camera menus, then half-press and fully press
+the shutter. The grayscale model follows the observed
+CamCore/RC and APL/VFX descriptor pairs. The stock camera
+saved one JPEG/ARW pair on each of two physical-input runs,
+choosing a different APL route on each run.
+
+With CCNR and scene options off, the same binary passed
+`a5k_regress.sh -n 3 -c` in 377 seconds, with three HOT
+resumes, USB MTP, SD reinsertion and native playback.
+Two new JPEGs decoded, both ARWs unpacked independently,
+and the four original card files retained their hashes.
+The verified binary SHA-256 is
+`47f2d95ccd451cb2bf14d55269e178921ee4ade61c79ca7128553d56434725ae`.
+
+The model produces luma from the supplied RAW scene and
+uses neutral chroma. See
+[the still development evidence](../../../docs/RE/emulator/RE_RAW_DEVELOP.md#grayscale-ccnr-during-native-still-development).
+
+### Stock MP4 recording with modeled inputs
+
+The Linux overlay includes an opt-in movie profile. It uses the native
+recording application and MP4 writer with a modeled 48 kHz stereo
+microphone and an AVC IDR fixture. On the verified cold run, the physical
+Movie key started and stopped a recording. The native writer saved an
+eight-second MP4 with 240 video samples and 375 audio samples. Every
+decoded video frame matched the fixture, and strict FFmpeg decoding
+passed for both tracks. The original stills and the two FAT32 copies
+matched. The stock gallery accepted the unmodified recording and began
+AVC decoding. The panel stayed at 0:00:00 while the model awaited decoder
+completions. Recording from live scene pixels remains open.
+
+Use a copy of the stock NAND and a disposable FAT32 card with Movie
+Audio Recording enabled. Build the packaged overlay first, set
+`A5K_QEMU` to that build, and use FFmpeg on the host PATH for the
+opt-in AAC encoder. From `packages/emulator`:
+
+```sh
+A5K_DET=1 A5K_LENS=ekit ./run.sh -display none -M shoot-mode=m \
+    -monitor tcp:127.0.0.1:57131,server,nowait \
+    -global cxd90014-vph.syshs-frame-pulse=on \
+    -global cxd90014-vph.sysv-subcount=on \
+    -global cxd90014-sa.avc-boot-version=on \
+    -global cxd90014-sa.avc-idr-report=on \
+    -global cxd90014-sa.avc-idr-sync-metadata=on \
+    -global cxd90014-sa.avc-release-watermark=on \
+    -global cxd90014-sa.avc-release-delay=2 \
+    -global cxd90014-sa.avc-mp4-spans=on \
+    -global cxd90014-sa.avc-parameter-metadata=on \
+    -global cxd90014-sa.sa3-install-source-c=on \
+    -global cxd90014-sa.sa3-aac-setup=on \
+    -global cxd90014-sa.sa3-aac-heartbeat=on \
+    -global cxd90014-sa.sa3-aac-encode=on \
+    -global cxd90014-regfile.audioip-capture=on \
+    -global cxd90014-aif.spica-output-marker=on \
+    -global cxd90014-spica.paired-completion=on
+```
+
+Send the Movie key with `sendkey r 400` once to start and again to stop.
+Check native finalization and sync the guest's card before extracting the
+MP4. The REC overlay can remain visible after finalization. A run that
+misses native PCM admission may produce an MP4 with zero samples. Detect
+this by counting decoded frames for each track. The packet trace,
+successful native file, and counterexamples are documented in
+[Movie recording RE](../../../docs/RE/movie/0003.%20record-dataflow-and-playback-paths.md).
+
+For the AVCHD audio diagnostic, use the same AudioIp
+capture and SA3 setup flags and enable
+`-global cxd90014-sa.sa3-ac3-encode=on`. Select AVCHD
+in the stock camera menu. The guest consumed native
+AC-3 start and stop responses, and the guest ES ring
+contained strictly decodable 48 kHz stereo frames.
+Continuous, multiplexed MTS recording remains open.
+
+### AudioIp channel 2 WAV output
+
+Pass these additional QEMU arguments to enable the experimental
+playback DMA.
+
+```bash
+-audiodev wav,id=a5k-audio,path=audioip-playback.wav,out.frequency=48000,out.channels=2,out.format=s16 \
+-global cxd90014-regfile.audiodev=a5k-audio \
+-global cxd90014-regfile.audioip-playback=on
+```
+
+The model feeds the WAV backend from the guest's channel-2
+ring after the firmware issues mode `0x7D` and kicks the
+channel. QTest checked the read cursor, ring wrap, Stop and
+byte-exact 48 kHz stereo PCM output. Native gallery playback
+has yet to reach the channel start in the current replay.

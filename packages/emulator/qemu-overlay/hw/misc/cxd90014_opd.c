@@ -69,6 +69,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(CxdOpdState, CXD_OPD)
 #define OPD_CTRL    0x00C
 #define OPD_START   0x2u
 #define OPD_NUNIT   4
+#define OPD_DETSA_UNIT       3
+#define OPD_DETSA_COMMAND    0x0310
+#define OPD_DETSA_TOKEN      0x1168
+#define OPD_DETSA_ATTRIBUTE  6u
+#define OPD_DETSA_START      0x4u
+#define OPD_FACE_START       0x08u
+#define OPD_FACE_STOP        0x09u
+#define OPD_FACE_STOPPED     0x40u
 
 static const hwaddr opd_unit[OPD_NUNIT] = { 0x100, 0x140, 0x200, 0x300 };
 
@@ -79,6 +87,11 @@ struct CxdOpdState {
     uint64_t base;
     uint32_t start_us;
     QEMUTimer *done;
+    QEMUTimer *face_stop_done;
+    uint32_t face_token;
+    uint32_t face_sequence;
+    bool face_detector_stop;
+    bool face_stop_reported;
     qemu_irq irq[OPD_NUNIT];
 };
 
@@ -89,6 +102,52 @@ static void opd_update(CxdOpdState *s)
     for (int k = 0; k < OPD_NUNIT; k++) {
         qemu_set_irq(s->irq[k], (R(opd_unit[k] + 4) &
                                  R(opd_unit[k] + 8) & 0xFF) != 0);
+    }
+}
+
+static void opd_face_reset(CxdOpdState *s)
+{
+    s->face_token = 0;
+    s->face_stop_reported = false;
+    timer_del(s->face_stop_done);
+}
+
+static void opd_face_stop_done(void *opaque)
+{
+    CxdOpdState *s = opaque;
+
+    if (!s->face_token ||
+        R(OPD_DETSA_COMMAND) != (s->face_sequence | OPD_FACE_STOP)) {
+        return;
+    }
+    s->face_stop_reported = true;
+    R(opd_unit[OPD_DETSA_UNIT] + 4) |= OPD_FACE_STOPPED;
+    opd_update(s);
+}
+
+/* Stock keeps the IRQ70 token from command 8 until result or stop. */
+static void opd_face_command(CxdOpdState *s)
+{
+    uint32_t command = R(OPD_DETSA_COMMAND);
+    uint32_t sequence = command & ~0xffu;
+
+    switch (command & 0xffu) {
+    case OPD_FACE_START:
+        opd_face_reset(s);
+        s->face_token = R(OPD_DETSA_TOKEN);
+        s->face_sequence = sequence;
+        break;
+    case OPD_FACE_STOP:
+        if (s->face_token && sequence == s->face_sequence &&
+            !s->face_stop_reported && !timer_pending(s->face_stop_done)) {
+            timer_mod(s->face_stop_done,
+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      (int64_t)s->start_us * SCALE_US);
+        }
+        break;
+    default:
+        opd_face_reset(s);
+        break;
     }
 }
 
@@ -147,12 +206,19 @@ static void opd_done(void *opaque)
 {
     CxdOpdState *s = opaque;
     uint32_t units = 0;
+    bool detsa_pending = (R(OPD_CTRL) & OPD_DETSA_START) &&
+                         R(OPD_DETSA_COMMAND) == OPD_DETSA_ATTRIBUTE &&
+                         R(OPD_DETSA_TOKEN);
 
     if (R(OPD_MODE) & OPD_MODE_ZONES) {
         opd_write_result(s);
     }
 
     for (int k = 0; k < OPD_NUNIT; k++) {
+        /* A frame interrupt on this unit would consume the DetSA token. */
+        if (k == OPD_DETSA_UNIT && (detsa_pending || s->face_token)) {
+            continue;
+        }
         if (R(opd_unit[k] + 8) & 0xFF) {
             R(opd_unit[k] + 4) |= 1;
             units |= 1u << k;
@@ -234,6 +300,11 @@ static void opd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
                       " = 0x%x (mask 0x%x)\n", s->base + w, v, m);
     }
     R(w) = (R(w) & ~m) | (v & m);
+    if (s->face_detector_stop && w == OPD_DETSA_COMMAND) {
+        opd_face_command(s);
+    } else if (w == OPD_DETSA_TOKEN && s->face_token && s->face_token != R(w)) {
+        opd_face_reset(s);
+    }
 }
 
 static const MemoryRegionOps opd_ops = {
@@ -250,6 +321,7 @@ static void opd_reset(DeviceState *dev)
 
     memset(s->r, 0, sizeof(s->r));
     timer_del(s->done);
+    opd_face_reset(s);
     opd_update(s);
 }
 
@@ -264,12 +336,15 @@ static void opd_init(Object *obj)
         sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq[k]);
     }
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_done, s);
+    s->face_stop_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_face_stop_done, s);
 }
 
 static const Property opd_props[] = {
     DEFINE_PROP_UINT64("base", CxdOpdState, base, 0xF3030000), /* log */
     /* hypothesis: completion delay, see header */
     DEFINE_PROP_UINT32("start-us", CxdOpdState, start_us, 1000),
+    DEFINE_PROP_BOOL("face-detector-stop", CxdOpdState, face_detector_stop,
+                     false),
 };
 
 static void opd_class_init(ObjectClass *klass, const void *data)

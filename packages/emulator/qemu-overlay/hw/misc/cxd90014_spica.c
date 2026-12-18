@@ -78,6 +78,7 @@ struct CxdSpicaState {
     uint64_t base;
     uint32_t fallback_us;
     bool running;                   /* path A job in flight */
+    bool paired_completion;
     bool b_armed;                   /* path B job in flight */
     uint32_t jobs;
     QEMUTimer *t_fallback;
@@ -130,9 +131,19 @@ static void sp_aif_done(void *opaque, int n, int level)
 {
     CxdSpicaState *s = opaque;
 
-    if (level) {
-        sp_end(s, false);
+    if (!level) {
+        return;
     }
+    if (n == 1) {
+        /* Movie path A programs channels 0 and 2, path B programs 1.
+         * The group has completed all three before this pulse. */
+        if (s->paired_completion && s->running && s->b_armed) {
+            sp_end(s, false);
+            sp_end(s, false);
+        }
+        return;
+    }
+    sp_end(s, false);
 }
 
 static uint64_t sp_read(void *opaque, hwaddr off, unsigned size)
@@ -207,11 +218,12 @@ static void sp_init(Object *obj)
     memory_region_init_io(&s->mr, obj, &sp_ops, s, "cxd90014-spica", SP_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
-    qdev_init_gpio_in(DEVICE(obj), sp_aif_done, 1);
+    qdev_init_gpio_in(DEVICE(obj), sp_aif_done, 2);
     s->t_fallback = timer_new_ns(QEMU_CLOCK_VIRTUAL, sp_fallback_timer, s);
 }
 
 static const Property sp_props[] = {
+    DEFINE_PROP_BOOL("paired-completion", CxdSpicaState, paired_completion, false),
     DEFINE_PROP_UINT64("base", CxdSpicaState, base, 0xF3810000), /* log */
     DEFINE_PROP_UINT32("fallback-us", CxdSpicaState, fallback_us, 5000), /* [H] */
 };

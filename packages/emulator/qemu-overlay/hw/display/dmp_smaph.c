@@ -465,6 +465,21 @@ static void p3d_texel(SmaphState *s, unsigned unit, unsigned level, int x,
         r = p[3] / 255.0f; g = p[2] / 255.0f; b = p[1] / 255.0f;
         a = p[0] / 255.0f;
         break;
+    case 24: {  /* Packed Cb/Y/Cr/Y, exposed to the shader as Cr/Y/Cb. */
+        unsigned peer = x ^ 1;
+        uint8_t other = 128;
+
+        if (peer < aw) {
+            size_t offset = (t[10] & 0x1000)
+                ? (size_t)y * aw + peer : tiled_index(peer, y, aw);
+            address_space_read(&address_space_memory, base + offset * bpp,
+                               MEMTXATTRS_UNSPECIFIED, &other, sizeof(other));
+        }
+        r = (x & 1 ? p[0] : other) / 255.0f;
+        g = p[1] / 255.0f;
+        b = (x & 1 ? other : p[0]) / 255.0f;
+        break;
+    }
     case 25:    /* GL_RGBA/UNSIGNED_BYTE: bytes R G B A [hypothesis] */
         r = p[0] / 255.0f; g = p[1] / 255.0f; b = p[2] / 255.0f;
         a = p[3] / 255.0f;
