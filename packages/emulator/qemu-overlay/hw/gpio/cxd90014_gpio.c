@@ -21,7 +21,10 @@
  * (observed dir5 = 0x4000, out5 = 0x4010), so the direction semantics of
  * +0x00 are not settled [?].
  * Pin interrupts (gpiopin_to_irq): p0.0..15 -> GIC 121+pin, p0.16 -> 144,
- * p1.0..6 -> 137+pin; pulsed on every edge of the pin.
+ * p1.0..6 -> 137+pin; pulsed on every edge of the pin, except the shutter
+ * lines: av-cam uses p0.11 and p0.13 only for a press and p0.1 and p1.5 only
+ * for a release (docs/RE/emulator/RE_ENGINE_TICK.md section 12.1), so each
+ * one follows a single edge.
  */
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
@@ -92,7 +95,14 @@ static void pulse(GpioState *s, int port, int pin)
 
 static void edges(GpioState *s, int p, uint32_t before)
 {
-    uint32_t ch = before ^ pin_in(s, p);
+    uint32_t now = pin_in(s, p), ch = before ^ now;
+
+    if (p == 0) {
+        ch &= ~(now & ((1u << 11) | (1u << 13)));   /* press: falling only */
+        ch &= ~(~now & (1u << 1));                  /* S1 release: rising only */
+    } else if (p == 1) {
+        ch &= ~(~now & (1u << 5));                  /* S2 release: rising only */
+    }
     for (int b = 0; ch; b++, ch >>= 1) {
         if (ch & 1) {
             pulse(s, p, b);

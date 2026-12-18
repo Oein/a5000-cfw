@@ -116,6 +116,28 @@ PYFRAME
   printf '[%ss] note: %s screen dump unavailable after three attempts\n' "$(el)" "$1" >&2
   return 1
 }
+# Wait until the shooting screen shows the remaining-shots counter (white digits next to the
+# card icon; "NO CARD" and the "----" placeholder are orange).  A shutter press before that is
+# refused by the stock firmware and never retried.  Prints the seconds waited.
+card_ready(){
+  local t=$(date +%s) path="$W/card_ready.ppm"
+  while :; do
+    rm -f -- "$path"
+    mon "screendump $path" >/dev/null
+    if python3 -I - "$path" 2>/dev/null <<'PYCARD'
+import pathlib, sys
+head, size, _, px = pathlib.Path(sys.argv[1]).read_bytes().split(b"\n", 3)
+w, h = map(int, size.split())
+assert (w, h) == (640, 480) and len(px) == w * h * 3
+lit = sum(min(px[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 200
+          for y in range(36) for x in range(60, 240))
+raise SystemExit(lit <= 500)
+PYCARD
+    then echo $(( $(date +%s) - t )); return 0; fi
+    [ $(( $(date +%s) - t )) -ge "$1" ] && { echo $(( $(date +%s) - t )); return 1; }
+    sleep 1
+  done
+}
 # shell-dead auto-diagnosis (RE_EMULATOR_FIDELITY.md section 7): what is down -- the VM,
 # the host socket, the guest UART (PL011 UART2 0xF2002000: FR/CR/IMSC/RIS, side-effect free
 # reads; DR is never read), or the guest itself (kernel log tail via the monitor)
@@ -376,7 +398,7 @@ if [ -n "$SD" ]; then
   read -r hc _ <<<"$(frame cardout)"
   sd_checkpoint removed false; removed=$?
   [ "$hc" != "$hi" ] || echo "[$(el)s] note: card out/in frames identical"
-  if [ "$inserted" = 0 ] && [ "$removed" = 0 ] && T=10 gsh 'echo SHOK' | grep -qx SHOK; then
+  if [ "$inserted" = 0 ] && [ "$removed" = 0 ] && shell_up 60; then
     ok "sd: card in/out, shell alive (frames $hi $hc)"
   else
     bad "sd: card in/out"
@@ -418,7 +440,13 @@ if [ $CAP = 1 ]; then
     bad "capture: could not record the pre-shutter inventory"
     exit "$FAIL"
   fi
-  awake "the shutter"; key half 300 6
+  awake "the shutter"
+  if waited=$(card_ready 120); then
+    echo "[$(el)s] card: shots counter shown ${waited}s after the last card step"
+  else
+    bad "capture: card not recognised (no shots counter in ${waited}s)"; frame card_not_ready >/dev/null
+  fi
+  key half 300 6
   key full 800 2; t=$(date +%s); j1=$j0   # S1 then S2: a shorter press ends before AF releases
   jn=-
   while [ $(( $(date +%s) - t )) -lt 300 ]; do

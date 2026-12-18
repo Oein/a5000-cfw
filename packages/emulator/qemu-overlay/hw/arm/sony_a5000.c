@@ -365,9 +365,15 @@ static void a5k_write_stub(void)
      *    callback per p0.16 edge; as level inputs held for the GPIO pulse
      *    they re-entered ~30x per edge and raced the command exchange's
      *    data phase (RE_ENGINE_START.md section 2.4) [hypothesis];
+     *  - and for the shutter lines p0.1/p0.11/p0.13/p1.5 (IRQ 122, 132,
+     *    134, 142: ICFGR7 bit 21, ICFGR8 bits 9, 13, 29): the handlers mask
+     *    the pair and open the opposite line afterwards, so an edge that
+     *    arrives while a CPU is busy has to stay pending.  As level inputs
+     *    the 1 ms GPIO pulse could pass unseen and the press was lost
+     *    (docs/RE/emulator/RE_ENGINE_TICK.md section 12.6) [hypothesis];
      *  - r0 = 0, r1 = machine id, r2 = tags, jump to the kernel.
      */
-    uint32_t stub[A5K_STUB_TABLE + 56] = {
+    uint32_t stub[A5K_STUB_TABLE + 58] = {
         0xe59f3048,             /* ldr r3, =0xF8001820        */
         0xe59f4048,             /* ldr r4, =0xF8001900        */
         0xe28f605c,             /* add r6, pc, #0x5c (table)  */
@@ -378,9 +384,9 @@ static void a5k_write_stub(void)
         0xe59f3034,             /* ldr r3, =0xF8001C18 (ICFGR6) */
         0xe59f5034,             /* ldr r5, =0x28A0            */
         0xe5835000,             /* str r5, [r3]               */
-        0xe3a055a0,             /* mov r5, #0x28000000        */
+        0xe59f511c,             /* ldr r5, =0x28200000        */
         0xe5835004,             /* str r5, [r3, #4] (ICFGR7)  */
-        0xe3a05b02,             /* mov r5, #0x800             */
+        0xe59f5118,             /* ldr r5, =0x20002A00        */
         0xe5835008,             /* str r5, [r3, #8] (ICFGR8)  */
         0xe3a05002,             /* mov r5, #2                 */
         0xe583500c,             /* str r5, [r3, #12] (ICFGR9) */
@@ -405,6 +411,8 @@ static void a5k_write_stub(void)
         }
         stub[A5K_STUB_TABLE + i] = w;
     }
+    stub[A5K_STUB_TABLE + 56] = 0x28200000;     /* ICFGR7 */
+    stub[A5K_STUB_TABLE + 57] = 0x20002a00;     /* ICFGR8 */
     for (size_t i = 0; i < ARRAY_SIZE(stub); i++) {
         stub[i] = cpu_to_le32(stub[i]);
     }
@@ -412,7 +420,7 @@ static void a5k_write_stub(void)
      * blobs: a5k_boot_reset() writes it on every reset (normally
      * A5K_KERNEL_ADDR; the updater core enters elsewhere) */
     rom_add_blob_fixed("a5k.stub", stub, A5K_STUB_ENTRY * 4, A5K_STUB_ADDR);
-    rom_add_blob_fixed("a5k.stub-gicd", &stub[A5K_STUB_TABLE], 56 * 4,
+    rom_add_blob_fixed("a5k.stub-gicd", &stub[A5K_STUB_TABLE], 58 * 4,
                        A5K_STUB_ADDR + A5K_STUB_TABLE * 4);
 }
 

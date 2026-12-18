@@ -343,3 +343,34 @@ screendumps" was investigated and traced to the observation method, not the devi
   (bytes 1-63) found key events only in bytes 28/29 (CAkey1: PLAY, MENU, UM_CONNECTOR_POWER, FLASH_POPUP).
 - Trace event `cxd90014_gpio_in(port, value)` for pin-data reads. Polled ports are P0, P3, P5 and P10 only.
 - `tools/mksd.py OUT.img [GiB]`: blank SD-spec SDHC image (written under `data/`, which is gitignored).
+
+### 12.6 A half press was sometimes lost: the shutter interrupts must be latched edges
+**Symptom.** A 350 ms `S` press was ignored in 1 of 25 tries on stock and in 2 of 33 on the CFW (pinned `b5663e8`).
+In a traced CFW miss no 0x15010022 event was created.
+
+**Firmware.** The av-cam interrupt table at 0x43E95234 gives each line one purpose, which settles the `[?]` in 12.1:
+
+| IRQ | Pin | Handler | Queued event | Meaning |
+|---|---|---|---|---|
+| 122 | p0.1 | 436FCB84 | 1 | S1 released |
+| 132 | p0.11 | 436FCC0C | 0 | S1 pressed |
+| 142 | p1.5 | 436FCBC8 | 3 | S2 released |
+| 134 | p0.13 | 436FCC50 | 2 | S2 pressed |
+
+Each handler masks both lines of its switch and queues the event. The task `436FC844` waits for the debounce time, reads
+the level again (`436FC780`), sends the key and opens the opposite line. If the level does not match, it opens the same
+line again. An idle camera therefore has only the press lines open. The GICD dump of the real camera agrees: 132 and 134
+are enabled, 122 and 142 are not, and none of the four is pending.
+
+**Model error.** The GPIO model pulsed both lines for 1 ms on every edge, and the GIC had them as level inputs. A pulse
+that no CPU took within that 1 ms left nothing pending, so the press was dropped.
+
+**Fix.** `cxd90014_gpio.c` raises 132 and 134 only on the falling edge and 122 and 142 only on the rising edge. The boot
+stub sets the four as edge-triggered (ICFGR7 `0x28200000`, ICFGR8 `0x20002A00`). The trigger type is a hypothesis: the
+dump ends before the ICFGR registers. It fits the mask-and-reopen protocol and the missing pending bit on IRQ 122, which
+a level input would show while the button is released.
+
+**Check.** With the fix, 100 of 100 half presses of 350 ms closed the stock menu. At the earlier rate (3 of 58) that
+would happen by chance about 0.5 % of the time. The three-wake capture regression then passed all 11 checks, with two new
+JPEG/ARW pairs. The tested binary (`emu-track/qemu.s1edge` in recovery) also contained the lens turnaround and one-shot
+timer changes. This may also explain the intermittent lost shutter press in that regression, which has not been traced.
