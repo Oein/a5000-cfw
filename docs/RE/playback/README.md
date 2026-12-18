@@ -17,3 +17,5 @@ Reverse engineering of the stock handling paths for playback (movie playback) an
 The [pinned stock MP4 trace](<0001. video-playback.md#8-pinned-stock-mp4-playback-trace>) follows the registered synthetic clip through decoder open and picture-buffer exhaustion. The retained SA0 startup image confirms that the DSP loads its next branch target independently of the table-pointer mailbox. The stock resident relocates its second stage and configures separate windows for the following descriptor and code.
 
 The [stock-recorded MP4 gallery replay](<0001. video-playback.md#816-stock-recorded-mp4-first-sample-admission>) identified an earlier issue in the recorder output: the empty video sync-sample table causes first-sample rejection despite decodable IDR access units.
+
+[YC compression on the panel path](<0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>) corrects the luma-only reading of movie frames: the one-byte-per-pixel panel format is hardware-compressed colour, written through `F3802000` (movie) or `F388E000` (live view) and expanded by the VPH reader at `F3442000`.

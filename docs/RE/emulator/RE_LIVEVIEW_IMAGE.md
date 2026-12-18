@@ -228,6 +228,10 @@ image data in this mode: ch17 is never started, and the RC reads straight from t
 
 ## 3. Open question that matters for colour
 
+> **Resolved (2026-12-18).** Neither possibility below applies. The one-byte-per-pixel plane is hardware-compressed YC
+> 4:2:2: the writer unit `F388E000` and the VPH reader unit `F3442000` both run with bypass 0 in live view. Details and
+> register readings: [YC compression on the panel path](<../playback/0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>).
+
 On a real a5000 the live view is in colour. In the emulator the firmware asks the RC for one 1 B/px plane
 (param[24] = 1) and the pin reaches VDF without C information. In `436607E0` the pin's C sub-info is absent, so
 `desc+16` is left at 0 and `desc+64` is never set to 1/128. The possibilities:
