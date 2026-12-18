@@ -484,3 +484,374 @@ Results (fresh NAND clone, cold loader with §7.1, `A5K_SHELL`, probes of §9; b
 Open items: stop 3 (§6) is unchanged RE; the HOT-resume regression (idle suspend + lever) is the known host-load
 engine race (`RE_ENGINE_OOPS.md`), seen on both this build and the stock binary under a loaded host — re-test on an
 idle host.
+
+## User-supplied ILCE-5000 RAW comparison
+
+Three original ARW samples and the pinned emulator's guarded Date Form
+capture share the same TIFF RAW SubIFD layout. Each declares 5504 × 3656
+samples, 12 bits per sample, Sony compression 32767, a 2 × 2 RGGB
+pattern, and one 20,122,624-byte RAW strip. Strip offsets vary between
+files and were read from tag 273.
+
+Each supplied sample has more than 19.4 million nonzero bytes in that
+strip. The captured emulator reference has zero nonzero bytes in the
+same-length strip. The earlier stock/CFW emulator RAW-strip hash match
+therefore verifies equal output between the two paths but does not
+verify sensor data. The supplied files report 26 or 35 mm and f/3.5 or
+f/4.5. The pinned capture reports 0 mm and f/1.0. The full RAW-data
+pipeline remains open independently of the already verified JPEG path.
+
+LibRaw recognized all four as `sony_arw2_load_raw()`, unpacked each,
+and rendered 60,016,896 RGB8 bytes after applying orientation. The
+three reference images had 54.7 to 60.0 million nonzero RGB bytes.
+The emulator image rendered all black, independently confirming that
+the valid container does not yet carry a usable image.
+
+A host-only positive control replaced the empty strip in a copy of the
+emulator file with two bands of synthetic ARW2 packets. Each 16-byte
+packet used equal 11-bit extrema, distinct extrema indices, and zero
+deltas. The 5504 × 3656 strip retained its original length. LibRaw
+rendered the left and right samples as RGB (125, 30, 66) and
+(255, 79, 147), respectively. This validates an independently created
+strip against the existing container. It does not establish a camera
+DMA source or modify the emulator. See `raw-writer-trace.QQl6iU/`
+under emulator recovery.
+
+### Stock RAW write trace
+
+On pinned QEMU `a1c673d`, a cold stock capture trace recorded two still
+passes. Each programmed AIF group `0xF3002000` channel 3 with control
+`0x3` and row size `0x1580` (5504 bytes), at `0x99800000` and
+`0x92000000`. The adjacent IDT starts used mode 2 and geometry
+`0x15600E48` (5472 × 3656). A read-only HMP dump of 20,122,624 bytes
+at each programmed address after capture returned only zero bytes.
+
+An offline FAT32 cluster walk correlated each new ARW's TIFF strip
+with exactly 39,302 512-byte SD writes, covering the entire
+20,122,624-byte strip. Each recorded strip was all zero. The two
+preexisting ARWs had no overlapping writes in the trace. This shows
+that the new blank strips were written by the stock save path and
+locates two matching-size capture DMA buffers for a producer
+control. The post-capture dumps alone do not establish the buffer's
+contents at the moment the file writer reads it.
+
+An opt-in QEMU control on a detached `a1c673d` worktree supplied
+four levels of synthetic Sony ARW2 packets on the measured AIF
+group/channel when the two still buffers completed. QEMU recorded
+successful writes of 20,122,624 bytes to each destination. Normal
+stock shutter input saved two new JPEG/ARW pairs on the cloned card.
+Both new ARW strips matched the generated payload's SHA-256
+`79cd6ecf799fc3eb81f2475b9cd03156f9fcc11caa1e1edcb49909304d433e99`.
+The two preexisting blank files retained their baseline hash.
+LibRaw rendered both new images at 5472 × 3656. At quarter and
+three-quarter positions the upper RGB samples were (110, 25, 58)
+and (229, 69, 130), and the lower ones were (160, 44, 88) and
+(255, 79, 147). This confirms the measured DMA destination
+feeds the firmware's own ARW save path. The diagnostic uses only the
+two observed addresses and a fixed pattern. A scene-driven sensor
+and compression model remains open. See
+`raw-writer-trace.QQl6iU/candidate-run/` under emulator recovery.
+
+The diagnostic binary passed the full still capture and playback
+regression with zero failed checks in 368 seconds. PLAY reached the
+expected display buffer on the third attempt. The preview check is
+separate from LibRaw decoding. A post-capture register dump also
+confirmed row size `0x1580`, row count minus one `0xE47`, and zero
+stride skips and outer counts for the still destination.
+
+### Scene-driven still control
+
+The follow-up replaced the fixed test pattern with an opt-in PGM scene.
+It resamples the scene across the two CFA parities of each Sony ARW2
+block and encodes the extrema and quantized deltas. It uses the AIF
+destination register and requires the observed 5504-byte row size,
+3656 rows, and zero skips or outer counts before writing to DDR.
+The stock trace programmed three distinct destinations
+(`0x99800000`, `0x92000000`, and `0x93400000`) and saved three
+JPEG/ARW pairs. All three new RAW strips were the same
+`9332891fbc96dcc2485d286591ff1e59a180d1dcca31deace7ad02a0532f7480`
+SHA-256. Each had 10,614,416 nonzero bytes and 39,302 overlapping
+SD sector writes. An independent packet reader matched 14,848
+samples per file against the PGM within the encoded quantization.
+The two preexisting blank ARWs retained their original hash.
+See `raw-writer-trace.QQl6iU/scene-run/` under emulator recovery.
+
+LibRaw decoded all three scene-driven files at 5472 × 3656.
+The scene gradient rose in both axes, with RGB samples
+(99, 21, 51), (158, 43, 87), (141, 36, 76), and (203, 60, 114)
+from the upper-left, upper-right, lower-left, and lower-right
+quarter positions. All three DMA writes returned success.
+The stock capture and playback regression passed with zero
+failed checks in 217 seconds. The artifact wrapper initially
+looked for the DMA messages in the console log rather than the
+trace file. The completed checks above use the trace file and
+the extracted card files directly.
+
+The opt-in implementation is available locally as
+`eng-raw-still-scene` at `7b4b7ca` in the QEMU repository. Pass
+`-global cxd90014-aif.raw-source=/path/to/scene.pgm` with an
+8-bit binary PGM to enable it. The candidate currently models
+monochrome sample values with a fixed mapping. Color filters,
+exposure response and a shared scene across JPEG and RAW remain
+open.
+
+A higher-contrast repeat on `7b4b7ca` verified variable ARW2
+quantization. After a manual shutter retry, the stock firmware
+saved two new files. Each strip had 20,104,648 nonzero bytes and
+matched 14,848 sampled input values within its encoded quantization
+step, with a maximum step of 8 and 928 spatially varying blocks
+sampled per file. LibRaw decoded both at 5472 × 3656. The stock
+camera playback check passed. The independent jiffies ratio check
+failed (1.021–1.034, limit 1.02). The first shutter attempt did not
+save media. See `raw-writer-trace.QQl6iU/scene-texture-run/`.
+
+Integration candidate `720565f` on `eng-raw-display-integration`
+applies the opt-in scene source to `3327497`, which already
+contains the 4K photo path and portrait scanout changes. The
+conflict was confined to the common AIF completion path. The
+HDMI photo helper remains gated on the RC instance
+`0xF3881000`, and the RAW helper checks still instance
+`0xF3002000` and its configured scene before writing.
+Both helper bodies match their original source revisions.
+The standalone ARM system build linked successfully and
+identifies itself as `v10.1.0-107-g720565fa`. It was resumed
+in the same build directory after the first compilation was
+interrupted. The stock regression passed in 280 seconds with
+zero failed checks on that binary. One shutter input saved
+two new JPEG/ARW pairs without a retry. The RAW DMA wrote
+20,122,624 bytes at each of `0x99800000` and `0x92000000`.
+Each new ARW stripe had 20,104,648 nonzero bytes and 39,302
+overlapping SD sector writes. Both files decoded with LibRaw
+at 5472 × 3656, and each matched 14,848 input samples within
+packet quantization (maximum step 8). The two preexisting
+blank strips retained their original hash. The stock playback
+check passed. Artifacts are in
+`raw-display-integration.u1ZUPr/run/`.
+
+The same `720565f` binary passed a separate stock S76 trial
+with the RAW source disabled. Initial 1080p playback, the
+confirmation and settled 3840 × 2160 frame matched the prior
+stock references byte for byte. This run is documented in
+menu/0013 and `s76-raw-integration.oBZeAX/`.
+
+LibRaw 0.21.4 reported RGGB, black level 512 and maximum
+16383 in the unpacked sample domain for all three supplied
+camera ARWs and for both integrated-candidate ARWs. A sparse
+grid sampled 17,120 sites per CFA position per file. The
+camera examples had different distributions across R, G
+and B, whereas the grayscale fixture produced the same
+three sampled percentiles in all four positions (628,
+1816, 4864). These are scene measurements and do not
+establish sensor gains or a calibrated color transform.
+The audit reads the originals in place.
+
+The local follow-up `1c0de50` accepts an 8-bit binary PPM
+as a still-only RAW source. Its channels represent linear
+R, G and B sensor inputs. The model selects R/G/G/B by
+the programmed still raster position before ARW2 packing.
+The existing PGM mapping and live-view PGM input remain
+available. The fixed intensity mapping remains
+`128 + 6 × sample` in the packet domain. Color calibration
+and exposure response are open.
+
+The stock shutter regression with this RGB fixture passed
+in 210 seconds with zero failures. One press yielded two
+new JPEG/ARW pairs. Each RAW strip had 17,209,804 nonzero
+bytes and overlapped 39,302 recorded SD sector writes.
+LibRaw decoded both at 5472 × 3656. An independent packet
+reader matched 14,848 samples per file to the correct input
+channel at each RGGB position within the encoded step, up
+to 16. The grayscale control failed the same RGB sample
+check. The two original blank ARWs remained unchanged.
+Artifacts are in `raw-display-integration.u1ZUPr/run-color/`.
+
+The same `1c0de50` binary passed stock S76 with the color
+PPM option enabled. The three HDMI frames and the four
+existing media files matched the stock references. This
+separate playback trial is recorded in menu/0013 and
+`s76-color-raw-coexistence.uoAVKd/`.
+
+Follow-up `aa091f5` adds opt-in
+`-global cxd90014-sa.jpeg-scene=on`. The JPEG HLE borrows
+the still scene already loaded by the RAW AIF. It center-crops
+the scene to the requested JPEG aspect ratio and encodes
+RGB through YCbCr using the camera-supplied sampling,
+quantization and Huffman tables. The default JPEG path
+keeps its existing synthetic image. This shares an input
+scene and does not reproduce the camera's SPICA processing,
+color calibration or exposure response.
+
+A host test built from the new encoder function used a
+5456 × 3064 header generated by stock firmware. It emitted a
+4,003,309-byte scan that decoded successfully. Across 3,240
+RGB channel samples, mean absolute error against the input
+was 1.297. The old grayscale checkerboard gave 74.760 in
+the same check. The integrated binary identifies itself as
+`v10.1.0-110-g0719e583`. Its build required replacing a
+deprecated GLib function in the board console setup while
+retaining the same token substitution. The source, host
+JPEG and comparison are under
+`raw-display-integration.u1ZUPr/`.
+
+Stock capture and playback on `0719e58` passed in 228 s
+with zero failed regression checks. The retained SD image
+contained two new JPEG/ARW pairs, `_DSC6488` and
+`_DSC6489`. Both 5456 × 3064 JPEGs decoded and had a
+mean absolute error of 1.297 across 3,240 RGB channel
+samples per file against the shared input. LibRaw decoded
+the corresponding ARWs at 5472 × 3656. Each 20,122,624-byte
+RAW strip matched 14,848 color samples within a maximum
+quantization step of 16. All 39,302 sectors per strip were
+written during the run. Evidence is in
+`raw-display-integration.u1ZUPr/run-shared/`. The media
+extraction wrapper initially dropped the leading underscore
+from the JPEG names. Extracting from the retained SD image
+with the corrected names passed the pixel check.
+
+The two ARWs also contain viewable JPEG previews. In each
+file, the primary TIFF IFD points to a 1920 × 1080 preview
+and the next IFD points to a 160 × 120 thumbnail. Both
+decode from the stored offsets and sizes. Against the
+shared scene over 429 sampled channels per image, their
+mean absolute errors were 2.592 and 18.767, respectively.
+The earlier RGB-RAW-only run gave 74.783 and 78.280 at
+the same sample positions. The four new RAW strips across
+the two runs have the same SHA-256, so the larger ARW
+containers in the shared-scene run carry different preview
+JPEGs and the same sensor payload. See
+`run-shared/arw-previews.txt` and
+`run-shared/arw-previews-control.txt`.
+
+With both still-scene options enabled, the same binary
+passed a separate stock S76 trial on the reference card.
+The HDMI playback frame, confirmation frame and settled
+3840 × 2160 frame were byte-identical to the stock reference,
+and `0xF3440454` read `0x08700F00`. All four existing
+JPEG and ARW files kept their reference hashes through sync
+and shutdown. The trial used existing media and covers
+4K entry and output. Artifacts are in
+`s76-shared-jpeg-raw.WUEK2M/`.
+
+A separate stock boot used a copy of the card containing
+the two newly captured shared-scene pairs. The camera
+selected the newest still in ordinary HDMI playback
+and entered S76 with its Down shortcut. The confirmation
+frame matched the reference exactly. The 3840 × 2160
+output contained the captured color scene. Across 867
+interior RGB channel samples, mean absolute error
+against the saved JPEG was 11.993. The older reference
+card's 4K frame had 72.085 at the same positions.
+Before entering 4K, ordinary 1920 × 1080 HDMI playback
+showed the same capture in grayscale. The VPH model
+currently interprets HDMI rows as packed color only on
+its split-channel 4K path. Evidence is under
+`s76-shared-captured.k5zgnB/`.
+
+A read-only 1080p repeat captured the line descriptor
+and its DMA buffer at `0x9D400000`. The line input size
+in `0xF3440450` was 1920 × 1080 and channel 52 read
+3840 bytes per row. Interpreting that buffer as packed
+Cb Y Cr Y gave mean RGB error 2.978 over the same
+867 channels, confirming that the capture and decode
+already supply color to VPH. The isolated correction
+`0bce3f4` recognizes that one-channel packed layout
+alongside the existing split UHD layout. The register
+snapshot and host decode are under
+`s76-shared-captured-1080.XltHRY/`.
+
+The `0bce3f4` stock replay passed with the same captured
+card. At 1920 × 1080 the displayed color matched the
+saved JPEG with mean absolute RGB channel error 8.126
+over 867 samples, including the effect of display
+composition. The 3840 × 2160 frame was byte-identical
+to the pre-change frame. Confirmation, guest sync and
+host checks passed. Evidence is in
+`s76-shared-line-color.jQHdVh/`.
+
+On `0bce3f4`, a separate guarded CFW session opened
+the White Balance row with physical keys, returned to
+shooting on half-press and passed the full press to the
+stock shutter. Two new pairs, `_DSC6491` and `_DSC6492`,
+stayed stable on the card and decoded after shutdown.
+Each ARW matched 14,848 RGB-source Bayer samples
+within quantization, up to step 16. Each 5456 × 3064
+JPEG had mean absolute RGB channel error 1.297 across
+3,240 samples. Guest sync was acknowledged, lever OFF
+reached suspended, and NAND matched the guard-up hash
+after HMP quit. The SD overlay header and FAT12
+Backup.bin chain also passed. Artifacts are in
+`cfw-shared-color-capture.g4iq3o/`.
+
+A cold boot from copies of the guarded session's NAND
+and card loaded CFW again with the guard UP. Physical
+PLAY opened the CFW gallery with six media entries
+and highlighted `100-6492`. The two new captures
+appeared as color thumbnails. In each new thumbnail,
+15,519 of 16,128 sampled interior pixels had an RGB
+channel spread of at least 32. The four older fixture
+thumbnails had zero at that threshold. After lever
+suspension and HMP quit, the four new media files
+were byte-identical to those from the capture session.
+The second guard-up NAND hash and clean FAT12 overlay
+also passed. See `cfw-shared-cold.HD1wFF/`.
+
+The default configuration of `0bce3f4` passed
+`a5k_regress.sh -n 3 -c` in 374 s with zero failed
+checks. Both still-scene options were off. It completed
+three HOT resumes, restored the five-minute timer,
+reported ILCE-5000 over MTP, removed and reinserted the
+SD card, saved two new JPEG/ARW pairs, and passed the
+stock playback and final shell checks. RAW pixel content
+was validated separately with the scene options enabled.
+See `line-color-default-regression.eONHsl/`.
+
+## Grayscale CCNR during native still development
+
+The opt-in experiment uses the scene-backed RAW input to
+populate the three observed CamCore-to-RC atlas bands. The
+receiver validates the matching producer descriptor while it
+is armed. Waiting for RC completion could miss the first band
+after the CamCore group had completed and cleared its active
+descriptors. The model uses the scene-derived luma and neutral
+chroma for the packed atlas. Native color development remains
+open.
+
+The IIB allocator can choose either route for a physical
+Landscape timer capture. A stock trace observed CamCore control
+`0x803` paired with RC `0x2801`, APL output `0x60000020` and
+VFX input `0x801`. In a baseline that admitted only the 24-pixel
+job on route 0, VFX delivered 147,072 bytes and SPICA
+acknowledged the first APL IRQ before waiting at the 72-pixel
+job. The native descriptors then also armed a 64-pixel VFX
+job. Route 1 uses CamCore `0x10803`, RC `0x12801`, APL output
+`0x61000020` and VFX input `0x10801`.
+
+QTest on the matched-route candidate demonstrated atlas writes
+before RC completion for both corresponding CamCore/RC pairs.
+Crossed routes and inactive CamCore left the sentinel
+unchanged. A stock Landscape timer replay on the same binary
+selected route 1 and saved a JPEG/ARW pair. Its JPEG primary
+and preview matched the prior stock and guarded decoded pixel
+hashes. LibRaw unpacked the ARW at 5504 × 3656. Lever OFF
+reached native suspension and all four original SD media
+records retained their hashes.
+
+The next cold clone on that binary selected APL route 0
+while its CamCore/RC atlas used route 1. Native route-0 VFX
+transport completed the 24-, 72- and 64-pixel jobs and the
+stock firmware saved one JPEG/ARW pair with the same decode
+results as the route-1 run. Lever OFF reached suspended and
+the original media hashes matched after quit. The board and
+AIF sources from this candidate are in the repository overlay.
+
+The same integrated binary with CCNR and scene options off
+passed the three-HOT stock regression in 377 seconds. USB MTP,
+SD reinsertion, restoration of the five-minute timer, native
+playback and the final shell passed. The first normal shutter
+input saved two JPEG/ARW pairs. Both JPEGs decoded at
+5456 × 3064, both ARWs unpacked at 5504 × 3656, and the
+four original media hashes matched. See
+`ccnr-47f2d95-default-regression/`.
+
+See `ccnr-overlay-matched-routes/` and
+`s28-single-stream/f385-s09-dark-lv-{rebased,matched,matched-repeat}/`.

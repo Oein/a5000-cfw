@@ -1063,6 +1063,12 @@ certainty this pass — stopping at the spec per fidelity rules (force-posting t
 would fabricate state).
 
 **Precise next layer (ordered).**
+
+The later `e51a286` traces cover the working periodic
+lens replies and the A-mode focus calibration control.
+`0x4372A38C` uses F-number as an input to focus
+calibration. See `RE_EMULATOR_FIDELITY.md` §20.2–20.4.
+
 1. **Pin `4385BDB8`'s trigger.** It is table-dispatched; find the engine mode/sequence-manager decision that
    enables AE-control. Dynamic route: probe the AE/mode task around `4372A38C` (which *does* run) and walk to
    the enable decision; or resolve `4385BDB8`'s BL caller by forcing a clean Thumb disassembly of
@@ -1172,3 +1178,109 @@ P mode, no card, lens kit. Traced `a5k_lens_frame` / `a5k_lens_block` over 10 s 
 - Not resolved here. The clean NAND's focus mode (AF-S / AF-C / DMF / MF) was not read.
 - Stills still release (the M-mode capture check in `RE_EMULATOR_FIDELITY.md` §11).
 
+
+### Initialize restart with the kit lens
+
+S101 Initialize applied the native defaults and requested a cold
+restart. The kit-lens replay stayed at actual lens state C07 with
+target C05 and BL state/substate 07/0E. The empty-lens control
+completed its cold rebuild.
+
+With a successful shutdown-reply check at `0x436B9726`, the body
+enters `0x436B7BCC`. A high P2.10 sample at `0x436B7BD8`
+schedules a 5,000-count one-shot on channel 10
+(`0xF2403A00`, IRQ 163), with callback `0x43A4A861`. The callback
+posts payload `0xFF` with the mailbox call at `0x436BBECA`.
+The receiver at `0x43A4AA00` dispatches `0x436B8B10(2, 0xFF)`,
+which re-enters the BL state-7/substate-0E power-off poll at
+`0x436B9788`. The first low sample continues through `0x436B979E`.
+
+The pinned replay binary's source includes the one-shot START-bit
+clear and the lens model's P2.10 release after the `16 01` reply
+tail. A read-only capture can distinguish packet completion from
+timer delivery by correlating the block-16 exchange, P2.10 at
+`0xF2910210` bit 10, the ch10 match and IRQ callback, and the
+second native poll.
+
+The traced Initialize repeat observed block 0A, native event 4,
+block 16, and native event 5 in that order. The first GPIO sample
+was already low. Stock called `0x436B797C` and consumed the
+post-progress `0xFF` callback about 25.2 host ms later. The board
+acknowledged the power-off command, cleared DDR and IRAM, and
+entered stage 1 and stage 2 again. This run used target C06 at
+the observed dispatch. The earlier stalled snapshot had target
+C05 and actual C07. After a low sample, `0x436B797C` chooses
+substate 3 for C05 and substate 0 for the C06 case. Both reach
+the continuation on the next event, where C05 selects BL state
+8. The successful C06 trace therefore confirms packet and timer
+delivery on that path. The original C05 stall has no trace
+showing which boundary failed.
+
+A separate defaults-off CCNR run remained awake during its third
+APO cycle. The native power-off request was `0x300E`, step
+program `0x43B6F56E`, target `0x0C06`, actual `0x0C07`,
+and BL state/substate `07/00`. P2.10 input and the P2.11
+output latch were both low. Channel 10 START was clear
+and its compare register held `0x012C`. The active BL
+configuration at `0x43CC5B30` held `0x012C` at `+0x84`.
+
+On the post-progress path, `0x436B97A2` multiplies that
+configuration value by 100 and `0x436B97CE` arms the timer
+for 30,000 counts. The snapshot retained the earlier compare
+value. The initial state-7 entry at `0x436B8DE0` can also
+leave substate zero. The staged trace checks initial state
+entry, the P2.10 poll, both timer arm sites, and the native
+continuation separately. See
+`ccnr-overlay-default-order-regression/` in recovery.
+
+The lens model now releases P2.10 at the UART tail for
+block `16 03` as well as `16 01`. A stock Initialize
+trace with target C05 observed the native `16 03`
+formatter, followed by a low sample and lens progress.
+Stock and the UI-only CFW each completed the native
+Initialize cold reboot with factor 12 and later suspended
+on the power lever. Both retained the original four card
+files and matching FAT32 copies.
+
+The defaults-off platform regression on the linked
+overlay passed all checks in 433 seconds. It completed
+three hot APO cycles, MTP identification, card removal
+and reinsertion, two RAW+JPEG captures and still
+playback. Both JPEGs passed strict decode, both ARWs
+decoded at 5504×3656, and the seed media and FAT32
+copies matched. See `lens-c05-default-regression/`
+in recovery.
+
+The subsequent defaults-off build containing the face
+cancellation option again completed three hot APO
+cycles, MTP, SD replacement and still playback. Its
+initial automatic shutter produced no new file. A
+separate physical retry with a longer half and full
+press produced four JPEG/ARW pairs. The complete
+run took 569 seconds. All new files passed decode
+and the seed hashes and FAT32 copies matched.
+See `face-stop-default-regression/` in recovery.
+
+### SteadyShot capability
+
+`-M sony-a5000,lens=ekit` with
+`-global a5k-lens.stabilization-support=on` advertises the
+stabilization capability on the UART lens reply. Block 08
+byte `0x0C` feeds lens information `+0x50`. In the stock
+mode-4 branch, one at `0x436BAE4C` reaches byte `0x0D`
+of Lens Information notification `0x2053`. The middleware
+then applies state `0x1088` for parameter `0xA029`.
+With the option disabled the model preserves its previous
+zero reply and the tested stock kit fixture applies state
+`0x1089`, which produces the SteadyShot caution.
+
+The stock picker became available and physical keys changed
+On to Off. Full Backup comparison found two changes, both
+`02 → 00`, at `0x01070113` and `0x0107019F`. This
+verified capability advertisement and the setting path.
+Stock restored Off from NAND after lever suspension. The
+guarded CFW restored Off from the existing SD overlay
+after a same-card cold boot. Both physical pickers showed
+Off and agreed with both saved Backup bytes.
+Stabilization of a moving image requires separate modeling.
+See the S29 runs in [the acceptance report](../boot/0029.%20card-cfw-final-acceptance-emulator.md).

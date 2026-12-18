@@ -1,6 +1,222 @@
-# HANDOFF — 2026-12-15
+# HANDOFF — 2026-12-18
 
-Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.md` first; this file is only the state at the end of the session that ran 2026-12-13 … 2026-12-15.
+## Owner-requested stop
+
+All work on the hardware-free goal is paused. The root and both RE agents stopped
+their experiments and closed their QEMU sessions. No real camera was used. Changes
+remain in the local working tree. Update this handoff only when the owner asks.
+
+## Verified since December 17
+
+- **emuNAND and CFW.** The five guarded sessions, negative/recovery cases,
+  64-row settings sweep and 10 JPEG/ARW capture pairs passed. The guarded
+  tests compare NAND from guard-up to native suspend and QEMU exit, and
+  separately check the clean SD overlay, FAT32 mirrors and original media.
+  The complete 101-item stock/guarded behavior walk remains open. The
+  historical 99/101 tally includes availability checks.
+- **Core emulator.** The clean v10.1.0 overlay build passed the 381-second
+  stock suite with no failures, three HOT wakes, MTP, SD reinsertion and
+  two decoded JPEG/ARW pairs. Shutter, Auto Review in both aspect ratios
+  and AudioIp QTests passed. Evidence is in `canonical-Dec18-review/`.
+- **S35 Zebra.** Stock programs LCD MMIO `F3445120` to `0010F7DF` at
+  100 and `0010FFE9` at 100+. Off clears bit 20. The packaged optional
+  `cxd90014-vph.x-zebra-preview=on` rendered the configured luma window in
+  native and guarded shooting, and cleared on Off after guarded cold
+  recall. Stripe geometry and darkness are synthetic. NAND, overlay,
+  original media and FAT checks passed. See `s35-zebra-panel-stock/`,
+  `s35-zebra-render/` and `s35-zebra-guard-preview/`.
+- **S23/S37 Focus Magnifier.** Stock ×1.0 selection view timed out at
+  both 2 and 5 seconds. The guarded baseline expired and returned to
+  its CFW menu, whereas stock returned to shooting. The tested group
+  184 return fix now returns to the CFW shooting HUD. Exact ARM payload
+  `b9f0986b837f26384a4ee5b6dcda6beb860bf4ad3b828bd2935ed0b453efb200`
+  cold-restored 5 seconds from the SD overlay with `enroll=0`. The
+  native view timed out without further input, the CFW screen stack
+  returned from 2 to 1, and MENU opened normally afterward. Native
+  shutdown, NAND, overlay and media checks passed. Focus-ring trigger
+  and actual magnified crop/pan pixels remain open. See
+  `s37-magnifier-stock/` and `s37-magnifier-guard/`.
+- **S47–S53 shooting and controls.** Release w/o Lens blocked capture
+  while disabled and saved two decodable pairs per side while enabled.
+  Both stock and guard held 25 s with half-press AEL On during the
+  controlled 99-cell OPD change, then moved to 6 s on release. With
+  Off, they changed during the hold. The controlled OPD input is
+  isolated from the packaged model. The emulated hinge drove the
+  native three-second portrait timer and saved a pair on both paths.
+  S50 auto extraction Off and S51 native face list were matched.
+  S52 corrected five native shooting-key assignments while preserving
+  explicit SD CFW overrides. S53 verified the native still-mode
+  movie-button refusal. S55 confirmed all three lens-compensation
+  settings and cold recall. See boot/0029 for individual evidence.
+- **Wireless.** S56 selection, check and clear were pixel-identical
+  after the guarded test card ran native image DB repair. No transfer
+  was initiated. S60 On matched physical stock/guarded settings,
+  native-suspend persistence at `014D0000`, and guarded cold recall.
+  CFW now shows its own airplane glyph on live On and clears it on Off.
+  The separate glyph candidate's final Off shutdown stalled at C07.
+  Its NAND and media passed after host quit, and its previous On
+  overlay remained, so that run proves live Off only. See
+  `part2c-s56-imaged-handoff/` and `part2c-s60-airplane-physical/`.
+- **Imaging.** Scene-driven Standard/Right, Wide/Left and Up/Standard
+  panorama cases saved decodable files. Guarded Standard/Right and Up
+  matched the verified stock pixels, and Up survived guarded cold
+  recall. A separate stock Wide/Left color fixture passed. Additional
+  direction/size pairs, guarded color, actual subject crop, flash
+  exposure and full scene-driven AF/AE remain open. The user-supplied
+  ARWs were used read-only for format and geometry checks.
+- **Movie playback.** The repaired natural-stop experiment retired 180
+  AVC frames and 285 genuine AAC units. The ARM Stop target was 307,507
+  frames, the AudioIp output was 307,504, and the final 20,464 were a
+  repeat after 287,040 contiguous decoded frames. No diagnostic 0x66
+  response was supplied. Initial video and AAC PTS matched and the
+  nominal end measured 360 ticks, while the native Stop calculation
+  used 384 ticks including the known +2 format adjustment. The
+  correctly decoded 1440×1080 Y/C reaches the native path, but its
+  panel descriptor selects luma only. A color still verified packed
+  CbYCrY scanout. Playback color, natural exit and early MENU exit
+  remain open. See `s80-native-gallery-native-stop-target-reservations/`
+  and docs/RE/playback/0001.
+
+## Resume points
+
+All experiment paths below are relative to `packages/emulator/state/recovery/`.
+
+- **S63 Edit Device Name.** Stock changed `ILCE-5000` to
+  `ILCE-5000a` with physical keys and retained it on a fresh boot.
+  Keyboard Confirm left the 21-byte `013E0000` unchanged until parent
+  Confirm wrote the suffix. The guarded VM was stopped before editing
+  the name. The resumable pair in `part2c-s63-device-name/cfw/` is
+  intentionally retained. Its guard-up NAND, both FAT32 copies and
+  four originals passed the post-quit audit. Resume with the same card,
+  expect `enroll=0`, verify the default field, and use the guarded
+  warm and cold scripts to finish the physical twin. The experiment
+  has no external network or peer.
+- **S41/S42 Peaking.** The root collected the read-only Low/Red stock
+  settings and LCD register baseline in `s41-s42-peaking-panel-stock/`.
+  Both values read `01`. No peaking change or overlay renderer was
+  tested. The VM was quit on request, FAT and originals passed and the
+  raw clones were removed. Use the saved seed hashes and boot script
+  to reproduce the fixture if resumed.
+- **Movie Stop timing.** In
+  `s80-native-gallery-native-stop-target-reservations/`, use the staged
+  `next-video-eos-clock.{fn,txt}` to compare native queue put/retire with
+  the video-count epoch. Keep reservation callbacks `438AD7D8` and
+  `43A9E9DE` enabled. Omitting them causes an instrumentation-induced
+  one-frame failure and cannot be used as the firmware EOS control.
+- **Remaining acceptance.** Start with
+  `docs/AI_DOCS/0002.TODO.md` and
+  `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`.
+  The English and Korean README and `docs/assets/re-progress.svg`
+  reflect the current evidence.
+
+## Storage and shutdown
+
+Finished disposable inputs were removed after verification. Thirteen
+older root NAND clones and one playback NAND clone were compressed in
+place as adjacent `.zst` archives after checking the SHA-256 of the
+decompressed stream. The root manifests are `fdt-archived-clones.sha256`
+and `archived-nand.sha256` in recovery. Restore a writable copy with
+`zstd -d -o ORIGINAL ORIGINAL.zst`. These archives reclaimed roughly
+4.9 GiB. The S63 guarded card and NAND pair is retained for resume.
+
+## Historical handoff for December 17
+
+## Shutdown checkpoint
+
+The owner requested this update and asked to end the session. The emulator
+and firmware RE agents supplied their checkpoints and ended their turns.
+The S77, panorama twin and Single-drive experiment VMs were shut down.
+Their monitor and guest ports were closed. No real camera was used.
+This session's working-tree changes remain local. The active project
+goal remains incomplete. Update this handoff only when the owner asks.
+
+### Verified on December 17
+
+- **CFW and emuNAND.** S84 now offers 10 seconds. Physical-key stock
+  and guarded CFW trials stored `0x01070030 = 0A000000`, reached automatic
+  suspend and preserved the guard-up NAND hash. A second boot through
+  the default launcher restored the timer after UI and USBX startup.
+  S97 Date → Standard matched the settings change and clean overlay.
+  S10, S16, S19 and S97 have stricter saved-evidence checks through
+  `packages/emulator/tools/compare-menu-backup.py`.
+- **Playback.** S69 Folder View bulk Delete removed both JPEG/ARW pairs
+  in `10161217` and preserved both pairs in `100MSDCF` on stock and CFW.
+  S77 Folder View Protect showed byte-identical native confirmations.
+  Only the four target files changed FAT attribute `0x20 → 0x21`.
+  All eight media hashes and guarded NAND were unchanged. Both cold
+  boots regained normal `DCIM` access after SD mount and retained the
+  protection. No Cancel All operation was applied before shutdown.
+- **Display.** The integrated QEMU `0ac42a8` candidate verified S76 4K
+  HDMI and internal LCD recovery on stock and guarded CFW, plus a
+  three-HOT-wake stock capture and playback regression with zero failed
+  checks. The outer export still predates this integrated QEMU build.
+- **Panorama.** The isolated candidate combines `d380293`, unit-0
+  frame timing, the JPEG estimate fix and the known VFX IRQ wiring.
+  Stock reached `7492/7492` and `0xF000`, ran the native SA2 stitch
+  program and completed JPEG sort. The first stock file decoded fully at
+  8192×1856. The separate stock twin key-selected Wide/Left and
+  reselected Standard/Right before saving another panorama. The JPEG
+  model generates synthetic pixels. Actual stitched pixel fidelity and
+  guarded CFW settings and capture parity remain open.
+- **Single-drive stills and S28.** Portrait and mirror inputs produce
+  different native face coordinates. The gray control stays empty.
+  The attribute callback still times out. The isolated Single diagnostic
+  populates the CamCore DDR atlas and native center crop into IRAM.
+  Its opt-in F385 identity model forwarded three 24×3064 jobs of
+  147,072 bytes through VFX into the diagnostic SPICA input. Each native
+  IRQ74 cleared status at `0xF3850610` and advanced to a 72-pixel
+  request. The paired control stopped at the first request. Neither
+  produced a JPEG. Native F385 transform, SPICA output and crop save
+  remain open.
+
+### Resume from these checkpoints
+
+All paths below are under `packages/emulator/state/recovery/`.
+
+- **S77 cold cancellation** — `s77-protect-twin.pf2Jpk/`. The protected
+  stock and CFW card and NAND clones are retained. `twin-media.txt`
+  verifies protection and `{stock,cfw}/handoff-media.txt` matches the
+  protected inventory after stopping the cold boots. Restart using
+  `{stock,cfw}/boot.sh` and `begin-cancel.sh`. Wait for the normal SD
+  mount. Verify CFW guard UP before taking the new NAND baseline.
+  Select folder `10161217`, compare native Cancel All in This Folder,
+  verify FAT attributes return to `0x20`, all eight hashes match and
+  guarded NAND stays byte-identical. Ports 56967/56968 and 56989/56990
+  are free. Date-wide Delete and Protect still need a multi-date twin.
+- **Guarded panorama twin** — `sweep-guarded-twin.uXrVFZ/`. Stock
+  Backup traces are `stock/{before,wide,wide-left,restored}.bk`.
+  Size `0x0107010C` was `00 → 01 → 00` and Direction
+  `0x0107010A` was `01 → 00 → 01`. The stock saved file is under
+  `stock/media/`. The CFW VM stopped before the launcher, so there is
+  no guard-up baseline or CFW verdict. Its writable clones are retained.
+  Use `enter.py`, `capture.py`, `cfw/launch.sh` and `snapshot.sh`.
+  The card is configured for MTP, and the CFW settings overlay is still
+  awaiting enrollment. Reproduce settings with physical keys, restore
+  Standard/Right for the same motion fixture, then compare the saved
+  file, both Backup IDs and guard-up NAND. Ports 57051/57052 are free.
+  `sweep-vfx-wired.65Y1Hq/decoded-media/_DSC6488.JPG` is the original
+  verified stock output. `qemu-integrated-estimate.mEgXAY/` has the
+  estimator port to `0ac42a8` with a compile check only.
+- **Single-drive RE** — `s28-single-stream/f385-identity-model/` has
+  the isolated model. The paired evidence is under
+  `s28-single-stream/f385-identity-on/` and `f385-identity-off/`.
+  Next native F385 input is `0x401D8000`, width 72, with F380
+  0x90 bytes per row and SPICA input 0x6BB80 bytes. Extend transport
+  only after matching the new descriptors. The identity model's digest
+  is from the diagnostic sink. Independent guest-memory comparison
+  was unfinished. Disposable firmware-run card and NAND clones were
+  removed. Ports 57509–57514 are free.
+- The definition of done still requires the 101-item guarded menu
+  twin-walk, functional emulator behavior and the unresolved imaging
+  paths. See `docs/AI_DOCS/0002.TODO.md` and `docs/RE/boot/0029`.
+  The two READMEs and the progress SVG reflect the current stock panorama
+  and CFW status.
+
+## Historical handoff through December 16
+
+**Recovery storage.** Finished experiment NAND clones may be stored next to their logs as `run.nand.zst`. Restore a writable copy with `zstd -d -o run.nand run.nand.zst` from that experiment directory. The cleanup verifies the decompressed stream byte-for-byte before removing the raw clone.
+
+Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.md` first. This handoff covers the 2026-12-13 to 2026-12-15 session and the 2026-12-16 follow-up verification.
 
 ## Follow-up verification
 
@@ -61,7 +277,7 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 - Ext-cmd 0xA5 over MTP vendor ops, protocol 3. The hang was a lock-order deadlock with Sony's PTP thread (usb/0003). 65 min soak: 0 hangs.
 
 ### Our UI (Track B) — menu
-- Menu = the stock inventory (101 items, 107 rows), generated from `uicore/tools/a5000_menu.py`. Writes go only through stock handlers (Element setValue / execProc / stock model call / stock views).
+- Menu = the stock inventory (101 items, 107 rows), generated from `uicore/tools/a5000_menu.py`. Both generators reject missing primary or expanded rows. The corrected standalone catalog check reports 107 rows. Writes go only through stock handlers (Element setValue / execProc / stock model call / stock views).
 - **Twin-walk score SAME 99 / 101** (menu/0012 → 0013). Baseline in menu/0011 was 15.
 - Playback greying fixed: model/BROWSER is prepared when our menu opens, as the stock menu does. Stock option lists for delete / view mode / index / protect / print.
 - Our overlay now owns its **own 600 KiB OSD plane** (MA calls as the stock screen table uses) instead of the stock `grm_sens_work` buffer. Holding that buffer blocked captures and the Wi-Fi apps' image-DB check (display/0013).
@@ -79,35 +295,47 @@ Session handoff for the a5000 card-CFW / emuNAND / emulator work. Read `CLAUDE.m
 
 ## 4. Open items, in priority order
 
+The `emulator_re` track owns the guarded Date Form VM and emulator device-model investigation. The `firmware_re` track owns the stock firmware analysis, starting with the S05/S06 sweep decision after shutter input. Keep their VM sessions isolated. Real-camera work requires the owner's approval for each operation.
+
 ### CFW (owner of the last work: the "CFW finish" agent)
 1. **First-MENU fixes verified.** The original batch is in `45961f6`, and the later teardown build passed 24 consecutive cycles in one pinned VM without input leaks (`docs/RE/input/0004`).
 2. **S57 Send to Computer / S58 View on TV**: five pinned twin pairs per item passed, including CFW return to shooting and menu reopen (menu/0013 §9). The full 101-item repeat remains open.
 3. **Area Setting / DST**: verified on the pinned emulator with `7d80667`. Session 2 restored +570 minutes and DST +60 on both stock screens, the UTC base was unchanged, and NAND matched its guard-up snapshot at both shutdowns (`RE_RTC` §10). **Display Rotation** offers Manual and Off on stock a5000. CFW now follows the stock Auto visibility rule (`425b28f`). Pinned CFW key input reproduced Manual → Off → Manual and the matching Backup values. The guarded cold-boot repeat restored Off and kept it after the stock menu walk.
 4. Movie P menu availability matched on all 101 stock item IDs. The pinned stock menu opened after both MENU edges reached ViewManager about 49 s after enqueue. M and SCN also passed (menu/0012).
-5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). The eight availability-only items in the original audit have focused follow-up evidence. S28 matched the Auto-to-Off group and Backup changes after switching to Fine JPEG, Single drive and AF-S. Subject cropping during capture remains open. S85 matched live and cold Backup reads, and the new stored-value check passed for On and Off. Demo playback remains open.
-   S05/S06 matched the stock Backup and group changes through the CFW menu keys in native Panorama mode. A complete panorama capture remains open. S76 reached 4K output setup with both line channels. The packed diagnostic produced the correct colors at eight sampled 4K positions. The descriptor-driven candidate accounts for the RC unit’s 28-word strip transfer and reproduced the diagnostic colors on the stock path. CFW and stock produced byte-identical confirmation and 4K output frames on `377e6c5`.
+5. The UI-only capture and Delete pair matched the surviving stock JPEG and rendered ARW pixels (menu/0013). The eight availability-only items in the original audit have focused follow-up evidence. S28 matched the Auto-to-Off group and Backup changes after switching to Fine JPEG, Single drive and AF-S. The firmware trace notes map the review rectangle and identify the empty face-detection result as a gap in the current fixture. Opt-in PYR candidate `7b6318c` populated all five programmed luma planes from the portrait DMA input, with every byte matching independent resampling. Opt-in OPD candidates then completed FDT init and config, advancing stock to state 2. Stock issued detector monitor commands with five input plane addresses and a 324-byte result buffer. The opt-in portrait follow-up completed the initial empty monitor handshake and reached native cyclic operation `0x50005`. In a 96-sample follow-up the cyclic wait always returned `-50` and both 352-byte result buffers remained zero. Stock publishes the next DMA buffer and consumes the previous one at the next monitor. No crop was observed. Verify subject cropping by decoding both the original and cropped JPEGs from one capture (menu/0012). S85 matched live and cold Backup reads, and the new stored-value check passed for On and Off. Static analysis traced the protected AVCHD clip lookup and the native replay command. A cloned card with stock-generated index and movie-object files passed AVCHD load and database creation, but the synthetic clip still did not appear in AVCHD View. A stock-index entry then reached the MPLS and CLPI maker checks. Both test files had zero extension records and the CLPI check returned `0xA051002D`. A public Sony SLT-A55 sample with outer extension ID `0x1000` and subtype 1 passed both checks and set the content-valid byte. Fresh stock database creation completed without the clip. With the admitted clip, repair still stalled after successful registration and thumbnail-mode entry, in thumbnail state `0x0A` awaiting the decoded completion (menu/0012). Demo playback remains open.
+   S05/S06 matched the stock Backup and group changes through the CFW menu keys in native Panorama mode. Pinned stock runtime reads of sweep current and maximum both succeeded. Across nine samples the current position stayed 0, and the maximum rose from 60 to 7492. After 79 seconds the guide and card media were unchanged. A separate run sampled both full AIF frame spans at their capture stride and found all zeros before and during the sweep. An opt-in model subsequently supplied shifted frames at all three observed ring buffers. Apollo's pixel comparison recovered the four-pixel shift, and the stock engine read geometry −4. The first candidate left progress at zero. The corrected frame ordering and displacement sign produced repeated nonzero stock progress values. The later bounded replay reached 949/7492. Nine descriptors passed the template RAW context gate, while only the first eight reached the observed reservation return and exposure. A later replay saw a pending RAW buffer request for DMM unit type `0x125`. Both eligible 20 MiB extents were occupied, and the guest queue retained the request. Both live handles occupied slot zero in different capture contexts. The native slot-zero release function and two static callers are mapped. A follow-up traced seven context transfers and five complete SplitResize releases through kernel FreeUnit. One of the two remaining descriptors was still at the SplitResize stage when the sweep stalled at 814/7492. A new trace showed repeated SplitResize dispatches rejected at the RAW memory queue because the pending frame requested index 1 while the queue head was index 2 for the same sequence. In a separate trace, stock appended two records per frame. The first index-1 record was consumed while the second delayed index 2. Task 96 then removed the remaining index-1 record and both index-2 records while index 2 was retrying. Only index 3 remained. The latest trace identified task 96 Stage_WaitControl as the cleanup caller. For frames 0–5 it removed the leftover token after SplitResize returned RAW. Frame 6 had already received RAW and was retrying behind the last frame-5 token. Stage_WaitControl removed the frame-5 token and then both frame-6 tokens before the frame-6 worker could retry successfully. In a separate replay, all three mailbox sends succeeded and frame 5 had already received its RAW buffer when it first retried behind frame 4. Task 96 ran their cleanup callbacks 0.426 ms apart, consuming both frame-5 queue entries before its next retry. The replay stopped at 814/7492 with unchanged card media. A follow-up replay stalled on frame 1. Its primary, secondary and spool messages reached their targeted task-96 handlers within 409 µs of send. The primary handler registers a callback on the matching stage record. The secondary handler marks matching sequence records for later processing. The teardown callbacks for frames 0 and 1 eventually ran 0.685 ms apart. A stage-drain replay showed that stage commit set record byte `+8` to 1 while byte `+0xB` still blocked the drain. Task 96 later cleared byte `+0xB` on both the frame-3 and frame-4 records at `0x43A6CF90`. Section 6 then entered the drain at `0x43A6CC16 → 0x43A6CFF2` and dispatched both deferred callbacks 0.283 ms apart. Static cross-references resolve the trigger handler to `0x437C72EC`. It accepts the section and sequence, clears the matching marks through `0x43A6CF6C`, then tail-calls the section finalizer. Static analysis also found the possible section-6 sender at `0x43A701DC`. It checks context halfword `+0x51D8` and dispatches through `0x43A6FF72` to `0x437C78A0`. The wrapper sends callback `0x437C72ED` with the section and sequence. A second entry at `0x43A6FFB2` uses the same wrapper. The next replay measured seven successful calls to the section-6 sender through `0x43A6C1FA → 0x43A701DC`, all for sequence `0x800000C9`. The receiver ran 15–222 µs after enqueue. The second entry was not observed. One release examined the frame-5 stage record while its `+0xB` mark was clear. The parent WaitControl registration and mark arrived 26.8 ms after that release. When frame 6 reached SplitResize, the frame-5 head was still pending. The following release drained both. A separate replay located that inversion inside parent phase 4. The next worker reached its section-6 release gate 41.948 ms after parent phase 4 entered, while motion processing was still outstanding. The parent copied the motion result 61.387 ms after that release gate, then reached the WaitControl phase in 0.855 ms. The early release preceded both SA0 starts for the pending parent motion result in that replay. Shortening the SA0 IRQ delay after start would leave that ordering intact. A nested trace reproduced an earlier inversion before parent frame 0 entered phase 4 at all. Its section-6 release receiver ran 1.047 ms before the parent entered that phase. A later mode-5 acquisition took 24.286 ms, including 21.884 ms in SA Open, but the earliest inversion preceded that call. An ordinal join of two frame-1 inversion traces puts the next-worker release and both adjacent Apollo results at the same sensor counts A=5/B=5 and matching AIF DMA ordinal 3. The frame-5 inversion likewise shares A=13/B=13 and AIF ordinal 7. These traces show no new matching DMA between the paired results. A later replay followed the next worker from section 4 into section 5. Task 96 commits section 4 at the transition and calls the section-5 admission check at `0x437C7DE0`. The worker entered phase 0 about 4.7 ms later and advanced to phase 1 through its normal scheduler requeue while the previous section-6 parent was still in phase 4. The admission replay passed all 19 section-5 checks with its own queue empty and unblocked, occupancy 0 of 1. The inversion recurred at release count 17 while the preceding parent reached phase 6 later in the same sensor and DMA interval. Progress reached 2442/7492 with no terminal event. The local queue admission check does not serialize against the previous parent (RE_SA_DSP). The RAW transfer immediately after that purge belonged to frame 7. The event ordering trigger, terminal sweep event, and saved image remain open (RE_SA_DSP). S76 reached 4K output setup with both line channels. The packed diagnostic produced the correct colors at eight sampled 4K positions. The descriptor-driven candidate accounts for the RC unit’s 28-word strip transfer and reproduced the diagnostic colors on the stock path. CFW and stock produced byte-identical confirmation and 4K output frames on `377e6c5`. One guarded `3327497` session matched S76 stock output with current CFW; after HDMI unplug, S74 opened with a black picture before any orientation change. The CFW gallery still displayed both thumbnails, and native panel YUV stayed disabled. The four files and NAND matched after shutdown. A cold guarded control with the same build and no HDMI passed S74 portrait rendering. Only the two known orientation bytes per selected file changed from 1 to 8, and NAND matched after suspension. A later same-VM stock comparison found that both disconnects request the panel-on route and both leave the same valid packed playback descriptor. Only the 4K path leaves the YUV layer disabled. The 4K trace repeatedly reaches the native panel-YUV clear call after unplug. The first inhibit test is true because the firmware word at `0x43E0557C` remains 1. The native writer is mapped. In the ordinary playback recovery, renderer pin-data message `0x1003` successfully acquired YC data and requested auto-mute off (`0x3200/0x2703`). The comparable 4K MENU and unplug window had the panel-on request but none of the traced pin-delivery or pin-open handlers. Normal playback delivers that pin data from ObjPlayer after the still-decode result and YC callback. UHD confirmation also delivers it in mode 9. UHD MENU stops the player, and no further player-state dispatch was observed through nine seconds after unplug despite panel output selection. Normal and post-UHD SinglePb both requested model tree `@T0E5`. The ordinary view received tree completion `0x1100400B`, checked Browser readiness, and started playback. After UHD the pending tree count stayed at 1 through a model-ready event and unplug. The ModelManager trace showed the post-4K tree request was dequeued and advanced through stopping both playback models. The tree then waited for the close completion of `@M0FE` ModelBrowseLineout. ModelBrowseLineout sent renderer close command `0x3200/0x2044` and the renderer took its asynchronous UHD branch. The last UHD still delivery kept the renderer queue busy at state 1. MENU close was remapped to `0x2745` and queued, but no dequeue, stop sequence, or close response occurred through unplug. Earlier and final UHD still deliveries reached the same renderer YUV read-start state. The earlier delivery received VDF Update YUV `0x8016` and Get YUV Read Start `0x801F`; the final one received neither. A focused follow-up confirmed the final renderer sent both VDF commands and returned zero from command 24. The read-start response `0x801F` arrived late during MENU in that trial; Update YUV `0x8016` remained absent. The VDF worker completion path remains open. The 640 × 480 capture confirmed that every RGB channel stayed at or below 8 after 4K unplug and PLAY. The corresponding 1080p captures had 906,537 of 921,600 channels above 8. See `s76-ordinary-v-4k.V1qG6T/` in emulator recovery. An ordinary 1080p HDMI unplug control also passed S74 with an identical initial preview, valid portrait, matching NAND and the same orientation-only media delta. The working control still reported VPH state 4, so that field alone does not explain the UHD recovery gap. In a second `3327497` trial the 4K view went black on its documented MENU exit, but UHD timing persisted through MENU, half-shutter and PLAY. Unplug changed the output size without clearing firmware VPH state 4 or programming a panel playback descriptor. A read-only probe replay then confirmed that MENU dispatched action 2, instantiated ordinary SinglePb and ran the 4K view exit callback. Neither the display-mode nor panel-descriptor apply probe fired before unplug or in the following 12 seconds. A stock-only replay matched the same 4K frames, then reproduced black panel output and a disabled panel YUV layer after MENU, unplug and PLAY. Backup `0x01070B63` was `01` at the failed state. That clone stayed running after lever OFF, then acknowledged sync and closed through HMP with the same NAND and media hashes (menu/0013).
+   S10 physical keys changed Fill-flash to Slow Sync on stock and guarded CFW (`0x01070156: 01 → 03`). One additional stock-only property changed at four offsets (`0x000300AB`). S19 picker frames matched through selection and confirmed Custom White Balance on both (`0x01070019: 0E → 0B`). The stock twin suspended at lever-off. The CFW twin remained on the color menu, the UART stopped answering, and the board log never reached the stock off-data handler. Its NAND still matched the guard-up hash after quit and its valid SD overlay held the two original values. An S19-only replay returned to shooting with MENU before lever-off, suspended, preserved NAND and stored `0B` in the valid SD overlay. A fresh boot read `0E` before the launcher and restored `0B` after guard and resync. Its shutdown also preserved NAND. A separate S10-only run used the same exit sequence, saved Slow Sync `03`, and restored it after guarded cold boot from the SD overlay. Both S10 NAND hashes matched their guard-up baselines. A stock idle control reproduced the entire stock-only property transition with Flash Mode steady at `01`. A subsequent guarded run started with Slow Sync already on the card, saved Custom White Balance alongside it, and cold-reloaded both together. A single-session replay then wrote both settings, returned to shooting before lever-off, and saved both in the clean overlay with no guarded NAND change. A no-change control shut down normally from the byte-identical CFW menu frame, and a separate S19-only run saved `0B` and shut down directly from that menu with no NAND change. Neither run reproduced the original shutdown failure (menu/0012).
+   The in-process adapter now uses the primary S1 press to return from the CFW menu to shooting while preserving shutter pass-through. The guarded pinned trial closed a White Balance item list and a reopened menu once each on separate short and long presses. Both shooting frames matched the MENU exit, and shutdown preserved NAND and SD settings. A new clone repeated the half-press and then used the stock shutter to save two JPEG/ARW pairs. Both JPEGs decoded, and the pinned emulator kept its existing blank RAW behavior. The four files survived guarded shutdown with matching NAND. Real-camera behavior is unverified (menu/0012).
    The pinned S45 repeat matched the Pre-AF change in AF-S mode on both sides (menu/0013).
-   The pinned S80 repeat verified the CFW Volume picker 0 → 1 against the stock forward slider step (group 123 raw 14). The CFW Backup snapshots also verified `0x0107004A: 01 → 02`.
+   The pinned S80 repeat verified the CFW Volume picker 0 → 1 against the stock forward slider step (group 123 raw 14). The CFW Backup snapshots also verified `0x0107004A: 01 → 02`. A synthetic MP4 registered and opened the native player. The player's actual volume control changed Backup `01 → 03`. The timer stayed at `0:00:00`. The engine accepted decoder open `0x2003/0x0201`, set decode mode 3 and sent `0x000C`. The host converted it to `0x851A` and dispatched it to the original open callback. The host graph then waited for completion `0x851B`. The engine's Finalize map would convert completion event `0x100B` to subtype `0x000D`, but that handler did not run. The opt-in SYSHS model later delivered IRQ 99, woke task 32, and let the stock codec path emit completion `0x000D` and host `0x851B`. The native player then opened the underlying file successfully, but its track check classified the video as 7 where class 1 is required. The check returned 0xB0100001 and the player displayed “Cannot display.” Adding per-track Sony USMT/MTDT metadata and setting the AAC edit media start to zero passed the stock checks and reached sample reads, AVC activation, and elementary-stream ring kicks. The stock AVC parser rejected the first fixture PPS with return 4 because weighted prediction was enabled. A re-encode with weighted prediction disabled passed the PPS check and accepted five slices. The stock decoder then returned `0x00800000` with zero available picture buffers and both shared-ring indices stuck at 5. The slot-return producer, decoded frame presentation, and PCM gain remain open (playback/0001, RE_AUDIO).
+   S74 Rotate passed the stock and CFW orientation-1-to-8 key comparison on the isolated SA0 candidate `652e82f`. Both cards changed the same JPEG and ARW bytes, and the portrait crops matched in Rotate and playback. The two-image Image Index smoke check displayed both thumbnails. The pinned `652e82f` binary passed `a5k_regress.sh -n 3 -c` with zero failed checks. The follow-up `3327497` candidate removed the sampled right-edge stripe in stock and CFW playback by excluding the programmed panel padding (menu/0013).
 6. **Final integrated acceptance (Part 2)** → `docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md`:
    - A: passed five consecutive guarded sessions and the final stock cold boot, with byte-identical NAND and clean FAT.
    - B: the negative and safety cases passed, including orderly detached shutdown and fresh recovery.
    - C: the 64-row persistence sweep passed with both guarded shutdowns. The full twin-walk regression remains open.
-     The current generic run names 84 of 101 rows on the stock side and 93 on the CFW side. Some named rows only open a view or check availability. Count the final result from the row evidence and the focused action runs. The fresh Image Index key repeat passed the 12-to-30 selection, Backup byte and stock index entry on both sides. Those pinned index grids matched and the thumbnails remained black. The separate `426f8e9` emulator build rendered eight distinct thumbnails and both portrait rotations by wiring both resize instances. The stock grid and all 19 P3D checks passed. Cold capture and playback matched on pinned and dual-resize builds. The three-wake run still failed its timing, capture, and playback checks (`RE_SA_JPEG`).
+     The current generic run names 84 of 101 rows on the stock side and 93 on the CFW side. Some named rows only open a view or check availability. Use the Part 2C menu evidence audit in boot/0029 to track the final row evidence. S54 now passes a focused same-boot stock/CFW key comparison on `c908b1b` for Enable, `+1`, reopen and Clear. Seven native screenshots matched byte for byte, and the CFW Clear readback covered all 30 slots. A fresh stock boot restored Enable and +1 after the unguarded write. The guarded repeat kept NAND byte-identical and a fresh launcher recovered the same registration from the SD overlay. Actual AF performance remains open. The fresh Image Index key repeat passed the 12-to-30 selection, Backup byte and stock index entry on both sides. Those pinned index grids matched and the thumbnails remained black. The separate `426f8e9` emulator build rendered eight distinct thumbnails and both portrait rotations by wiring both resize instances. The stock grid and all 19 P3D checks passed. Cold capture and playback matched on pinned and dual-resize builds. The three-wake run still failed its timing, capture, and playback checks (`RE_SA_JPEG`).
      S23 entered the same native magnifier views through both menus. The first comparison exposed a different half-press return target. Commit `209afd5` changes that return path and passes both ARM builds. Its pinned repeat returned to CFW shooting on half-press and reopened the CFW menu. The stock scaler trace recorded different ratios at ×1.0 and ×6.8 (RE_LIVEVIEW_IMAGE §1.3).
      Fresh pinned S01 key runs committed P → A on both sides (`group 193: 2 → 3`, `0x01070009: 01 → 02`). Stock showed A on the shooting display. CFW opened the stock dial and returned to its own Shooting Mode menu row after confirmation.
-     Focused S95 runs created `101MSDCF` and `102MSDCF`, confirmed `101MSDCF`, and verified new JPEG/ARW pairs in that folder on both sides. The CFW run entered the native picker through action dispatch. S96 created `101MSDCF` in Standard Form on both sides. The Date Form trial created `10161216` on both sides and matched Backup `0x01070021` through stock and CFW menu keys (menu/0012).
+     Focused S95 runs created `101MSDCF` and `102MSDCF`, confirmed `101MSDCF`, and verified new JPEG/ARW pairs in that folder on both sides. The CFW run entered the native picker through action dispatch. S96 created `101MSDCF` in Standard Form on both sides. The Date Form trial created `10161216` on both sides and matched Backup `0x01070021` through stock and CFW menu keys. A separate UI-only repeat seeded Date Form in RAM and saved two JPEG/ARW pairs per side in `DCIM/10161217`. The decoded JPEG pixels and ARW RAW strips matched across stock and CFW (menu/0012). A guarded CFW repeat set Date Form by menu keys, saved three matched JPEG/ARW pairs in `DCIM/10061217`, and preserved the guard-up NAND hash through lever-off and QEMU exit. A fresh stock boot read the standard value `00` with all six files present. The fresh guarded launcher restored Date Form `01` from the SD overlay, and the UI resync markers confirmed readiness.
      S50 Superior Auto image extract matched with normal stock and CFW keys in Single drive, including group 72 and Backup `0x01070785`. S40 saved the same DISP checklist byte. The custom shooting OSD now cycles enabled layouts and samples channel 51 for its histogram. The pinned physical-input repeat used the FuFsys-compatible keymap filename. It cycled all four modes, returned to an identical initial frame, and matched the seven luma histogram bins. S99 and S100 native dialog contents matched once the media counts settled (menu/0012).
    - D: passed on the pinned emulator. 10 JPEG + 10 ARW; lowest MemFree 8,080 kB from 51 in-burst samples.
 
-   Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3).
+   Use the **pinned emulator binary** `packages/emulator/qemu/build-linux-acc/qemu-system-arm.a1c673d` (md5 2d614e6b5b59f5fa326985d1f21e8d06, eng a1c673d = outer 22883c3). The strengthened capture check passed three HOT wakes and verified two new JPEG/ARW pairs on this binary in 368 s (RE_SA_JPEG §6).
 
 ### Emulator (owner of the last work: the "Emulator: playback, AF, movie, flash" agent; inner worktree `/root/projects/a5k-qemu-eng`, branch `eng`)
-1. **AF + AE metering**. The clean NAND is in MF (Backup 0x010700AF = 1); set AF via the stock menu. Live-view AE statistics are not written by the model (OPD result +0xF48 = 0x1000, luma at +0x600), so P/Auto settle on 30" F1.0. WIP for the AE stats is in `hw/misc/cxd90014_opd.c`, behind a default-off property. Then decode the lens 05/06 fields (focus position, aperture f/3.5–5.6, AF/MF), focus drive, and an AF evaluation peak [H].
-2. Auto review saves JPEG and ARW and opens the review overlay, with black image pixels on-screen. The saved preview and thumbnail decode offline. Diagnostic index builds made all eight thumbnails visible by preserving the fragment accumulator, but still showed wrong colors or unwritten areas. The pinned index path and general shader fix remain open (`RE_SA_JPEG` §6 and §7).
-3. Flash: charge state and pop-up → OSD; flash capture.
-4. Movie: MOVIE shows REC but writes no clip. Find the gate; expect a video-encoder HLE.
+
+**4K playback exit.** A stock replay compared the last still at 1080p and 4K. The ordinary resize scheduled operation `0x0D`, ran phase `0x24`, and delivered renderer reply `0x8016`. The last UHD still selected operation `0x1E` and phase `0x22`, then entered the VFX transfer submission helper. Neither the later phase nor `0x8016` appeared before MENU or unplug. AVCam IRQs 101 and 102 were still active after the switch. The board maps both VFX register groups (`0xF3800000` and `0xF3900000`) as generic five-channel AIF devices. The model exposes per-channel status and enabled interrupt outputs, while both VFX groups lack guest interrupt hookups. The firmware handlers for IRQ 77/78 are mapped in RE_AVCAM_IRQ_BOOT. The next stock replay returned 0 from VFX submission and armed phase `0x22`. Repeated snapshots showed group `0xF3800000` status `0x1001` and mask `0x1000`, an enabled channel-3 completion, while the second group remained idle. Validate native acknowledgement and renderer completion with a board-level IRQ candidate (menu/0013). The baseline panel capture after ordinary unplug contains 302,335 nonblack pixels of 307,200. The UHD panel captures after MENU, after unplug and after a subsequent PLAY press each contain zero. The isolated QEMU commit `514eb53` combines the five enabled channel outputs per VFX group onto its IRQ. The matched unpatched control reproduced both black panel captures byte for byte. On the scratch candidate the firmware acknowledged IRQ 77 channel 3, ran phases `0x22` and `0x24`, and delivered renderer reply `0x8016`. MENU cleared the panel inhibit. After unplug the stock panel capture contained 302,335 nonblack pixels and matched the ordinary 1080p unplug capture byte for byte. The next PLAY press switched to the live-view layer at `0x8CF34000`, which was black despite inhibit 0. A second PLAY press restored playback on `0x9D400000` and again matched the ordinary unplug frame byte for byte. A fresh unpatched 1080p run confirmed the same layer transitions, playback `0x9D400000` to live view `0x8CF34000` and back. Its live-view snapshot retained 26,905 nonblack pixels, compared with zero in the UHD candidate snapshot, so compare live-view content independently. Guarded CFW physical keys invoked group 217 and reached 3840×2160. Its post-unplug LCD capture matched the stock candidate byte for byte. The guard stayed UP after unplug. The CFW clone suspended normally, and its NAND SHA-256 still matched the guard-up baseline after QEMU quit. The settled 3840×2160 HDMI frame shifted from mean RGB 121.22/121.22/121.22 to 5.96/128.38/5.96, and 6,919,470 of its 8,294,400 pixels were exactly RGB (0,135,0), the value produced by zero-filled packed YUV on this compositor. The VFX replay starts group `0xF3800000` channel 0 at `0x92000000` with a `0x1E00`-byte row and channel 3 at `0x93FD2000` with a `0xF00`-byte row. The current generic AIF completion updates status for those channels without moving their pixels. The unique replay confirmed populated UYVY input, zero output samples at the start, middle and end, and HDMI spans at `0x93FD2000` and `0x93FD2740` that alias the destination. Both descriptors cover 2160 rows. The VFX operation packs 3840 input pixels into 1920 output pixels per row before the HDMI scaler. The isolated follow-up models the measured packed-422 horizontal conversion before DMA completion and builds successfully. It retains every second luma sample and each output pair’s chroma from its first source pair. The hardware filter is unknown. The guarded follow-up reduced the exact zero-YUV green count from 6,919,470 to 3,461,658. A corrected full VRAM dump matched all 8,294,400 output bytes against the implemented resampling. Every one of the 2160 input rows already had zero chroma at pixels 960–2879 and neutral chroma in the two outer 960-pixel regions. The stock trace records two upstream `0xF30A1000` output starts. Both write `0x780` bytes per row at DRAM aliases `0x12000000` and `0x12001680`, exactly the two populated spans. The post-MENU loader window retains the final `0x78`-byte block at `0xF30A9000`. The current AIF implementation stores only one pending block, so consecutive MDMA writes could overwrite earlier strips before a completion consumes them. Trace 26 confirmed three successive `0x78`-byte MDMA copies to `0xF30A9000`. The pending output blocks target `0x12000780`, `0x12000F00`, and `0x12001680`, each for `0x780` bytes per row. The emulator started the initial strip and only the last pending strip. An isolated follow-up now queues each complete resize loader block in native order. The scratch ARM build linked successfully. Candidate `0ac42a8` started all four strips in order. On the captured-color card, the full 8,294,400-byte VFX output matched the source transform. The settled 4K output had RGB MAE 6.171 across 867 sampled channels, and the post-unplug LCD displayed the color photo. The cold stock repeat matched the full UYVY transform with neutral chroma across 2160 rows and zero green pixels. Its post-unplug panel showed 302,546 nonblack pixels. The guarded CFW repeat is running. A stock repeat matched the same full-buffer transform and the same HDMI pixel counts. Its post-unplug LCD contained 302,546 nonblack pixels. The guarded follow-up also recovered the LCD and preserved the guard-up NAND hash. The cold stock transfer check captured all 8,294,400 output bytes and zero green pixels. Its post-unplug PPM was unreadable after the disk incident. The separate stock color run retained a valid post-unplug LCD capture. The fresh guarded repeat invoked group 217, matched all 8,294,400 VFX output bytes, showed no green pixels in the neutral HDMI fixture, recovered the LCD, and preserved the guard-up NAND hash after suspension and quit. Its full PPM differed from the cold stock capture.
+
+**Movie DSP startup.** The SA0 startup resident branches to a relocated second resident stage at `0x5FF00000`. Its source trampoline begins at resident offset `0x400` (`0x11FE9400`) and contains literals for `0x5FF000C8` and `0x5FF0001C`, matching routine entries in that block across all four startup images. The native setup writes the destination range `0x5FF00000–0x5FF007FF` to local registers `0x48164/68`. The second stage maps a 56-byte descriptor at `0x5FF10000` using the pointer from local register `0x481D0`. Descriptor offset `+8` supplies the next source for the window at `0x5FF20000`; local register `0x48030` supplies the length. Compare the live SA0 ARM pointer target with that descriptor layout. Frame return and decoded output remain open (playback/0001).
+
+**RAW capture fidelity.** Three user-supplied ILCE-5000 ARWs match the pinned emulator's RAW SubIFD dimensions, layout and strip size. All three ARWs from the guarded Date Form run had all-zero RAW strips. A separate stock trace captured two full-size DMA buffers and correlated each new blank strip with all 39,302 SD sector writes. The isolated opt-in PGM sensor producer `7b4b7ca` populated the strips through the programmed DMA destinations. LibRaw decoded new captures, and a second textured input matched 14,848 sampled values per file within ARW2 quantization. Integrated candidate `720565f` kept the portrait and 4K code, and passed the stock scene-driven RAW regression in 280 s with two new JPEG/ARW pairs and zero failures. Both new ARWs decoded and matched 14,848 source samples each. Follow-up `1c0de50` accepts still-only RGB PPM and selects each Bayer site from its matching input channel. Stock capture and playback passed in 210 s with zero failures. LibRaw decoded both new ARWs, and 14,848 samples per file matched the input within quantization. The pinned default still produces blank RAW strips. With both scene options enabled, follow-up `0719e58` passed stock capture and playback in 228 s with zero failures. Two new JPEG/ARW pairs matched the shared input in independent pixel checks. The JPEG mean absolute channel error was 1.297, and each ARW matched 14,848 samples within quantization. Its embedded ARW previews and thumbnails also decoded against the shared scene. Separate stock and guarded CFW S76 trials on the same binary with both options enabled matched all three HDMI reference frames and all four existing media hashes. The guarded CFW trial kept its guard-up NAND hash and a clean FAT12 overlay after guest sync and HMP quit. Lever OFF did not suspend within the trial window. Stock playback of the newly captured card also showed the shared color scene at 3840 × 2160. Its 1080p HDMI path displayed the same still in grayscale. Candidate `0bce3f4` uses the programmed packed DMA descriptor to restore color at 1080p. The same captured-card replay passed, and the 4K frame was byte-identical to the prior output. With both scene options off, the candidate passed the stock three-wake capture and playback regression in 374 s with zero failures. A guarded CFW session on that candidate used physical MENU, half-press and full press to save two new shared-scene pairs. JPEG and RAW pixel checks passed after normal lever suspension. NAND matched the guard-up hash and the FAT12 overlay was clean. A new guarded boot showed both captures as color thumbnails in the CFW gallery. All four files were byte-identical after the second lever shutdown, and the second guard-up NAND hash and overlay audit also passed. Camera color and exposure calibration and the intermittent shutter retry remain open (RE_RAW_DEVELOP).
+
+1. **AF + AE metering**. The clean NAND is in MF (Backup `0x010700AF = 01`). Stock AF-S is `02`. The default-off AE WIP in `hw/misc/cxd90014_opd.c` populated the meter grid and changed the P-mode shutter. The isolated `e51a286` lens trial carried the f/3.5 test value `0x139D` into the firmware record at offsets `+0x38/+0x3A`. A separate f/5.6 run traced `0x14F9` through the engine aperture check and the `0x0303` notification. P and A still showed F1.0. The gate at `0x43E3AB01` belongs to focus calibration. Opening it in an isolated A-mode control ran the focus routine body with identical F1.0 pixels. The genuine A-mode half-press trace reached `SyncYCOut`. The M-mode full-shutter regression reached the aperture wrapper and driver twice and passed in 210 s. Both saved JPEGs still reported Exif F1.0. The two empty capability words were traced to offsets in startup block 08. A synthetic input pair reached the engine clamp with F1.0 still on screen and in Exif. A second pair from a public startup trace changed the A-mode display to F1.7 while the periodic response remained the f/5.6 test value. The reference-pair M-mode repeat displayed F1.7 and saved both JPEGs with Exif F1.7 after a manual shutter retry following lens recovery. Exif maximum aperture and focal length remained zero. The one-field repeat reproduced F1.7 using block 08 offset `0x03` alone and confirmed that the stock host consumed the live F-number as attribute `0x951B`. Stock wheel input in A mode sent relative `+1/-1` and displayed F2.0 then F1.7. In M mode, Down selected Av and the wheel set F2.0. Both new JPEGs reported Exif F2.0 (§20.8). The first wheel test used a fixed lens response. A later wire trace identified the Info1 target words, and an isolated model returned the requested value in the periodic lens response. The separate SELP1650 16 mm candidate `09888e2` uses a partial field-derived startup fixture and displayed F3.5 then F4.0 on the stock A-mode wheel, with body readback `0x13DB → 0x1400`. The paired M-mode comparison displayed F3.5 and F4.0 and wrote two JPEG/ARW pairs at each setting. All four JPEGs recorded the displayed F-number and maximum-aperture APEX value 926/256. FocalLength was 0/10 on that build. Follow-up `cf0594a` added exposure-time block `0x28`. The a5000 requested it seven times, and every new JPEG recorded 16 mm with the same FNumber and maximum aperture (§20.11). See `RE_EMULATOR_FIDELITY` §20.7. AF-S completed its observed transitions without lens-drive frames or an AF evaluation peak. A live trace mapped the focus eligibility record byte at +0x4E to lens startup block 0x08 including-ID offset 0x0A. The current fixture supplies zero and the classifier returns zero. The actual kit-lens value is unverified. See `RE_EMULATOR_FIDELITY` §20.
+2. Auto Review displays the emulator’s synthetic still scene on candidate `66ac86f`. Both 16:9 and 3:2 matched the saved JPEG preview at all sampled pixels and returned to live-view luma after the review timer. The cold regression passed in 210 s. A traced three-wake repeat passed in 368 s with two new JPEG/ARW pairs and successful playback. The preceding untraced run saved no new files after three wakes. The intermittent failure remains open (`RE_SA_JPEG` §6). The separate `ab6a319` Image Index check passed all eight stock thumbnail comparisons, including portrait rotations.
+3. Flash. The pinned stock cold trace captured charge-enable request 1 at boot and Exif Flash `0x0010` on Fill-flash captures. Isolated QEMU candidate `5667a67` couples slot B feedback to the emulated head position. A cold stock run verified actual popup `0 → 1 → 0` across F open, capture, and F close. The charge-state byte stayed 0 on that run. A separate control switched the slot B charge input with F and delivered model NID `0x201F` with payloads 1 on open and 0 on close. Three more head-up captures selected kind `0x13` and never entered the dedicated prefire jobs. A cold AF-S comparison reached stage `0x3012` with both branch tests returning 0. Five captures used the ordinary CAIF path with Exif Flash `0x0010`. Charge completion, prefire job selection and flash exposure remain open (flash/0002).
+4. Movie: the isolated emulator candidate uses an experimental IRQ 99 pulse and opt-in SA0 mailbox responses for AVC boot and initialization. Stock MOVIE input reaches `0x8503`, `0x8504`, and the firmware's initialization completion. Earlier stop tests saved a valid JPEG thumbnail and a 1,289-byte MP4 with an empty media atom. The submit trace passed both encode guards for eight allocated slots and reached descriptor preparation twice. The raw SA0 trace observed eight picture requests via mailbox A command 2, each with a sequence ID. All eight input samples were zero at submission. The completion counter stayed zero and the sixteen-slot report ring remained empty. The MP4 still has no media data. A default-off control published one zero-length report. The stock firmware read and consumed it. The offline card scan found no movie after that run. A follow-up delivered six nonempty diagnostic H.264 reports to the same reader. The board acknowledged link mode `0x0D09` during recording, the guest shell became unavailable, and the card scan found no movie. A physical output-ring dump decoded all six diagnostic frames. The engine reached state 8 after the stop key, with no hits on the model stop response and completion probes. An audio-off comparison with verified stock property `00` reached the same engine stop state and produced no card file. A denser follow-up reset on watchdog expiry before the stop request reached state 8. The stop entry saves the callback and request ID, and a separate encode-state routine checks the backend drain before it can send the saved reply. A targeted repeat captured a pre-stop unsigned divide by zero in task 36 at call site `0x43AA00BE`. The call divides using the encoder’s eight-slot table, with slot-zero numerator and denominator both zero in the failing run. The earlier timestamp division still had divisor 15. A nonzero diagnostic report denominator avoided that divide and reached stop with a zero-byte MP4. The movie YC input stops after the initial burst while the alternate live-view pin and frame interrupts continue. A partial SPICA output marker did not extend the movie burst. Encoding emulated frame data, muxing and playable output remain open (movie/0003).
 5. Intermittent power-off and wake failures remain open (RE_EMULATOR_FIDELITY §19.3). A pinned soak passed 30 hot resumes. The same run failed the following USB, SD and capture checks. Separate runs verified the five-minute timeout restoration and MTP, with intermittent SD, capture, and shell failures.
-6. The pinned `build-linux-acc` file passed `a5k_regress -n 3 -c` with zero failed checks (`RE_EMULATOR_FIDELITY` §19.3).
+6. The pinned `build-linux-acc` file passed the post-reboot `a5k_regress -n 3 -c` integrated run with zero failed checks in 425 s, including MTP, capture and playback (`RE_EMULATOR_FIDELITY` §19.3).
 
 ### Real device (only on the owner's explicit go; device currently with another agent)
 - The no-HOT probe (boot/0026) shows whether the bootloader honours `pm.sus_error`.
@@ -135,7 +363,7 @@ Before committing:
 
 ## 6. Where things are
 
-- **Scratch harnesses** (may be lost on reboot):
+- **Historical scratch harnesses.** The listed `/tmp` directories were absent after the server reboot. Current pinned-run evidence is under `packages/emulator/state/recovery/`. The historical comparison method is documented in menu/0012 §2. Use `packages/emulator/tools/compare-menu-backup.py` for an individual row's four Backup images and expected values. It requires matching before and after values and checks that each required property changes on both sides. A replay verified S16, S19 and S97. The saved stock idle control reproduced all three extra S10 status transitions before any user input. Excluding those and the documented navigation properties, the strict comparison verified Flash Mode `01 → 03` on both paths. For complete live Backup dumps use `--ram-snapshots`, which reports and normalizes stale checksums in memory. On pinned firmware 1.10 the verified RAM image is at physical `0x82EC0000` and is 780,971 bytes. Take two HMP `pmemsave` reads and compare them before accepting a snapshot. Keep the physical-key, dialog, media and power-cycle evidence for the full walk.
   - `/tmp/claude-0/s/866548953807/scratchpad/emu3/`
     - `final/`: CFW finish, twin/acceptance queue scripts `q.sh`, `h2.sh`, `p2.sh`, `g3.sh`.
     - `pb/`: menu twins, sweep sw1–sw4.

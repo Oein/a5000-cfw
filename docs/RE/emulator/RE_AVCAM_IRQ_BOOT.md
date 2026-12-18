@@ -86,7 +86,7 @@ are enabled later with `ena_int`. The "en" column says whether the line is in th
 | 67–70 | 2 | `436ac9b4…436aca08` | 0xF3030104 (read, W-back) …, then call registered function pointer | front-end DMA/stat engines [?] | – |
 | 72 | 2 | `436aca24` | 0xF302042C (bits 24/25 select path) | front-end [?] | – |
 | 73 | 2 | `436adfec` | 0xF3040004 `&0xF`, bit1, write back `&0xF` | front-end [?] | Y |
-| 74 / 75 | 2 | `4369e0f0` / `4369e131` | `+0x10` of 0xF3850000 / 0xF3950000 (read + write-back) | two of the three identical engines 0xF3850000/0xF3950000/0xF3A50000 (3rd = 0xF3A50610) [?] | Y |
+| 74 / 75 | 2 | `4369e0f0` / `4369e131` | `0xF3850610` / `0xF3950610` (read + write-back) | CCNR engine units 0 and 1. APL job submission on unit 0 and the IRQ74 callback chain are traced in [Single-drive CCNR APL slot completion](<../menu/0012. menu-fix-phase-and-acceptance.md#single-drive-ccnr-apl-slot-completion>) | Y |
 | 77 / 78 | 1 | `43abda21` / `43abdae7` | 0xF3800008 / 0xF3900008 bits 0,4,8,12,16 | **VFX** effect engines ("ddl_VfxEffectTransfer") | – |
 | 79 | 1 | `43904229` | 0xF34400A0 read → 0xF34400A4 write (W1C) | display/VDF hub status [?] | Y |
 | 81 / 82 | 1 | `43abc22f/243` → `438da9bc` | object `+0x2C`→`+0x10` status (bits 4,12,16), blocks 0xF2804000/5000/6000 (`438da818`) | **SPICA** image accelerator 0/1 ("spica" task obj, `ModuleSpica`) | Y |

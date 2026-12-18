@@ -18,7 +18,7 @@ Status: **Static analysis confirmed** (local Hex-Rays cache `packages/data/re/id
 | Flash compensation (light amount) | **SDCom param 278 `strobeEvShift`** / engine `PARAMID_STROBE_EV_SHIFT` · `MSGID_SET_STROBE_EV_SHIFT_CMD` (step=`PARAMID_STROBE_EV_STEP`) | Fire amount compensation (±3.0EV) | — | ✅ set (SDCom direct), 32-value enum confirmed |
 | Red-eye reduction | **SDCom param 277 `redEyeReduction`** / engine `PARAMID_RED_EYE_REDUCTION_MODE` · `MSGID_SET_RED_EYE_REDUCTION_MODE_CMD` | Pre-flash before the main flash | State `NID_AUTO_RED_EYE_REDUCTION_STATUS` | ✅ set (On/Off), mind the raw value (§below) |
 | Pop-up state (up/down) | engine `PARAMID_STROBE_POPUP` (set=`MSGID_SET_STROBE_POPUP_CMD`) | Pop-up motor (owned by engine/sub-board) | **`NID_STROBE_POPUP`** (EID `0x201E`) = 0 down/1 up → PARAMID 38396 (bool) | 🔶 show via read on OSD, raising delegated to the engine |
-| Charge state (fire ready) | — (read-only) | Capacitor charging (power sub-board), overheat protection `OFF_BY_CHARGE_MOTOR_THERMAL` | **`NID_STROBE_CHARGE`** (EID `0x201F`) = 0/1/2 (uncharged/charging/complete) → PARAMID `0x95FD`; SDCom event `0x1352` `CameraEventFlashChargeEventList` | 🔶 "fire-ready" OSD possible via read |
+| Charge state (fire ready) | — (read-only) | Capacitor charging (power sub-board), overheat protection `OFF_BY_CHARGE_MOTOR_THERMAL` | **`NID_STROBE_CHARGE`** (EID `0x201F`) = 0/1/2 → PARAMID `0x95FD`; SDCom event `0x2`, read-only parameter `0x1352` | 🔶 "fire-ready" OSD possible via read |
 | Auto-fire prediction | — (read-only) | AE decides whether to fire in auto mode | **`NID_AUTO_STROBE_STATUS`** | 🔶 auto-mode fire icon via read |
 | Fire/sync | (no control needed) | The engine shooting sequence fires synchronized with the shutter; front curtain = normal, rear curtain = modes 4/5, EXIF flag `PARAMID_NOTIFY_EXIF_FLASH` (EXIF 0x980A) | Engine | ✅ keep stock (shooting passthrough), no action needed |
 | Test fire | engine `MSGID_SYNC_STROBE_TEST_CMD` (cat `0x3100` msg `0x6512`) | One immediate fire | — | ⚠️ callable but unnecessary |
@@ -26,6 +26,7 @@ Status: **Static analysis confirmed** (local Hex-Rays cache `packages/data/re/id
 Legend: ✅ set path confirmed · 🔶 delegated to engine/read only · ⚠️ possible but unused.
 
 ## Key conclusions
+- **Command `0x4018` carries conversion-lens configuration.** The pinned P/AF-S/Fill replay received a zero value through the stock setup batch. Stage `0x3012` checks conversion-lens context and an independent DFS transition flag. In the instrumented Slot B replay, head motion changed charge telemetry `0 → 1 → 0` while the DFS gate and pending flag remained zero. The saved JPEGs reported Exif Flash `0x0010`. Preflash and firing remain open in 0002.
 - **Flash mode/compensation/red-eye are set directly with SDCom `0x1003` params (264/278/277)** — exactly the same verified path as the shooting parameters. route-b GREEN.
 - **Pop-up, charge, and fire are all owned by the stock engine/power sub-board.** We only **read the state** (`NID_STROBE_POPUP`/`NID_STROBE_CHARGE`/`NID_AUTO_STROBE_STATUS`) and use it for **OSD icons** (popped up/charge complete/auto-fire expected). The fire timing (front/rear curtain) is decided by the mode, and shooting stays stock.
 - **The a5000 has no hot-shoe/external strobe hardware**. The firmware has all of the `CA_EXT_STROBE`/`HOTSHOE_STROBE`/`WIRELESS`/`HSS`/`FEL`/manual-level (modes 7~21) paths, but they are **inert on the a5000 body** (shared-firmware leftovers). Valid a5000 modes = 0 off · 1 auto · 2 fill · 3 slow sync · 4/5 rear sync + 22~24 red-eye variants.
@@ -34,6 +35,6 @@ Legend: ✅ set path confirmed · 🔶 delegated to engine/read only · ⚠️ p
 1. **Low-level HV charge · trigger drive** (flash element GPIO/power rail): not in the av-cam decompile → owned by the power sub-board/sub-MCU. Not statically possible, real-device measurement needed (unnecessary with shooting passthrough).
 2. **Runtime raw enum ↔ inventory menu enum** correspondence of `strobeModeType` (264) — the reference body dump `264=2` (fill) matches inventory `2=Fill-flash`, but the full mapping is to be confirmed by a live dump.
 3. `redEyeReduction` (277) reference dump **raw=2** observation vs inventory `On=0/Off=1` — raw 2 = presumed "N/A (popped down)", to be confirmed by a real-device toggle dump.
-4. The exact meaning of the 3 values (0/1/2) of `NID_STROBE_CHARGE` (presumed uncharged/charging/complete) — to be confirmed by capturing events after a real-device fire.
+4. The exact meaning of the 3 values (0/1/2) of `NID_STROBE_CHARGE` — to be confirmed by capturing events after a real-device fire.
 
 Related: [shooting](../shooting/README.md), [sdcom](../sdcom/README.md) (event subscription 0004), [camera](../camera/README.md), [scene](../scene/README.md), [settings](../settings/README.md), [menu](../menu/README.md).

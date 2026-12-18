@@ -402,8 +402,8 @@ Only the items marked "this work" changed here; the rest is the state recorded i
 | Sensor / live view | front end + YC to VPH ch51; synthetic content; AE loop partial | `RE_LIVEVIEW_PIPELINE.md`, `RE_SENSOR_ISP.md` |
 | Half press AF/AE | key path works; AF needs the lens AF drive (open) | `RE_ENGINE_TICK.md` §12 |
 | Still capture | **Update 2026-12-14 (`RE_SA_JPEG.md`):** with `lens=ekit`, a full press runs the release handshake, exposure, read-out, develop, SPICA and the SA0 JPEG codec. It writes `DSC0xxxx.JPG` (synthetic picture, [H] HLE codec) and `.ARW` to the card. The Exif orientation was 3 (180°): the orientation ADC read full scale. Since `eng` 8756347 it reads level and the Exif orientation is 1 (`RE_SA_JPEG.md` §6). Before that (`RE_ENGINE_START.md` §2), it stopped in the SA DSP stage. Earlier: the task-74 trap is gone (OPD result block, §13). With no lens the full press shows "check the lens" (stock behaviour); with a card the repair model switch stalls (`RE_SD_MEDIA_SERVICE.md` §10), so no file is written yet | §13 |
-| Playback / movie | **2026-12-14:** playback shows the picture. Next/previous, index cursor, zoom, delete dialog and back to shooting all work; the index thumbnails stay black (`RE_SA_JPEG.md` §7). MOVIE with no lens shows the stock "check the lens / allow movie without lens" dialog; MENU works after it (p2b). Recording itself needs a lens or the "release w/o lens" setting. **2026-12-14, lens kit, M mode:** MOVIE switches the screen to the movie layout (movie-M icon, red REC). The second MOVIE press 16 s later returns. `PRIVATE/AVCHD/BDMV/STREAM` stays empty, so no clip is written. No recording counter was seen; the cause is not investigated (open) | p2b |
-| Flash pop-up | **this work**: key F flips CAkey1 bit 9 (FLASH_POPUP, active low) in the sub-micro frame. No visible OSD change seen with no lens, nor with the lens kit after a movie attempt (2026-12-14; the 800 ms full press after it wrote no file); charge is not modelled (the power sub-board path is unknown; engine events 0x201D–0x201F) | `a5kkey.py flash` |
+| Playback / movie | Single-image playback, index navigation, zoom, Delete and return to shooting run on the pinned build. Its index thumbnails stay black. With the kit lens in M mode, MOVIE opens the REC display and can create a zero-byte MP4. The opt-in IRQ 99 candidate reaches encoder start and task-30 activation dispatch. A completed stop and playable file remain open. | `RE_SA_JPEG.md` §7 and movie/0003 |
+| Flash pop-up | Key F flips CAkey1 bit 9 (FLASH_POPUP, active low) in the sub-micro frame. A cold pinned run with the kit lens in M and a seeded card logged both head transitions. The stock OSD showed no flash icon after raising the head. A full press with the head up saved two JPEG/ARW pairs. Both new JPEGs had Exif Flash `0x0010` (did not fire, compulsory suppression), matching the prior two JPEGs on the card. Charge remains unmodelled (power sub-board path, engine events 0x201D–0x201F). Artifacts: `packages/emulator/state/recovery/flash-cold/`. | `a5kkey.py flash` |
 | Wi-Fi / NFC | NFC tag + host phone protocol work; Wi-Fi scan lists the model's "QEMU-AP"; peer partial | `RE_NFC.md`, `RE_WIFI.md` |
 | HDMI | hot-pluggable TX + CEC, UI on console 1. **This work** (p2b): plugging switches the camera to playback ("no memory card" with no card), as the real camera does | `RE_HDMI.md` |
 | USB / charging / battery | USB MTP, app install, updater; charging and battery level not modelled beyond the fixed 98 % | `RE_USB*.md` |
@@ -832,6 +832,8 @@ face detection; input AIF ch21, output ch22, both in the existing AIF group 0xF3
 | 3 APO cycles, `dmm_units` after each wake | no 0x30700 unit held (before: one more per session); 0 "Face Memory Alloc Error"; 8912 pyramid completions |
 | `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks**: APO 3/3 (16–24 s), USB, card in/out, capture 5 s, PLAY ch51 0x9D400000 100 % lit |
 | Pinned `build-linux-acc/qemu-system-arm.a1c673d` (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), `a5k_regress.sh -n 3 -c -s <cc card>` | **0 failed checks** in 423 s: APO 3/3 (17–24 s), MTP reports ILCE-5000, card in/out, first new JPEG after 5 s, 5 JPEG and 5 ARW after the burst (3 of each at the start), PLAY ch51 `0x9D400000` 100 % lit, shell alive at the end. |
+| Post-reboot repeat on the same pinned binary | The 461 s run passed APO 3/3, five-minute timeout restoration, SD insertion and removal, and capture from a fresh card. The first JPEG appeared in 5 s, the card settled at 2 JPEG and 2 ARW files, and PLAY buffer `0x9d400000` had a fully lit middle line. The shell answered at the end. This run counted one failure because PMCA could not import `axmlparserpy`. After installing PMCA's requirements, a separate pinned `-n 0` run reported ILCE-5000 over MTP and finished with zero failed checks. |
+| Post-reboot integrated repeat on the same pinned binary with PMCA dependencies installed | **0 failed checks** in 425 s. APO 3/3 (19–23 s), five-minute timeout restoration, MTP reported ILCE-5000, and SD insertion/removal passed. Card-in and card-out frames had the same hash, while the HMP slot/block state confirmed both transitions and the shell remained reachable. The first JPEG appeared in 5 s, the fresh card settled at 2 JPEG and 2 ARW files, and playback buffer `0x9D400000` had a fully lit middle line. The shell answered at the end. |
 | 10 APO cycles, card in at boot (`wk19`) | 10/10 suspend, 10–23 s each |
 | 10 APO cycles, slot switch open at boot (`wk20`) | 10/10 suspend, 10–27 s, two cycles took 52 s |
 | Pinned binary (MD5 `2d614e6b5b59f5fa326985d1f21e8d06`), 10 APO cycles with kit lens and lens traces | 10/10 hot resumes in one VM. Suspend plus shell recovery took 17–23 s per cycle. Guest uptime increased from 171 s at the first wake to 370 s at the tenth. No cycle reached the 60 s lens diagnostic. |
@@ -910,6 +912,18 @@ with the lens traces (`a5k_lens_state`, `a5k_lens_block`) and on a cycle that do
 Info (PA 0x83D707C8) and the sequencer; compare with the power-off sequence of §14.1 (block 16, P2.10).
 The regression harness now logs those physical RAM reads once when an APO cycle remains awake for
 60 s. It keeps waiting for auto power-off and retains the normal suspend and wake criteria.
+
+The order-preserving CCNR build with the option off reached the same
+C06/C07 wait in one run and passed the next run. Two passing C06
+cycles armed channel 10 with 30,000 counts and consumed event
+`0xFF` before selecting lens state A. In the stalled snapshot the
+channel was idle with compare `0x012C`, the value the native UART
+transmit-tail path uses on that same channel. The shared timer wrapper
+ignores setup and start return codes, including the busy return
+`-3`. The next passive capture will correlate both native setup
+callers, return values, timer writes and matches, and IRQ dispatch.
+The snapshot leaves the first missing edge unresolved. See
+`ccnr-300e-timer-plan/` and `ccnr-overlay-default-shutter-diagnostic/`.
 
 After the pinned 10-wake run, MTP identified the camera, SD insertion/removal passed, a new JPEG
 appeared after 6 s, and playback ch51 at `0x9D400000` had a fully lit middle line. The card settled
@@ -1120,3 +1134,722 @@ observed state sequence. There was still no focus-drive
 or peak-search hit, and all 7,616 captured Info2 frames
 had length 22. The remaining issue is downstream of
 the observed queue and transition handling.
+
+#### AF request routing and focus-module checkpoints
+
+The stock message-name table identifies `0x0102` as
+`REQ_AF_START` and `0x0103` as `REQ_AF_STOP`
+(`av-cam:0x43EAF4B4` and `0x43EAF4C0`).
+The observed `0x3012` path uses table row `0x43EC6650`
+from state 2. Its resolver `0x437D9900` may return
+intermediate states `0x0F` and `0x29` before `0x11`.
+The existing cold AF-S flash comparison also traced the
+resolver. With the head up, both tests returned zero and
+the resolver returned `0x43B71B78`, a one-step path to
+`0x11`. This identifies the direct branch for that control.
+
+The direct state pair `2 → 0x11` uses sequencer array
+`0x43B70688`, which requests focus-module word `0x0211`.
+The optional intermediates request `0x022A`. The focus
+dispatcher has separate branches for those requests.
+The `0x0211` arm at `0x43705C84` calls `0x4370531C`.
+Its return and the following byte test at `0x43705C8E`
+gate the local state update in that dispatcher arm.
+Sequencer advancement alone does not establish entry
+into a lens scan. The separate message `0x0202` has a
+scan-eligibility branch at `0x4375B96E`. That branch
+does not belong to the observed `0x0102` dispatcher arm.
+
+Useful read-only checkpoints are the path pointer at
+`0x43A70F94`, the copied focus-module request at
+`0x4376D32E`, and the focus-module gate return at
+`0x43705C88`. The stock RTTI vtables identify separate
+scan and search handlers. Candidate probes in those
+vtables are `0x4374C238` and `0x4374C5F0` for
+`MarioAfcStateScan`, and `0x4374C300` and
+`0x4374C4F4` for `MarioAfcStateSearch`. In the scan
+handler, the arm through `0x4374C26A` calls
+`0x4371B8A0` to record a position value before the
+wire-command layer.
+
+A bounded trace on a separate cold clone of the slot-B
+model verified Backup `0x010700AF = 02` and sampled
+three stock half presses. The direct `0x3012 → 0x11`
+route and the `0x0211` focus dispatcher both ran. Task
+80 took the early-return branch at `0x43705382` after
+reading the nonzero byte at `0x43D7896C + 0x97`. The
+gate returned 1. The sampled scan/search vtable methods
+and position queue had no hits. All 1,896 captured Info2
+frames were 22 bytes long. No focus-drive event appeared.
+
+The preceding focus-module branch explains how the byte
+was set. Task 80 saw return zero at `0x437139A2`, then
+took the zero arm of the byte test at `0x437139D8`
+(`0x43D780D0 + 0x1D0`). That arm selects code
+`0x22` at `0x43713A48` and writes 1 to the
+`+0x97` byte at `0x43713A78`. The alternate
+arm at `0x437139DC` calls the search-controller
+routines. The post-test RAM sample still held 0 and 1
+respectively at these two byte addresses. The earlier
+producer of the scan input at `0x43707EE6` combines
+several predicates. Which input kept it zero remains
+open.
+
+This control used the slot-B binary without the OPD
+trial properties. A separate run with the old OPD
+candidate had read Backup but had not initialized the
+shooting view when stopped, so this comparison has no
+matching OPD-candidate trace. The control log was
+455,182 bytes. See `af-s-first-event/` under emulator
+recovery.
+
+#### First scan eligibility rejection
+
+A cold AF-S control with the same slot-B model traced the
+producer of focus-context byte `+0x1D0` during a five-second
+half press. This time the trace followed the intermediate
+value in the actual task-80 path. At `0x43707B88`, the
+firmware incremented the initialized zero candidate to 1.
+The intervening `0x43708E18` check returned zero and left
+the candidate set. The lens classification at `0x436BB3E0`
+then returned zero. The branch at `0x43707C42) took
+`0x43707CFA`, which copies that return to the candidate.
+The later sampled override was clear, and the first
+post-store read at `0x43707EEA` reported `+0x1D0 = 0`
+with no value change logged. The scan handler then took
+the same zero path as the prior control.
+
+The classifier returned mount type 1 and followed a
+non-null record pointer. In that arm it returns
+`lens_record[0x4E] & 0x0F`. The live pointer was
+`0x43CC5C30` and the byte at `0x43CC5C7E`
+was zero. The trace confirms that classification resets
+the candidate before scan evaluation and lens-drive
+generation. It did not sample the preceding conditional
+clear at `0x43707C38`. A separate static path copies field
+`0x40` from Info2 into the periodic ring at `+0x2F`.
+`0x436BFEA6` can then copy bit 3 from that ring byte to
+`+0x4E` of the common record at `0x43D722EC`. Both
+bytes sampled zero. The trace has not established that
+this common record supplies the classifier's distinct
+live record at `0x43CC5C30`.
+
+Backup `0x010700AF` read `02`. The control used no card
+or state overrides and shut down after a 131,880-byte
+trace. See `af-eligibility/` under emulator recovery.
+
+#### Startup source of the live lens classification byte
+
+A cold replay watched stores overlapping the classifier's
+pointer and byte, and the distinct common-record byte.
+`0x436CC676` published the live pointer
+`0x43CC5C30` at `0x43D70698`. The classifier sampled
+`0x14` in early startup. The store at `0x4394AB00`
+then wrote a zero word at `0x43CC5C7C`, covering the
+classification byte at `0x43CC5C7E`. At the stock AF-S
+half press, task 80 read zero from the same live record.
+The common-record writer `0x436BFEA6` separately wrote
+zero to `0x43D7233A`.
+
+The startup substate 17 handler obtains block `0x08`,
+loads the live pointer and adds `0x44` at
+`0x436B9362`. The copy wrapper `0x43A4A8D0`
+looks up the block length and copies to that destination.
+The watched store is the unaligned-source copy's ARM
+multiword instruction. The live record began with block
+ID `08` at `+0x44` and had zero at `+0x4E`.
+The input is therefore block `0x08` offset `0x0A`
+with the ID byte included, or data offset `0x09`.
+Periodic Info2 field `0x40` feeds the separate common
+record. The correct startup value for a real kit lens
+has yet to be verified.
+
+The read-only trace used a cloned NAND and confirmed
+Backup `0x010700AF = 02`. See
+`af-live-record/` under emulator recovery.
+
+#### Matched startup-class diagnostic
+
+Two stock cold clones used the same `cf0594a` kit-lens diagnostic
+build, NAND seed, bars input, 16 mm aperture/focal profile and
+advertised block `0x1D` capability. Both switched from MF to AF-S
+with the physical Focus Mode picker and read back P (`01070009=01`)
+and AF-S (`010700AF=02`) before one five-second half press. The
+selected AF-S screen and the return-to-shooting screen matched
+byte for byte. An optional lens property varied only startup
+block `0x08` byte `+0x0A` from 0 to 1. The source for value 1
+is a checksum-verified public startup capture of an unidentified
+lens, so its value on a real SELP1650 remains unverified.
+
+Both arms received native AF start `0x0102`. The live class byte
+at `0x43CC5C7E` matched the supplied value. With class 0, task 80
+kept eligibility at `+0x1D0 = 0` and the skip latch at `+0x97 = 1`.
+With class 1, the post-store read saw `+0x1D0 = 1`, the alternate
+arm at `0x437139DC` ran, and `0x43705C88` reported two initial
+focus-dispatch gate returns of zero. The final latch was zero.
+Neither arm reached the sampled scan/search vtable methods or
+the `0x1D` formatter. All 367 control and 368 reference Info2
+frames were checksum-valid, 22 bytes long and carried no drive.
+The next boundary is the controller-state test after the
+singleton lookup at `0x437139DC`. The helper at `0x43A58B8E`
+allows further work only when the controller's first word is
+2, and the reset path through `0x43A58BA0` also tests its
+`+4` byte. The live values and branch outcomes remain unmeasured.
+See `af-native-motor-frontier/` under emulator recovery for the
+paired traces, build inputs and wire audit.
+
+The subsequent class-1 replay repeated the physical AF-S selection
+and recorded the controller at `0x43D774D4`. Both its state word
+and enable byte were zero at the sampled lookup. The state-2
+predicate returned zero on all 20 sampled calls, and the promotion
+entry at `0x4374CB0A` read enable byte zero on all 20 sampled
+calls. The arm writer and state-2 store had no hits in this window.
+All 323 checksummed Info2 frames were the ordinary 22 bytes.
+
+The arm path starts at `0x4375B5FE` in the native `0x0102` handler
+and passes the request word at message `+0x0C` to `0x437038A4`,
+whose accepted value is 1. The later `0x4374CAD0` writer also
+checks the mounted-lens descriptor and scan eligibility. Its
+first helper compares a constant 2. The second checks descriptor
+value 4, which the class-1 **power** initialization can publish
+from block `0x07`. This is separate from the diagnostic startup
+AF class in block `0x08`. The native arm call and its request
+argument need a separate trace to distinguish an early skipped
+call from an unmet descriptor or eligibility check.
+
+The controller-origin replay confirmed the early rejection. On cold
+boot `0x436B486C` wrote descriptor 0, then wrote 4 from the block-07
+power-class path. At the physical S1 request, `0x4375B5FE` passed
+argument 1 to `0x437038A4`. The first gate at `0x437038B4`
+compared value 1 and returned before the global mode, descriptor
+and eligibility checks. The live GOT slot `0x43EDDB50` pointed
+to `0x43E3AAFE`, whose byte `+0x6E` read 1 at boot and during S1.
+In the same replay the alternate branch repeatedly entered the
+reset helper at `0x43A58B58`. No drive formatter ran, and all 367
+checksummed Info2 frames were 22 bytes long.
+
+A physical-address watch then caught the initial zero and the
+write of 1. CPU 0 wrote zero to PA `0x83E3AB6C` via VA
+`0x04987B6C` at `__copy_to_user+0x60` (`0x4017A8E0`). CPU 3
+wrote 1 to the same physical byte via its eventual VA
+`0x43E3AB6C` at `memcpy+0x244` (`0x4017C464`). Both were
+four-byte stores. The second writer runs outside the av-cam text
+range used by the initial probe.
+
+A targeted repeat captured the source cursor at the same
+`memcpy` instruction. The two-byte-unaligned copy loop maps the
+published flag to source VA `0x42EEBCF2` (PA `0x82EEBCF2`).
+This is byte `+0x6E` of the 256-byte Backup property
+`0x0003005F`. The complete live source payload matched the
+archived stock Backup property byte for byte. The live destination
+retained the flag value 1. The copy loop uses LR as a data
+register, so its observed LR does not identify the caller.
+The promotion routine carries Sony's source filename
+`StillContrastAF/lc_PreReadAF.cpp`, which identifies this
+controller as the pre-read AF path. In the sampled firmware,
+value 1 rejects pre-read AF arm at `0x437038B4`. The mounted
+lens descriptor, eligibility and other native checks also
+gate that arm. Both archived `Backup.bin` and `Backup.bak`
+contain the same payload with value 1. This does not establish
+that enabling pre-read AF is required for ordinary AF-S or
+that the user's Pre-AF menu setting writes this field.
+
+#### Contrast scan lens-position command
+
+The native `0x0211` focus request and eligibility check provide
+the upstream checkpoints for a separate contrast scan replay.
+After the eligibility arm, `0x43713A28` tests the context's
+`+0x1CC` control word. The zero arm calls `0x4374B1B0`, then
+both arms proceed to the focus status update at `0x43713A2E`.
+In the stock P/AF-S half-press replay, the word read zero before
+the AF start and 1 during the hold. Calls through the zero arm
+were observed before and after the hold. The shared
+`0x0211`/`0x024B` dispatcher gate returned zero twice during
+the hold. No sampled Scan or Search vtable entry ran.
+
+The `MarioAfcStateScan` handler at `0x4374C238` calls the
+position-request branch at `0x4374C26A` when its argument's
+`+8` word is zero. The call to `0x4371B8A0` records the
+position and tail-calls `0x436BC158` via `0x43AE21FE`.
+That routine packs a **block `0x22`** ID followed by a
+little-endian two-byte position. This path uses a different
+queue from `0x1D`. `0x436BC120` stores the request pointer and
+the periodic worker selects it at `0x436BC86A` for a three-byte
+copy to `0x43E6366A`. The existing lens model knows the block
+length and its type-1 sync handler has no `0x22` motion logic.
+The bounded `ordinary-af-followup.fn` replay reached the shared
+periodic queue with block IDs `0x2F`, `0x1F`, `0x2F` and
+`0x1C`. The `0x22` formatter and staging probes had no hits.
+All 367 Info1 frames were 29 bytes and all 367 Info2 frames were
+22 bytes with valid checksums and no appended command data.
+
+The next stock S1 replay captured the exact active focus payload
+`0x0211` at `0x43714356`. Its first `0x437145A2` check
+returned zero, and `0x43740000` read zero and entered the initial
+position branch. The helper at `0x4374AC22` read validity byte
+`0x43D7DCAE = 0` and returned zero at `0x437400C2`, skipping
+that position request. The routine continued through its separate
+`0x2F` lens request. No `0x22` or `0x1D` command was observed.
+
+Static analysis shows `0x4374B1B0` clears that validity byte
+at `0x4374B220` and can set it in later candidate-selection
+branches. The same routine reads offsets `+0x6C` and
+`+0x7B` of stock Backup property `0x0003005F`. Both values
+were zero in the measured live profile. A follow-up stock replay
+captured both zero loads and the exit through `0x4374B2B8`
+to `0x4374BB76`, before candidate assembly. The preceding
+threshold, focus-mode and lens calibration checks passed on
+the sampled calls. The last such exit was about 189 ms after
+AF start, and the zero validity read at the position gate
+followed about 3 ms later. This identifies the stock early exit
+of the initial-target solver. The normal focus fallback after
+that exit remains open.
+
+### 20.2 Live aperture field consumption
+
+The earlier AF lens WIP was cherry-picked onto the Auto Review
+candidate in isolated branch `eng-af-lens-trace` at `e51a286`.
+Two cold P-mode boots used the kit lens without an SD card.
+The first command supplied properties under the wrong class name
+(`cxd90014-lens`). QEMU warned and left the fields at their
+defaults. Its 80 sampled field-0 copies were all zero. The corrected
+run used `a5k-lens.aperture=350` and `a5k-lens.focal-length=16`.
+The parser returned eight field-0 bytes and `0x436CF38E`
+copied `9D 13 9D 13 00 28 00 00` into the live ring on
+all 80 sampled calls.
+
+The configured run reached both lens-record writes at
+`0x436CEAB0` and `0x436CEABA`. Each wrote `0x139D`
+to offsets `+0x38` and `+0x3A`, respectively, on all 80
+sampled calls. This is the test code for f/3.5 under the
+formula used by the WIP. The configured half-press display
+still read **30 s, F1.0**. Changing lens wire bytes alone
+does not update the shooting display in this setup. The
+field consumer at `0x436CF33C` is called by
+`0x436F54A6`. Its output record is then copied as
+`0x45A` bytes by `0x436C7570`. A follow-up trace read
+the source bytes at the copy call (`0x436C757C`) and
+confirmed the result in its destination at `0x43E354B8`.
+The configured record held `0x15F0` at `+0x30`, zeros
+at `+0x34/+0x36`, and `0x139D` at `+0x38/+0x3A`.
+The half-press screen in this repeat showed F1.0.
+
+The field-`0x0E` parser copies the model's constant
+`0x11` to the ring at `0x43E64A15` through `0x436CF5C6`.
+The builder at `0x436CE9EA` reads one ring entry and
+calculates `0x1A00 - 4*256 - (1*256)/16 = 0x15F0`
+before storing `+0x30`. The class gate at `0x436CE27C`
+returned 1 (class 4, readiness value 5). In that branch
+`+0x34` comes from the capability word at
+`0x43E647A0`, and `+0x36` adds the word at `0x43E64789`
+with conditional rounding. Both input words read zero.
+This identifies populated periodic fields and empty
+capability fields at the final record copy. Their effect
+on the shooting display remains open. Artifacts:
+`packages/emulator/state/recovery/lens-aperture-consumer/` and
+`packages/emulator/state/recovery/lens-aperture-configured/`,
+with the copy trace and memory reads in
+`packages/emulator/state/recovery/lens-aperture-engine-record/`.
+
+### 20.3 Readers of the copied lens record
+
+A passive load trace on the configured f/3.5 P-mode boot
+observed 17 distinct instruction/address pairs reading the
+aperture region of the shared record. The firmware loads
+`+0x30/+0x34/+0x36` at `0x4377F6AC/BA/C0` and copies
+them to offsets `+0x546/+0x54A/+0x54C` of an engine
+object. It copies `+0x38` to that object's `+0x572`
+at `0x4377F738` and to another record's `+0x164`
+at `0x436C08A0`. The first object packs `+0x572`
+into the low halfword of the value passed to the
+`0x0303` notification at `0x4377F9E2`.
+
+The trace also recorded readers at
+`0x436C6DCE` and `0x43810A0A`. The latter compares
+the reported `+0x38` value with `[r8 + 0x17E]` and
+uses the `+0x3C` status byte. A match or a status of
+at most 1 advances the job at `0x43810A18`. The
+observed readers establish that the periodic value
+reaches the engine's aperture checks. The comparison
+does not identify the writer of the displayed F-number.
+Artifacts: `packages/emulator/state/recovery/lens-aperture-readers/`.
+
+The f/5.6 P-mode repeat changed the periodic word to
+`0x14F9`. The trace followed that value from the shared
+record to `0x43D99246` and `0x43D72450`. It was read
+back at `0x4377F9C0` and `0x436C09F2`; the firmware
+called the `0x0303` notification with payload
+`0x000514F9`. The calculated word stayed `0x15F0` at
+`0x43D9921A`, and the capability words stayed zero.
+The f/3.5 half-press and f/5.6 idle screenshots showed
+30 s and F1.0. The f/5.6 half-press sample did not show
+the exposure row. At `0x4372A3A8` all 30 sampled calls
+tested zero and took the early return. The read at
+`0x43E3AB01` also returned zero. The entry probe at
+`0x4372A38C` counts entry into a focus routine (see
+§20.4). Artifacts:
+`packages/emulator/state/recovery/lens-aperture-relay/`.
+
+An A-mode cold repeat kept the f/5.6 lens response.
+The idle frame and all seven one-second samples around
+the 6.5-second half-press showed F1.0. The aperture job
+compared `0x14F9` against `0x0000`, read status zero,
+and advanced at `0x43810A18`. The exposure-copy function
+at `0x437737D4` ran. Thirty sampled calls to the focus
+routine tested a zero gate, and there were no observed
+hits at its body entry or at the module-C handlers
+`0x43A89734`, `0x43A89824`, and `0x43A898A6`. The
+gate byte was still zero in both monitor snapshots.
+This places the current A-mode failure beyond the
+reported lens value and the aperture job's comparison.
+Artifacts: `packages/emulator/state/recovery/lens-aperture-a-mode/`.
+
+### 20.4 Focus calibration gate control
+
+Thumb disassembly of `0x4372A38C` resolves its debug
+strings to `calibration_fc_pos`, `agus_debug_dmaf_fc_pos_set`,
+and `fc_depth >> 1:%d, afspd_unit:%d, fno:%d`.
+The last logger loads the F-number argument from
+`[r3 + 0x6A]` at `0x4372A77E`. This function consumes
+the F-number in focus calibration. Older traces labelled
+the address as an AE float helper based on that string.
+
+A diagnostic A-mode boot with the f/5.6 model changed
+the focus gate at `0x43E3AB01` from zero to one in the
+disposable VM, after the stock screen appeared. The
+probe observed 30 body entries at `0x4372A3AC`. The
+module-C handlers and `0x4385EC74` had zero sampled
+entries. The 64×34 aperture region at `(222,436)` was
+byte-identical in the baseline, enabled, half-press, and
+restored frames, and displayed F1.0 in all four. The
+monitor confirmed the byte sequence `00 → 01 → 00`.
+This control exercises the first gate and shows that
+opening it alone leaves the displayed aperture unchanged.
+Artifacts: `packages/emulator/state/recovery/lens-aperture-gate-control/`.
+
+### 20.5 Capture exposure application call sites
+
+The two direct calls to the job starter `0x4385BDB8`
+are at `0x4385BEBA` and `0x43A8D27C`. Their parent
+handlers start at `0x4385BE60` and `0x43A8D230`.
+Both call the helpers `0x4385BB3C` and `0x4385BAE0`
+in `Stage_Orientation.cpp` before deciding whether
+to start the job. The job step at `0x43853DA8` calls
+`0x4385EC74`, which prepares arguments and tail-calls
+the aperture driver. The separate function at
+`0x4385ECA4` prepares the CAIF `EXP_READY` notification
+and logs send failures. These addresses provide probes
+for a full shutter trial.
+
+A separate unmodified A-mode boot with the f/5.6 lens
+recorded the periodic notification, an aperture comparison
+before the scripted half-press, and 30 capped entries into
+`SyncYCOut` at `0x437737D4`. Neither parent handler, the
+job starter, nor the aperture wrapper was entered during
+the observed no-card boot and half-press. The camInfo
+initialization and diagnostic dump probes also had no hits.
+Artifacts: `packages/emulator/state/recovery/lens-aperture-apply-trace/`.
+
+The cold still-capture regression passed in 210 seconds
+with zero failed checks, including playback and the final
+shell probe. It used the same experimental binary and
+f/5.6 reply with an SD card. The harness selects M.
+It logged two capture workers, each followed by the job step
+at `0x43853DA8`, the aperture wrapper `0x4385EC74`, and the
+aperture driver `0x4380C5A8`. Both job-step entries came
+through the `0x43A89734` handler, as indicated by the
+handler pointer `0x43A89735` in the trace. The two
+orientation handlers each ran twice, with zero hits at their
+calls to `0x4385BDB8`. This establishes a working entrance to
+the capture-time exposure path through the still-capture job.
+The trace establishes entry to the aperture driver. The
+live-view F-number writer remains open.
+The SD image contained two new JPEG/ARW pairs and matched
+the seed hashes for the two original pairs. Both new JPEGs
+decoded, and both reported Exif `FNumber = 10/10`,
+`MaxApertureValue = 0/256`, and `FocalLength = 0/10`.
+The saved files therefore also retain the F1.0 value despite
+the f/5.6 lens reply.
+Artifacts: `packages/emulator/state/recovery/lens-aperture-capture-trace/`.
+
+### 20.6 Startup source of the capability words
+
+The initializer at `0x436CE154` passes the capability
+buffer at `0x43E64786` to `0x436CFEFC`. In its
+type-1 lens branch, `0x436CFF1C` tail-calls the copy
+veneer with length `0xCA` and source
+`*(*(0x43EDC860)) + 0x44`. Monitor reads resolved that
+source to `0x43CC5C74`. Both source and destination
+dumped the same 202 bytes, starting with block ID `08`.
+The payload was all zero in the configured kit-lens
+model. The inputs used by the `+0x34/+0x36` fields
+come from raw block offsets `0x1A..0x1B` and `0x03..0x04`.
+The latter word is added in the `+0x36` calculation.
+The correct kit-lens values and the effect of filling
+those specific fields still need validation. Artifacts:
+`packages/emulator/state/recovery/lens-aperture-capture-trace/block08-*.bin`.
+
+### 20.7 Block 08 field controls
+
+An isolated model variant supplied `0x016E` at block
+offset `0x03` and `0x039D` at `0x1A`, both little-endian.
+These are synthetic diagnostic values. The source record
+copy contained `+0x34 = 0x039D` and `+0x36 = 0x0500`,
+consistent with the 12-bit mask and the rounding of
+`0x039D + 0x016E = 0x050B` down to the next multiple of
+`0x20`. The monitor read the same pair at `0x43D9921E`
+and `0x43D99220`. The periodic f/5.6 test word stayed
+`0x14F9` at `+0x38/+0x3A`.
+
+In A mode the idle frame and seven one-second frames
+during and after a 6.5-second half-press all rendered
+F1.0. The 64×34 aperture region at `(222,436)` matched
+the preceding A-mode control for all eight frames.
+The two fields therefore reach the engine's limit record,
+while this input pair leaves the current aperture display
+unchanged. Artifacts:
+`packages/emulator/state/recovery/lens-block08-control/`.
+
+The M-mode capture repeat temporarily reset the lens record
+during the media checks. The copy trace recorded the
+configured limits and f/5.6 value again before the shutter
+request. At `0x43785E1C` the limit reader passed `0x0500`
+into the conversion routine for inputs including `0x1000`
+and `0x050B`, confirming that this field clamps the request.
+Both capture jobs took the aperture driver's enabled branch
+and the `EXP_READY` function called `0x43753224` twice,
+returning zero both times. The full regression passed in
+210 seconds with zero failed checks. Both new JPEGs decoded and the
+two seed pairs retained their hashes. The new files still
+reported Exif F-number `10/10`, maximum aperture `0/256`,
+and focal length `0/10`. Artifacts:
+`packages/emulator/state/recovery/lens-block08-capture/`.
+
+A second field pair was taken from the public
+[LexOptical startup capture](https://github.com/LexOptical/E-Mount-Traffic-Samples/blob/master/fullinit.txt#L111).
+The frame length is 210 bytes including framing, and the
+recorded and calculated checksums are both `0x1A9F`.
+Its block offset `0x03` contains `0x1455` and `0x1A`
+contains `0x04AB`. These are a reference input pair.
+The capture provides no kit-lens identification. Under
+the firmware calculation this pair predicts `+0x34 =
+0x04AB` and `+0x36 = 0x1900`.
+
+The isolated variant supplying that pair produced the
+predicted record values. `0x43785DE6` loaded `0x1900`
+as the aperture limit with request values including
+`0x11BF` and `0x15AE`. The periodic record still carried
+`0x14F9` in both current-value slots. The A-mode idle
+frame and all seven half-press samples now displayed
+**F1.7**. Their aperture crops were byte-identical to one
+another and different from the F1.0 crops in both the
+zero-field control and the synthetic-pair control. This
+demonstrates a display response to the two startup fields.
+The model still needs the correct kit-lens field values
+and a matching current aperture. Artifacts:
+`packages/emulator/state/recovery/lens-block08-public-pair/`.
+
+The same reference pair also changed the M-mode live
+display and captured metadata. Four seconds after SD
+reinsertion the monitor still showed the default lens
+record. The copy trace subsequently showed the reference
+limits restored, but the initial scripted shutter had
+produced no file. A repeat of the same half- and full-press
+inputs after confirming lens recovery started two capture
+jobs. The firmware conversion at `0x437855C6` returned
+170 during this run, and the shooting OSD showed F1.7.
+Both new JPEGs decoded and reported Exif F-number
+`17/10`, matching the display. Maximum-aperture and
+focal-length metadata still reported `0/256` and `0/10`.
+Both RAW companions were present and the seed hashes
+matched. Playback and the final shell check passed.
+The harness returned zero after 265 seconds, including
+the manual shutter retry during its capture polling window.
+The initial scripted input remains an inconclusive capture
+attempt. Artifacts:
+`packages/emulator/state/recovery/lens-block08-public-capture/`.
+
+The conversion routine at `0x437855A4` searches a table
+at `0x43B4AAFA` whose entries are an encoded Av threshold
+and F-number scaled by 100. It returns 100 below `0x1030`,
+170 at `0x1190` through `0x11CF`, and 560 at `0x14D0`
+through `0x152F`. This matches the intermediate F1.7
+conversion. The current periodic lens value `0x14F9`
+by itself would select 560 if passed to this converter.
+
+Static inspection of `libObj.so` identifies the host-side
+attribute `0x951B`. At RVA `0x873998` the publisher reads
+the current F-number from packet offsets `+8/+9` on
+the `0x2023` branch and publishes it at `0x8739B2`.
+The consumer at `0x3BA20E` reads `0x951B` before
+storing the current F-number at object offset `+0x220`,
+confirmed by the diagnostic label. A separate path at
+`0x884A92` explicitly supplies 100 for the same attribute.
+These are static routes. The late object probes in the
+public-pair run did not observe a publication or read,
+so the route responsible for the F1.7 frame still needs
+live confirmation.
+
+The one-field control supplied the reference word
+`0x1455` at block offset `0x03` and left offset `0x1A`
+zero. The resulting record contained `+0x34 = 0x0000`
+and `+0x36 = 0x1455`. The periodic f/5.6 test word
+remained `0x14F9`. During startup `libObj.so` first
+published the default current F-number 100. The live
+notification handler then received current 450, minimum
+100, and maximum 450. A subsequent notification received
+current 170 with the same limits. The `0x951B` consumer
+stored current 450 and then 170 at object offset `+0x220`,
+with the validity byte set to 1 on both calls. This verifies
+the packet and host storage path for the changing F-number.
+The idle frame and all seven half-press samples displayed
+F1.7, with the same aperture-region hash as the two-field
+reference run. The samples after the clockwise and reverse
+wheel inputs also displayed F1.7. The trace does not establish
+whether the firmware accepted those wheel inputs as aperture
+changes. Populating offset `0x03` alone reproduced the F1.7
+display response in A mode.
+Artifacts:
+`packages/emulator/state/recovery/lens-block08-public-03-only/`.
+
+### 20.8 Stock aperture wheel
+
+The [ILCE-5000 Aperture Priority guide](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000301843.html)
+specifies the control wheel as the aperture control. An
+A-mode repeat used the one-field block 08 model. The first
+attempt stopped because the stock BusyBox build lacks `od`.
+The repeat captured the wheel register and camera screen,
+and downloaded the guest event file directly.
+
+The jog counter at `0xF2404014` advanced through
+`0 → 1 → 5 → 1 → 0`. The trace captured signed dial
+deltas at `0x435A6690` and subsequent `InfraDial` callbacks
+in `libObj.so`. Stock `viewUnified2.so` RVA `0x187D38`
+received `+1` and `-1` and called model command `0x2D`
+after setting key `0x1A7`. The screen read F1.7 at idle,
+F2.0 at the clockwise ×4 sample, and F1.7 at the reverse
+sample. The `/dev/input/event0` capture was empty in this
+run. The firmware and host callbacks supply the positive
+input-path evidence. Artifacts:
+`packages/emulator/state/recovery/lens-aperture-wheel-retry/`.
+
+A separate M-mode run booted with the seed SD image already
+inserted. It followed the [ILCE-5000 Manual Exposure guide](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000301844.html)
+by using the bottom of the wheel to switch the selected
+exposure axis from Tv to Av. The clockwise input moved
+the wheel counter to 4 and changed the screen from F1.7
+to F2.0. The pre-shutter sample still showed F2.0 and
+1/640 s after half-press. Capture entered the aperture
+driver for both frames. The original two JPEG/ARW pairs
+retained their hashes, two new pairs appeared, and both
+new JPEGs decoded and reported Exif `FNumber = 20/10`
+and `ExposureTime = 1/640`. The reported periodic lens
+word stayed at `0x14F9` during the physical wheel sequence.
+The first host probe connection targeted the wrong shell
+port. The corrected attachment was too late to establish
+the initial M-mode wheel message, so the positive M-mode
+evidence is the captured display, counter, capture job,
+and file metadata. Artifacts:
+`packages/emulator/state/recovery/lens-aperture-wheel-capture/`.
+
+### 20.9 Body iris request and lens readback
+
+A frame trace captured two consecutive M-mode shutter
+holds with the one-field startup fixture. It logged the
+complete checksum-valid body frames after power-on. While
+the screen showed F1.7, both little-endian words at frame
+offsets `9..10` and `11..12` of Info1 (`0x03`) were
+`0x11BF`. After the wheel selected F2.0 they became
+`0x1200`. Both holds reached the aperture driver and its
+submission call at `0x436CFB58`, whose request template
+at `0x43EDA4CB` starts with `0x1B`. The observed periodic
+wire carries the targets inside Info1. The capture did not
+contain a separate `0x1B` body frame. The Info1 fields
+agree with the independently documented aperture words
+on a later Sony body. [E-mount protocol notes, message 0x03](https://github.com/weiziqian/E-mount-protocol-RE/blob/main/docs/msg_0x03.md#the-aperture-pair).
+
+The fixed-response control kept its periodic lens record
+at `0x14F9`. Both original seed pairs retained their
+hashes and all four new JPEGs decoded. The first two
+reported Exif F1.7 and the second two F2.0. Artifacts:
+`packages/emulator/state/recovery/lens-iris-wire-compare/`.
+
+A second isolated binary applied equal Info1 targets on
+the next lens status poll with no simulated travel time.
+It used the same startup capability fixture, so the values
+are diagnostic lens settings. The trace recorded the
+model transition `0x11BF → 0x1200` and the body record
+readback at `+0x38/+0x3A` became `0x1200/0x1200`.
+Both seed pairs remained byte-identical. The first hold
+produced two JPEG/ARW pairs with Exif F1.7. The second
+produced three pairs with Exif F2.0. All five new JPEGs
+decoded. This verifies the simulated command and readback
+cycle for both selected apertures. It leaves lens travel
+timing and optical response unverified. Artifacts:
+`packages/emulator/state/recovery/lens-iris-response-control/`.
+
+### 20.10 SELP1650 wide-end fixture
+
+Candidate `09888e2` combines the iris response test with
+a 16 mm startup fixture. It uses `0x13BD` as the wide
+target and clamps the reported opening at `0x13DB`, the
+values reported for the kit lens in the public protocol
+notes. It encodes the nominal f/22 narrow limit as
+`0x1900` and supplies the published BCD focal-length and
+wide-aperture descriptors. The startup block is a partial
+fixture derived from these fields. A full SELP1650 startup
+packet from an ILCE-5000 still needs verification.
+[Body aperture target](https://github.com/weiziqian/E-mount-protocol-RE/blob/main/docs/msg_0x03.md#the-aperture-pair).
+[Reported aperture](https://github.com/weiziqian/E-mount-protocol-RE/blob/main/docs/aperture_value.md).
+[Descriptor fields](https://github.com/weiziqian/E-mount-protocol-RE/blob/main/docs/msg_0x08.md#focal-length-and-maximum-aperture--pl1621).
+[Sony lens specifications](https://www.sony.com/electronics/support/lenses-e-mount-lenses/selp1650/specifications).
+
+The A-mode boot displayed F3.5 with the returned word
+`0x13DB` in the body record. A stock clockwise wheel
+input changed the display to F4.0. The trace observed
+the lens model applying `0x1400`, and both body readback
+words became `0x1400`. The later scheduled samples were
+taken after this wheel input. The candidate is pinned at
+`build-linux-acc/qemu-system-arm.09888e2` with MD5
+`4fd6724d954eb5849514bcc97ff5d600`. The source commit
+is on local branch `eng-selp1650-16mm` in `qemu-s74-src`.
+Artifacts: `packages/emulator/state/recovery/lens-selp1650-16mm-control/`.
+
+The pinned M-mode repeat displayed F3.5 and recorded
+`0x13DB` in both lens-record words. Selecting Av with the
+stock Down key and turning the wheel clockwise moved
+the display to F4.0. The lens model applied `0x1400`
+and both record words reflected it. The initial shutter
+produced two JPEG/ARW pairs and the changed shutter
+produced two more. JPEG Exif FNumber was `35/10` for
+`_DSC6488` and `_DSC6489` and `40/10` for `_DSC6490`
+and `_DSC6491`. All four JPEGs decoded, had
+MaxApertureValue `926/256` (APEX, approximately F3.5),
+and retained FocalLength `0/10`. Seed media hashes were
+unchanged. The screens, lens trace and card audit are
+in `packages/emulator/state/recovery/lens-selp1650-16mm-capture/`.
+
+### 20.11 Exposure-time focal length
+
+Candidate `cf0594a` advertises block `0x28` when both
+fixture overrides are set and returns the paired focal
+words at reply payload offsets 4 and 6 in tenths of a
+millimeter. The field layout follows the published
+[exposure-time lens state reference](https://github.com/weiziqian/E-mount-protocol-RE/blob/main/docs/msg_0x28.md).
+The a5000 requested this block seven times during the
+two M-mode shutter sequences. The same SD seed and
+keys produced four new JPEG/ARW pairs with unchanged
+seed hashes. All new JPEGs decoded and recorded
+FocalLength `160/10`, MaxApertureValue `926/256` and
+FNumber `35/10` or `40/10` according to the selected
+aperture. The previous `09888e2` capture with periodic
+focal words alone recorded FocalLength `0/10`.
+
+The tested executable is
+`build-linux-acc/qemu-system-arm.cf0594a` with MD5
+`8fa403166af95d12c0580c2c006cb875`. The source is on
+the local `eng-selp1650-exposure-focal` branch in
+`qemu-s74-src`. The trace, card audit and configuration
+are in `packages/emulator/state/recovery/lens-selp1650-exposure-focal/`.
+This fixed-position fixture verifies 16 mm still
+metadata. Zoom tracking and AF remain open.

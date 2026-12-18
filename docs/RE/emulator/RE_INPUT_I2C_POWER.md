@@ -198,6 +198,28 @@ Linux codes of event0 (MENU=514 …) is done by userspace [?].
 
 Sources:
 * **GPIO** — `gpio_get_data_bit(port, bit)` → GPIO port +0x10. **Released state must read 1** on P5.2 and P10.10.
+
+The emulator's `H` key toggles the panel hinge on P5.2. A new VM
+starts upright. The GPIO keeps the hinge level through a guest reset,
+and host key repeat leaves it unchanged until the key is released and
+pressed again. The qtest read `0xF2910510` across both directions and
+while resetting with the key held. Stock M/MF with Self-Portrait/Timer
+On showed the native three-second timer icon when the pin went low.
+A full shutter press displayed the countdown, reached the native
+still trigger at `libObj.so+0x5A0C80` and saved one JPEG/ARW pair with
+the opt-in CCNR scene model. With the setting Off, the same pin
+transition left the standby indicator area blank, and the same
+shutter sequence entered capture directly and saved two pairs in
+the configured continuous drive. All three pairs decoded. The
+earlier test with the default still model reached the countdown and
+capture entry and ended before saving a photo. See boot/0029.
+
+The guarded CFW trial measured native drive group 7 changing
+from 4 to 6 with the hinge flipped and the setting On. The CFW
+hands the shooting display and shutter input to the native view
+while that drive is active so the standby indicator and countdown
+remain visible. Returning the hinge upright restores the CFW HUD.
+The physical Off control kept the CFW HUD and captured directly.
 * **ADC** — sync msg to **0x720018** (`sub_0` @0x0): msg `u32 0xFFF1; u8 group(0|1)`; reply `u16 ad[12]` at +6
   (group 0 = ch 0..11, group 1 = ch 12..23), 10-bit values. Served by av-cam (liro_adc). Released ⇒ value above
   every range (ch 0x0C/0x0D > 772, ch 0x0F inside 515..1023 = "position 0").

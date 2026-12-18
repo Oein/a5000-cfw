@@ -161,7 +161,7 @@ Observed in live view (unimp log): ch4 `+0x20 = 0x60000000` (IIB/internal buffer
 driver only polls `+0x00`, `+0x1C`, `+0x44` once per frame and every restart fails with −3.
 
 ### 2.5 Other front-end IRQs (from RE_AVCAM_IRQ_BOOT §1.1)
-67–70 (0xF3030104… stat/DMA engines), 72 (0xF302042C), 73 (0xF3040004), 74/75 (0xF3850000/0xF3950000 +0x10),
+67–70 (0xF3030104… stat/DMA engines), 72 (0xF302042C), 73 (0xF3040004), 74/75 (0xF3850610/0xF3950610),
 83/84 (0xF3C30000, modelled). None of 67–75 fired in the runs below; whether the live-view chain needs them is open.
 
 ### 2.6 VDF side

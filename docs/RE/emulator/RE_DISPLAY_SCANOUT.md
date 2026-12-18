@@ -88,6 +88,7 @@ All accesses are 32-bit read-modify-write of bit fields, done by one generated a
 | **0x5000–0x5FFF** | **panel output** | |
 | 0x5000–0x5060 | panel timing generator (10/11/12-bit H/V totals, sync, active) [?] | `vdf_vph_driver.c` @43081.. |
 | 0x5100–0x51E8 | panel picture processing: 0x51AC–0x51E4 = 16-step tone LUT [?], peaking, zebra, colour temp. (VDF `VphSetZebraCall/VphSetPeakingCall`) | |
+| 0x5120 | Panel zebra. Bit 20 enables the observed LCD mode. Bits 7:0 contain the lower luma bound and bits 15:8 contain the upper bound. | [Native menu and MMIO measurements](../backup/0003.%20zebra-live-apply-path.md) |
 | **0x5500–0x553C** | **panel OSD resizer**: 0x5504 (2×13-bit size), 0x5510 (2×15-bit ratio), 0x5514, 0x551C (phase), 0x5538/0x553C (mode / blend bits from desc+24) | `sub_43AC19D8`, `sub_43AC1A78` |
 | 0x5600–0x5684 | 12 boxes × (3-bit colour, x, y) + 8 × 24-bit colours (OSD frame boxes) [?] | |
 | **0x6000–0x6FFF** | **line output** (HDMI/TV), same structure: 0x6000 timing (12-bit), 0x6100 encoder, 0x6228/0x622C encoder control, 0x6500 OSD resizer (`sub_43AC16B6`), 0x6600 boxes, 0x6900 DAC/levels [?] | |

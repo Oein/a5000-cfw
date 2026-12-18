@@ -49,6 +49,8 @@ root
 2. **Write a report every time you do RE.** Record what you investigated in `docs/RE/[category]/NNNN. name.md` and update the category README and global README. (If a subagent did the RE, turn its result into a report too.)
 3. **Commit only content that can go on a public GitHub repo.** Sony IP (firmware originals, decompiles, binaries), NAND backups, personal data, device dumps all go **only in `packages/data/` (gitignored)**. Full audit before publishing.
 4. **Documents in English; chat replies in Korean.** Every repository document (READMEs, `docs/**`, package CLAUDE/README/STATUS, code comments) is written in **English**. The **only** Korean document is root `README_KO.md`, kept as the Korean mirror of `README.md`. Translating existing Korean documents is delegated to a **subagent (e.g. Sonnet)**. Replies in chat to the user stay in **Korean**. Zero brick risk (§1). Emulator-first.
+5. **Clean up after every experiment.** Once the run has stopped, record the result and keep the evidence needed to verify or reproduce it. Remove disposable VM clones, temporary dumps, duplicate captures, and rebuildable files from that run. Preserve original inputs and files used by active runs. Check free disk space after cleanup.
+6. **Create or update `HANDOFF.md` only when the user explicitly asks.** This rule also applies to subagents.
 
 ---
 

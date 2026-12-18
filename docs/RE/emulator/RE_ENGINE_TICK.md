@@ -274,6 +274,22 @@ screendumps" was investigated and traced to the observation method, not the devi
 | `T` / `Shift+T` | ADC unit 1 ch 3 (ch 0x0F) = 478 / 162 | `{0x1BF,1}` / `{0x1BF,2}` … `{0x1BF,0}` |
 | `W` / `Shift+W` | same channel = 400 / 301 | `{0x1BF,0x8001}` / `{0x1BF,0x8002}` … `{0x1BF,0}` |
 
+- The emulated S1 and S2 switches track S and Space independently. With S
+  held, releasing Space returns to half press. With Space held, releasing
+  S preserves the full press. QMP inputs and direct reads of all four
+  GPIO lines verified both sequences, Space alone, and Shift+S with a
+  repeat key-down after Shift release. The test also reset the board
+  with S held and verified that the next release left every line idle.
+  The prior binary dropped both
+  switches when Space was released with S held. See
+  `movie-overlay-merge/shutter-input-overlap/`.
+  The same candidate passed the defaults-off stock regression in 399
+  seconds with zero failed checks. Physical input saved two JPEG/ARW
+  pairs after three HOT wakes, MTP and card reinsertion, and stock
+  playback displayed the capture. Independent decoding verified both
+  pairs at 5456 × 3064 JPEG and 5504 × 3656 RAW. The original media
+  hashes and both FAT32 copies matched. See
+  `shutter-overlap-default-regression/`.
 - Zoom: input.ko entries 6-10 (ch 0x0F, multi key 0x1BF): 80..244 → 2, 245..358 → 0x8002, 359..442 → 0x8001,
   443..514 → 1, 515..1023 → 0 (centre). Reading 1/2 = tele slow/fast and 0x8001/0x8002 = wide slow/fast
   [? bit 15 = wide is inferred from the values, not from the userland consumer].

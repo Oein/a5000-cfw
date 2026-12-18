@@ -87,7 +87,7 @@ Task 44 (`43ACB6DC`) accepts it only on a booted unit. Dispatch is in `439262BC`
 |---|---|---|
 | 0x14 / 0x16 | encode (0x16 = page or extent mode) | 0x16: 1920×1080 preview and 160×120 thumbnail of each still |
 | 0x11 | decode | playback: the 1920×1080 preview (first try: the 160×120 thumbnail) |
-| 0x1B | estimate (codeLength = rpt + 8 + 0x24B) | — |
+| 0x1B | estimate (codeLength = rpt + 8 + 0x24B) | panorama canvas request 0 |
 | 0x12 | rotate | Image Index portrait path |
 | 0x13 | fill | playback: 1920×1080, value 0x00800080 |
 | 0x18 / 0x19 | strip ("tanzaku") ready / encode | 3 pairs per still (16:9 L) |
@@ -192,7 +192,17 @@ Fill (0x13): +0x18 width (pixels), +0x1C lines, +0x20 pitch, +0x44 output, +0x68
   - The picture is synthetic: neutral chroma, a luma ramp from left to right, and a checker of 4×4-MCU tiles. Every
     block is DC only (AC = EOB).
   - Report: `{0, 1, o + n, 0}`, or status 0x80 if the scan does not fit.
-- **Estimate (0x1B):** the same size, nothing written.
+- **Estimate (0x1B):** the panorama command from `43AB689A` supplies MCU
+  columns, line count and quantization tables in the command buffer. In the
+  observed request, output address and capacity were both zero, with the
+  report address still present. The shared encode path previously reported
+  status `0x80` on that request. The estimate path now counts the model's
+  synthetic scan from the command geometry and luma quantizer using baseline
+  Huffman codes. The native table packer `438C5BC8` places the first
+  quantizer in bits 31:24 of the word at `+0x80`. A host replay of the
+  captured command read quantizer 16 and wrote report status 1 with a
+  56,287-byte scan estimate. The estimate excludes the header bytes that
+  the native callback adds.
 - **Strip encode (0x19):** reports the size of the strip's own scan (width = +0x18 × 16). Nothing is written.
 - **Strip sort (0x1A):** encodes the whole picture (the SOF's size) at +0x10 and reports n.
 - **Decode (0x11):** a baseline decoder:
@@ -454,15 +464,268 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    was `0x8CF34000`, with 1,024 bytes per line and
    516 lines. The separate OSD read was `0x8F7EE000`.
 
-   The direct helper first reads Backup byte `0x29005F`.
-   Its descriptor-copy branch loads the struct pointer
-   at input object offset `+4`, calls
-   `MWF::Struct::GetValue()` at `+0x219270` and
-   copies descriptor fields into renderer offsets
-   `+0x90..+0xA6`. The traced input object had a
-   nonzero pointer at `+4`. The next probe can check
-   whether the descriptor-copy branch runs and whether
-   the resulting values reach a pixel transfer.
+   The direct helper `+0x2190A0` reads Backup byte
+   `0x29005F`, sets renderer byte `+0x8E` to 2 and uses
+   the Backup byte to set the resize/rotate flag at
+   `+0x8C`. The descriptor copy at `+0x219270` belongs to
+   the separate `+0x21914C` message parser. After the
+   measured direct helper, the shared continuation copies
+   28 bytes at `+0x21A912`, configures the sequence and
+   selects renderer subobject `+0x2D8` or `+0x3BC` at
+   `+0x21B8DA`. It invokes vtable slot `+0x60` at
+   `+0x21B8E4`. These sites can distinguish a missing
+   descriptor from a failed transfer downstream.
+
+   A pinned stock repeat set Auto Review to 10 seconds through
+   the menu and saved two new JPEG/ARW pairs. The review
+   reached the direct helper and passed a descriptor beginning
+   `00010002 02400480 02400400` to `+0x21A912`. The
+   selected action pointer was renderer base `+0x3BC`.
+   The virtual submit returned zero. Neither the resize helper
+   nor the separate descriptor parser ran in this capture.
+   Two sampled review frames showed the playback information
+   overlay with a completely black central image region.
+   The second of those frames used VPH input address
+   `0x8CF34000`. The gap is downstream of renderer
+   submission, where the chosen action should supply captured
+   pixels to scanout.
+
+   The state subobject at renderer `+0x3BC` uses the
+   `State_YuvLayout<SequencePinDeliverProc>` vtable at
+   `libObj+0xE332A8`. Its entry method at `+0x1B9DF8`
+   invokes command 63, configures VDF channel `0x29`,
+   and invokes command 26 with the layout descriptor.
+   The next trace samples both layout call returns and
+   the downstream read-start and update-YUV completion
+   states on the same shutter input.
+
+   The layout repeat saved two more JPEG/ARW pairs. Command
+   63 returned 5, which the state treats as its fallback.
+   Both VDF layout calls and command 26 returned zero.
+   The state accepted a layout event and entered
+   `State_ReadStartAndUpdateYuv`, then
+   `State_WaitReadStartComp::OnEntry` at `+0x1B74E4`.
+   The `State_WaitUpdateYuvComp::OnEntry` probe at
+   `+0x1B77C0` had no hits. Three frames with the review
+   overlay had a fully black central region. The next trace
+   records the read-start command's return and the pending
+   state's exit, which is distinct from entry into the wait.
+
+   The second capture in that VM added another two JPEG/ARW
+   pairs. Read-start commands 28 and 24 both returned zero.
+   The wait state's entry command 25 also returned zero,
+   and `State_WaitReadStartComp::OnExit` ran at
+   `+0x1B7378`. The separate update-YUV wait exit at
+   `+0x1B7650` had no hits.
+
+   A fresh pinned stock run repeated the capture with Auto Review
+   set to 10 seconds and added two more JPEG/ARW pairs. The
+   renderer dispatched events `0x801B`, `0x8016`, and `0x801F`
+   in that order. The read-start wait exit called command 29 at
+   `libObj+0x1B7482` and returned zero at `+0x1B7484`. The
+   transition table routes `0x801F` from the read-start wait to
+   the state at renderer offset `+1164` with vtable
+   `libObj+0xE33390`, or to cleanup if its guard fails.
+   The separate update-YUV wait is a branch from the preceding
+   state. The review overlay appeared in the screenshot sequence,
+   with the photo area still black. Logs and frames are under
+   `packages/emulator/state/recovery/auto-review-update/`.
+
+   During review, the `0xF3881000` RC group started channel 3
+   with control `0x10003` and a `0x400` line size for both
+   `0x0CF34000` and `0x0CE00000`. These addresses correspond
+   to the two ch51 scanout buffers seen at `0x8CF34000` and
+   `0x8CE00000`. Channel 0 of the RC group used source
+   `0x60000000`. The pinned AIF model is completion-only for
+   RC pixel data with its default configuration. Its opt-in
+   `lv-source` injector can populate channel 3 before completion,
+   allowing the display path to be tested with a known pattern
+   while keeping the stock renderer sequence.
+
+   The pinned repeat with `-global cxd90014-aif.lv-source=bars`
+   kept the same seeded card, 10-second setting, and shutter
+   sequence. It added two JPEG/ARW pairs and reproduced the
+   three renderer events and successful command 29. In review
+   frame 7, samples at y=180 and x=40,120,…,600 gave RGB
+   grays 191, 170, 134, 112, 79, 57, 22, and 16, matching
+   the injector's levels. All eight corresponding samples
+   were RGB zero with the default configuration. The test
+   demonstrates that RC-supplied pixels reach the review
+   display. Transfer of the captured photo into that path
+   remains open. Artifacts are in
+   `packages/emulator/state/recovery/auto-review-bars/`.
+
+   A cold run on the integrated `ab6a319` binary with its
+   default RC source also added two JPEG/ARW pairs with
+   the 10-second setting. It repeated events `0x801B`,
+   `0x8016`, and `0x801F`, and command 29 returned zero.
+   The RC output channel started both review buffer writes
+   with control `0x10003`. The overlay appeared, and eight
+   image-area samples across each of the 15 frames all
+   remained zero. The dual-resize and RC photo descriptor
+   fixes in this binary are insufficient to populate the
+   Auto Review image. Artifacts are in
+   `packages/emulator/state/recovery/auto-review-integrated/`.
+
+   The pinned `3327497` repeat wrote two more JPEG/ARW pairs.
+   The 10-second review traversed the same renderer sequence.
+   All 32 image-area samples remained black in all 15 frames.
+   Two one-shot RC jobs (output control `0x10003`, IIB input
+   transfer `0xAA8`) preceded the first SA JPEG encode. The
+   preview and thumbnail were encoded later, so these RC
+   jobs use the pre-file still path. Artifacts:
+   `packages/emulator/state/recovery/auto-review-pinned-portrait/`.
+
+   The isolated candidate now produces the synthetic still
+   scene on those one-shot RC transfers. The JPEG encoder and
+   RC scaler share the scene's luma function. The default
+   16:9 review writes 1024 × 576 luma into both firmware-selected
+   buffers. Six review frames matched all 32 samples from
+   the saved 1920 × 1080 MPF preview with zero RGB difference.
+   The two new JPEG image scans were byte-identical to the
+   baseline scans and the original JPEG/ARW pairs were
+   unchanged. This validation uses the emulator's synthetic
+   still scene. Artifacts:
+   `packages/emulator/state/recovery/auto-review-capture-frame/`.
+
+   A native-menu 3:2 trial committed Backup `0x01070012=01`.
+   The same RC command used 684 output rows, and the saved
+   MPF preview measured 1616 × 1080. This distinguishes it
+   from the 576-row 16:9 review. The revised candidate uses
+   these two frame geometries to sample the corresponding
+   preview. It also tracks the review destination buffers
+   until the normal live-view transfer overwrites them. In
+   the revised 16:9 run, the six review frames still matched
+   the saved preview exactly at the 32 samples, and the
+   subsequent eight shooting samples had returned to the
+   baseline live-view luma. QTest checked both review layouts,
+   padding preservation, live-view reuse, unknown geometry,
+   and the explicit test-pattern override. Artifacts:
+   `packages/emulator/state/recovery/auto-review-aspect32/`,
+   `packages/emulator/state/recovery/auto-review-frame-revised/`,
+   and `packages/emulator/state/recovery/auto-review-frame-qtest/`.
+
+   After a lever-off and cold boot, the revised 3:2 run read
+   Backup `0x01070012=01` and the 10-second review setting
+   `0x01070007=03`. Both one-shot RC writes used
+   1024 × 684 luma. Seven review frames matched all 32
+   pixels from the saved 1616 × 1080 preview exactly.
+   Eight subsequent shooting samples matched the default
+   live-view luma. The two JPEG image scans matched the
+   earlier 3:2 capture scans and the original pairs remained
+   unchanged. The implementation is local commit `66ac86f`
+   on `eng-auto-review-frame`. The clean binary is
+   `build-linux-acc/qemu-system-arm.66ac86f`
+   (MD5 `7c9958092f719bb83948e5af467094c1`). Artifacts:
+   `packages/emulator/state/recovery/auto-review-frame-revised-32-verified/`.
+
+   The rebased AIF and SA overlay uses the same synthetic
+   luma in the measured one-shot RC jobs. Two 1024 × 576
+   destinations received the preview and both returned to
+   516-row live view after review. Six stock LCD frames
+   matched all 32 sampled locations against the saved
+   1920 × 1080 MPF preview with zero RGB difference. Both
+   JPEG/ARW pairs decoded, native lever suspension passed,
+   and the four original stills and FAT32 copies matched.
+   The final QTest also checks 684-row 3:2 review, padding,
+   buffer reuse, unknown geometry and the explicit scene
+   source. See `auto-review-rebase-current/` in recovery.
+
+   With the same AIF/SA code and buffer reset enabled,
+   the guarded CFW handed off to stock on a physical
+   shutter press. Six review LCD frames also matched
+   the embedded MPF preview at all 32 locations.
+   The first three review samples still contained CFW
+   overlay pixels. After review the scanout returned to
+   516 rows and CFW regained its shooting view. Three
+   JPEG/ARW pairs decoded. Native lever suspension and
+   monitor quit preserved the NAND hash taken at guard-up,
+   the four original stills and both FAT32 copies.
+   The clean SD overlay retained the 10-second setting.
+
+   The broader `66ac86f` three-wake regression passed boot,
+   menu input, all HOT resumes, timer restoration, MTP, and
+   SD removal/reinsertion. Its shutter attempt after those
+   steps produced no new JPEG in the 301-second observation.
+   The live shell still listed the two seed pairs, the camera
+   stayed in shooting with a black live-view area beneath the
+   exposure OSD. The target and actual sequencer arrays matched
+   at the sample. The Backup read returned
+   Auto Review byte `00` and MF byte `01` in that session.
+   The sampled selector remained at startup request `0x3003`,
+   state `0x02`, with no pending request. The sequence was
+   inactive at its last index (`0x2A` of `0x2B` entries).
+   The sample leaves open whether shutter input reached the
+   capture path earlier in the run.
+   The earlier pyramid capture stall retained request `0x3015`,
+   state `0x3B`. The first PLAY after the timeout was ignored.
+   The second opened playback of the seed card, and the final
+   shell probe passed. The run ended with one failed check in
+   694 seconds. Artifacts:
+   `packages/emulator/state/recovery/auto-review-release-regression/`.
+
+   The same pinned `66ac86f` binary and two-pair fixture
+   passed the cold `a5k_regress.sh -n 0 -c -k` run in 210
+   seconds. MTP, SD removal and reinsertion, capture, playback,
+   and the final shell passed. The first JPEG appeared after
+   5 seconds. Both new JPEGs decoded offline, both ARWs were
+   present, and the two original pairs were byte-identical.
+   This establishes capture after cold boot with that card.
+   The post-wake failure remains open. Artifacts:
+   `packages/emulator/state/recovery/auto-review-cold-release/`.
+
+   A traced three-wake repeat with the same binary and
+   fixture passed in 368 seconds with zero failed checks,
+   including playback and the final shell. It captured two
+   new JPEG/ARW pairs. After the SD
+   reinsert checkpoint the selector reported request `0x3006`,
+   state `0x01`. The trace then recorded `0x3003`, followed
+   by shutter IRQs and requests `0x3012` and `0x3015`.
+   Task 96 entered capture through `0x437C43A8` and
+   `0x436F94A0`. Its worker at `0x43853B80` ran, the model
+   received two S2REQ pulses, and SA0 encoded two 5456×3064
+   JPEGs. Both extracted JPEGs decoded and the seed files'
+   hashes matched. This trace establishes the working route
+   after wake. The earlier failed run lacks equivalent probes.
+
+   A further three-wake run used the same binary and seed
+   card without a TCG plugin or runtime tracing. It passed
+   all checks in 373 seconds. The first JPEG appeared after
+   5 seconds of polling. The offline audit found new pairs
+   `_DSC6488` and `_DSC6489`, decoded the primary JPEG
+   frame of each at 5456 × 3064, and verified all four
+   seed-file hashes. Stock playback selected buffer
+   `0x9D400000` with a lit center line, and the final
+   shell probe passed. This demonstrates a working
+   untraced post-wake capture. The earlier intermittent
+   failure remains unexplained. Artifacts are in
+   `packages/emulator/state/recovery/auto-review-untraced-repeat/`.
+
+   The regression runner now snapshots the card inventory
+   before shutter and requires each new JPEG and ARW to
+   have the same directory and stem. New pairs must
+   retain their names and sizes over 20 seconds. A host
+   replay with equal JPEG and ARW counts but one renamed
+   ARW reported one pair and two unpaired files and
+   failed the settling check. The inventory accepts DCF
+   folder names in both Standard and Date Form. A host
+   replay renamed the fixture folder to `10161216` and
+   found both new pairs with zero unpaired entries.
+   A cold run on `66ac86f`
+   with the two-pair seed card reported two new pairs
+   and passed playback and the final shell probe.
+   It finished in 210 seconds with zero failed checks.
+   Artifacts are in
+   `packages/emulator/state/recovery/regress-pair-check/`.
+
+   The new pair gate also passed on the pinned acceptance
+   binary `a1c673d` after three HOT wakes, MTP and SD
+   reinsertion. The Standard Form card had two new pairs
+   and its four seed hashes matched. Both primary JPEGs
+   decoded at 5456 × 3064. Stock playback and the final
+   shell probe passed, with zero failed checks in 368 s.
+   See `packages/emulator/state/recovery/pinned-pair-hot-regression/`.
+   Artifacts: `packages/emulator/state/recovery/auto-review-wake-shutter-trace/`.
 
 3. **Orientation.** Solved (inner `eng` 8756347). The sensor is ADC unit 0 ch 6/7, read by `43989958`. Each
    channel sets a state bit with hysteresis around the band 465..528; the bits index {0,1,3,2} → quadrant

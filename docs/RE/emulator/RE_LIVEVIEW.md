@@ -114,6 +114,14 @@ JPEG/IPU, and the OPD/IDT per-zone result data — none of these are on the path
 
 ## 3. The live F-number gap (open) — precise location
 
+On the later `e51a286` build, periodic lens replies reach
+the engine's aperture checks and notification. P and A
+still show F1.0. See `RE_EMULATOR_FIDELITY.md` §20.2–20.4
+for the live record and focus calibration traces. The
+later disassembly identifies `0x4372A38C` as focus
+calibration with F-number as an input. This section
+records the earlier idle-link experiments.
+
 `camInfo.fNumber` (av-cam camInfo struct: valid@+12, numerator@+16, denominator@+20; param 267 = 100·num/den;
 `RE_LENS_EMOUNT.md` §11.7 finding #2) is filled by the exposure/AE float path. That path **runs** now
 (`4372A38C` 128/180 hits), yet the OSD stays "F--". The missing input is the **current lens aperture**:

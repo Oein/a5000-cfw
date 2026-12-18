@@ -96,6 +96,15 @@ They are reached only through veneers (offset in r1):
 * `438B9284`: programs ch0.
 * `438B8804`: moves the ch2 write pointer. So ch2 = playback (system sound, movie playback) [?] and ch0/ch1 =
   capture plus monitor [?].
+* The playback start routine at `438B9138` writes mode `0x7D` on channel 2,
+  then flags `0xC0000000` and the two kick registers. The write-pointer
+  validator treats the end address as exclusive.
+* The opt-in emulator model follows that kick and reads the channel-2
+  ring at 48 kHz in stereo S16. It advances the read cursor by the
+  bytes accepted by the QEMU audio backend. QTest verified inactive
+  default behavior, data availability, a ring wrap, Stop and byte-exact
+  PCM in a WAV file. The stock gallery has yet to start channel 2 in
+  the native MP4 replay.
 * **Periodic poll:** the AIP task dispatch table (`43AB1732`, entry `43AB077E`) calls `438B3984` →
   `438B1950` at frame rate (≈60 calls/s wall-clock in the emulator, consistent with the 60 Hz SYSV VD [?]).
   `438B1950` reads `+0x14` of all three channels and posts the positions to the ADF (queue 0x69000C). In
@@ -185,6 +194,57 @@ UI (im.elf / libObj.so)
 * Decoded LPCM goes to `McPinAudioEditor` (copies with DMAC link lists) → ADF pin → AudioIp playback ring →
   speaker, or HDMI audio.
 
+### 2.4 S80 playback volume control
+
+The stock and CFW controls previously matched the displayed 0-to-1 step
+and group 123 raw 15-to-14. The CFW repeat also observed Backup
+`0x0107004A` change from `01` to `02`. That trial measured the setting
+path. [S80 menu evidence](<../menu/0013. playback-items-root-cause-and-wiring.md>).
+
+| Stage | Stock static checkpoint |
+|---|---|
+| Model request | `@M008` command 2 reads `0x12008002`. `libObj.so+0x595494` accepts levels 1–16, calls `+0x594D24`, and writes Backup only when that call succeeds. |
+| Speaker message | Thumb disassembly at `libObj.so+0x594D24` shows absolute-set type 0 in parameter `0x1001` and the requested level copied to both channels in `0x1002/0x1003`. The model sends category/message `0x3450/0x1120` synchronously and checks result parameter `0x10001` at `+0x594960`. |
+| Speaker sequence | The factory at `libObj.so+0x23C148` creates the Set Vol sequence. Its validator `+0x23C6E4` applies the 1–16 bounds and updates both stored channel values through `+0x230D4C`. The sequence at `+0x23CA08` also issues output-volume subcommands and waits for their result. |
+| Engine hand-off | The lower command at `libObj.so+0x23BCE4` checks the channel level, and `+0x23BC44` emits a 12-byte `OUT_SET_VOLUME` request through OSAL queue `0x58003F`. It converts command `0x020F`, writes the volume byte at offset 8 and uses sequence key `0x820F`. Engine message-table entries at `0x43B2A2AC` and `0x43B2D324` pair `0x020F` with internal key `0x69029B`. |
+| Audio hardware | Playback LPCM travels through the ADF pin to AudioIp (§2.3). The engine contains separate AVIO volume and volume-level commands. The exact S80 gain lookup, destination AudioIp register and live application to decoded samples remain unverified. The `+0x0C10/+0x0C14` fields in §1.1 cannot be assigned to S80 from the register survey alone. |
+
+For the playback comparison, use a clip with a continuous reference tone,
+verify advancing playback, then measure distinct repeatable gains for the
+same movie timestamps while changing S80. Trace the two model payloads,
+the engine command and completion, and the AudioIp playback DMA position
+or samples for those timestamps. The established boot register-file
+behavior is insufficient to prove PCM output gain.
+
+### 2.5 Stock-indexed synthetic movie control
+
+Four existing emulator-recorded `MAH06488.MP4` files were 1,289
+bytes each. FFprobe rejected each with an empty sample-description
+table. The previously authored AVCHD clip passed host decoding but
+did not appear in the stock AVCHD library. [AVCHD admission evidence](<../menu/0012. menu-fix-phase-and-acceptance.md#synthetic-avchd-card-admission-trial>).
+
+A new six-second fixture uses a moving 1440 × 1080 H.264 pattern at
+30000/1001 fps and an AAC-LC 48 kHz stereo tone. FFmpeg decoded both
+tracks after extraction from the FAT32 image. The clone contained
+`MP_ROOT/100ANV01/MAH00001.MP4`. On pinned `a1c673d` stock firmware
+created the image database, and Folder View (MP4) indexed one movie
+as `100-0001`. The guest also reported the matching view mode
+`0x01070079 = 00 00 10 00`. The post-run MP4 matched the input.
+
+Opening that entry reached the native movie screen. The movie picture
+stayed black and the timer remained at `0:00:00` across repeated
+screenshots. The control panel's speaker button still opened Volume
+Settings. One 400 ms Right hold illuminated two slider marks and
+changed Backup `0x0107004A` from `01` to `03`. The sampled AudioIp
+block at `0xF3421800` remained all zero and the four sampled words
+starting at `0xF3420C10` stayed `1,0,0,0`. These register reads apply
+to this stalled playback only. Stock media registration and the
+in-player control worked. Advancing decoded output and gain on
+decoded samples remain open. Reusable card images, screenshots and
+host and guest checks are in `s80-volume/` under emulator recovery. The follow-up
+[decoder-open trace](<../playback/0001. video-playback.md#8-pinned-stock-mp4-playback-trace>)
+locates the first missing acknowledgement before the MP4 reader.
+
 ---------------------------------------------------------------------------------------------------
 ## 3. What happens in the emulator today (3 boots, unmodified firmware)
 
@@ -222,22 +282,69 @@ Optional hardening as a real model, `hw/audio/cxd90014_audioip.c` (`cxd90014-aud
    SA open). They belong to an SA HLE, not to this model.
 
 ### 4.2 (b) Optional: host sound
-* Attach a QEMU `audiodev` (`-audiodev coreaudio,id=snd0 -M sony-a5000,audiodev=snd0`) to the playback
-  channel. Read PCM from guest RAM between the old and new `+0x14` on each timer tick and feed
-  `AUD_write`. The capture channel can use `AUD_read` from the host mic.
-* What is still needed for that:
-  * The **sample format** (16-bit LE stereo vs 32-bit slots [?]) and the **rate** (48 kHz expected for
-    movies; the system-sound rate is unknown [?]). The 0xF3422400–0x2444 serial/format words (0x00020001,
-    0x09000002, 0xF30C000C) and the +0x0C50 mode are the candidates.
-  * The way to fix them: trigger a known beep (e.g. the self-timer once the shutter is wired), dump the ch2
-    ring and fit the format. Or decode one `Dslr_Emnt_*.bin` file to its length in milliseconds.
-* Default must stay silent: no audiodev means the timer still runs and data is discarded (stock behaviour,
-  AI_WORKFLOW §1.6).
+
+The default-off AudioIp playback option opens a QEMU
+audiodev for channel 2. It reads 48 kHz stereo signed
+16-bit little-endian PCM from the firmware producer
+at `+0x0C` up to the ring limit and advances the hardware
+consumer at `+0x14` by the bytes accepted by the sink.
+The system-sound rate and native movie activation are
+separate open checks. See the build guide for the WAV backend.
+
+The exact class-1 recording build with this optional
+sink passed a default 426-second stock regression
+with zero failed checks. It completed three HOT
+resumes, MTP, SD removal and reinsertion, still capture,
+playback and the final shell check. All three new
+5456 × 3064 JPEGs decoded fully and all three ARWs
+unpacked at 5504 × 3656. The four original stills
+and both FAT32 copies matched. Evidence is under
+`audioip-playback-platform-regression/` in recovery.
+
+The same default stock checks passed in 425 seconds on the
+linked AAC/AC-3 overlay with both SA3 codec options and the
+AudioIp playback sink disabled. Two new JPEG/ARW pairs
+decoded and unpacked successfully. Four original stills and
+the two FAT32 copies matched. Both codec options also passed
+their individual QTests with the recorded command layouts.
+See `audio-codecs-default-regression/` and
+`movie-overlay-merge/avchd-ac3-overlay-build/`.
+
+### 4.3 Stock MP4 audio on AudioIp channel 1
+
+The stock MP4 player reaches `ProcAipCmdExecuterPbAudio0` and programs channel
+1 at `0xF3421400`. Mode `0x7C` and a `+0x38` kick start from the guest
+address at `+0x0C`. The initial `+0x18 = 0xC0000000` is outside the ring.
+The native driver then posts the exclusive producer address at `+0x18`.
+Mode `0x55` uses the `+0x2C` kick to commit subsequent producer addresses.
+The consumer reports its current address through `+0x14`.
+
+The separate default-off `-global cxd90014-regfile.audioip-monitor-playback=on`
+uses a QEMU audio backend for this 48 kHz stereo S16LE ring. It consumes
+bytes within the published bound, wraps at the configured size, and advances
+the consumer only for bytes accepted by the backend. A channel 0 capture
+start stops active channel 1 playback so the existing capture cursor mirror
+can take ownership.
+
+The isolated linked QTest verified bounds, wrap, mode-specific kicks,
+capture handover, and the default-off control. Its WAV intervals matched
+samples independently decoded from card AAC. In the physical-key stock
+gallery replay, the consumer advanced to the final exclusive address
+`0x969B9D40`. The closed WAV contains 16,016 stereo frames. All 64,064 PCM
+bytes match a strict independent AAC decode of the source MP4 at byte range
+`[0x4B00, 0x14540)`. The first 42,240 PCM bytes also match the captured
+guest DMA ring exactly. The movie's visible panel stayed on the same
+decoded grayscale frame in the later samples. The camera accepted lever
+OFF and the VM was closed by the monitor after the observation window.
+Six card media hashes, the two original sources, and both FAT32 tables
+passed the offline audit. Evidence is under
+`s80-native-gallery-aip-monitor/` and
+`movie-overlay-merge/gallery-audioip-channel1-integrated/` in recovery.
 
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
-1. Which DMA channel is playback and which is capture? The ch0/ch1 shared buffer suggests capture plus
-   monitor, but this is unproven.
+1. Which additional playback profiles select ch1 or ch2? The stock MP4 route
+   exercises ch1 and the capture model uses ch0 with a compatible ch1 mirror.
 2. PCM format and rate in the rings; meaning of 0xF3422440/0x2444 and +0x0C50.
 3. Speaker amplifier enable / mute GPIO: AVIO `SetSpMute` goes through a vtable that is not resolved. Board
    tables (SSITEM) are the next place to look.

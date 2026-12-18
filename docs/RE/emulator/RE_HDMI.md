@@ -124,10 +124,34 @@ Both HPD sources are installed, and both end in `hdmi_hpd_detect_notice` @0xf24 
 2. **detect_front (sub-micro)**: `sub_FFF8` @0xfff8 registers `hpd_handler` @0x100dc on OSAL queue **0x28017D**.
    Message byte 3 bit0 = "HPD valid", byte 4 bit0 = HPD level. av-cam task 48's HDMIState handler `sub_43915DC4`
    (log id 0x85 HDMIState_Snd, `RE_SUBMICRO_LINK.md` §3.2) references queue 0x28017D and latches two flags from
-   the decoded slot-A state (`+252 bit0`, `+41 bit5`) [? exact frame bytes and roles; the decompile is unreliable there].
+   the decoded slot-A state (`+252 bit0`, `+41 bit5`).
    Presumably the front micro sees the connector's HPD pin while the main CPU sleeps [?].
 
-For emulation the TX register is enough: the driver polls it no matter what the sub-micro says.
+The raw-frame decoder at `0x439149F8` calls `0x43915CA4`.
+When the low two bits of the selected device configuration's
+`+0x14` byte equal 2, that parser copies raw slot-A byte
+`5` bit 5 to cached byte `+0x1C` bit 5 at `0x43915CF8`.
+The serializer at `0x43915D80` writes the cached byte to
+`+0x29` and sets `+0xFC` to 1 for the same selector. Those
+offsets match the HDMIState sender's level and validity
+inputs. The selector's pointer slot is `0x43EDE368` in the
+examined image. This mapping is static. The replayed frame
+has raw byte 5 equal to zero, and `qom-set /machine hdmi`
+changes the TX HPD and CEC state without changing slot A.
+The TX path suffices for tested 1080p hot-plug and S76
+entry. Whether the second sender affects UHD-to-panel
+recovery remains unverified.
+
+In the stock `3327497` UHD-exit control, the panel stayed
+black after MENU, unplug, half-shutter and PLAY. After
+unplug, TX SYS_STAT and INTR1 both read zero, consistent
+with HPD/RSEN low and the polled change latch cleared.
+The firmware pointer at `0x43EDE368` resolved to
+`0x43E78A1B`; its byte at `+0x14` read `01`. The
+selector-2 path described above was therefore not active
+at this post-unplug sample. This does not establish the
+selector before the transition. See `s76-unplug-stock-control.hwnwoc/`
+under emulator recovery.
 
 ### 1.4 HDMI state machine (hdmi.ko, kernel thread "hdmi_state")
 `hdmi_core_status_change_table` / `_state_chart_vector_table` (`.data` +0x0/+0xD8):

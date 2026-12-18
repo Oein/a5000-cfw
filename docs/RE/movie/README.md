@@ -2,7 +2,11 @@
 
 > The behavior and route-b drivability of the a5000's movie recording (RECORD/ENCODE) pipeline, SteadyShot (still/movie), and zoom (optical/ClearImage/digital). Playback (decode/gallery) belongs to [playback](../playback/README.md) — no overlap.
 
-Status: static analysis confirmed (cross-checked against the local Hex-Rays cache `packages/data/re/ida/` + SDCom catalog + emulator RE docs). The real-data encode (SA DSP) and some param enum values need device confirmation (stated in each document).
+Status: static analysis confirmed (cross-checked against the local Hex-Rays cache `packages/data/re/ida/` + SDCom catalog + emulator RE docs). The emulator reproduces stock recording start and stop, but the saved MP4 has no video payload. The capture traces identify a stock DMM rendezvous allocation failure once eight movie surfaces remain held. An isolated SA0 release-watermark model restored native buffer recycling and delivered 215 diagnostic AVC reports and 430 accepted ES queue entries in one replay. Native video write-pointer notifications reached the stream endpoint. Separate AVC metadata and AudioIp PCM candidates recovered native SPS/PPS counts and one stock AAC StartEncode dispatch. Isolated SA3 candidates restore driver readiness and consume the native five-command audio setup batch. A cold stock AAC replay consumed 128 reports generated from the native PCM ring and wrote one AAC sample description to its MP4. The native AAC stop request stayed busy and both MP4 tracks still had zero samples ([0003](<0003. record-dataflow-and-playback-paths.md#native-spica-job-production-after-movie-starts>)).
+
+The sync-class diagnostic passed native video reservation and wrote both AVC and AAC track descriptions. The MP4 still contained no samples. Its AVC description revealed that the muxer expects length-prefixed NAL units. See [0003](<0003. record-dataflow-and-playback-paths.md>).
+
+A stock cold replay using physical Movie input finalized an eight-second MP4 with 240 strictly decoded H.264 frames at 1440 × 1080 and 375 strictly decoded AAC frames at 48 kHz stereo. The isolated model used a synthetic frame fixture and a generated PCM tone. The stock gallery accepted the unmodified MP4 and submitted five AVC picture descriptors. The playback screen remained at 0:00:00 while the decoder awaited picture completions. Scene-derived encoding and AVCHD also remain open. See [0003](<0003. record-dataflow-and-playback-paths.md>).
 
 ## Documents
 | # | Title | Contents |

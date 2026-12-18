@@ -997,3 +997,109 @@ Fresh NAND clone, no SD, monitor on TCP, binary with the B.7 lever.
   `xp /8wx 0x83DC1380` (reserved RAW table, +0 enable). Guest: `cat /proc/<pid of liro-kliro_107>/wchan`.
 * Diagnostic only (proves the rest of the off; not a fix): `arm-none-eabi-gdb -batch -ex 'target remote :<p+1>'
   -ex 'set *(unsigned char*)0x43E64FC7=0' -ex detach`.
+
+## S101 Initialize restart with the emulated kit lens
+
+Stock Initialize confirmed its cold restart request on a
+fresh disposable NAND and FAT32 pair. The power record
+contained factor 12, next `0x20`, and wake bytes
+`00 01 81`. The reset applied the default shooting mode
+and image quality. The kernel had not entered a new boot
+at the end of the bounded observation.
+
+The native sequencer stayed at index `0x13` in
+`0x43B711DC` on two physical-memory inspections. Lens
+module `0x0C` requested `0x0C05` while its actual state
+was `0x0C07`. The capture-in-progress flag was zero.
+There was no sub-micro acknowledgement or low power-off
+line before the guest sync and HMP quit. This check
+localizes the wait before the board's automatic reboot.
+See `part2c-s101-initialize/stock/` in recovery.
+
+A fresh `lens=none` control reached both identical confirmation
+frames and sent the same restart factor. The sub-micro acknowledged
+the request, the power-off line fell, and the board power-cycled
+with DDR and IRAM cleared. The second kernel boot restored the
+default shooting mode and image quality. Stock displayed the
+region/date/time setup prompt. See
+`part2c-s101-initialize-no-lens/stock/{boot.log,native-restart.txt,post-restart-stock.txt,post-restart-ready.png}`.
+
+The no-lens UI-only CFW repeat reached the same firmware
+restart with physical menu keys. Its region/date/time
+prompt matched the stock frame, and the default setting and SD
+media checks matched. See
+`part2c-s101-initialize-no-lens/ui/{boot.log,native-restart.txt,post-restart-stock.txt,post-restart-ready.png,after-media.txt}`.
+
+A fresh traced kit-lens run also completed automatic restart.
+The actual lens request on that run was `0x0C06`. It sent
+lens block `0x16`, sampled P2.10 low on the first native
+power-off poll, and processed the follow-up timer event.
+The board power-cycled on factor 12, and the second boot read
+the default mode and quality. The four original SD media
+entries matched. The earlier `0x0C05` stall remains open.
+See `part2c-s101-initialize-ekit-trace/stock/{trace.log,boot.log,post-restart-stock.txt,after-media.txt}`.
+
+### Native C05 and C06 route selection
+
+The mode table at `0x43DC71A0` is built at boot. The initializer
+`0x437D8CE0` copies 209 fixed entries, then appends 41 entries
+selected by callbacks. Those for the lens transitions below use
+the engine configuration value read with ID `0x300A5` at
+`0x437D8CEA`. The failed table identifies variant index 5.
+
+| Native mode edge | Runtime row | Variant-5 step array | Lens request |
+|---|---:|---|---|
+| 6 → 1 or 7 → 1 | 232 or 235 | `0x43B711DC` | C05 |
+| 1 → 0x20 | 225 | `0x43B7111C` | C06 |
+| 2 → 0x20 | 219 | `0x43B6F3E8` | C06 after C02 |
+| 6 → 0x20 or 7 → 0x20 | 233 or 236 | `0x43B6F56E` | C06 |
+
+The failing table belongs to a transition back to state 1.
+The traced successful replay measured C06 but did not capture the
+mode edge, so any of the matching C06 routes remain possible.
+The scheduler checks the current/next mode pair at
+`0x437D8678` and installs the selected array at `0x43A70F26`.
+
+Native request `0x3007` from monitoring state 2 selects path
+`[6]`, the normal playback entry. In state 6 or 7, request
+`0x3006` can take a direct path to state 1 or a path through
+state `0x43` and back to the starting state before going to 1.
+Both forms use the same final C05 edge. The original failed run
+did not capture the request ID, so the matching table alone
+does not prove that it was `0x3006`.
+
+For a physical comparison, read the native current state
+(`0x43DC70FC`) with the picker at the final confirmation.
+Opening Setup from the shooting screen or after playback entry
+provides a normal way to vary the precondition. Verify the state
+at confirmation because an intervening UI transition can change
+it. The prepared trace joins the accepted request, returned path
+array, selected mode edge and lens target without editing state.
+
+The pinned playback-route replay entered state 6 with native
+request `0x3007`, then selected Setup and received request
+`0x3006`. On Setup page 5 the sequencer was returning to mode 1
+using `0x43B711DC` at index `0x13`, with lens target C05 and
+actual C07. Stock sent block `0x16` and accepted the reply, but
+P2.10 remained high across timer callbacks and native polls.
+The continuation ran roughly 28.6 host seconds later, and
+native mode 1 then showed actual C05. After that transition
+settled, the two Initialize confirmations completed the
+factor-12 cold restart, and stock read default mode `06` and
+quality `00` in the new boot.
+
+Stock constructs block `0x16` at `0x436B7920`. It sets bit 0
+and additionally sets bit 1 when the requested lens state is
+C05, yielding `16 03`. The previous emulator only released
+P2.10 after `16 01`. The overlay now applies the same release
+after either stock shutdown request. See
+`part2c-s101-playback-route/` for the pinned control.
+
+The patched stock replay entered Setup from playback and
+captured command byte `03` before the block was sent.
+P2.10 was low on the first native poll, and the continuation
+ran 2.5 host milliseconds after the command formatter.
+Native mode 1 reached actual C05 before Setup page 5.
+The final Initialize confirmation matched the pinned
+control's frame and produced an automatic factor-12 cold
+restart. See `part2c-s101-c05-overlay/`.

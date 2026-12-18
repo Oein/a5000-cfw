@@ -14,6 +14,13 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 > same set. The emulator's build/run guides (`BOOT.md`, `BUILD_LINUX.md`) and
 > runtime data stay in `packages/emulator/docs/` — they are operation, not RE.
 
+The integrated overlay with the grayscale CCNR option off passed the
+stock three-HOT regression in 377 seconds, including MTP, SD hotplug,
+native capture and playback. Both new JPEGs and both ARWs decoded
+independently. With the option on, stock Landscape timer captures
+saved a pair and suspended on both APL routes.
+[Grayscale CCNR evidence](RE_RAW_DEVELOP.md#grayscale-ccnr-during-native-still-development)
+
 ## Boot, resume and recovery
 | Report | One-line status |
 |---|---|
@@ -36,7 +43,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_ENGINE_TICK.md](RE_ENGINE_TICK.md) | Engine frame tick → sub-micro → UI startup |
 | [RE_ENGINE_OOPS.md](RE_ENGINE_OOPS.md) | av-cam task-113 NULL `memcpy` oops |
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
-| [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP cores: manager protocol, completion path, "null SA" model |
+| [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP manager protocol, Apollo motion and JPEG completion. Opt-in scene models saved native panoramas on stock and guarded CFW. |
 | [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0: doorbell command protocol (+0x00C, mailboxes A/B/C), command types, encode/strip ("tanzaku")/sort/decode buffers; SPICA accelerator (IRQ 81/82); [H] HLE encoder/decoder; first DSC JPG on the card, playback decode; open: playback display copy, auto review |
 
 ## Sensor, live view, capture and playback
@@ -74,7 +81,7 @@ part of the project-wide RE total (see root `README.md` → RE progress).
 | [RE_RTC.md](RE_RTC.md) | Real-time clock (RTC), including the stock zone-only write path used by Area and Summer Time (§10) |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
 | [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication; §13 detach after 8.6 s decoded (per-V block 05/06 VD-stamp check, 239 V limit; superseded, see RE_ENGINE_START) |
-| [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep: static + dynamic RE |
+| [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep and S80 playback volume: static + dynamic RE |
 | [RE_NFC.md](RE_NFC.md) | NFC ("One-touch"): chip, firmware path, emulator model spec |
 
 ## Storage, USB, network and guest access
