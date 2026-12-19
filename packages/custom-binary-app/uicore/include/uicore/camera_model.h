@@ -55,6 +55,7 @@ public:
     long lastCaptureMs() const { return lastCaptureMs_; }
 
     unsigned refreshCount() const { return reads_; }
+    void refreshAfFrames();                             // every tick of the shooting screen
     int  lastEventKind() const { return lastEvent_; }
 
 private:

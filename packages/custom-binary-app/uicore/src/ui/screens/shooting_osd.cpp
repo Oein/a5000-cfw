@@ -1224,7 +1224,67 @@ private:
 
     static Color color(bool active, bool enabled) { return !enabled ? kDisabled : active ? kActive : kWhite; }
 
+    static void put(Canvas &c, int x, int y, int w, int h, int r, int g, int b, int a) {
+        for (int j = y < 0 ? 0 : y; j < y + h && j < PANEL_H; ++j)
+            for (int i = x < 0 ? 0 : x; i < x + w && i < PANEL_W; ++i) {
+                u8 *p = c.pixels() + (j * c.width() + i) * 4;
+                p[0] = r; p[1] = g; p[2] = b; p[3] = a;
+            }
+    }
+    // One corner: a horizontal and a vertical stroke that start at the corner point and run inwards.
+    static void corner(Canvas &c, const AfFrame &f, int k, int inset, int lx, int ly, int tx, int ty, int grow, int r, int g, int b, int a) {
+        const bool right = k & 1, low = k & 2;
+        const int x = right ? f.x + f.w - inset - lx : f.x + inset, y = low ? f.y + f.h - inset - ty : f.y + inset;
+        put(c, x - grow, y - grow, lx + 2 * grow, ty + 2 * grow, r, g, b, a);
+        const int vx = right ? f.x + f.w - inset - tx : f.x + inset, vy = low ? f.y + f.h - inset - ly : f.y + inset;
+        put(c, vx - grow, vy - grow, tx + 2 * grow, ly + 2 * grow, r, g, b, a);
+    }
+    // The focus mark of the stock view, measured: x offsets from the centre (23, 454.5) for each row.
+    static void focusMark(Canvas &c, int kind) {
+        static const signed char dot[9] = { 6, 6, 6, 6, 5, 5, 4, 3, 2 };
+        static const signed char in[13][2] = { {9,11}, {9,11}, {9,10}, {9,10}, {9,10}, {9,10}, {8,10}, {8,9}, {7,9}, {6,8}, {5,7}, {5,7}, {6,6} };
+        static const signed char outer[17][2] = { {13,14}, {13,14}, {13,14}, {13,14}, {13,14}, {13,14}, {12,14}, {12,13}, {12,13}, {11,13}, {11,12}, {10,12}, {9,11}, {8,10}, {7,10}, {7,9}, {7,8} };
+        for (int pass = 0; pass < 2; ++pass) {               // a black edge of one pixel, then green
+            const int e = pass ? 0 : 1, green = pass ? 0xDD : 0;
+            for (int d = 0; d < 17; ++d)
+                for (int low = 0; low < 2; ++low) {
+                    const int y = (low ? 455 + d : 454 - d) - e, h = 1 + 2 * e;
+                    if (kind == AF_MARK_DOT) {
+                        if (d < 9) put(c, 23 - dot[d] - e, y, 2 * dot[d] + 1 + 2 * e, h, 0, green, 0, 255);
+                        continue;
+                    }
+                    for (int side = -1; side <= 1; side += 2) {
+                        wave(c, side, outer[d], y, e, h, green);
+                        if (d < 13) wave(c, side, in[d], y, e, h, green);
+                    }
+                }
+        }
+    }
+    static void wave(Canvas &c, int side, const signed char *r, int y, int e, int h, int green) {
+        put(c, (side < 0 ? 23 - r[1] : 23 + r[0]) - e, y, r[1] - r[0] + 1 + 2 * e, h, 0, green, 0, 255);
+    }
+
+    // The AF frames of the stock view, corners only (focus/0004 s13).
+    static void drawAfFrames(Canvas &c, const CameraState &s) {
+        for (int i = 0; i < s.afFrameN; ++i) {
+            const AfFrame &f = s.afFrames[i];
+            if (f.kind == AF_MARK_DOT || f.kind == AF_MARK_WAVES) { focusMark(c, f.kind); continue; }
+            for (int k = 0; k < 4; ++k) {
+                if (f.kind == AF_FRAME_OK) {
+                    corner(c, f, k, 2, 11, 14, 3, 4, 2, 0, 0, 0, 255);
+                    corner(c, f, k, 2, 11, 14, 3, 4, 0, 0, 0xDD, 0, 255);
+                } else if (f.kind == AF_FRAME_ZONE) {
+                    corner(c, f, k, 1, 16, 16, 6, 6, 0, 0x77, 0x77, 0x77, 0x88);
+                    corner(c, f, k, 2, 14, 14, 4, 4, 0, 0x22, 0x22, 0x22, 0xBB);
+                } else {
+                    corner(c, f, k, 2, 11, 14, 3, 4, 0, 0x22, 0x22, 0x22, 0xBB);
+                }
+            }
+        }
+    }
+
     void drawFocusFrame(Canvas &c, const CameraState &s) {
+        if (s.afFrameN >= 0) { drawAfFrames(c, s); return; }
         if (s.focusState == FOCUS_IDLE) return;
         // Track A FocusFrames: focused = green #3ecf6e, could not confirm = orange #ff9a2e.
         Color col = s.focusState == FOCUS_OK ? rgb(0x3e, 0xcf, 0x6e) : s.focusState == FOCUS_FAIL ? rgb(0xff, 0x9a, 0x2e) : kWhite;

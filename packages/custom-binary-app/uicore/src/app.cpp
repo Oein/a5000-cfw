@@ -203,6 +203,7 @@ int App::run() {
             unsigned reads0 = model_.refreshCount();
             beat();
             model_.tick();
+            if (nScreens_ <= 1) model_.refreshAfFrames();
             beat();
             nfcService(*this);
             beat();

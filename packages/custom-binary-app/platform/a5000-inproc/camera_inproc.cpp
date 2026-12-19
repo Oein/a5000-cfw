@@ -24,6 +24,7 @@
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
+#include "af_frames.h"
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -524,7 +525,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -624,6 +625,54 @@ public:
         unsigned char metres[4];                                   // stock prints the number only when this is 1
         if (eng_->readModelParam("model/CAMERA", 4, 0x10A, &mm) && storeRead(0x01070CC1, metres) && metres[0] == 1)
             out->mfDistMm = mm > 999499 || mm == -1 ? -1 : mm;
+    }
+
+    // The AF state of the stock view: STILL_REC group 6 and 14, CAMERA group 14 and 24 (focus/0004 s13).
+    int readAfFrames(uicore::AfFrame *out, int max) {
+        if (!eng_ || !eng_->ok()) return -1;
+        const unsigned long now = monoMs();
+        if (afReadAt_ && now - afReadAt_ < 120) return afCopy(out, max);
+        const bool full = !afReadAt_ || now - afFullAt_ >= 600;
+        afReadAt_ = now;
+        const int fm = eng_->currentFuncEventMode();
+        int state = 0, phase = 0;
+        afN_ = 0;
+        if (!(fm == 1 || (fm >= 3 && fm <= 11)) || !eng_->readModelParam("@M00F", 6, 0x106, &state)) return 0;
+        const bool shown = eng_->readModelParam("@M00F", 14, 0x13D, &phase) && phase >= 1 && phase <= 4;
+        if (full || state != af_.state) {
+            int manual = 0, hide = 0, aspect = 2, servo = 0;
+            unsigned char x[4], y[4];
+            af_.area = 0; af_.mask = 0; af_.zone = 0; af_.flexSize = 1;
+            afFullAt_ = now;
+            const bool known = eng_->readModelParam("@M00B", 14, 0x126, &manual);
+            af_.manual = manual == 1;
+            af_.servo = eng_->readModelParam("@M00B", 14, 0x129, &servo) && servo == 3;
+            af_.noDot = storeRead(0x01070B6E, x) && x[0] == 1;
+            if (!known || manual != 2 ||
+                (eng_->readModelParam("@M00B", 102, 0x2DA, &hide) && hide == 1) ||
+                !eng_->readModelParam("@M00B", 24, 0x155, &af_.area)) af_.area = 0;
+            else {
+                eng_->readModelParam("@M00F", 6, 0x107, &af_.mask);
+                if (af_.area == 11) eng_->readModelParam("@M00B", 24, 0x317, &af_.zone);
+                if (eng_->readModelParam("@M00F", 22, 0x156, &aspect)) af_.wide = aspect == 2;
+                if (af_.area == 4 || af_.area == 6) {
+                    eng_->readModelParam("@M00B", 24, 0x445, &af_.flexSize);
+                    if (storeRead(0x01070CC8, x) && storeRead(0x01070CC9, y)) {
+                        af_.flexX = x[0] | x[1] << 8; af_.flexY = y[0] | y[1] << 8;
+                    } else af_.area = 0;
+                }
+            }
+        }
+        af_.state = state;
+        if (state == 1) eng_->readModelParam("@M00F", 6, 0x107, &af_.mask);       // the mask can follow the state
+        if (shown) afN_ = afFrames(af_, afOut_, uicore::AF_FRAMES_MAX - 2);
+        afN_ += afMark(af_, shown, now, afOut_ + afN_, uicore::AF_FRAMES_MAX - afN_);
+        return afCopy(out, max);
+    }
+    int afCopy(uicore::AfFrame *out, int max) const {
+        const int n = afN_ < max ? afN_ : max;
+        memcpy(out, afOut_, n * sizeof *out);
+        return n;
     }
 
     bool readState(CameraState *out) {
@@ -1335,6 +1384,10 @@ private:
     a5kinproc::Engine *eng_;
     bool connected_;
     unsigned reads_;
+    AfInfo af_;                                  // readAfFrames: last state, frames and read times
+    uicore::AfFrame afOut_[uicore::AF_FRAMES_MAX];
+    int afN_;
+    unsigned long afReadAt_, afFullAt_;
     unsigned long focusBarEnd_;                  // readFocusBar: hide time (0 = hidden), last state and position
     int focusBarSt_, focusBarPos_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)

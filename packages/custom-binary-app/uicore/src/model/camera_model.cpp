@@ -1,6 +1,7 @@
 #include "uicore/camera_model.h"
 #include "uicore/log.h"
 #include "uicore/apply.h"
+#include <string.h>
 
 namespace uicore {
 
@@ -48,11 +49,24 @@ bool CameraModel::refresh() {
     if (!cam_->readState(&ns)) return false;
     ns.valid = true;
     ns.focusState = st_.focusState;           // owned by the model (events/AF)
+    ns.afFrameN = st_.afFrameN;
+    memcpy(ns.afFrames, st_.afFrames, sizeof ns.afFrames);
     ns.stampMs = clock_ ? clock_->nowMs() : 0;
     st_ = ns;
     syncWifi();
     reads_++;
     return true;
+}
+
+void CameraModel::refreshAfFrames() {
+    if (!cam_ || !online()) return;
+    AfFrame f[AF_FRAMES_MAX];
+    memset(f, 0, sizeof f);
+    const int n = cam_->readAfFrames(f, AF_FRAMES_MAX);
+    if (n == st_.afFrameN && (n <= 0 || memcmp(f, st_.afFrames, n * sizeof f[0]) == 0)) return;
+    st_.afFrameN = n;
+    memcpy(st_.afFrames, f, sizeof f);
+    reads_++;                                  // the shooting screen redraws
 }
 
 int CameraModel::signature() const {

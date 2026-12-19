@@ -1573,7 +1573,7 @@ bool handToStock_poll() {
         // Half-press closes native Focus Magnifier straight to shooting. Keep
         // the normal menu resume for other exits from that view.
         const bool magnifierShutterExit = g_htsWatch.item == 24 && g_shutPressMs > g_hts.startMs;
-        return (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) && (g_hts.returnToShooting || magnifierShutterExit);
+        return (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) && (g_hts.returnToShooting || magnifierShutterExit || g_htsWatch.placed);
     }
     return false;
 }

@@ -11,16 +11,20 @@ static inline bool funcModeIsShooting(int m) { return m == 1 || (m >= 3 && m <= 
 struct HandoffWatch {
     enum Result { WAIT, CLOSED, MISSED, NOTHING, TIMEOUT };
     int  pre, item;             // funcMode at the hand-off, funcMode the stock view ran in
+    bool placed;                // a list (23) led on to the frame placing screen (24), see step()
     bool saw, back;             // the view came up; it looks closed now
     long start, backSince, missedSince;
 
     void begin(int mode, long now) {
-        pre = mode; item = -1; saw = back = false; start = now; backSince = missedSince = 0;
+        pre = mode; item = -1; placed = saw = back = false; start = now; backSince = missedSince = 0;
     }
     // m: funcMode (-1 unknown). foreign: an Android view is in front. moved: the current view is not the
     // one from begin().
     Result step(int m, bool foreign, bool moved, long now, long timeoutMs) {
-        bool view = funcModeIsStockView(m) || foreign;
+        // 24 is the magnified view, and also the screen that places the Flexible Spot. The Focus Area list
+        // opens it when the user confirms, and stock ends in the shooting screen then (focus/0004 s13).
+        bool view = funcModeIsStockView(m) || m == 24 || foreign;
+        if (m == 24 && item == 23) placed = true;
         if (!saw && (moved || view || (m >= 0 && pre >= 0 && m != pre))) { saw = true; item = m; }
         // The first change can be the shooting mode itself instead of the view: a mode change that was
         // still landing, or a Shooting Mode screen that opened and closed while the worker was stalled

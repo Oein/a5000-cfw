@@ -46,6 +46,12 @@ enum ModeMark { MODE_MARK_NONE = 0, MODE_MARK_PANORAMA, MODE_MARK_MOVIE };      
 enum PanoDir { PANO_RIGHT = 0, PANO_LEFT, PANO_UP, PANO_DOWN };                 // = the menu option order
 enum FlashMark { FLASH_MARK_NONE = 0, FLASH_MARK_CHARGING, FLASH_MARK_READY };   // pop-up raised
 
+// One AF frame: the rectangle on the panel and how the corners are drawn. The two marks are the parts of
+// the focus mark at the bottom left and use no rectangle.
+enum AfFrameKind { AF_FRAME_IDLE = 0, AF_FRAME_ZONE, AF_FRAME_OK, AF_MARK_DOT, AF_MARK_WAVES };
+struct AfFrame { int x, y, w, h, kind; };
+enum { AF_FRAMES_MAX = 12 };
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -56,6 +62,8 @@ struct CameraState {
     int  shotsRemaining;               // -1 unknown
     int  flashMark;                    // FlashMark
     int  focusState;                   // FocusState
+    AfFrame afFrames[AF_FRAMES_MAX];
+    int  afFrameN;                     // -1 = the platform does not report AF frames
     int  movieState;                   // MovieState
     int  movieSec;                     // recorded seconds while MOVIE_REC
     int  movieRemainSec;               // card time left for a movie, -1 unknown
@@ -97,7 +105,7 @@ struct CameraState {
         liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
-        batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; stampMs = 0;
+        batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         airplaneMode = false;
         wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;

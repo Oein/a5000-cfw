@@ -32,6 +32,7 @@ int main() {
     expect("view stays open", 3, {{300, 23}}, 600000, H::WAIT, 0, 0);
     expect("Focus Magnifier stays open", 3, {{300, 24}}, 600000, H::WAIT, 0, 0);
     expect("Focus Magnifier closed", 3, {{300, 24}, {8000, 3}}, 20000, H::CLOSED, 8400, 8500);
+    expect("Focus Area list, Flexible Spot placed", 3, {{300, 23}, {20000, 24}, {40000, 3}}, 60000, H::CLOSED, 40400, 40500);
     expect("view to view, short gap", 3, {{300, 23}, {5000, 3}, {5200, 23}}, 60000, H::WAIT, 0, 0);
     expect("nothing opened", 3, {}, 20000, H::NOTHING, 4000, 4000);
     expect("funcMode unreadable", -1, {}, 90000, H::NOTHING, 4000, 4000);
