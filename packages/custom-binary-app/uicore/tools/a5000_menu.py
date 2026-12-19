@@ -203,11 +203,11 @@ CATS = [
             # read off the stock screen in stock order with the group value after each pick (ck2 scan). Left,
             # Right and Down offer the same 35 functions; ? adds the hold functions and the previews, Center adds
             # Standard. "Download App" opens the stock app picker in stock after the pick (menu/0012 s6).
-            E("S52", "custom-key-c", "사용자 정의 키: ? 버튼", 222, KEY_C),
-            E("S52b", "custom-key-center", "사용자 정의 키: 중앙 버튼", 197, KEY_CENTER),
-            E("S52c", "custom-key-left", "사용자 정의 키: 왼쪽 버튼", 198, KEY_LRD),
-            E("S52d", "custom-key-right", "사용자 정의 키: 오른쪽 버튼", 199, KEY_LRD),
-            E("S52e", "custom-key-down", "사용자 정의 키: 아래쪽 버튼", 200, KEY_LRD),
+            E("S52", "custom-key-c", "? 버튼", 222, KEY_C),
+            E("S52b", "custom-key-center", "중앙 버튼", 197, KEY_CENTER),
+            E("S52c", "custom-key-left", "왼쪽 버튼", 198, KEY_LRD),
+            E("S52d", "custom-key-right", "오른쪽 버튼", 199, KEY_LRD),
+            E("S52e", "custom-key-down", "아래쪽 버튼", 200, KEY_LRD),
             E("S53", "movie-button", "MOVIE 버튼", 108, [(0, "항상"), (1, "동영상 모드만")]),
             # Lens Comp. page (S55): its three items are CmnMRUtil model cases (no Element), set by the stock
             # page with CmnMRUtil::requestModelExecute -> same call here (menu/0012 s3.4). Auto 0 / Off 1

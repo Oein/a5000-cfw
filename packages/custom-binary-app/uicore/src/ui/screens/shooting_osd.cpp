@@ -494,7 +494,9 @@ public:
             g.text(c, GF_OSD_16, 20, 40, app.cameraConnected() ? "READING CAMERA..." : "CAMERA NOT CONNECTED", rgb(255, 160, 80));
             return;
         }
-        drawGrid(c, s.monitorGrid);
+        const bool still32 = s.aspectRaw == 0 && s.modeMark != MODE_MARK_MOVIE && s.modeMark != MODE_MARK_PANORAMA;
+        drawGrid(c, s.monitorGrid, still32 ? 50 : 0, still32 ? 540 : c.width());
+        if (s.spotArea) drawSpotArea(c);
         if (s.sweepPermille >= 0) { drawSweep(c, g, s); return; }
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
@@ -525,15 +527,16 @@ private:
         p[3] = 136;
     }
 
-    static void drawGrid(Canvas &c, MonitorGrid mode) {
+    // x0, width: the picture area. Stock fits the grid to 3:2 stills (x = 50..589), measured.
+    static void drawGrid(Canvas &c, MonitorGrid mode, int x0, int width) {
         if (mode == GRID_OFF) return;
-        const int width = c.width(), height = c.height();
+        const int height = c.height();
         // The canvas has just been cleared. Write straight RGBA so the panel compositor
         // blends the guide over live view after RGBA4444 conversion.
         const int columns = mode == GRID_THIRDS ? 3 : 6;
         const int rows = mode == GRID_THIRDS ? 3 : 4;
         for (int col = 1; col < columns; ++col) {
-            const int x = col * width / columns;
+            const int x = x0 + col * width / columns;
             for (int y = 0; y < height; ++y) {
                 gridPixel(c, x - 1, y);
                 gridPixel(c, x, y);
@@ -541,7 +544,7 @@ private:
         }
         for (int row = 1; row < rows; ++row) {
             const int y = row * height / rows;
-            for (int x = 0; x < width; ++x) {
+            for (int x = x0; x < x0 + width; ++x) {
                 gridPixel(c, x, y - 1);
                 gridPixel(c, x, y);
             }
@@ -549,9 +552,25 @@ private:
         if (mode == GRID_DIAGONAL_SQUARE) {
             for (int y = 0; y < height; ++y) {
                 const int x = y * (width - 1) / (height - 1);
-                gridPixel(c, x, y);
-                gridPixel(c, width - 1 - x, y);
+                gridPixel(c, x0 + x, y);
+                gridPixel(c, x0 + width - 1 - x, y);
             }
+        }
+    }
+
+    // The spot metering circle of the stock view (ACT_IconSpotMeteringArea): x 296..343, y 209..270, measured.
+    static void drawSpotArea(Canvas &c) {
+        int lastY = -1;
+        for (int x = 0; x < 24; ++x) {                             // one quadrant from the centre outward
+            const int y = int(30.5 * sqrt(1 - (x + 0.5) * (x + 0.5) / (23.75 * 23.75)) + 0.5);
+            for (int v = lastY > y ? lastY - 1 : y; v >= y; --v) {
+                gridPixel(c, 320 + x, 239 - v); gridPixel(c, 319 - x, 239 - v);
+                gridPixel(c, 320 + x, 240 + v); gridPixel(c, 319 - x, 240 + v);
+            }
+            lastY = y;
+        }
+        for (int v = 0; v < lastY; ++v) {
+            gridPixel(c, 343, 239 - v); gridPixel(c, 296, 239 - v); gridPixel(c, 343, 240 + v); gridPixel(c, 296, 240 + v);
         }
     }
 

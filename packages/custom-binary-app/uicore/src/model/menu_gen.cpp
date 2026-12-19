@@ -688,11 +688,11 @@ const MenuItem kMenuItems[107] = {
     { "self-portrait", "셀프카메라/셀프타이머", MT_ENUM, 0, 2, kO49, 0, 0, "0", 49, 159, MR_GROUP, 0 },   // S49
     { "auto-image-extract", "자동 이미지 추출", MT_ENUM, 0, 2, kO50, 0, 0, "0", 50, 72, MR_GROUP, 0 },   // S50
     { "face-registration", "얼굴 등록", MT_ACTION, 0, 0, 0, 0, 0, "", 51, 76, MR_STOCK_ITEM, 0 },   // S51
-    { "custom-key-c", "사용자 정의 키: ? 버튼", MT_ENUM, 0, 41, kO52, 0, 0, "0", 52, 222, MR_GROUP, 0 },   // S52
-    { "custom-key-center", "사용자 정의 키: 중앙 버튼", MT_ENUM, 0, 42, kO53, 0, 0, "20", 52, 197, MR_GROUP, 0 },   // S52b
-    { "custom-key-left", "사용자 정의 키: 왼쪽 버튼", MT_ENUM, 0, 35, kO54, 0, 0, "0", 52, 198, MR_GROUP, 0 },   // S52c
-    { "custom-key-right", "사용자 정의 키: 오른쪽 버튼", MT_ENUM, 0, 35, kO55, 0, 0, "0", 52, 199, MR_GROUP, 0 },   // S52d
-    { "custom-key-down", "사용자 정의 키: 아래쪽 버튼", MT_ENUM, 0, 35, kO56, 0, 0, "0", 52, 200, MR_GROUP, 0 },   // S52e
+    { "custom-key-c", "? 버튼", MT_ENUM, 0, 41, kO52, 0, 0, "0", 52, 222, MR_GROUP, 0 },   // S52
+    { "custom-key-center", "중앙 버튼", MT_ENUM, 0, 42, kO53, 0, 0, "20", 52, 197, MR_GROUP, 0 },   // S52b
+    { "custom-key-left", "왼쪽 버튼", MT_ENUM, 0, 35, kO54, 0, 0, "0", 52, 198, MR_GROUP, 0 },   // S52c
+    { "custom-key-right", "오른쪽 버튼", MT_ENUM, 0, 35, kO55, 0, 0, "0", 52, 199, MR_GROUP, 0 },   // S52d
+    { "custom-key-down", "아래쪽 버튼", MT_ENUM, 0, 35, kO56, 0, 0, "0", 52, 200, MR_GROUP, 0 },   // S52e
     { "movie-button", "MOVIE 버튼", MT_ENUM, 0, 2, kO57, 0, 0, "0", 53, 108, MR_GROUP, 0 },   // S53
     { "lens-comp-shading", "렌즈 보정: 주변부 음영", MT_ENUM, 0, 2, kO58, 0, 0, "0", 55, 93, MR_MODEL, "0x2d1:0x0107078a" },   // S55
     { "lens-comp-chroma", "렌즈 보정: 색수차", MT_ENUM, 0, 2, kO59, 0, 0, "0", 55, 94, MR_MODEL, "0x2d4:0x01070786" },   // S55b

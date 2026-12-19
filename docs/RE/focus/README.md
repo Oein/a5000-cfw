@@ -30,7 +30,7 @@ Legend: ✅ confirmed/wired on real device/emulator · 🔶 delegated to stock b
 
 ## AF-C, focus areas, DMF and AE lock (2026-12-19, static)
 
-[0004](<0004. af-c-focus-areas-dmf-and-ae-lock.md>) gives what the emulator must supply: lens block `0x22` for AF-C, the 27 window rectangles at `0xF3020850..0xF3020914`, the ring byte in block `0x05` `+0x3D`, and the two words that prove an AE lock. AF-C and the focus areas run on stock in the emulator since 2026-12-19 (section 9); The AE lock is proven (section 10), and DMF, direct MF and MF assist match stock (section 11).
+[0004](<0004. af-c-focus-areas-dmf-and-ae-lock.md>) gives what the emulator must supply: lens block `0x22` for AF-C, the 27 window rectangles at `0xF3020850..0xF3020914`, the ring byte in block `0x05` `+0x3D`, and the two words that prove an AE lock. AF-C and the focus areas run on stock in the emulator since 2026-12-19 (section 9); The AE lock is proven (section 10), and DMF, direct MF and MF assist match stock (section 11). AEL hold and spot AEL are in section 12.
 
 ## Device-only Unconfirmed (key points)
 - Real-device confirmation of group187 AF area raw↔label (Wide vs Multi, etc.).

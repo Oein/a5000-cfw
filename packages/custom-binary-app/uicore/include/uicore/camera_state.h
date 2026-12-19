@@ -77,6 +77,7 @@ struct CameraState {
     int  panoWide;                     // 1 = Wide, 0 = Standard
     int  sweepPermille;                // position of a running sweep 0..1000, -1 = not sweeping
     int  aspectRaw;                    // engine aspect value, -1 unknown
+    bool spotArea;                     // the spot metering circle is shown
     bool exposureGuide;
     bool liveViewEffectsOff;
     unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
@@ -90,7 +91,7 @@ struct CameraState {
         nativeShootingKeys = 0;
         superiorAuto = false;
         modeMark = MODE_MARK_NONE;
-        aspectRaw = -1;
+        aspectRaw = -1; spotArea = false;
         panoDir = -1; panoWide = 0; sweepPermille = -1;
         exposureGuide = false;
         liveViewEffectsOff = false;

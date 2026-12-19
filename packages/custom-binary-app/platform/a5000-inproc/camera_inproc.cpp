@@ -114,6 +114,7 @@ enum {
     EV_FOCUSMODE = 13,
     EV_EXPCOMP   = 20,
     EV_FOCUSDIST = 88,   // ACT_BarFocus_MF
+    EV_METERAREA = 43,   // 0x195 4 = spot circle ACT_IconSpotMeteringArea
     EV_METERING  = 22,
     EV_GRID_LINE = 49,
     EV_AIRPLANE_MODE = 181,
@@ -698,6 +699,7 @@ public:
         bool gotAsp  = eng_->cvpdmRead(&aspect);
         int uiMode = gotMode ? modeDtoUicore(modeD) : 16;
         out->aspectRaw = gotAsp ? aspect : -1;
+        out->spotArea = eng_->readModelParam("model/CAMERA", EV_METERAREA, 0x195, &raw) && raw == 4;
         setV(out, SET_EXPOSURE_MODE, uiMode);                                  // LIVE (enum re-derivation still open [?])
         out->superiorAuto = gotMode && modeD == 8;
         unsigned char dial[4];                                                 // the stored mode-screen position
