@@ -2034,3 +2034,26 @@ With this change the guarded CFW saved Up/Wide and Down/Wide as
 the RGB input with mean absolute errors 1.289 and 1.282 over 57
 frame steps; the nearest wrong phase gave 3.7 or more. The stock
 twins decode to the same pixels.
+
+#### Repeated strip passes after a Wide sweep (open)
+
+The last stage before the sort `0x1A` is a pass of SA0 type `0x19`
+strips, opened by `0x18`. A horizontal Wide pass has 258 strips and
+a vertical one 115. If a pass is cut short the stock engine opens a
+new one, and the picture is saved after the first complete pass.
+The number of passes varies widely in the emulator:
+
+| Run (2026-12-19) | Passes | Result |
+|---|---|---|
+| CFW Wide/Up | 1 | saved |
+| CFW Wide/Left | 2 | saved |
+| CFW Wide/Down | 59 | saved |
+| stock Wide/Left, second run | 781 | saved |
+| stock Wide/Left, first run | 1880 | VM closed before a complete pass, nothing saved |
+
+Passes stop at any strip from the 3rd on, and each strip reports
+the same size as in a complete pass, so this is not the buffer-full
+case. What cuts a pass short is not known; the spread suggests
+timing in the model. A Wide save can therefore take minutes. The
+log of the first stock run is in recovery,
+`part2c-menu-walk/stock/panoWL-stall-sa.log.zst`.

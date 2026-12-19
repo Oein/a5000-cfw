@@ -11,7 +11,7 @@
 | 0002 | [looks-quality-wb](<0002. looks-quality-wb.md>) | derived+observed | RAW/JPEG/size/aspect, Creative Style, Picture Effect, DRO/Auto HDR, color space, white balance (custom WB, color temperature/filter) |
 | 0003 | [engine-side-apply-issueevent-chain](<0003. engine-side-apply-issueevent-chain.md>) | **D3 mechanism** | Receiver side: every issuer → `SysParamList` → `issueEvent` → `Event` → `s_postEventFunc` into `model/SCALAR_CAMERA`(2) / `SCALAR_STILL_REC`(3); per-setting model+event table; all shooting params volatile → brick-0 |
 | 0004 | [shots-remaining-and-flash-mark](<0004. shots-remaining-and-flash-mark.md>) | **verified in the emulator** | Shots left and the flash mark come from `model/STILL_REC` selectors 7 and 40 to 43; the CFW shows both |
-| 0005 | [sweep-panorama-screen](<0005. sweep-panorama-screen.md>) | **screen verified in the emulator** | Where the stock panorama screen gets its direction, size and sweep progress; the CFW draws the same and the wheel turns the direction. Five size and direction pairs gave the same pixels on stock and the guarded CFW |
+| 0005 | [sweep-panorama-screen](<0005. sweep-panorama-screen.md>) | **screen verified in the emulator** | Where the stock panorama screen gets its direction, size and sweep progress; the CFW draws the same and the wheel turns the direction. Six size and direction pairs gave the same pixels on stock and the guarded CFW |
 
 ## Key conclusions (route-b perspective)
 
