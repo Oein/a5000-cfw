@@ -326,6 +326,8 @@ public:
                 char raw[24], lab[48];
                 optAt(i, o, raw, lab);
                 strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
+            } else if (kMenuItems[i].group >= 0) {
+                val_[i][0] = 0;         // no value now: never show the table's default as if it were set
             }
         }
         beat();                         // keep the input heartbeat fresh between rows (input/0004)
@@ -348,11 +350,8 @@ public:
             if (!(it.flags & MF_EXP_ON)) { snprintf(out, n, "\xec\x8b\xa4\xed\x97\x98(\xeb\xb9\x84\xed\x99\x9c\xec\x84\xb1)"); return; }   // "실험(비활성)"
             snprintf(out, n, "\xe2\x80\x94"); return;
         }
-        // Sweep Panorama has its own size: stock shows a dash for the still size and aspect.
-        if (app_ && app_->model().state().modeMark == MODE_MARK_PANORAMA &&
-            (!strcmp(it.key, "image-size") || !strcmp(it.key, "image-aspect"))) { snprintf(out, n, "\xe2\x80\x94"); return; }
         const char *raw = val_[idx];
-        if (!raw[0]) { snprintf(out, n, it.route == MR_PB ? "\xe2\x96\xb6" : "--"); return; }   // PB list: no value -> hand-off mark
+        if (!raw[0]) { snprintf(out, n, it.route == MR_PB ? "\xe2\x96\xb6" : "\xe2\x80\x94"); return; }   // PB list: no value -> hand-off mark
         for (int i = 0; i < it.nOpts; i++) if (!strcmp(it.opts[i].raw, raw)) { snprintf(out, n, "%s", it.opts[i].label); return; }
         if (it.type == MT_RANGE) { snprintf(out, n, "%s", raw); return; }
         prettyOf(raw, out, n);

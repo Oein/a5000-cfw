@@ -1238,8 +1238,10 @@ public:
             return -1;
         }
         if (mi.type != MT_ENUM || mi.group < 0 || !eng_ || !eng_->ok()) return -1;
+        if (eng_->cvpdmCall(a5kinproc::Engine::CVPDM_CURINV, mi.group)) return -1;   // no meaning in this mode: the stock shows "-"
         int raw = -1;
         if (!eng_->cvpdmGroupRead(mi.group, &raw)) return -1;
+        if (isKey(item, "zoom-setting") && raw < 0) raw = 0;       // with RAW the Element answers -1 and the stock shows "Optical zoom only"
         if (isKey(item, "image-size")) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // -> class
         for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
         return -1;
