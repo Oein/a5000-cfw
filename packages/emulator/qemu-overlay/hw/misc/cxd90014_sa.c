@@ -260,7 +260,7 @@ struct CxdSaState {
     bool avc_parameter_metadata;
     bool avc_mp4_spans;
     bool avc_interlaced_fixture;
-    SaAvcParams avc_params;         /* of the field recorder */
+    SaAvcParams avc_params;         /* of the recorder */
     uint32_t avc_ring_at;           /* its next access unit in the ring */
     bool sa3_install_source_c;
     bool sa3_aac_setup;
@@ -2856,37 +2856,12 @@ static const AvcFixtureNal avc_idr_nals[] = {
     { 643, 5991, 5 }
 };
 
-enum {
-    AVC_MP4_CONFIG_SIZE = 789,
-    AVC_MP4_IDR_SIZE = 5988,
-    AVC_MP4_SIZE = AVC_MP4_CONFIG_SIZE + 4 + AVC_MP4_IDR_SIZE,
-};
-
-static const AvcFixtureNal avc_mp4_nals[] = {
-    { 0, 32, 7 },
-    { 32, 8, 8 },
-    { AVC_MP4_CONFIG_SIZE, 4 + AVC_MP4_IDR_SIZE, 5 },
-};
-
-static void sa_write_mp4_avc_fixture(uint32_t cursor)
-{
-    uint8_t fixture[AVC_MP4_SIZE] = { 0 };
-
-    stl_be_p(fixture, 28);
-    memcpy(fixture + 4, avc_idr_fixture + 10, 28);
-    stl_be_p(fixture + 32, 4);
-    memcpy(fixture + 36, avc_idr_fixture + 42, 4);
-    stl_be_p(fixture + AVC_MP4_CONFIG_SIZE, AVC_MP4_IDR_SIZE);
-    memcpy(fixture + AVC_MP4_CONFIG_SIZE + 4, avc_idr_fixture + 646,
-           AVC_MP4_IDR_SIZE);
-    cpu_physical_memory_write(zj_pa(cursor), fixture, sizeof(fixture));
-}
-
 #include "cxd90014_sa_avcenc.c.inc"
 
-/* 60i: one request and one report for each field. */
-static void sa_publish_avc_field(CxdSaState *s, uint32_t input, uint32_t ring,
-                                 uint32_t capacity, uint32_t reports)
+/* One request and one report for each frame, for 60i for each field. */
+static void sa_publish_avc_picture(CxdSaState *s, uint32_t input,
+                                   uint32_t ring, uint32_t capacity,
+                                   uint32_t reports)
 {
     uint32_t index = R(0x118) - 1;
     g_autoptr(GByteArray) unit = g_byte_array_new();
@@ -2895,7 +2870,7 @@ static void sa_publish_avc_field(CxdSaState *s, uint32_t input, uint32_t ring,
     if (!sa_avce_access_unit(s, zj_pa(input) + SA_AVCE_SLOTS +
                              (index % 8) * SA_AVCE_SLOT_SIZE, unit, report) ||
         unit->len > capacity) {
-        qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc field %u not encoded\n",
+        qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc picture %u not encoded\n",
                       index);
         return;
     }
@@ -2932,10 +2907,9 @@ static void sa_publish_idr_avc_report(CxdSaState *s)
     uint32_t cursor;
     uint32_t offset;
     uint8_t report[0x120] = { 0 };
-    const AvcFixtureNal *nals = s->avc_mp4_spans ? avc_mp4_nals : avc_idr_nals;
-    unsigned count = s->avc_mp4_spans ? ARRAY_SIZE(avc_mp4_nals) :
-                                      ARRAY_SIZE(avc_idr_nals);
-    uint32_t size = s->avc_mp4_spans ? AVC_MP4_SIZE : sizeof(avc_idr_fixture);
+    const AvcFixtureNal *nals = avc_idr_nals;
+    unsigned count = ARRAY_SIZE(avc_idr_nals);
+    uint32_t size = sizeof(avc_idr_fixture);
 
     if (!s->avc_idr_report || sequence != s->avc_report_count + 1 ||
         input_base < 0x10000000 || input_base >= 0x1fff0000 ||
@@ -2948,18 +2922,14 @@ static void sa_publish_idr_avc_report(CxdSaState *s)
         output >= 0x20000000 - capacity || capacity < size) {
         return;
     }
-    if (s->avc_interlaced_fixture && !s->avc_mp4_spans) {
-        sa_publish_avc_field(s, input_base, output, capacity, report_base);
+    if (s->avc_interlaced_fixture || s->avc_mp4_spans) {
+        sa_publish_avc_picture(s, input_base, output, capacity, report_base);
         return;
     }
     offset = ((sequence - 1) % (capacity / size)) *
              size;
     cursor = output + offset;
-    if (s->avc_mp4_spans) {
-        sa_write_mp4_avc_fixture(cursor);
-    } else {
-        cpu_physical_memory_write(zj_pa(cursor), avc_idr_fixture, size);
-    }
+    cpu_physical_memory_write(zj_pa(cursor), avc_idr_fixture, size);
 
     stl_le_p(report, cursor);
     stl_le_p(report + 4, size);
@@ -2977,8 +2947,7 @@ static void sa_publish_idr_avc_report(CxdSaState *s)
         stl_le_p(entry + 4, length);
         stl_le_p(entry + 8, type);
         if (s->avc_idr_sync_metadata && nals[i].type == 5) {
-            /* Class 1 publishes ISO BMFF sync samples for the AVCC fixture. */
-            stw_le_p(report + 0x100, s->avc_mp4_spans ? 1 : 2);
+            stw_le_p(report + 0x100, 2);
         }
     }
     stl_le_p(report + 0xf8, count);

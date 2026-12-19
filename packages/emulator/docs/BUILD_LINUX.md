@@ -316,14 +316,16 @@ uses neutral chroma. See
 
 The Linux overlay includes an opt-in movie profile. It uses the native
 recording application and MP4 writer with a modeled 48 kHz stereo
-microphone and an AVC IDR fixture. On the verified cold run, the physical
+microphone and an H.264 test picture behind the headers that the firmware
+prepares. On the first verified cold run, with the IDR fixture used then, the physical
 Movie key started and stopped a recording. The native writer saved an
 eight-second MP4 with 240 video samples and 375 audio samples. Every
 decoded video frame matched the fixture, and strict FFmpeg decoding
 passed for both tracks. The original stills and the two FAT32 copies
 matched. The stock gallery accepted the unmodified recording and began
-AVC decoding. The panel stayed at 0:00:00 while the model awaited decoder
-completions. Recording from live scene pixels remains open.
+AVC decoding, but the panel stayed at 0:00:00. With the firmware's headers
+(playback/0007) a recorded clip plays to its end and fast forward works.
+Recording from live scene pixels remains open.
 
 Use a copy of the stock NAND and a disposable FAT32 card with Movie
 Audio Recording enabled. Build the packaged overlay first, set

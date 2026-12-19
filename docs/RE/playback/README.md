@@ -1,6 +1,6 @@
 # docs/RE/playback
 
-Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 4 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
+Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 7 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
 
 | No. | Title | One-line summary |
 |---|---|---|
@@ -10,6 +10,7 @@ Reverse engineering of the stock handling paths for playback (movie playback) an
 | 0004 | [end-of-stream-and-stop-contract](<0004. end-of-stream-and-stop-contract.md>) | What the DSPs owe the firmware at the end of a clip and after MENU: the video stop answer does not wait for queued pictures, audio replies `0x68`, `0x66`, `0x72`. Implemented as `-M movie-play=on`; natural end, MENU, pause and resume work for MP4. AVCHD does not play yet |
 | 0005 | [avchd-playback-start](<0005. avchd-playback-start.md>) | Why AVCHD playback failed to start: the start code search unit at `0xF3490200` was missing, and the firmware refuses MBAFF. With both solved, a clip of field pictures plays to its end with AC-3 sound (`-M movie-play=on`). |
 | 0006 | [trick-play-field-bit](<0006. trick-play-field-bit.md>) | Why fast forward ended in System Error: the display start is aligned to a field bit of SYSV that the emulator held at 0. With the bit toggling, fast forward, rewind, slow play and steps work |
+| 0007 | [recorded-mp4-playback](<0007. recorded-mp4-playback.md>) | Why an MP4 recorded in the emulator stopped after 7 pictures: the recorder model called every picture an IDR (no `stss`) and gave exactly 30 fps. It now uses the firmware's own headers; recorded clips play to the end with fast forward |
 | — | [movie/0003 §2](../movie/<0003. record-dataflow-and-playback-paths.md>) | **D3** two-path split: Path A on-camera gallery = `ObjPlayerMprAcsr::PlayMovie/PlayStillSingle`→libmpr/AviMMgr→ch51 (intra-im.elf, no SDCom); Path B = SDCom Player factory `Decode/Display/Record/DetectFace` (still-only, category 5). **Movie playback: zero SDCom surface** (precise negative) |
 
 ## Key conclusions (summary)

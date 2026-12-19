@@ -1,5 +1,6 @@
 /*
- * CXD90014 SA0 H.264 recorder for 60i (opt-in: avc-interlaced-fixture=on).
+ * CXD90014 SA0 H.264 recorder (opt-in: avc-mp4-spans=on for MP4,
+ * avc-interlaced-fixture=on for AVCHD 60i).
  *
  * The host prepares every access unit up to its slice data.  A request is a
  * slot of 0x900 bytes at input + 0x11C, index (sequence - 1) & 7:
@@ -8,18 +9,19 @@
  * Kinds: 0 SPS, 1 PPS, 2 SEI, 3 slice header, 4 access unit delimiter,
  * 7 buffering period SEI.  A unit starts with its NAL header byte and has
  * neither a start code nor emulation prevention bytes.  The slice header ends
- * with the CABAC alignment bits.  docs/RE/movie/0005.
+ * with the CABAC alignment bits.  docs/RE/movie/0005, docs/RE/playback/0007.
  *
- * The model adds start codes, emulation prevention and the slice data of a
- * test picture [H]: eight colour bars, and in the middle one macroblock as a
- * mark.  Its place are the low four bits of the picture order count, white or
- * black is the next bit, so order and parity of the fields can be seen.  The
- * mark and the start of each bar are I_PCM.  Intra prediction without
- * residual gives the rest of an I field and, in P and B fields, removes the
- * marks of other fields; everything else there is skipped.  A field then has
- * about 500 bytes.  The stream must stay small: the guest's CPUs share the
- * time that -icount allows, and a late V task ends a 60i recording
- * (docs/RE/movie/0004 section 9).
+ * The model adds start codes (AVCHD) or 4-byte lengths (MP4), emulation
+ * prevention and the slice data of a test picture [H]: eight colour bars, and
+ * in the middle one macroblock as a mark.  Its place are the low four bits of
+ * the picture order count, white or black is the next bit, so order and
+ * parity of the pictures can be seen.  The mark and the start of each bar are
+ * I_PCM.  Intra prediction without residual gives the rest of an I picture
+ * and, in P and B pictures, removes the marks of other pictures; everything
+ * else there is skipped.  A P or B picture then has about 500 bytes.  The
+ * stream must stay small: the guest's CPUs share the time that -icount
+ * allows, and a late V task ends a 60i recording (docs/RE/movie/0004 section
+ * 9).
  */
 #define SA_AVCE_SLOTS       0x11c
 #define SA_AVCE_SLOT_SIZE   0x900
@@ -275,7 +277,7 @@ static void sa_avce_pcm(SaCabac *c, unsigned bar, uint8_t luma)
     sa_cabac_restart(c);
 }
 
-/* Slice data of one field after the slice header in @out. */
+/* Slice data of one field or frame after the slice header in @out. */
 static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
                                unsigned width, unsigned height)
 {
@@ -292,7 +294,7 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
         unsigned x = mb % width, y = mb / width, bar = x * 8 / width;
         uint8_t a = x ? above[x - 1] : SA_MB_NONE, b = above[x];
         bool marked = x == mark && y == middle;
-        /* In an I field the bar goes on below the mark. */
+        /* In an I picture the bar goes on below the mark. */
         bool pcm = marked || (intra && ((x == mark && y == middle + 1) ||
                               (!y && (!x || (x - 1) * 8 / width != bar))));
         bool skipped = !intra && (y != middle || x < lane ||
@@ -350,11 +352,15 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
     }
 }
 
-/* Append one NAL unit with start code and emulation prevention bytes. */
-static void sa_avce_nal(GByteArray *out, const uint8_t *data, uint32_t size)
+/*
+ * Append one NAL unit with emulation prevention bytes, behind a start code or
+ * behind its length (@mp4).
+ */
+static void sa_avce_nal(GByteArray *out, const uint8_t *data, uint32_t size,
+                        bool mp4)
 {
     static const uint8_t start_code[] = { 0, 0, 0, 1 }, prevention = 3;
-    unsigned zeros = 0;
+    unsigned zeros = 0, start = out->len;
 
     g_byte_array_append(out, start_code, sizeof(start_code));
     for (uint32_t i = 0; i < size; i++) {
@@ -365,12 +371,17 @@ static void sa_avce_nal(GByteArray *out, const uint8_t *data, uint32_t size)
         g_byte_array_append(out, &data[i], 1);
         zeros = data[i] ? 0 : zeros + 1;
     }
+    if (mp4) {
+        stl_be_p(out->data + start, out->len - start - sizeof(start_code));
+    }
 }
 
 /*
  * Build the access unit of request slot @slot (physical address) in @out and
  * its part of the report: units, number, class and reference flag.  Unit
- * addresses in @report are offsets in @out.
+ * addresses in @report are offsets in @out.  For MP4 the ARM cuts the access
+ * unit at the delimiter (kind 4): what is before it is the configuration, the
+ * rest is the sample (4389cb8c, 4389cbf8).
  */
 static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
                                 uint8_t *report)
@@ -407,13 +418,14 @@ static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
         if (kind == 3) {
             if (!sa_avc_parse_slice(&s->avc_params, nal->data, nal->len, true,
                                     &slice) ||
-                !s->avc_params.cabac || !slice.field) {
-                return false;
+                !s->avc_params.cabac ||
+                slice.field != s->avc_params.fields) {
+                return false;       /* also MBAFF */
             }
             sa_avce_slice_data(nal, &slice, width, height);
             done = true;
         }
-        sa_avce_nal(out, nal->data, nal->len);
+        sa_avce_nal(out, nal->data, nal->len, s->avc_mp4_spans);
         stl_le_p(report + 8 + i * 12, start);
         stl_le_p(report + 12 + i * 12, (out->len - start) * 8);
         stl_le_p(report + 16 + i * 12, kind);
