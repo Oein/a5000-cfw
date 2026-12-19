@@ -56,6 +56,29 @@
  * instead (docs/RE/imaging/0015): the descriptor at +0x108C holds the windows
  * at +0x8A as u16 {x0, y0, x1, y1} with inclusive ends, and the address of the
  * result block at +0x160; the sums are u32 at result +0x10.
+ *
+ * Face detector (docs/RE/imaging/0017).  "faces" holds a fixed list of
+ * rectangles x,y,w,h in the 640 x 360 luma plane, joined with ':'.  "none" is
+ * a detector that finds nothing, an empty string (default) is no detector.
+ * The tester places the faces; the picture is not analysed.
+ *   +0x110  job, started by control bit 0: 0x40000 init, 0x40001 setup,
+ *           0x50n03 monitor, 0x50n04 immediate, 0x60n07 attributes, 0x70009
+ *           stop.  +0x150 = 0x50005 is the cyclic job, started by bit 16.
+ *   IRQ 67  status = the flag bits the job's waiter needs (1, 2, 3, 4, 6, 7;
+ *           cyclic 5).  +0x120 / +0x164 bits 7:4 are the error code (0).
+ *   IRQ 68  status bit 0 monitor, 1 cyclic request, 2 immediate, 3
+ *           attributes: returns the tokens at +0x13F0, +0x13F4, +0x13F8 [H],
+ *           +0x13FC.
+ *   Lists   count byte, then 16-byte records from +4 (four halfwords x, y,
+ *           w, h); cyclic and immediate lists add the source index at
+ *           +0x11 + 16 * n.  Attribute records are 40 bytes with 0x8000 at
+ *           +0x1C, the firmware's own value for "not available".
+ *           The firmware doubles the rectangles, so the lists hold half of
+ *           the property values.
+ *   Unit 3  command byte at +0x310, started by control bit 2: 6 (attributes
+ *           of one face) answers status bit 3 and zero scores, 8 (second
+ *           detector pass) status bit 2 and an empty list, 9 (stop) bit 6.
+ *   With a detector the statistics pass reports on unit 2 only.
  */
 
 #include "qemu/osdep.h"
@@ -70,6 +93,7 @@
 #include "qemu/timer.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "qapi/error.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
 #include "trace.h"
@@ -81,6 +105,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(CxdOpdState, CXD_OPD)
 #define OPD_CTRL    0x00C
 #define OPD_START   0x2u
 #define OPD_NUNIT   4
+#define OPD_STAT_UNIT        2
 #define OPD_DETSA_UNIT       3
 #define OPD_DETSA_COMMAND    0x0310
 #define OPD_DETSA_TOKEN      0x1168
@@ -89,6 +114,26 @@ OBJECT_DECLARE_SIMPLE_TYPE(CxdOpdState, CXD_OPD)
 #define OPD_FACE_START       0x08u
 #define OPD_FACE_STOP        0x09u
 #define OPD_FACE_STOPPED     0x40u
+#define OPD_DETSA_DONE       0x08u
+#define OPD_FACE_FOUND       0x04u
+
+#define FDT_MAX          8
+#define FDT_JOB          0x0110
+#define FDT_JOB_SLOT     0x0F00u
+#define FDT_START        0x1u
+#define FDT_CYC_JOB      0x0150
+#define FDT_CYC_START    0x10000u
+#define FDT_CYC_OUT      0x1180         /* plane address outside cyclic jobs */
+#define FDT_CYC_FIRST    0x1334
+#define FDT_ATTR_COUNT   0x1244
+#define FDT_ATTR_OUT     0x1248
+#define FDT_IMM_OUT      0x12DC
+#define FDT_MON_SETUP    0x13E0         /* [7:0] windows, [15:8] ask cyclic */
+#define FDT_MON_OUT      0x13E4
+#define FDT_LIST_INDEXED 0x160
+#define FDT_LIST_PLAIN   0x144
+#define FDT_ATTR_SIZE    40
+#define FDT_ATTR_NONE    0x8000
 
 static const hwaddr opd_unit[OPD_NUNIT] = { 0x100, 0x140, 0x200, 0x300 };
 
@@ -104,6 +149,14 @@ struct CxdOpdState {
     uint32_t face_sequence;
     bool face_detector_stop;
     bool face_stop_reported;
+    char *faces;                        /* property text, NULL or "" = off */
+    uint16_t face[FDT_MAX][4];
+    unsigned nface;
+    uint32_t fdt_job;                   /* job in progress, 0 = idle */
+    uint32_t fdt_cyc_out;               /* list the next cyclic job fills */
+    QEMUTimer *fdt_done;
+    QEMUTimer *fdt_cyc_done;
+    QEMUTimer *detsa_done;
     uint32_t live_metering;             /* mid-grey code at 1/30 s, gain 1 */
     uint32_t window_scale;              /* calibration byte, 113 or 86 */
     uint32_t flash_level;               /* still level of a code-0 flash */
@@ -168,6 +221,202 @@ static void opd_face_command(CxdOpdState *s)
         opd_face_reset(s);
         break;
     }
+}
+
+static bool opd_detector(CxdOpdState *s)
+{
+    return s->faces && *s->faces;
+}
+
+static void fdt_log(uint32_t job, uint32_t flags, uint32_t tokens, unsigned n)
+{
+    qemu_log_mask(LOG_UNIMP, "cxd90014-opd: face job 0x%x flags 0x%x tokens "
+                  "0x%x faces %u t=%" PRId64 " ms\n", job, flags, tokens, n,
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+}
+
+static void fdt_write(uint32_t bus, const void *buf, size_t len)
+{
+    if (bus && bus < 0x20000000) {
+        address_space_write(&address_space_memory, bus | 0x80000000,
+                            MEMTXATTRS_UNSPECIFIED, buf, len);
+    }
+}
+
+static void fdt_write_list(CxdOpdState *s, uint32_t bus, bool indexed)
+{
+    uint8_t b[FDT_LIST_INDEXED] = { s->nface };
+
+    for (int i = 0; i < s->nface; i++) {
+        for (int k = 0; k < 4; k++) {
+            stw_le_p(b + 4 + 16 * i + 2 * k, s->face[i][k] / 2);
+        }
+        if (indexed) {
+            b[0x11 + 16 * i] = i;
+        }
+    }
+    fdt_write(bus, b, indexed ? FDT_LIST_INDEXED : FDT_LIST_PLAIN);
+}
+
+static void fdt_write_attributes(CxdOpdState *s)
+{
+    uint8_t b[FDT_MAX * FDT_ATTR_SIZE] = { 0 };
+    unsigned n = MIN(R(FDT_ATTR_COUNT) & 0xff, FDT_MAX);
+
+    for (int i = 0; i < n; i++) {
+        stw_le_p(b + i * FDT_ATTR_SIZE + 0x1C, FDT_ATTR_NONE);
+    }
+    fdt_write(R(FDT_ATTR_OUT), b, n * FDT_ATTR_SIZE);
+}
+
+static void fdt_finish(void *opaque)
+{
+    CxdOpdState *s = opaque;
+    uint32_t flags = 0, tokens = 0;
+
+    switch (s->fdt_job & ~FDT_JOB_SLOT) {
+    case 0x40000:
+        flags = 1;
+        break;
+    case 0x40001:
+        flags = 2;
+        s->fdt_cyc_out = R(FDT_CYC_FIRST);
+        break;
+    case 0x50003:
+        flags = 3;
+        if (R(FDT_MON_SETUP) & 0xff) {
+            fdt_write_list(s, R(FDT_MON_OUT), false);
+            tokens |= 1;
+        }
+        if (R(FDT_MON_SETUP) & 0xff00) {
+            tokens |= 2;
+        }
+        break;
+    case 0x50004:
+        flags = 4;
+        fdt_write_list(s, R(FDT_IMM_OUT), true);
+        tokens = 4;
+        break;
+    case 0x60007:
+        flags = 6;
+        fdt_write_attributes(s);
+        tokens = 8;
+        break;
+    case 0x70009:
+        flags = 7;
+        break;
+    }
+    fdt_log(s->fdt_job, flags, tokens, s->nface);
+    s->fdt_job = 0;
+    R(OPD_CTRL) &= ~FDT_START;
+    R(opd_unit[0] + 4) |= flags;
+    R(opd_unit[1] + 4) |= tokens;
+    opd_update(s);
+}
+
+/* The consumer reads the list of the previous job, see 0017. */
+static void fdt_cyc_finish(void *opaque)
+{
+    CxdOpdState *s = opaque;
+
+    fdt_write_list(s, s->fdt_cyc_out, true);
+    fdt_log(R(FDT_CYC_JOB), 5, 0, s->nface);
+    s->fdt_cyc_out = R(FDT_CYC_OUT);
+    R(FDT_CYC_JOB) = 0;
+    R(OPD_CTRL) &= ~FDT_CYC_START;
+    R(opd_unit[0] + 4) |= 5;
+    opd_update(s);
+}
+
+static bool opd_detsa_owned(CxdOpdState *s)
+{
+    uint32_t command = R(OPD_DETSA_COMMAND) & 0xff;
+
+    return R(OPD_DETSA_TOKEN) && (command == OPD_DETSA_ATTRIBUTE ||
+                                  command == OPD_FACE_START ||
+                                  command == OPD_FACE_STOP);
+}
+
+static void opd_detsa_finish(void *opaque)
+{
+    CxdOpdState *s = opaque;
+    uint32_t status = OPD_FACE_STOPPED;
+
+    if (!opd_detsa_owned(s)) {
+        return;
+    }
+    switch (R(OPD_DETSA_COMMAND) & 0xff) {
+    case OPD_DETSA_ATTRIBUTE:
+        status = OPD_DETSA_DONE;
+        memset(&R(0x1458), 0, 0x40);    /* three result arrays of 8 */
+        break;
+    case OPD_FACE_START:
+        status = OPD_FACE_FOUND;
+        R(0x1410) = 0;                  /* count and two bytes */
+        break;
+    }
+    fdt_log(R(OPD_DETSA_COMMAND), status, 0, s->nface);
+    R(OPD_CTRL) &= ~OPD_DETSA_START;
+    R(opd_unit[OPD_DETSA_UNIT] + 4) |= status;
+    opd_update(s);
+}
+
+static void opd_detector_control(CxdOpdState *s, uint32_t set)
+{
+    int64_t end = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  (int64_t)s->start_us * SCALE_US;
+
+    if ((set & FDT_START) && !s->fdt_job) {
+        s->fdt_job = R(FDT_JOB);
+        timer_mod(s->fdt_done, end);
+    }
+    if ((set & FDT_CYC_START) && R(FDT_CYC_JOB) == 0x50005 &&
+        !timer_pending(s->fdt_cyc_done)) {
+        timer_mod(s->fdt_cyc_done, end);
+    }
+    if ((set & OPD_DETSA_START) && opd_detsa_owned(s) &&
+        !timer_pending(s->detsa_done)) {
+        timer_mod(s->detsa_done, end);
+    }
+}
+
+static char *opd_get_faces(Object *obj, Error **errp)
+{
+    CxdOpdState *s = CXD_OPD(obj);
+
+    return g_strdup(s->faces ? s->faces : "");
+}
+
+static void opd_set_faces(Object *obj, const char *v, Error **errp)
+{
+    CxdOpdState *s = CXD_OPD(obj);
+    uint16_t face[FDT_MAX][4];
+    unsigned n = 0;
+
+    if (*v && strcmp(v, "none")) {
+        g_auto(GStrv) item = g_strsplit(v, ":", 0);
+
+        for (; item[n]; n++) {
+            unsigned x, y, w, h;
+            char end;
+
+            if (n == FDT_MAX ||
+                sscanf(item[n], "%u,%u,%u,%u%c", &x, &y, &w, &h, &end) != 4 ||
+                !w || !h || x > 640 || w > 640 - x || y > 360 || h > 360 - y) {
+                error_setg(errp, "faces: up to 8 of x,y,w,h in 640 x 360, "
+                           "joined with ':'");
+                return;
+            }
+            face[n][0] = x;
+            face[n][1] = y;
+            face[n][2] = w;
+            face[n][3] = h;
+        }
+    }
+    memcpy(s->face, face, sizeof(face[0]) * n);
+    s->nface = n;
+    g_free(s->faces);
+    s->faces = g_strdup(v);
 }
 
 #define OPD_MODE        0x1084
@@ -371,6 +620,13 @@ static void opd_done(void *opaque)
     }
 
     for (int k = 0; k < OPD_NUNIT; k++) {
+        /*
+         * Units 0, 1 and 3 belong to the detector.  A statistics status
+         * there takes the token of a job that is just being started.
+         */
+        if (opd_detector(s) && k != OPD_STAT_UNIT) {
+            continue;
+        }
         /* A frame interrupt on this unit would consume the DetSA token. */
         if (k == OPD_DETSA_UNIT && (detsa_pending || s->face_token)) {
             continue;
@@ -443,6 +699,9 @@ static void opd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
         bool was = R(w) & OPD_START;
 
         R(w) = (R(w) & ~m) | (v & m);
+        if (opd_detector(s)) {
+            opd_detector_control(s, v & m);
+        }
         if (!was && (R(w) & OPD_START)) {
             trace_cxd_opd_start(R(w), R(0x108), R(0x148), R(0x208),
                                 R(0x308));
@@ -456,7 +715,7 @@ static void opd_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
                       " = 0x%x (mask 0x%x)\n", s->base + w, v, m);
     }
     R(w) = (R(w) & ~m) | (v & m);
-    if (s->face_detector_stop && w == OPD_DETSA_COMMAND) {
+    if (s->face_detector_stop && !opd_detector(s) && w == OPD_DETSA_COMMAND) {
         opd_face_command(s);
     } else if (w == OPD_DETSA_TOKEN && s->face_token && s->face_token != R(w)) {
         opd_face_reset(s);
@@ -477,6 +736,11 @@ static void opd_reset(DeviceState *dev)
 
     memset(s->r, 0, sizeof(s->r));
     timer_del(s->done);
+    timer_del(s->fdt_done);
+    timer_del(s->fdt_cyc_done);
+    timer_del(s->detsa_done);
+    s->fdt_job = 0;
+    s->fdt_cyc_out = 0;
     opd_face_reset(s);
     opd_update(s);
 }
@@ -493,6 +757,11 @@ static void opd_init(Object *obj)
     }
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_done, s);
     s->face_stop_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_face_stop_done, s);
+    s->fdt_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, fdt_finish, s);
+    s->fdt_cyc_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, fdt_cyc_finish, s);
+    s->detsa_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_detsa_finish, s);
+    /* can be changed while the guest runs (qom-set) */
+    object_property_add_str(obj, "faces", opd_get_faces, opd_set_faces);
     /* the board creates the lens after this block */
     object_property_add_link(obj, "lens", "a5k-lens", (Object **)&s->lens,
                              object_property_allow_set_link,

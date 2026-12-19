@@ -2473,7 +2473,7 @@ static void a5k_init(MachineState *ms)
     MemoryRegion *sysmem = get_system_memory();
     unsigned int ncpu = ms->smp.cpus;
     DeviceState *mp, *dev;
-    DeviceState *still_aif = NULL;
+    DeviceState *still_aif = NULL, *ccnr_still = NULL;
     DeviceState *sweep_aif = NULL;
     qemu_irq pic[A5K_NUM_IRQ - 32];
 
@@ -2847,19 +2847,23 @@ static void a5k_init(MachineState *ms)
         };
         DeviceState *aif[ARRAY_SIZE(aifg)];
         DeviceState *ccnr_spica = NULL, *ccnr_rc = NULL, *ccnr_thumb = NULL;
+        DeviceState *ccnr_thumb_alt = NULL;
 
         if (s->ccnr_gray) {
             for (int i = 0; i < ARRAY_SIZE(aifg); i++) {
                 aif[i] = qdev_new("cxd90014-aif");
                 switch (aifg[i].base) {
                 case 0xF3811000:
-                    ccnr_spica = aif[i];
+                    ccnr_spica = ccnr_still = aif[i];
                     break;
                 case 0xF3891000:
                     ccnr_rc = aif[i];
                     break;
                 case 0xF30A1000:
                     ccnr_thumb = aif[i];
+                    break;
+                case 0xF30B1000:
+                    ccnr_thumb_alt = aif[i];
                     break;
                 }
             }
@@ -2895,7 +2899,8 @@ static void a5k_init(MachineState *ms)
                     qdev_prop_set_bit(aif[i], "ccnr-rc-crop", true);
                     qdev_prop_set_bit(aif[i], "ccnr-atlas-gray", true);
                 }
-                if (base == 0xF3800000 || aif[i] == ccnr_thumb) {
+                if (base == 0xF3800000 || aif[i] == ccnr_thumb ||
+                    aif[i] == ccnr_thumb_alt) {
                     qdev_prop_set_bit(aif[i], "ccnr-iib-identity", true);
                     object_property_set_link(OBJECT(aif[i]), "ccnr-receiver",
                                              OBJECT(ccnr_spica), &error_fatal);
@@ -2904,6 +2909,9 @@ static void a5k_init(MachineState *ms)
                     qdev_prop_set_bit(aif[i], "ccnr-iib-identity", true);
                     object_property_set_link(OBJECT(aif[i]), "ccnr-thumb",
                                              OBJECT(ccnr_thumb), &error_fatal);
+                    object_property_set_link(OBJECT(aif[i]), "ccnr-thumb-alt",
+                                             OBJECT(ccnr_thumb_alt),
+                                             &error_fatal);
                     object_property_set_link(OBJECT(aif[i]), "ccnr-crop",
                                              OBJECT(ccnr_rc), &error_fatal);
                 }
@@ -3049,6 +3057,10 @@ static void a5k_init(MachineState *ms)
             }
             object_property_set_link(OBJECT(dev), "still-aif",
                                      OBJECT(still_aif), &error_fatal);
+            if (ccnr_still) {
+                object_property_set_link(OBJECT(dev), "pipeline-aif",
+                                         OBJECT(ccnr_still), &error_fatal);
+            }
             if (i == 0) {
                 apollo_source = dev;
                 object_property_set_link(OBJECT(dev), "sweep-aif",

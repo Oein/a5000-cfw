@@ -224,9 +224,11 @@ struct CxdSaState {
     uint32_t delay_us;
     uint32_t strip_delay_us;            /* 0x18 / 0x19, see zj_ring() */
     DeviceState *still_aif;
+    DeviceState *pipeline_aif;
     DeviceState *apollo_source;
     DeviceState *sweep_aif;
     bool jpeg_scene;
+    bool jpeg_pipeline;         /* encode the frame the pipeline delivered */
     bool apollo_motion;
     bool apollo_vertical;
     bool apollo_jpeg_scene;
@@ -1164,6 +1166,7 @@ typedef struct ZjScene {
     CxdAifScene source;
     unsigned width, height;
     unsigned crop_width, crop_height;
+    unsigned grid_width, grid_height;
     unsigned luma_pitch;
     unsigned coefficient_limit;
 } ZjScene;
@@ -1171,7 +1174,8 @@ typedef struct ZjScene {
 static int zj_scene_sample(const ZjScene *scene, unsigned x, unsigned y,
                            unsigned component)
 {
-    enum { sensor_width = 5504, sensor_height = 3656 };
+    const unsigned sensor_width = scene->grid_width;
+    const unsigned sensor_height = scene->grid_height;
     const CxdAifScene *source = &scene->source;
     if (scene->luma_pitch) {
         unsigned sx = MIN(x, scene->width - 1) * source->width / scene->width;
@@ -1297,18 +1301,29 @@ static size_t zj_encode(CxdSaState *s, const ZjHdr *h, uint64_t pa,
     unsigned mx = DIV_ROUND_UP(h->w, 8 * hmax);
     unsigned my = DIV_ROUND_UP(h->h, 8 * vmax);
     unsigned q0 = h->q[h->tq[0]][0] ? h->q[h->tq[0]][0] : 1;
-    ZjScene scene = { .width = h->w, .height = h->h };
-    bool use_scene = panorama || (s && s->jpeg_scene &&
+    ZjScene scene = { .width = h->w, .height = h->h,
+                      .grid_width = 5504, .grid_height = 3656 };
+    bool pipeline = !panorama && s && s->jpeg_pipeline &&
+        cxd_aif_pipeline_still(s->pipeline_aif, &scene.source);
+    if (pipeline) {
+        scene.grid_width = scene.source.width;
+        scene.grid_height = scene.source.height;
+    }
+    bool use_scene = panorama || pipeline || (s && s->jpeg_scene &&
         cxd_aif_still_scene(s->still_aif, &scene.source));
     if (panorama) {
         scene = *panorama;
+        scene.grid_width = 5504;
+        scene.grid_height = 3656;
     }
     if (use_scene) {
         if (!h->w || !h->h) {
             return 0;
         }
-        scene.crop_width = MIN(5504u, 3656u * h->w / h->h);
-        scene.crop_height = MIN(3656u, 5504u * h->h / h->w);
+        const unsigned gw = pipeline ? scene.grid_width : 5504;
+        const unsigned gh = pipeline ? scene.grid_height : 3656;
+        scene.crop_width = MIN(gw, gh * h->w / h->h);
+        scene.crop_height = MIN(gh, gw * h->h / h->w);
         for (unsigned c = 0; c < h->ncomp; c++) {
             if (!h->hs[c] || !h->vs[c] || hmax % h->hs[c] || vmax % h->vs[c]) {
                 return 0;
@@ -3302,6 +3317,10 @@ static void sa_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "cxd90014-sa: apollo-jpeg-scene requires apollo-motion");
         return;
     }
+    if (s->jpeg_pipeline && !s->pipeline_aif) {
+        error_setg(errp, "cxd90014-sa: jpeg-pipeline requires ccnr-gray=on");
+        return;
+    }
     if (s->jpeg_scene && !cxd_aif_still_scene(s->still_aif, &scene)) {
         error_setg(errp, "cxd90014-sa: jpeg-scene requires a still AIF raw-source");
         return;
@@ -3364,6 +3383,10 @@ static const Property sa_props[] = {
     DEFINE_PROP_BOOL("apollo-motion", CxdSaState, apollo_motion, false),
     DEFINE_PROP_BOOL("apollo-vertical", CxdSaState, apollo_vertical, false),
     DEFINE_PROP_BOOL("jpeg-scene", CxdSaState, jpeg_scene, false),
+    DEFINE_PROP_LINK("pipeline-aif", CxdSaState, pipeline_aif, "cxd90014-aif",
+                     DeviceState *),
+    /* needs -M ccnr-gray=on; falls back to the choice above without a frame */
+    DEFINE_PROP_BOOL("jpeg-pipeline", CxdSaState, jpeg_pipeline, false),
     /* hypothesis: real SA run time unknown (RE_SA_DSP §7 q1) */
     DEFINE_PROP_UINT32("delay-us", CxdSaState, delay_us, 100),
     DEFINE_PROP_UINT32("strip-delay-us", CxdSaState, strip_delay_us, 8000),

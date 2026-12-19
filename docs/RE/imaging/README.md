@@ -24,6 +24,7 @@ Most of the investigation confirmed the path through static RE (av-cam.bin, libO
 | 0014 | [Sweep Panorama notification and save path](<0014. sweep-panorama-notification-and-save-path.md>) | Native sweep, SA2 stitch and JPEG save. Stock and guarded Standard/Right and Up/Standard match, and stock Wide/Left saves scene-derived grayscale and RGB JPEGs. |
 | 0015 | [Center and Spot metering inputs](<0015. center-and-spot-metering-inputs.md>) | Multi reads the 99-cell grid; Center and Spot read eight window sums behind OPD register `+0x108C`. Formulas, windows and scale. Implemented and confirmed on stock in the emulator |
 | 0016 | [Framing crop, JPEG tables, atlas route, MakerNote bytes](<0016. framing-crop-jpeg-tables-and-makernote-bytes.md>) | The Auto Object Framing crop needs an AF-S peak on face 0; the two JPEG table sets are size-retry levels; the CCNR route is the stream slot; two MakerNote bytes are timing |
+| 0017 | [Face detector model and the framing crop](<0017. face-detector-model-and-framing-crop.md>) | Auto Object Framing saves a wide JPEG and a real crop in the emulator. The tester places the faces (`cxd90014-opd.faces`), and `cxd90014-sa.jpeg-pipeline=on` encodes the delivered frame. 2 of 33 releases held a wrong picture |
 
 ## Processing-algorithm fidelity ledger (the "all algorithms" axis)
 Honest status of every recovered processing algorithm, by fidelity tier:

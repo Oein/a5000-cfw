@@ -109,7 +109,9 @@ struct AifState {
     bool ccnr_atlas_gray;
     bool ccnr_iib_identity;
     AifState *ccnr_receiver;
-    AifState *ccnr_thumb;
+    AifState *ccnr_thumb;               /* F30A, or F30B for a Fine JPEG */
+    AifState *ccnr_thumb_alt;
+    AifState *ccnr_thumb_done;
     AifState *ccnr_crop;
     AifState *ccnr_source;
     unsigned ccnr_prefix, ccnr_atlas_prefix;
@@ -118,9 +120,11 @@ struct AifState {
     uint32_t apl_start, apl_status, apl_mask, ccnr_wait;
     bool apl_pending, apl_spica_consumed;
     bool thumbnail_consumed;
-    unsigned apl_bytes, apl_route;
+    unsigned apl_bytes, apl_route, apl_rows;
     uint32_t apl_bus, apl_x, thumbnail_bus;
     uint8_t *iib_pixels;
+    uint8_t *still_luma;        /* the frame the still encoder was fed */
+    unsigned still_prefix, still_develop, ccnr_develop;
 
     int32_t lv_ch;
     int lv_mode;                    /* LV_* */
@@ -949,16 +953,19 @@ static void aif_ccnr_rc_crop(AifState *s)
     enum {
         source = CH(2), destination = CH(3), max_row_bytes = 144,
         source_pitch = 10912, destination_pitch = 480,
-        source_rows = 3632, destination_rows = 3064,
     };
+    const unsigned source_rows = R(source + 0x2c) + 1;
+    const unsigned destination_rows = R(destination + 0x2c) + 1;
     const uint32_t row_bytes = R(source + 0x24);
     const uint32_t src_bus = R(source + 0x20);
     const uint32_t dst_bus = R(destination + 0x20);
     const uint32_t strip_offset = dst_bus - 0x401d8000;
     const bool atlas_strip = strip_offset < CCNR_ATLAS_BYTES &&
         strip_offset + row_bytes <= CCNR_ATLAS_BYTES &&
-        src_bus == 0x14800000 + strip_offset &&
-        strip_offset + row_bytes <= s->ccnr_atlas_prefix;
+        /* the developed atlas, or a finished frame that a resize unit made */
+        (source_rows == 3064 ||
+         (src_bus == 0x14800000 + strip_offset &&
+          strip_offset + row_bytes <= s->ccnr_atlas_prefix));
     const uint64_t src_limit = (uint64_t)src_bus +
         (source_rows - 1) * source_pitch + row_bytes;
     const uint64_t dst_limit = (uint64_t)dst_bus +
@@ -967,12 +974,15 @@ static void aif_ccnr_rc_crop(AifState *s)
     if (!s->ccnr_rc_crop || s->base != 0xf3891000 || s->busy != 0xc ||
         R(source) != 0x2001 || R(destination) != 1 ||
         (row_bytes != 136 && row_bytes != max_row_bytes &&
-         !(atlas_strip && (row_bytes == 56 || row_bytes == 96))) ||
+         !(atlas_strip && (row_bytes == 56 || row_bytes == 96 ||
+                           (destination_rows == source_rows &&
+                            row_bytes < max_row_bytes)))) ||
         R(destination + 0x24) != row_bytes ||
         R(source + 0x28) != source_pitch - row_bytes ||
         R(destination + 0x28) != destination_pitch - row_bytes ||
-        R(source + 0x2c) != source_rows - 1 ||
-        R(destination + 0x2c) != destination_rows - 1 ||
+        (source_rows != 3632 && source_rows != 3064) ||
+        destination_rows > source_rows ||
+        (destination_rows != 3064 && destination_rows != source_rows) ||
         src_limit > 0x20000000 || dst_bus < 0x40000000 ||
         dst_limit > 0x41000000) {
         return;
@@ -1112,6 +1122,7 @@ static void aif_ccnr_gray_atlas(AifState *s)
     }
 
     if (!out_x) {
+        s->ccnr_develop++;
         s->ccnr_atlas_prefix = 0;
     }
 
@@ -1147,7 +1158,8 @@ static void aif_ccnr_gray_atlas(AifState *s)
 }
 
 enum {
-    APL_ROWS = 3064, APL_ROW_BYTES = 48, APL_SOURCE_PITCH = 480,
+    APL_ROWS = 3064, APL_FULL_ROWS = 3632, APL_STILL_WIDTH = 5456,
+    APL_ROW_BYTES = 48, APL_SOURCE_PITCH = 480,
     APL_IRQ_DONE = 1, /* Diagnostic status bit, not measured on hardware. */
 };
 
@@ -1173,22 +1185,26 @@ static void apl_start_write(void *opaque, hwaddr off, uint64_t value,
     const unsigned right = aif_bus_rd(0xf385181c);
     const unsigned x = aif_bus_rd(0xf38500f4);
     const uint32_t output = aif_bus_rd(0xf38504a4);
+    const unsigned rows = aif_bus_rd(0xf3850028);
     if (!value) {
         s->apl_pending = false;
         s->apl_spica_consumed = false;
         g_clear_pointer(&s->iib_pixels, g_free);
-        if (s->ccnr_thumb) {
-            s->ccnr_thumb->thumbnail_consumed = false;
+        if (s->ccnr_thumb_done) {
+            s->ccnr_thumb_done->thumbnail_consumed = false;
+            s->ccnr_thumb_done = NULL;
         }
     } else if (value == 1 && s->apl_start == 0 &&
                (output == 0x61000020 || output == 0x60000020) &&
-               aif_bus_rd(0xf3850028) == APL_ROWS &&
+               (rows == APL_ROWS || rows == APL_FULL_ROWS) &&
                aif_bus_rd(0xf3851828) == APL_SOURCE_PITCH / 2 &&
-               ((width == 24 && left == 44 && !right) ||
+               ((rows == APL_FULL_ROWS && width && width <= 72) ||
+                (width == 24 && left == 44 && !right) ||
                 (width == 72 && ((!left && right == 44) ||
                                  (x == 5384 && left == 44 && !right))) ||
                 (width == 64 && left == 44 && right == 44))) {
         s->apl_bytes = 2 * width;
+        s->apl_rows = rows;
         s->apl_route = (output >> 24) & 0xf;
         s->apl_bus = aif_bus_rd(0xf38504a0);
         s->apl_x = x;
@@ -1258,9 +1274,44 @@ static bool ccnr_vfx_match(AifState *s)
  * producer route only when checking whether those channels can consume it. */
 static bool ccnr_vfx_source_ready(const AifState *vfx, const AifState *owner)
 {
-    return owner->apl_pending &&
+    return owner->apl_pending && owner->apl_rows == APL_ROWS &&
         owner->apl_bytes == vfx->r[(CH(0) + 0x24) / 4] &&
         owner->apl_route == ((vfx->r[CH(0) / 4] >> 16) & 0xf);
+}
+
+/*
+ * Framing capture (docs/RE/imaging/0017): the develop pass does not feed the
+ * encoder.  APL -> VFX -> resize unit at scale 1 stores all 3632 rows in DRAM,
+ * and the two JPEGs are made from that frame.
+ */
+static bool ccnr_store_vfx(AifState *s)
+{
+    return s->base == 0xf3800000 && s->ccnr_receiver &&
+        s->ccnr_receiver->ccnr_iib_identity && s->busy == 9 &&
+        (R(CH(0)) & ~0xf0000u) == 0x801 &&
+        (R(CH(3)) & ~0xf0000u) == 0x801 &&
+        R(CH(0) + 0x20) == 0x60000000 && R(CH(3) + 0x20) == 0x60000000 &&
+        R(CH(0) + 0x24) == R(CH(3) + 0x24) &&
+        R(CH(0) + 0x2c) == APL_FULL_ROWS - 1 &&
+        R(CH(3) + 0x2c) == APL_FULL_ROWS - 1;
+}
+
+static bool ccnr_store_unit(AifState *s)
+{
+    const unsigned in = R(CH(0) + 0x24), out = R(CH(1) + 0x24);
+
+    return (s->base == 0xf30a1000 || s->base == 0xf30b1000) &&
+        s->ccnr_iib_identity && s->busy == 3 &&
+        (R(CH(0)) & ~0xf0000u) == 0x2801 && R(CH(1)) == 1 &&
+        R(CH(0) + 0x20) == 0x60000000 && in && in <= 144 &&
+        R(CH(0) + 0x2c) == APL_FULL_ROWS - 1 &&
+        R(CH(1) + 0x2c) == APL_FULL_ROWS - 1 &&
+        aif_bus_rd(s->base + 0x1018) == 0x1000 &&
+        aif_bus_rd(s->base + 0x101c) == 0x1000 &&
+        !aif_bus_rd(s->base + 0x1024) &&
+        out && (aif_bus_rd(s->base + 0x1020) >> 12) * 2 + out <= in &&
+        R(CH(1) + 0x20) + (uint64_t)(APL_FULL_ROWS - 1) *
+            (out + R(CH(1) + 0x28)) + out <= 0x20000000;
 }
 
 static bool ccnr_spica_match(AifState *s)
@@ -1277,7 +1328,8 @@ static bool ccnr_spica_match(AifState *s)
 
 static bool ccnr_thumb_match(AifState *s)
 {
-    return s && s->base == 0xf30a1000 && s->ccnr_iib_identity &&
+    return s && (s->base == 0xf30a1000 || s->base == 0xf30b1000) &&
+        s->ccnr_iib_identity &&
         s->busy == 3 && R(CH(0)) == 0x42801 && R(CH(1)) == 1 &&
         R(CH(0) + 0x20) == 0x60000000 &&
         R(CH(0) + 0x2c) == APL_ROWS - 1 && R(CH(1) + 0x2c) == 1079 &&
@@ -1308,7 +1360,15 @@ static bool ccnr_thumb_geometry(AifState *s, const AifState *owner)
 
     const int64_t phase = 0x107c + (dst / 2) * 0x2d77 -
         (int64_t)owner->apl_x * 4096;
-    return phase >= 0 && phase == aif_bus_rd(0xf30a2020);
+    return phase >= 0 && phase == aif_bus_rd(s->base + 0x1020);
+}
+
+/* The resize unit that is armed for this strip, or NULL. */
+static AifState *ccnr_thumb_active(const AifState *owner)
+{
+    return ccnr_thumb_geometry(owner->ccnr_thumb, owner) ? owner->ccnr_thumb :
+           ccnr_thumb_geometry(owner->ccnr_thumb_alt, owner) ?
+           owner->ccnr_thumb_alt : NULL;
 }
 
 /* Apply the matched thumbnail window with nearest-neighbor luma sampling.
@@ -1325,10 +1385,10 @@ static bool ccnr_thumb_write(AifState *s, const AifState *owner,
     const unsigned in_bytes = R(CH(0) + 0x24);
     const unsigned out_bytes = R(CH(1) + 0x24);
     const uint64_t pitch = R(CH(1) + 0x28) + (uint64_t)out_bytes;
-    const uint32_t x_step = aif_bus_rd(0xf30a2018);
-    const uint32_t y_step = aif_bus_rd(0xf30a201c);
-    const uint32_t x_start = aif_bus_rd(0xf30a2020);
-    const uint32_t y_start = aif_bus_rd(0xf30a2024);
+    const uint32_t x_step = aif_bus_rd(s->base + 0x1018);
+    const uint32_t y_step = aif_bus_rd(s->base + 0x101c);
+    const uint32_t x_start = aif_bus_rd(s->base + 0x1020);
+    const uint32_t y_start = aif_bus_rd(s->base + 0x1024);
     if (x_step != 0x2d77 || y_step != 0x2d64 ||
         y_start != 0xfc2 ||
         ((y_start + y_step * 1079) >> 12) >= APL_ROWS ||
@@ -1365,21 +1425,131 @@ static bool ccnr_thumb_write(AifState *s, const AifState *owner,
  */
 static void aif_complete(AifState *s);
 
+/* The resize unit armed for the strip in progress, once its source is there. */
+static AifState *ccnr_store_ready(AifState *vfx)
+{
+    AifState *owner = vfx->ccnr_receiver;
+    AifState *units[] = { owner->ccnr_thumb, owner->ccnr_thumb_alt };
+    const unsigned left = 2 * aif_bus_rd(0xf3851818);
+
+    if (!owner->apl_pending || owner->apl_rows != APL_FULL_ROWS ||
+        owner->apl_bytes != vfx->r[(CH(0) + 0x24) / 4] ||
+        owner->apl_route != ((vfx->r[CH(0) / 4] >> 16) & 0xf) ||
+        !owner->ccnr_crop || owner->apl_bus < 0x401d8000 ||
+        owner->apl_bus - 0x401d8000 + left + owner->apl_bytes >
+            owner->ccnr_crop->ccnr_prefix) {
+        return NULL;
+    }
+    for (int i = 0; i < ARRAY_SIZE(units); i++) {
+        AifState *unit = units[i];
+
+        if (unit && ccnr_store_unit(unit) &&
+            unit->r[(CH(0) + 0x24) / 4] == owner->apl_bytes &&
+            ((unit->r[CH(0) / 4] ^ vfx->r[CH(3) / 4]) & 0xf0000) == 0) {
+            return unit;
+        }
+    }
+    return NULL;
+}
+
+static void ccnr_store_strip(AifState *vfx)
+{
+    AifState *owner = vfx->ccnr_receiver, *unit = ccnr_store_ready(vfx);
+    uint8_t row[144];
+
+    if (!unit) {
+        return;
+    }
+
+    const uint64_t from = 0x80000000ull + owner->apl_bus +
+        2 * aif_bus_rd(0xf3851818) +
+        (aif_bus_rd(unit->base + 0x1020) >> 12) * 2;
+    const uint64_t to = 0x80000000ull + unit->r[(CH(1) + 0x20) / 4];
+    const unsigned out = unit->r[(CH(1) + 0x24) / 4];
+    const unsigned pitch = out + unit->r[(CH(1) + 0x28) / 4];
+    for (unsigned y = 0; y < APL_FULL_ROWS; y++) {
+        address_space_read(&address_space_memory, from + y * APL_SOURCE_PITCH,
+                           MEMTXATTRS_UNSPECIFIED, row, out);
+        address_space_write(&address_space_memory, to + y * pitch,
+                            MEMTXATTRS_UNSPECIFIED, row, out);
+    }
+    qemu_log_mask(LOG_GUEST_ERROR, "CCNR store x %u: %u bytes x %u rows to "
+                  "0x%08" PRIx64 " pitch %u\n", owner->apl_x, out,
+                  APL_FULL_ROWS, to, pitch);
+    timer_del(unit->done);
+    unit->ccnr_wait = 0;
+    aif_complete(unit);
+    owner->apl_pending = false;
+    owner->apl_status |= APL_IRQ_DONE;
+    apl_irq_update(owner);
+}
+
+/*
+ * Keep the luma of one still as it goes to the encoder.  Each frame starts with
+ * its 24-pixel right edge, then comes left to right with overlapping strips.
+ */
+static void ccnr_still_collect(AifState *s, uint32_t bus, unsigned bytes,
+                               const uint8_t *pixels)
+{
+    const unsigned x = (bus - 0x401d8000) / 2, width = bytes / 2;
+
+    if (bus < 0x401d8000 || x + width > APL_STILL_WIDTH || !s->ccnr_crop) {
+        return;
+    }
+    if (bytes == 48) {
+        s->still_prefix = 0;
+        s->still_develop = s->ccnr_crop->ccnr_develop;
+    } else if (x <= s->still_prefix) {
+        s->still_prefix = MAX(s->still_prefix, x + width);
+    }
+    if (!s->still_luma) {
+        s->still_luma = g_malloc0(APL_STILL_WIDTH * APL_ROWS);
+    }
+    for (unsigned y = 0; y < APL_ROWS; y++) {
+        for (unsigned i = 0; i < width; i++) {
+            /* undo the 16..235 coding of aif_ccnr_gray_atlas() */
+            const int luma = pixels[y * bytes + 2 * i + 1] - 16;
+            s->still_luma[y * APL_STILL_WIDTH + x + i] =
+                MIN(MAX(luma, 0) * 255 / 219, 255);
+        }
+    }
+}
+
+bool cxd_aif_pipeline_still(DeviceState *dev, CxdAifScene *scene)
+{
+    AifState *s = dev ? CXD_AIF(dev) : NULL;
+
+    if (!s || !s->still_luma || s->still_prefix != APL_STILL_WIDTH ||
+        s->still_develop != s->ccnr_crop->ccnr_develop) {
+        return false;
+    }
+    *scene = (CxdAifScene) {
+        .pixels = s->still_luma, .width = APL_STILL_WIDTH,
+        .height = APL_ROWS, .components = 1,
+    };
+    return true;
+}
+
 static void ccnr_iib_transport(AifState *s)
 {
+    if (ccnr_store_vfx(s)) {
+        ccnr_store_strip(s);
+        return;
+    }
     if (ccnr_vfx_match(s) && ccnr_vfx_source_ready(s, s->ccnr_receiver) &&
         ccnr_spica_match(s->ccnr_receiver)) {
         AifState *receiver = s->ccnr_receiver;
         const unsigned bytes = receiver->apl_bytes;
         const unsigned left = 2 * aif_bus_rd(0xf3851818);
         const uint32_t bus = receiver->apl_bus;
+        AifState *thumb = bytes == 48 ? NULL : ccnr_thumb_active(receiver);
         const uint64_t end = (uint64_t)bus + left +
             (APL_ROWS - 1) * APL_SOURCE_PITCH + bytes;
 
         if (bus < 0x40000000 || end > 0x41000000 || receiver->iib_pixels ||
             R(CH(0) + 0x24) != bytes ||
             receiver->r[(CH(0) + 0x24)/4] != APL_ROWS * bytes ||
-            (bytes != 48 && !ccnr_thumb_geometry(receiver->ccnr_thumb, receiver))) {
+            (bytes != 48 && !thumb)) {
             return;
         }
         g_autofree uint8_t *pixels = g_malloc(APL_ROWS * bytes);
@@ -1392,15 +1562,15 @@ static void ccnr_iib_transport(AifState *s)
                 return;
             }
         }
-        if (bytes != 48 &&
-            !ccnr_thumb_write(receiver->ccnr_thumb, receiver, pixels)) {
+        if (thumb && !ccnr_thumb_write(thumb, receiver, pixels)) {
             return;
         }
+        ccnr_still_collect(receiver, bus + left, bytes, pixels);
         receiver->iib_pixels = g_steal_pointer(&pixels);
-        if (bytes != 48) {
+        if (thumb) {
             /* The route-4 sink consumed this stream and stored every row.
              * Retire its active DMA pair before descriptors are reused. */
-            AifState *thumb = receiver->ccnr_thumb;
+            receiver->ccnr_thumb_done = thumb;
             timer_del(thumb->done);
             thumb->ccnr_wait = 0;
             aif_complete(thumb);
@@ -1425,8 +1595,8 @@ static void ccnr_iib_transport(AifState *s)
     }
     if (s->apl_spica_consumed &&
         (s->apl_bytes == 48 ||
-         (s->ccnr_thumb && s->ccnr_thumb->thumbnail_consumed &&
-          s->ccnr_thumb->thumbnail_bus == s->apl_bus))) {
+         (s->ccnr_thumb_done && s->ccnr_thumb_done->thumbnail_consumed &&
+          s->ccnr_thumb_done->thumbnail_bus == s->apl_bus))) {
         s->apl_pending = false;
         s->apl_status |= APL_IRQ_DONE;
         apl_irq_update(s);
@@ -1549,7 +1719,7 @@ static void aif_complete(AifState *s)
     }
     bool spica_pair = s->busy == 7 &&
         (s->base == 0xF3811000 || s->base == 0xF3911000);
-    if (s->ccnr_iib_identity && s->base == 0xf30a1000 &&
+    if (s->ccnr_iib_identity && s->rot_unit &&
         s->busy == 3 && R(CH(0)) == 0x42801 &&
         R(CH(0) + 0x20) == 0x60000000 && R(CH(1)) == 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1561,9 +1731,9 @@ static void aif_complete(AifState *s)
                       R(CH(1) + 0x20), R(CH(1) + 0x24),
                       R(CH(1) + 0x2c) + 1,
                       R(CH(1) + 0x24) + R(CH(1) + 0x28),
-                      aif_bus_rd(0xf30a2018), aif_bus_rd(0xf30a201c),
-                      aif_bus_rd(0xf30a2020), aif_bus_rd(0xf30a2024),
-                      aif_bus_rd(0xf30a2028), aif_bus_rd(0xf30a202c));
+                      aif_bus_rd(s->base + 0x1018), aif_bus_rd(s->base + 0x101c),
+                      aif_bus_rd(s->base + 0x1020), aif_bus_rd(s->base + 0x1024),
+                      aif_bus_rd(s->base + 0x1028), aif_bus_rd(s->base + 0x102c));
     }
     ccnr_iib_transport(s);
     trace_cxd_aif_done(s->base, s->busy);
@@ -1622,14 +1792,14 @@ static bool ccnr_rc_half_pair(AifState *s)
     }
     const bool source = s->busy == 4;
     const unsigned ch = CH(source ? 2 : 3);
-    const uint32_t bus = R(ch + 0x20) -
-        (source ? 0x14800000 : 0x401d8000);
-    const unsigned bytes = R(ch + 0x24);
-    return bus >= 0x1098 && bus < CCNR_ATLAS_BYTES &&
-        bus + bytes <= CCNR_ATLAS_BYTES &&
-        (bytes == 56 || bytes == 96) &&
+    const uint32_t bus = R(ch + 0x20), bytes = R(ch + 0x24);
+    const bool placed = source ?
+        bus < 0x20000000 : bus - 0x401d8000 < CCNR_ATLAS_BYTES;
+
+    /* Any strip of the atlas or of a working frame. */
+    return placed && bytes && bytes <= 144 &&
         bytes + R(ch + 0x28) == (source ? 10912 : 480) &&
-        R(ch + 0x2c) == (source ? 3631 : 3063) &&
+        (R(ch + 0x2c) == 3631 || R(ch + 0x2c) == 3063) &&
         R(ch) == (source ? 0x2001 : 1);
 }
 
@@ -1638,14 +1808,14 @@ static void aif_timer(void *opaque)
     AifState *s = opaque;
 
     const unsigned width = R(CH(0) + 0x24);
-    const bool vfx_wait = ccnr_vfx_match(s) &&
+    const bool vfx_wait = ccnr_store_vfx(s) ? !ccnr_store_ready(s) :
+        ccnr_vfx_match(s) &&
         (!ccnr_vfx_source_ready(s, s->ccnr_receiver) ||
          (width != 48 &&
-          !ccnr_thumb_geometry(s->ccnr_receiver->ccnr_thumb,
-                               s->ccnr_receiver)));
+          !ccnr_thumb_active(s->ccnr_receiver)));
     const bool spica_wait = ccnr_spica_match(s) &&
         (!s->iib_pixels || s->apl_bytes * APL_ROWS != width);
-    const bool thumb_wait = ccnr_thumb_match(s);
+    const bool thumb_wait = ccnr_thumb_match(s) || ccnr_store_unit(s);
     const bool rc_wait = ccnr_rc_half_pair(s);
     if ((vfx_wait || spica_wait || thumb_wait || rc_wait) && s->ccnr_wait < 50) {
         s->ccnr_wait++;
@@ -1657,6 +1827,14 @@ static void aif_timer(void *opaque)
         qemu_log_mask(LOG_GUEST_ERROR,
                       "CCNR wait expired for AIF 0x%08" PRIx64
                       " with incoming width %u\n", s->base, width);
+        const AifState *o = s->ccnr_receiver ? s->ccnr_receiver : s;
+        if (o->ccnr_crop) {
+            qemu_log_mask(LOG_GUEST_ERROR, "CCNR wait state: channels 0x%x, "
+                          "strip x %u bytes %u rows %u pending %d, buffer "
+                          "filled to %u\n", s->busy, o->apl_x, o->apl_bytes,
+                          o->apl_rows, o->apl_pending,
+                          o->ccnr_crop->ccnr_prefix);
+        }
     }
     s->ccnr_wait = 0;
 
@@ -1776,7 +1954,7 @@ static void aif_reset(DeviceState *dev)
     s->apl_pending = false;
     s->apl_spica_consumed = false;
     s->thumbnail_consumed = false;
-    s->ccnr_prefix = s->ccnr_atlas_prefix = 0;
+    s->ccnr_prefix = s->ccnr_atlas_prefix = s->still_prefix = 0;
     g_clear_pointer(&s->iib_pixels, g_free);
     if (s->base == 0xf3811000) {
         apl_irq_update(s);
@@ -1970,6 +2148,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_LINK("ccnr-receiver", AifState, ccnr_receiver,
                      TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_LINK("ccnr-thumb", AifState, ccnr_thumb,
+                     TYPE_CXD_AIF, AifState *),
+    DEFINE_PROP_LINK("ccnr-thumb-alt", AifState, ccnr_thumb_alt,
                      TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_LINK("ccnr-crop", AifState, ccnr_crop,
                      TYPE_CXD_AIF, AifState *),
