@@ -178,6 +178,7 @@ struct LensState {
     uint8_t scan_v, scan_phase; /* V per sample, V since the last sample */
     uint8_t drive_status;       /* block 06 +0x1A bits 6:4 for this V */
     uint8_t ack_id, ack_wait;   /* "id 00" to send, exchanges before it */
+    uint8_t ring;               /* x-ring: signed focus ring steps per V */
     bool drive_ended;
     uint16_t iris_av;           /* last accepted Info1 aperture request */
 };
@@ -548,6 +549,7 @@ static void lens_fill_05(LensState *s, uint8_t *o)
                 (LENS_CODE_INF - LENS_CODE_NEAR);
     stw_le_p(o + 1 + 24, fl);
     stw_le_p(o + 1 + 26, fl);
+    o[0x3d] = s->ring;          /* docs/RE/focus/0004 section 4.2 */
 }
 
 static void lens_fill_06(LensState *s, uint8_t *o)
@@ -620,6 +622,8 @@ static void lens_focus_step(LensState *s)
         }
     }
     if (!s->focus_rate) {
+        /* The ring moves the group itself; sign and step size are [H]. */
+        s->focus = lens_focus_limit(s->focus + (int8_t)s->ring * LENS_STEP_UNIT);
         return;
     }
     if (s->scan == LENS_SCAN_APPROACH && s->focus == s->focus_target) {
@@ -704,6 +708,19 @@ static void lens_focus_drive(LensState *s, const uint8_t *d)
     s->drive_ended = false;
 }
 
+/*
+ * 22 | u16 position: how AF-C goes to the peak of a scan (docs/RE/focus/0004
+ * section 2).  No capture has this block, so the motion and the missing
+ * answer are [H].
+ */
+static void lens_focus_peak(LensState *s, const uint8_t *d)
+{
+    lens_focus_stop(s);
+    s->focus_target = lens_focus_limit(lduw_le_p(d + 1));
+    s->focus_rate = LENS_FAST_RATE;
+    s->drive_ended = false;
+}
+
 /* Focus blocks after block 04 in the Info2 frame. */
 static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
 {
@@ -734,6 +751,9 @@ static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
         case 0x1f:
             lens_focus_scan(s, b + pos);
             break;
+        case 0x22:
+            lens_focus_peak(s, b + pos);
+            break;
         }
         if (id == 0x1c || id == 0x1d || id == 0x1f) {
             s->ack_id = id == 0x1f ? 0 : id;
@@ -761,7 +781,7 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             o[1 + (0x28 - 1) / 8] |= 1 << ((0x28 - 1) % 8);
         }
         if (s->autofocus) {
-            static const uint8_t focus[] = { 0x1c, 0x1d, 0x1f, 0x2f };
+            static const uint8_t focus[] = { 0x1c, 0x1d, 0x1f, 0x22, 0x2f };
 
             for (int i = 0; i < ARRAY_SIZE(focus); i++) {
                 o[1 + (focus[i] - 1) / 8] |= 1 << ((focus[i] - 1) % 8);
@@ -1071,6 +1091,8 @@ static void lens_init(Object *obj)
 
     s->focus = 0x4700;          /* mid range at power-up [H] */
     s->focus_past[0] = s->focus_past[1] = s->focus;
+    object_property_add_uint8_ptr(obj, "x-ring", &s->ring,
+                                  OBJ_PROP_FLAG_READWRITE);
 
     qdev_init_gpio_in(DEVICE(obj), lens_in, 3);
     qdev_init_gpio_out(DEVICE(obj), s->out, 2);

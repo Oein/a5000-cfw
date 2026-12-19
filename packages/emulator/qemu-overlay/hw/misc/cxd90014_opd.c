@@ -535,8 +535,13 @@ static const TypeInfo opd_info = {
 
 /*
  * Contrast evaluation registers 0xF3021000..0xF3021357: nine windows of each
- * of three kinds (docs/RE/focus/0003).  The model gives every window the same
- * single-peak curve over the lens position.  Word scale and meaning: [H].
+ * of three kinds (docs/RE/focus/0003).  Every window has a single-peak curve
+ * over the lens position.  Word scale and meaning: [H].
+ *
+ * The scene is one flat subject, or with x-split two: x-subject left of that
+ * percentage of the evaluated width and x-subject-right beyond it.  The body
+ * programs the window rectangles at 0xF3020850 (docs/RE/focus/0004 section
+ * 3.2), start in bits 29:16 and end in bits 13:0.  Not flipped [H].
  */
 #define TYPE_CXD_AFE "cxd90014-afe"
 OBJECT_DECLARE_SIMPLE_TYPE(CxdAfeState, CXD_AFE)
@@ -544,12 +549,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(CxdAfeState, CXD_AFE)
 #define AFE_SIZE    0x358
 #define AFE_FLOOR   0x400
 #define AFE_PEAK    0x10000
+#define AFE_RECTS   0xF3020850
 
 struct CxdAfeState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
     DeviceState *lens;
     uint32_t subject;           /* focus position of the sharp image */
+    uint32_t subject_right, split;
 };
 
 /* Word index inside its window, or -1 for the global and tail words. */
@@ -564,6 +571,40 @@ static int afe_window_word(hwaddr off)
         return w < 18 ? w % 6 : (w - 18) % 10;
     }
     return -1;
+}
+
+static uint32_t afe_rect(hwaddr off)
+{
+    return address_space_ldl_le(&address_space_memory, AFE_RECTS + off,
+                                MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+/* Horizontal range of the window that owns a contrast word. */
+static uint32_t afe_window_x(hwaddr off)
+{
+    unsigned w, group;
+
+    if (off >= 0x250) {
+        return afe_rect(0x7c + (off - 0x250) / 0x1c * 8);       /* kind C */
+    }
+    group = (off - 0x10) / 0xc0 * 3;
+    w = (off - 0x10) % 0xc0 / 4;
+    return w < 18 ? afe_rect(0x0c + (group + w / 6) * 8) :      /* kind A */
+                    afe_rect(0x50 + (group + (w - 18) / 10) * 4);
+}
+
+/* Share of a window that lies on the left subject. */
+static double afe_left(CxdAfeState *s, hwaddr off)
+{
+    uint32_t full = afe_rect(4), x = afe_window_x(off);
+    int first = extract32(full, 16, 14), last = extract32(full, 0, 14);
+    int from = extract32(x, 16, 14), to = extract32(x, 0, 14);
+
+    if (!s->split || last <= first || to <= from) {
+        return 1.0;
+    }
+    return CLAMP((first + (last - first) * (double)s->split / 100 - from) /
+                 (to - from), 0.0, 1.0);
 }
 
 static uint64_t afe_read(void *opaque, hwaddr off, unsigned size)
@@ -581,7 +622,11 @@ static uint64_t afe_read(void *opaque, hwaddr off, unsigned size)
     if (w > 3) {
         return AFE_FLOOR;
     }
-    return AFE_FLOOR + AFE_PEAK * a5k_lens_contrast(s->lens, s->subject);
+    double left = afe_left(s, off);
+
+    return AFE_FLOOR + AFE_PEAK *
+           (left * a5k_lens_contrast(s->lens, s->subject) +
+            (1.0 - left) * a5k_lens_contrast(s->lens, s->subject_right));
 }
 
 static void afe_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
@@ -603,11 +648,15 @@ static void afe_init(Object *obj)
 
     memory_region_init_io(&s->mr, obj, &afe_ops, s, TYPE_CXD_AFE, AFE_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
-    s->subject = 0x4400;
+    s->subject = s->subject_right = 0x4400;
     object_property_add_link(obj, "lens", "a5k-lens", (Object **)&s->lens,
                              object_property_allow_set_link,
                              OBJ_PROP_LINK_STRONG);
     object_property_add_uint32_ptr(obj, "x-subject", &s->subject,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "x-subject-right", &s->subject_right,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "x-split", &s->split,
                                    OBJ_PROP_FLAG_READWRITE);
 }
 
