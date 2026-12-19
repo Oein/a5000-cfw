@@ -24,6 +24,10 @@ Premise: live view/exposure/capture in general are in [sdcom](../sdcom/README.md
 
 Legend: ✅ confirmed/wired on real device/emulator · 🔶 delegated to stock by design · ⚠️ possible but not wired/unverified.
 
+## AF-S search in the engine (2026-12-19, static)
+
+[0003](<0003. af-search-start-and-evaluation-inputs.md>) lists the four gates between a half press and the focus search: the lens AF class, the capability bitmap of block `0x01` (the opening command is block `0x1F`), the lens reply and drive status, and 27 contrast windows read from registers at `0xF3021000`. It ends with a model specification. Nothing in it has been run in the emulator yet.
+
 ## Device-only Unconfirmed (key points)
 - Real-device confirmation of group187 AF area raw↔label (Wide vs Multi, etc.).
 - Flexible spot coordinates (group188) round trip, SDCom param 317 focusPoint coordinate system/range.
