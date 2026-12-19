@@ -120,6 +120,22 @@ bool exec(Engine *e, char **tok, int n, Out out) {
         out("%s", b);
         return true;
     }
+    if (!strcmp(cmd, "mis")) {     // mis <model> <sel> [last pid]: every int param one getModelInfo answer holds
+        if (n < 3 || !e || !e->ok()) { out("mis: usage <model> <sel> [last pid]"); return true; }
+        typedef void *(*pl_ctor)(void *);
+        typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
+        typedef void *(*pl_get)(void *, unsigned int);
+        unsigned char st[0x20]; memset(st, 0, sizeof st);
+        ((pl_ctor)((e->libObj() + OFF_ParamList_ctor) | 1))(st);
+        int r = ((gmi)((e->libObj() + OFF_getModelInfo) | 1))(tok[1], strtoul(tok[2], 0, 0), st, 0, 0);
+        char b[400]; int o = snprintf(b, sizeof b, "mis %s %s: ret %d", tok[1], tok[2], r);
+        unsigned last = n > 3 ? (unsigned)strtoul(tok[3], 0, 0) : 0x1000;
+        for (unsigned pid = 1; r && pid <= last && o < (int)sizeof b - 28; pid++)
+            if (void *p = ((pl_get)((e->vu() + OFF_ParamList_get) | 1))(st, pid))
+                o += snprintf(b + o, sizeof b - o, " 0x%x=%d", pid, *(int *)((char *)p + 12));
+        out("%s", b);
+        return true;
+    }
     if (!strcmp(cmd, "greys")) {   // greys [v] g... : CVPDM isGrayedOut per group (own thread or view thread)
         int i = 1; bool view = false;
         if (i < n && !strcmp(tok[i], "v")) { view = true; i++; }

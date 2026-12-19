@@ -73,6 +73,9 @@ public:
                               : !strcmp(fw, "ap") ? WIFI_AP : WIFI_NONE;
         o->batteryPct = battery_; o->shotsRemaining = shots_;
         const char *ff = getenv("A5K_FAKE_FLASH"); o->flashMark = ff ? atoi(ff) : FLASH_MARK_NONE;   // FlashMark
+        const char *mk = getenv("A5K_FAKE_MODE_MARK"); o->modeMark = mk ? atoi(mk) : MODE_MARK_NONE; // ModeMark
+        const char *pd = getenv("A5K_FAKE_PANO"); int d = 0, sw = -1;                                        // "direction,sweep permille"
+        if (pd) { sscanf(pd, "%d,%d", &d, &sw); o->panoDir = d; o->sweepPermille = sw; }
         o->movieState = movie_ ? MOVIE_REC : MOVIE_IDLE;
         o->movieSec = movie_ ? (int)((nowMs() - movieStart_) / 1000) : 0;
         o->movieRemainSec = movie_ ? 1800 - o->movieSec : 1800;

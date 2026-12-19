@@ -42,6 +42,8 @@ enum MonitorDisplay {
 enum MonitorGrid { GRID_THIRDS, GRID_SQUARE, GRID_DIAGONAL_SQUARE, GRID_OFF };
 enum { LUMA_HISTOGRAM_BINS = 32 };
 
+enum ModeMark { MODE_MARK_NONE = 0, MODE_MARK_PANORAMA, MODE_MARK_MOVIE };       // modes outside SET_EXPOSURE_MODE
+enum PanoDir { PANO_RIGHT = 0, PANO_LEFT, PANO_UP, PANO_DOWN };                 // = the menu option order
 enum FlashMark { FLASH_MARK_NONE = 0, FLASH_MARK_CHARGING, FLASH_MARK_READY };   // pop-up raised
 
 struct CameraState {
@@ -70,6 +72,11 @@ struct CameraState {
     unsigned monitorDisplayMask;       // enabled Monitor DISP modes, zero when unavailable
     MonitorGrid monitorGrid;
     bool superiorAuto;
+    int  modeMark;                     // ModeMark
+    int  panoDir;                      // PanoDir, -1 unknown (read in MODE_MARK_PANORAMA only)
+    int  panoWide;                     // 1 = Wide, 0 = Standard
+    int  sweepPermille;                // position of a running sweep 0..1000, -1 = not sweeping
+    int  aspectRaw;                    // engine aspect value, -1 unknown
     bool exposureGuide;
     bool liveViewEffectsOff;
     unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
@@ -82,6 +89,9 @@ struct CameraState {
         monitorGrid = GRID_OFF;
         nativeShootingKeys = 0;
         superiorAuto = false;
+        modeMark = MODE_MARK_NONE;
+        aspectRaw = -1;
+        panoDir = -1; panoWide = 0; sweepPermille = -1;
         exposureGuide = false;
         liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }

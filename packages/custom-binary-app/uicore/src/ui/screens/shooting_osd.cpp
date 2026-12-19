@@ -290,6 +290,10 @@ public:
             case ACT_CUSTOM_1: dispatchKey(SK_C1, now, app, m); break;   // customizable (default: DISP)
             case ACT_DIAL_MAIN_CW:  case ACT_DIAL_MAIN_CCW: {
                 lastUse_ = now;
+                if (m.state().modeMark == MODE_MARK_PANORAMA && target_ == T_MAIN) {
+                    turnPanorama(m, a == ACT_DIAL_MAIN_CW ? 1 : -1);
+                    break;
+                }
                 const Axis axis = static_cast<Axis>(activeAxis(m.state()));
                 if (m.state().exposureGuide && axis == AXIS_PROGRAM)
                     exposureGuideUntil_ = now + kExposureGuideMs;
@@ -326,7 +330,21 @@ public:
 
     // Run one assignable function (shared by every customizable key). Keeps the quick-bar /
     // picker / target logic exactly as before; only the key->function routing is table-driven.
+    // The stock panorama screen turns the direction clockwise with the wheel, one step per detent.
+    void turnPanorama(CameraModel &m, int step) {
+        static const int cw[4] = { PANO_RIGHT, PANO_DOWN, PANO_LEFT, PANO_UP };
+        const int item = menuItemIndex("pano-dir"), dir = m.state().panoDir;
+        if (item < 0 || dir < 0 || m.state().sweepPermille >= 0) return;
+        m.applySetting(item, cw[(indexOf(cw, 4, dir) + step) & 3]);
+    }
+
     void dispatchFunc(ShootFunc fn, long now, App &app, CameraModel &m) {
+        // Sweep Panorama sets shutter, aperture and ISO itself: the wheel targets leave the direction and EV.
+        if (m.state().modeMark == MODE_MARK_PANORAMA && (fn == SF_EXPO_TARGET || fn == SF_ISO_EV || fn == SF_ISO || fn == SF_SHUTTER)) {
+            lastUse_ = now;
+            target_ = target_ == T_EV || fn == SF_SHUTTER ? T_MAIN : T_EV;
+            return;
+        }
         switch (fn) {
             case SF_QUICK_BAR:    qbOpen_ = true; qbSel_ = 0; lastUse_ = now; break;
             case SF_EXPO_TARGET:  lastUse_ = now; target_ = (target_ == T_MAIN) ? T_ALT : T_MAIN; break;
@@ -478,17 +496,19 @@ public:
             return;
         }
         drawGrid(c, s.monitorGrid);
+        if (s.sweepPermille >= 0) { drawSweep(c, g, s); return; }
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
         if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
         if (disp_ != DISP_NO_INFO || s.monitorDisplayMask) drawBottom(c, g, s, app);
         if (disp_ == DISP_GRAPHIC) {
-            if (s.monitorDisplayMask) drawExposureScales(c, g, s);
+            if (s.monitorDisplayMask && s.modeMark != MODE_MARK_PANORAMA) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
             if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && modal_ == MOD_NONE &&
                 shootKeymap().func(SK_CENTER) == SF_MODE_PICKER)
                 g.text(c, GF_UI_24, 345, 279, "촬영 모드 전환", kWhite);
         }
+        if (s.modeMark == MODE_MARK_PANORAMA && s.panoDir >= 0) drawPanoramaGuide(c, g, s);
         if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
@@ -693,7 +713,7 @@ private:
         g.text(c, GF_UI_27, 28, 38, "촬영 모드", kWhite);
         c.fillRect(0, HEADER_H, PANEL_W, 2, kRule);
 
-        int cur = 0; s.get(SET_EXPOSURE_MODE, &cur);
+        int cur = -1; if (s.modeMark == MODE_MARK_NONE) s.get(SET_EXPOSURE_MODE, &cur);   // the grid has no panorama / movie cell
         int n = kModeOrderN;
         int rows = (n + GRID_COLS - 1) / GRID_COLS;
         int selRow = modalSel_ / GRID_COLS;
@@ -817,6 +837,8 @@ private:
             const int width = g.textWidth(GF_OSD_16, label) + 12;
             c.rectOutline(x, 16, width, 30, kActive);
             g.text(c, GF_OSD_16, x + 6, 38, label, kActive);
+        } else if (s.modeMark != MODE_MARK_NONE) {
+            drawModeMark(c, x, 14, s.modeMark);
         } else if (g.hasIcons() && mi >= 0) {
             g.icon(c, mi, x, 10);
         } else {                                    // boxed text fallback (Track A: 16sp bold, 2dp white box)
@@ -1038,6 +1060,70 @@ private:
 
     // OsdIcons.Battery: stroked body (stroke = max(1.5, h/8)), nub 0.1w at 30..70% h, fill inset 1.6*stroke.
     // Bolt + orange lamp, as on the stock screen. The lamp blinks while the flash charges.
+    // A solid arrow centred on (cx, cy); r = half its length.
+    static void drawArrow(Canvas &c, int cx, int cy, int r, int dir) {
+        const bool flat = dir == PANO_RIGHT || dir == PANO_LEFT;
+        const int sign = dir == PANO_RIGHT || dir == PANO_DOWN ? 1 : -1;
+        for (int i = -r; i <= r; i++) {                         // i runs tail -> tip
+            const int half = i < 0 ? r * 2 / 5 : r - i;
+            if (flat) c.fillRect(cx + sign * i, cy - half, 1, 2 * half + 1, kWhite);
+            else      c.fillRect(cx - half, cy + sign * i, 2 * half + 1, 1, kWhite);
+        }
+    }
+    static void centred(Canvas &c, const Gfx &g, int font, int y, const char *t) {
+        g.text(c, font, (PANEL_W - g.textWidth(font, t)) / 2, y, t, kWhite);
+    }
+    static void drawPanoramaGuide(Canvas &c, const Gfx &g, const CameraState &s) {
+        drawArrow(c, PANEL_W / 2, 214, 26, s.panoDir);
+        c.fillRect(70, 268, PANEL_W - 140, 84, rgba(0, 0, 0, 150));
+        centred(c, g, GF_UI_24, 302, "셔터 버튼을 누르고");
+        centred(c, g, GF_UI_24, 336, "화살표 방향으로 움직이세요");
+        g.text(c, GF_OSD_24, 262, 48, s.panoWide ? "WIDE" : "STD", kWhite);
+    }
+    // While the camera sweeps: the covered part of the track, the current frame and where to move.
+    static void drawSweep(Canvas &c, const Gfx &g, const CameraState &s) {
+        const bool flat = s.panoDir != PANO_UP && s.panoDir != PANO_DOWN;
+        const bool back = s.panoDir == PANO_LEFT || s.panoDir == PANO_UP;
+        const int len = flat ? 400 : 260, wide = 56, frame = flat ? 64 : 48;
+        const int x0 = (PANEL_W - (flat ? len : wide)) / 2, y0 = flat ? 300 : 76;
+        int at = (len - frame) * s.sweepPermille / 1000;
+        if (back) at = len - frame - at;
+        centred(c, g, GF_UI_26, 44, "파노라마 촬영 중");
+        c.fillRect(x0, y0, flat ? len : wide, flat ? wide : len, rgba(0, 0, 0, 150));
+        const int fx = flat ? x0 + at : x0, fy = flat ? y0 : y0 + at, fw = flat ? frame : wide, fh = flat ? wide : frame;
+        const Color done = rgba(255, 255, 255, 90);
+        if (flat) c.fillRect(back ? fx + fw : x0, y0, back ? x0 + len - fx - fw : fx - x0, wide, done);
+        else      c.fillRect(x0, back ? fy + fh : y0, wide, back ? y0 + len - fy - fh : fy - y0, done);
+        for (int i = 0; i < 3; i++) c.rectOutline(fx + i, fy + i, fw - 2 * i, fh - 2 * i, kWhite);
+        const int ahead = 30;
+        const int ax = flat ? (back ? fx - ahead : fx + fw + ahead) : x0 + wide / 2;
+        const int ay = flat ? y0 + wide / 2 : (back ? fy - ahead : fy + fh + ahead);
+        const int lead = flat ? (back ? ax - x0 : x0 + len - ax) : (back ? ay - y0 : y0 + len - ay);
+        if (lead >= 18) drawArrow(c, ax, ay, 16, s.panoDir < 0 ? PANO_RIGHT : s.panoDir);
+        c.fillRect(70, 372, PANEL_W - 140, 50, rgba(0, 0, 0, 150));
+        centred(c, g, GF_UI_24, 405, "화살표 쪽으로 천천히 움직이세요");
+    }
+
+    // Panorama: a frame with the long sides bent inwards. Movie: a film frame with perforations.
+    static void drawModeMark(Canvas &c, int x, int y, int mark) {
+        const int w = 44, h = 34;
+        if (mark == MODE_MARK_PANORAMA) {
+            for (int i = 0; i < w; i++) {
+                int d = 2 * i - (w - 1), bend = 7 - 7 * d * d / ((w - 1) * (w - 1));
+                c.fillRect(x + i, y + bend, 1, 3, kWhite);
+                c.fillRect(x + i, y + h - 3 - bend, 1, 3, kWhite);
+            }
+            c.fillRect(x, y, 3, h, kWhite); c.fillRect(x + w - 3, y, 3, h, kWhite);
+            return;
+        }
+        for (int side = 0; side < 2; side++) {
+            int sx = side ? x + w - 10 : x;
+            c.fillRect(sx, y, 2, h, kWhite); c.fillRect(sx + 8, y, 2, h, kWhite);
+            for (int i = 0; i < 5; i++) c.fillRect(sx, y + i * 8, 10, 2, kWhite);
+        }
+        c.fillRect(x + 10, y, w - 20, 2, kWhite); c.fillRect(x + 10, y + h - 2, w - 20, 2, kWhite);
+    }
+
     static void drawFlashMark(Canvas &c, int x, int y, bool lamp) {
         for (int i = 0; i < 26; i++) {
             if (i < 13) c.fillRect(x + 8 - i * 8 / 13, y + i, 6, 1, kWhite);

@@ -278,7 +278,7 @@ public:
             avail_[i] = AV_UNKNOWN;
         }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
-        prepGen_ = 0; app_ = 0; memset(fresh_, 0, sizeof fresh_);
+        prepGen_ = 0; rowMode_ = -1; app_ = 0; memset(fresh_, 0, sizeof fresh_);
     }
     const char *title() const { return "MENU"; }
     Context context() const { return CTX_MENU; }
@@ -304,9 +304,15 @@ public:
     }
     void refreshModelRows(App &app) {
         if (!app.model().online()) return;
+        // The engine finishes a mode change seconds after the stock mode screen closes, and the mode
+        // decides which rows are greyed and the aspect and quality shown: re-read the rows as each arrives.
+        const CameraState &s = app.model().state();
+        int mode = 0, quality = 0; s.get(SET_EXPOSURE_MODE, &mode); s.get(SET_STORAGE_FMT, &quality);
+        mode = (mode * 8 + s.modeMark * 2 + s.superiorAuto) * 256 + (s.aspectRaw & 15) * 16 + (quality & 15);
         int generation = app.model().menuPrepGen();
-        if (generation == prepGen_) return;
+        if (generation == prepGen_ && mode == rowMode_) return;
         prepGen_ = generation;
+        rowMode_ = mode;
         memset(fresh_, 0, sizeof fresh_);
         dirty_ = true;
     }
@@ -942,6 +948,7 @@ private:
     mutable int  avail_[MENU_ITEMS];                   // stock availability of each row (ItemAvail)
     mutable unsigned char fresh_[MENU_ITEMS];          // row read since the last sync (lazy, input/0004)
     App *app_;                                         // for the lazy row reads
+    int  rowMode_;                                     // shooting mode the cached rows were read in
     int  prepGen_;                                     // generation of the cached menu rows
     enum { MAX_OPTS = 48 };
     int  optAv_[MAX_OPTS];                             // availability of the open picker's options

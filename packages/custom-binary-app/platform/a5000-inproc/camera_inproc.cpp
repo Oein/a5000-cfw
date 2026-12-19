@@ -676,8 +676,14 @@ public:
         bool gotMode = eng_->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &modeD);
         bool gotAsp  = eng_->cvpdmRead(&aspect);
         int uiMode = gotMode ? modeDtoUicore(modeD) : 16;
+        out->aspectRaw = gotAsp ? aspect : -1;
         setV(out, SET_EXPOSURE_MODE, uiMode);                                  // LIVE (enum re-derivation still open [?])
         out->superiorAuto = gotMode && modeD == 8;
+        unsigned char dial[4];                                                 // the stored mode-screen position
+        if (modeD == 5) {
+            out->modeMark = MODE_MARK_PANORAMA;
+            readPanorama(out);
+        } else if (storeRead(0x010708BF, dial) && dial[0] == 5) out->modeMark = MODE_MARK_MOVIE;   // 0x12C keeps the movie's P/A/S/M
 
         // --- focus MODE / AF-mode: PATH B eventId 13 (LIVE; labels RE-fixed) --
         // The eventId-13 raw is the engine focus value and EQUALS the stock menu
@@ -1226,6 +1232,20 @@ public:
         }
         if (rb == readVal) storeCheckArm(group, readVal);
         return rb;
+    }
+
+    // Sweep Panorama (docs/RE/shooting/0005): menu groups 4 / 3 hold Direction / Size; the panorama record
+    // model answers its status (6 = sweeping) and the sweep position out of its maximum.
+    void readPanorama(CameraState *out) {
+        const char *const rec = "model/STILL_REC_PANORAMA";
+        const int kSweeping = 6;
+        int dir = -1, wide = 0, status = 0, pos = 0, last = 0;
+        if (eng_->cvpdmGroupRead(4, &dir) && dir >= PANO_RIGHT && dir <= PANO_DOWN) out->panoDir = dir;
+        if (eng_->cvpdmGroupRead(3, &wide)) out->panoWide = wide == 1;
+        if (!eng_->readModelParam(rec, 14, 0x13D, &status) || status != kSweeping) return;
+        out->sweepPermille = 0;
+        if (eng_->readModelParam(rec, 17, 0x144, &last) && eng_->readModelParam(rec, 17, 0x145, &pos) && last > 0 && pos >= 0)
+            out->sweepPermille = pos >= last ? 1000 : (int)(pos * 1000LL / last);
     }
 
     // Read a short 0x107 Backup property (BackupManager::Bkup_Read, libObj, read-only).

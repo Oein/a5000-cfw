@@ -71,7 +71,7 @@ bool CameraModel::adjustable(Axis axis) const {
         case AXIS_SHUTTER:  return m || s;
         case AXIS_APERTURE: return m || a;
         case AXIS_ISO:      return m || a || s || p;
-        case AXIS_EV:       return a || s || p || (m && iso == 0);
+        case AXIS_EV:       return a || s || p || (m && iso == 0) || st_.modeMark == MODE_MARK_PANORAMA;
         case AXIS_PROGRAM:  return p;
     }
     return false;
@@ -270,7 +270,7 @@ void CameraModel::tick() {
     if (now >= nextRead_ || (dirty_ && now >= nextRead_)) {
         bool ok = refresh();
         dirty_ = false;
-        long iv = (inFlight_ >= 0) ? kFastReadMs : kIdleReadMs;
+        long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0) ? kFastReadMs : kIdleReadMs;
         nextRead_ = now + (ok ? iv : kConnectRetryMs);
     }
     if (inFlight_ >= 0) {
