@@ -2037,6 +2037,8 @@ twins decode to the same pixels.
 
 #### Repeated strip passes after a Wide sweep (open)
 
+Cause found by static analysis: the next strip starts while the AIF control bit is still set. See [RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) §3. The fix is not tested yet.
+
 The last stage before the sort `0x1A` is a pass of SA0 type `0x19`
 strips, opened by `0x18`. A horizontal Wide pass has 258 strips and
 a vertical one 115. If a pass is cut short the stock engine opens a

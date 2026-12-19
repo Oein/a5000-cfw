@@ -28,3 +28,7 @@ A stock cold replay using physical Movie input finalized an eight-second MP4 wit
 | Digital zoom | param `346` (+`344 smartZoom`) + `SetDigitalZoom 0x1030` (param 102) | Engine crop + upscale | **Drivable** |
 
 Recommended model = **same as shooting passthrough** ([route-b-stock-osd-passthrough]): the stock engine handles video/encode/zoom/OSS (ch51 video plane), and our UI toggles/triggers via SDCom and overlays only the ch53 OSD.
+
+## AVCHD
+
+[0004](<0004. avchd-segment-end-and-clip-listing.md>) explains the one-picture AVCHD file in the emulator: the SA0 model labels every report as an I-picture, so the multiplexer divides the recording at the third report. It also lists the gates a copied clip has to pass before stock shows it.
