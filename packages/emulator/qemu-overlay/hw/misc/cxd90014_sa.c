@@ -163,6 +163,7 @@ struct CxdSaState {
     uint64_t base;                  /* log only */
     char *core_id;
     uint32_t delay_us;
+    uint32_t strip_delay_us;            /* 0x18 / 0x19, see zj_ring() */
     DeviceState *still_aif;
     DeviceState *apollo_source;
     DeviceState *sweep_aif;
@@ -846,6 +847,83 @@ static void zj_build_huff(ZjHuff *t, const uint8_t *bits, const uint8_t *vals,
     t->ok = true;
 }
 
+/* Baseline Huffman tables of ITU-T T.81 Annex K.3. */
+static const uint8_t zj_dc_symbols[12] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+};
+static const uint8_t zj_dc_bits_luma[16] = {
+    0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+};
+static const uint8_t zj_dc_bits_chroma[16] = {
+    0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+};
+static const uint8_t zj_ac_bits_luma[16] = {
+    0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125,
+};
+static const uint8_t zj_ac_symbols_luma[162] = {
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06,
+    0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+    0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72,
+    0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
+    0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45,
+    0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+    0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+    0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+    0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3,
+    0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6,
+    0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9,
+    0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+    0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4,
+    0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
+};
+static const uint8_t zj_ac_bits_chroma[16] = {
+    0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119,
+};
+static const uint8_t zj_ac_symbols_chroma[162] = {
+    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41,
+    0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91,
+    0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0, 0x15, 0x62, 0x72, 0xd1,
+    0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+    0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44,
+    0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58,
+    0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74,
+    0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+    0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a,
+    0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4,
+    0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+    0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
+    0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4,
+    0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
+};
+
+/*
+ * Geometry and tables that a strip or estimate command carries itself:
+ * +0x18 MCU columns, +0x1C lines, +0x80 luma and +0xC0 chroma quantisers in
+ * zigzag order, first value in bits 31:24.  Huffman tables are the baseline
+ * ones; the command has none.
+ */
+static void zj_command_hdr(uint64_t cb, ZjHdr *h)
+{
+    *h = (ZjHdr) {
+        .w = (sa_rd32(cb + 0x18) & 0xFFFF) * 16,
+        .h = sa_rd32(cb + 0x1C) & 0xFFFF,
+        .ncomp = 3, .hs = { 2, 1, 1 }, .vs = { 1, 1, 1 },
+        .tq = { 0, 1, 1 }, .td = { 0, 1, 1 }, .ta = { 0, 1, 1 },
+    };
+    for (unsigned k = 0; k < 128; k++) {
+        h->q[k / 64][k % 64] =
+            sa_rd32(cb + 0x80 + (k & ~3u)) >> (24 - 8 * (k & 3)) & 0xFF;
+    }
+    zj_build_huff(&h->dc[0], zj_dc_bits_luma, zj_dc_symbols,
+                  sizeof(zj_dc_symbols));
+    zj_build_huff(&h->dc[1], zj_dc_bits_chroma, zj_dc_symbols,
+                  sizeof(zj_dc_symbols));
+    zj_build_huff(&h->ac[0], zj_ac_bits_luma, zj_ac_symbols_luma,
+                  sizeof(zj_ac_symbols_luma));
+    zj_build_huff(&h->ac[1], zj_ac_bits_chroma, zj_ac_symbols_chroma,
+                  sizeof(zj_ac_symbols_chroma));
+}
+
 /* Parse the CPU-written header (no SOI: it starts at DQT). */
 static bool zj_parse_hdr(const uint8_t *p, size_t n, ZjHdr *h)
 {
@@ -1276,10 +1354,14 @@ static void zj_jpeg(CxdSaState *s, uint64_t cb, unsigned type)
     ZjHdr h = { 0 };
     size_t n = 0;
 
-    if (zj_find_hdr(s, opa + o, &h)) {
-        if (type == 0x19) {
-            h.w = MIN(h.w, (sa_rd32(cb + 0x18) & 0xFFFF) * 16);
-        }
+    /* Also keeps the first stream's header for the sort. */
+    bool found = zj_find_hdr(s, opa + o, &h);
+
+    if (type == 0x19) {
+        zj_command_hdr(cb, &h);
+        found = h.w && h.h;
+    }
+    if (found) {
         n = zj_encode(s, &h, type == 0x19 ? 0 : opa + o,
                       cap > o ? cap - o : 0, NULL);
     }
@@ -1291,29 +1373,12 @@ static void zj_jpeg(CxdSaState *s, uint64_t cb, unsigned type)
 /* Estimate 0x1B (43AB689A) supplies geometry and Q tables directly. */
 static void zj_estimate(CxdSaState *s, uint64_t cb)
 {
-    static const uint8_t dc_symbols[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
-    static const uint8_t dc_luma_bits[16] = { 0, 1, 5, 1, 1, 1, 1, 1, 1 };
-    static const uint8_t dc_chroma_bits[16] = { 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
-    uint32_t columns = sa_rd32(cb + 0x18) & 0xFFFF;
-    uint32_t lines = sa_rd32(cb + 0x1C) & 0xFFFF;
     uint32_t rpt = sa_rd32(cb + 0x5C);
-    ZjHdr h = {
-        .w = columns * 16, .h = lines, .ncomp = 3,
-        .hs = { 2, 1, 1 }, .vs = { 1, 1, 1 },
-        .td = { 0, 1, 1 }, .ta = { 0, 1, 1 },
-    };
+    ZjHdr h;
     size_t n = 0;
 
-    if (columns && columns <= UINT16_MAX / 16 && lines) {
-        /* The firmware packs the first quantizer into bits 31:24. */
-        h.q[0][0] = sa_rd32(cb + 0x80) >> 24;
-        zj_build_huff(&h.dc[0], dc_luma_bits, dc_symbols, sizeof(dc_symbols));
-        zj_build_huff(&h.dc[1], dc_chroma_bits, dc_symbols, sizeof(dc_symbols));
-        /* The synthetic scan only uses the baseline AC EOB symbol. */
-        h.ac[0].ok = h.ac[1].ok = true;
-        h.ac[0].code[0] = 0xA;
-        h.ac[0].len[0] = 4;
-        h.ac[1].len[0] = 2;
+    zj_command_hdr(cb, &h);
+    if (h.w && h.w <= UINT16_MAX && h.h) {
         n = zj_encode(NULL, &h, 0, SIZE_MAX, NULL);
     }
     trace_cxd_sa_jpeg(s->index, 0x1B, h.w, h.h, 0, (uint32_t)n, rpt);
@@ -2201,8 +2266,19 @@ static void zj_ring(CxdSaState *s, int ch)
     }
     s->zj_busy[ch] = true;
     trace_cxd_sa_cmd(s->index, ch, R(zj_mbox[ch]), R(zj_mbox[ch] + 4), 0);
+    /*
+     * A strip is streamed in by the VFX and SPICA transfers that the engine
+     * starts after this doorbell, so it cannot finish before them.  If it
+     * does, the engine submits the next strip while the AIF channel is still
+     * on, is refused, and repeats the whole pass
+     * (docs/RE/emulator/RE_INTERMITTENT_FAULTS.md section 3).
+     */
+    unsigned type = (R(zj_mbox[ch]) >> 8) & 0xFF;
+    uint32_t delay_us = type == 0x18 || type == 0x19 ?
+                        MAX(s->strip_delay_us, s->delay_us) : s->delay_us;
+
     timer_mod(s->zj_t[ch], qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              (int64_t)s->delay_us * SCALE_US);
+              (int64_t)delay_us * SCALE_US);
 }
 
 static void sa_trace_avc_input(CxdSaState *s)
@@ -3201,6 +3277,7 @@ static const Property sa_props[] = {
     DEFINE_PROP_BOOL("jpeg-scene", CxdSaState, jpeg_scene, false),
     /* hypothesis: real SA run time unknown (RE_SA_DSP §7 q1) */
     DEFINE_PROP_UINT32("delay-us", CxdSaState, delay_us, 100),
+    DEFINE_PROP_UINT32("strip-delay-us", CxdSaState, strip_delay_us, 8000),
     DEFINE_PROP_BOOL("avc-boot-version", CxdSaState, avc_boot_version, false),
     DEFINE_PROP_BOOL("avc-idr-report", CxdSaState, avc_idr_report, false),
     DEFINE_PROP_BOOL("avc-release-watermark", CxdSaState, avc_release_watermark, false),

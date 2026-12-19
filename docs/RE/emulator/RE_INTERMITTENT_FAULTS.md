@@ -293,6 +293,20 @@ and the results at `0x4364185C`:
 If result 2 still appears with the first two settings, the explanation is wrong or incomplete. A short AIF delay may
 change other paths. An earlier run with 500 us failed on an unrelated RAW stall (`sweep-aif-delay.4M0ll9`).
 
+### Result (2026-12-19, observed)
+
+Guarded CFW, Wide/Left, 258 strips per pass. Stock needed 781 and 1880 passes in this condition before.
+
+| Run | Setting | Strip commands | Result |
+|---|---|---|---|
+| WRe1 (Standard) | `aif.delay-us=300` | 170, each once | saved |
+| WLe3 | `aif.delay-us=300` | 258, each once | saved |
+| WLp2 | default delays, new SA rule | 258, each once | saved |
+
+The second proposal is implemented: commands 0x18 and 0x19 complete after `cxd90014-sa.strip-delay-us` (default 8000),
+which is longer than the VFX and SPICA transfers of a strip. The first proposal is not implemented: the AIF model still
+keeps control bit 0 set until the transfer ends.
+
 ---
 
 ## 4. Corrections to existing documents

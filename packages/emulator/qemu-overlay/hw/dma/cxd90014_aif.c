@@ -1062,7 +1062,7 @@ static void aif_ccnr_gray_atlas(AifState *s)
 
     if (!s->ccnr_atlas_gray || !s->raw_source || !*s->raw_source ||
         s->base != 0xf3891000 || s->busy != 3 ||
-        (input != 0x2801 && input != 0x12801) || R(CH(1)) != 1 ||
+        (input & ~0xF0000u) != 0x2801 || R(CH(1)) != 1 ||
         R(CH(0) + 0x20) != 0x60000000 ||
         R(CH(0) + 0x2c) != atlas_rows - 1 ||
         R(CH(1) + 0x2c) != atlas_rows - 1 ||
@@ -1078,7 +1078,9 @@ static void aif_ccnr_gray_atlas(AifState *s)
     const uint64_t iib_ch = 0xf3102400;
     const uint32_t raw_addr = aif_bus_rd(raw_ch + 0x20);
     const uint32_t iib_bytes = aif_bus_rd(iib_ch + 0x24);
-    if (aif_bus_rd(raw_ch) != 3 || aif_bus_rd(iib_ch) != ((input & 0x10000) | 0x803) ||
+    if (aif_bus_rd(raw_ch) != 3 ||
+        /* both ends carry the stream slot in bits 19:16 */
+        aif_bus_rd(iib_ch) != ((input & 0xF0000) | 0x803) ||
         aif_bus_rd(iib_ch + 0x20) != 0x60000000 ||
         aif_bus_rd(iib_ch + 0x2c) != atlas_rows - 1 ||
         aif_bus_rd(raw_ch + 0x2c) != raw_rows - 1 ||

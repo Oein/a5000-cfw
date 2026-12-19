@@ -2035,9 +2035,9 @@ the RGB input with mean absolute errors 1.289 and 1.282 over 57
 frame steps; the nearest wrong phase gave 3.7 or more. The stock
 twins decode to the same pixels.
 
-#### Repeated strip passes after a Wide sweep (open)
+#### Repeated strip passes after a Wide sweep (fixed)
 
-Cause found by static analysis: the next strip starts while the AIF control bit is still set. See [RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) §3. The fix is not tested yet.
+Cause found by static analysis: the next strip starts while the AIF control bit is still set. See [RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) §3, which also has the fix and its test.
 
 The last stage before the sort `0x1A` is a pass of SA0 type `0x19`
 strips, opened by `0x18`. A horizontal Wide pass has 258 strips and
@@ -2055,7 +2055,6 @@ The number of passes varies widely in the emulator:
 
 Passes stop at any strip from the 3rd on, and each strip reports
 the same size as in a complete pass, so this is not the buffer-full
-case. What cuts a pass short is not known; the spread suggests
-timing in the model. A Wide save can therefore take minutes. The
+case. Since the fix a Wide pass completes the first time. The
 log of the first stock run is in recovery,
 `part2c-menu-walk/stock/panoWL-stall-sa.log.zst`.
