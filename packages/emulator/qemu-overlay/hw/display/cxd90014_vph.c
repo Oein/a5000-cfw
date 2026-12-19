@@ -80,8 +80,10 @@ struct VphState {
     bool hdmi_tmds;
     bool syshs_frame_pulse;
     bool sysv_subcount;
+    bool v60;                       /* V = 16.68 ms instead of 33.37 ms */
     bool zebra_preview;
     bool yc_codec;
+    bool field_bit;                 /* +0x28 bit1 toggles with every V */
 };
 
 #define R(o) (s->vph[(o) / 4])
@@ -97,7 +99,13 @@ struct VphState {
  * failed every frame (docs/RE/emulator/RE_LIVEVIEW_PIPELINE.md §5).  The panel vsync
  * (IRQ 101/102) keeps its own 60 Hz timer [?].
  */
-#define V_US 33367
+#define V_TICKS 33367
+
+/* one tick is 0.5 us on the camera; see cxd90014_evsel.c, +0xE0 */
+static int64_t sysv_v_ns(VphState *s)
+{
+    return V_TICKS * (s->v60 ? 500LL : 1000LL);
+}
 
 static void vph_vlower(void *opaque)
 {
@@ -121,7 +129,7 @@ static void vph_vtick(void *opaque)
         qemu_set_irq(s->irq_syshs, 1);
     }
     timer_mod(s->vlower, now + 200 * SCALE_US);
-    timer_mod(s->vtick, now + V_US * SCALE_US);
+    timer_mod(s->vtick, now + sysv_v_ns(s));
 }
 
 static void vph_lower(void *opaque)
@@ -459,7 +467,7 @@ static uint64_t sysv_read(void *opaque, hwaddr off, unsigned size)
         /* AVC timing converts this count to microseconds at 180 kHz. */
         int64_t elapsed = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
                           s->frame_started_ns;
-        return MIN(elapsed, V_US * SCALE_US) * 180 / SCALE_MS;
+        return MIN(elapsed, sysv_v_ns(s)) * 180 / SCALE_MS;
     }
     if (off == 0x98) {
         return s->frame;
@@ -474,7 +482,21 @@ static uint64_t sysv_read(void *opaque, hwaddr off, unsigned size)
          * (docs/RE/emulator/RE_ENGINE_STABILITY.md §1).  hypothesis: polarity/phase
          * relative to the engine frame event.
          */
-        return (s->sysv[off / 4] & ~1u) | (s->frame & 1);
+        uint32_t v = (s->sysv[off / 4] & ~1u) | (s->frame & 1);
+
+        /*
+         * bit1 = field.  The V service (43654D9C, IRQ 98) puts it into the V
+         * message at 43D55E34+0x10 and the movie display aligns its start V to
+         * it (439EA70C).  A begin request with the other field parity is
+         * refused (435FCBD0, result 5 -> player error 0x1600F000, System
+         * Error); with a constant bit fast forward failed in 8 of 9 runs.
+         * Inferred: which frame parity is the first field; playback
+         * works with either.
+         */
+        if (s->field_bit) {
+            v = (v & ~2u) | (s->frame & 1 ? 0 : 2);
+        }
+        return v;
     }
     return s->sysv[off / 4];
 }
@@ -506,7 +528,7 @@ static void vph_reset(DeviceState *dev)
     timer_mod(s->tick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               NANOSECONDS_PER_SECOND / 60);
     timer_mod(s->vtick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              V_US * SCALE_US);
+              sysv_v_ns(s));
 }
 
 static void vph_realize(DeviceState *dev, Error **errp)
@@ -543,8 +565,10 @@ static void vph_init(Object *obj)
 static const Property vph_properties[] = {
     DEFINE_PROP_BOOL("syshs-frame-pulse", VphState, syshs_frame_pulse, false),
     DEFINE_PROP_BOOL("sysv-subcount", VphState, sysv_subcount, false),
+    DEFINE_PROP_BOOL("v60", VphState, v60, false),
     DEFINE_PROP_BOOL("x-zebra-preview", VphState, zebra_preview, false),
     DEFINE_PROP_BOOL("yc-codec", VphState, yc_codec, false),
+    DEFINE_PROP_BOOL("field-bit", VphState, field_bit, false),
 };
 
 static void vph_class_init(ObjectClass *klass, const void *data)

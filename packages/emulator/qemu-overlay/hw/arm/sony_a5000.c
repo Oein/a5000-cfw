@@ -221,6 +221,7 @@ struct A5KMachineState {
     bool ccnr_gray;
     bool yc_codec;                  /* -M yc-codec: colour 1 B/px layers */
     bool movie_play;                /* -M movie-play: decode stock playback */
+    bool v60;                       /* -M v60: real 59.94 Hz engine V */
     bool ac_power_override;         /* Keep replayed power fields by default. */
     bool hdmi;                      /* -M hdmi=on|off: cable plugged */
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
@@ -2791,7 +2792,9 @@ static void a5k_init(MachineState *ms)
     qdev_prop_set_bit(dev, "yc-codec", s->yc_codec);
     if (s->movie_play) {
         qdev_prop_set_bit(dev, "syshs-frame-pulse", true);
+        qdev_prop_set_bit(dev, "field-bit", true);
     }
+    qdev_prop_set_bit(dev, "v60", s->v60);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3440000);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0xF3402000);
@@ -2805,6 +2808,7 @@ static void a5k_init(MachineState *ms)
     dev = qdev_new("cxd90014-evsel");
     /* engine frame event (source 29) is driven by the SYSV V clock */
     qdev_prop_set_bit(dev, "ext-vd", true);
+    qdev_prop_set_bit(dev, "two-mhz", s->v60);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     qdev_connect_gpio_out(vph, 0, qdev_get_gpio_in(dev, 0));
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3C30000);
@@ -3006,6 +3010,7 @@ static void a5k_init(MachineState *ms)
             qdev_prop_set_uint64(dev, "base", pig[i].base);
             /* Sgc1 SG + Iif, docs/RE/emulator/RE_CAPTURE_COMPLETION.md §5 */
             qdev_prop_set_bit(dev, "input-unit", pig[i].irq == 35);
+            qdev_prop_set_bit(dev, "v60", s->v60);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, pig[i].base);
             sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
@@ -3525,6 +3530,16 @@ static void a5k_set_yc_codec(Object *o, bool enabled, Error **errp)
     A5K_MACHINE(o)->yc_codec = enabled;
 }
 
+static bool a5k_get_v60(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->v60;
+}
+
+static void a5k_set_v60(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->v60 = enabled;
+}
+
 static bool a5k_get_movie_play(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->movie_play;
@@ -3905,6 +3920,9 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
                                    a5k_set_movie_play);
     object_class_property_set_description(oc, "movie-play",
         "decode stock movie playback with the host's ffmpeg");
+    object_class_property_add_bool(oc, "v60", a5k_get_v60, a5k_set_v60);
+    object_class_property_set_description(oc, "v60",
+        "engine V at 59.94 Hz as on the camera (needed for movie recording)");
     object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
                                    a5k_set_flash_prefire);
     object_class_property_add(oc, "flash-recharge", "uint32",

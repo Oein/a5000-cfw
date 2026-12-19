@@ -108,9 +108,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(CamPigState, CXD_CAMPIG)
 
 #define PIG_SIZE  0x400                 /* +0x200..0x2FF: Sgc1 latch */
 #define IN_SIZE   0x500                 /* input unit: + Iif 0x400..0x4FF */
-#define FRAME_US  33367                 /* engine constant 0x8257 */
+#define FRAME_TICKS 33367               /* engine constant 0x8257 */
 #define PATHS     0x0F000000u
-#define SG_HZ     27000000ull           /* 900900 clocks per live frame */
+#define SG_HZ     27000000ull           /* 900900 clocks per live frame; x2 with v60 */
 
 struct CamPigState {
     SysBusDevice parent_obj;
@@ -130,6 +130,7 @@ struct CamPigState {
     bool follow_sg;                     /* units 0/1: paths follow that frame */
     bool hold_armed_completion;
     bool sweep_sync;
+    bool v60;
     bool sg_b;                          /* next event is the frame end */
     bool sg_next;                       /* a start write reserved a frame */
     bool sg_hold;                       /* frame end waits for the A ack */
@@ -138,6 +139,16 @@ struct CamPigState {
 };
 
 #define R(o) (s->r[(o) / 4])
+
+static int64_t pig_frame_ns(CamPigState *s)
+{
+    return FRAME_TICKS * (s->v60 ? 500LL : 1000LL);
+}
+
+static uint64_t sg_hz(CamPigState *s)
+{
+    return s->v60 ? 2 * SG_HZ : SG_HZ;
+}
 
 static void pig_update(CamPigState *s)
 {
@@ -166,14 +177,14 @@ static void sg_frame_start(CamPigState *s, int64_t t0)
     uint32_t l = MIN(R(0x224) & 0x3FFF, v - 1);
 
     if (R(0x220) == 0) {
-        s->sg_len = (int64_t)FRAME_US * SCALE_US;
+        s->sg_len = pig_frame_ns(s);
         s->sg_a = 0;
     } else {
-        s->sg_len = muldiv64((uint64_t)v * h, NANOSECONDS_PER_SECOND, SG_HZ);
-        s->sg_a = muldiv64((uint64_t)l * h, NANOSECONDS_PER_SECOND, SG_HZ);
+        s->sg_len = muldiv64((uint64_t)v * h, NANOSECONDS_PER_SECOND, sg_hz(s));
+        s->sg_a = muldiv64((uint64_t)l * h, NANOSECONDS_PER_SECOND, sg_hz(s));
     }
     if (!(R(0x210) & 0x100) && (R(0x208) & 1)) {
-        s->sg_a = muldiv64(h, NANOSECONDS_PER_SECOND, SG_HZ);
+        s->sg_a = muldiv64(h, NANOSECONDS_PER_SECOND, sg_hz(s));
     }
     s->sg_len = MAX(MIN(s->sg_len, 2 * NANOSECONDS_PER_SECOND),
                     SCALE_MS);
@@ -273,7 +284,7 @@ static void pig_vd(void *opaque)
     }
     qemu_irq_pulse(s->frame);
     timer_mod(s->vd, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              FRAME_US * SCALE_US);
+              pig_frame_ns(s));
 }
 
 static uint64_t pig_read(void *opaque, hwaddr off, unsigned size)
@@ -395,7 +406,7 @@ static void pig_reset(DeviceState *dev)
     qemu_set_irq(s->long_sg_active, 0);
     sg_oneshot(s, false);
     timer_mod(s->vd, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              FRAME_US * SCALE_US);
+              pig_frame_ns(s));
 }
 
 static void pig_hold_armed_completion(void *opaque, int line, int level)
@@ -431,6 +442,7 @@ static const Property pig_props[] = {
     DEFINE_PROP_UINT64("base", CamPigState, base, 0),   /* log only */
     /* 0xF3120000: Sgc1 sync generator + Iif (see header) */
     DEFINE_PROP_BOOL("sweep-sync", CamPigState, sweep_sync, false),
+    DEFINE_PROP_BOOL("v60", CamPigState, v60, false),
     DEFINE_PROP_BOOL("input-unit", CamPigState, input_unit, false),
 };
 
