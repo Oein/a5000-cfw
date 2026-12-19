@@ -98,6 +98,14 @@ enum {
     SEL_AELOCK   = 63,   // 0x1DC  ==1 locked           (PATH A)
     SEL_ISO      = 72,   // 0x1F4 cur / 0x1F5 autoMin / 0x1F6 autoMax (PATH A) WrapperIso
 };
+// model/STILL_REC READ selectors ("@M00F" in the stock widgets).
+enum {
+    SEL_STILLREMAIN = 7, // 0x10A shots, 0x1FB ==1 valid ACT_LabelStillRemain
+    SEL_FLASHMODE   = 40, // 0x1AA 0 auto, 2 off ACT_IconFlashEmission
+    SEL_FLASHPOPUP  = 41, // 0x1AB 0 = raised
+    SEL_FLASHCHARGE = 42, // 0x1AC 0 done, 1 charging
+    SEL_FLASHAUTO   = 43, // 0x1AD 0 = auto will fire
+};
 // CmnViewProcessDataMgr eventIds (= cvpdmGroupRead group) used by the OSD.
 enum {
     EV_IMAGEQUAL = 2,    // storage-fmt
@@ -584,6 +592,18 @@ public:
         return success;
     }
 
+    // The rule of the stock flash mark (ACT_IconFlashEmission, vu 0x28A658 / 0x28A768; shooting/0004): only with
+    // the pop-up raised; blinking while it charges; steady when charged and the mode will fire.
+    int readFlashMark(const char *rec) {
+        int up = -1, charge = -1, mode = -1, noFire = -1;
+        if (!eng_->readModelParam(rec, SEL_FLASHPOPUP, 0x1AB, &up) || up != 0) return uicore::FLASH_MARK_NONE;
+        if (!eng_->readModelParam(rec, SEL_FLASHCHARGE, 0x1AC, &charge)) return uicore::FLASH_MARK_NONE;
+        if (charge == 1) return uicore::FLASH_MARK_CHARGING;
+        if (charge != 0 || !eng_->readModelParam(rec, SEL_FLASHMODE, 0x1AA, &mode)) return uicore::FLASH_MARK_NONE;
+        if (mode == 0 && (!eng_->readModelParam(rec, SEL_FLASHAUTO, 0x1AD, &noFire) || noFire)) return uicore::FLASH_MARK_NONE;
+        return mode == 2 || mode < 0 || mode > 6 ? uicore::FLASH_MARK_NONE : uicore::FLASH_MARK_READY;
+    }
+
     bool readState(CameraState *out) {
         if (!out || !eng_ || !eng_->ok()) return false;
         out->reset();
@@ -811,24 +831,15 @@ public:
         if (batOk && batP >= 0 && batP <= 100) out->batteryPct = batP;  // LIVE
         else out->batteryPct = -1;                                      // unknown -> no battery readout (menu/0012)
 
-        // --- shots remaining: model/MEDIA sel 0 paramId 0x103 (NOT model/CAMERA) ----
-        // RE-PROVEN path (shooting_osd_full.md §3; sub_17158C @0x17158C / sub_171E48):
-        //   getModelInfo("model/MEDIA", 0) -> PrmNumberList::GET(list, 0x103) -> getNumber(0).
-        // Validity gate: getModelInfo("model/MEDIA", 64) -> getValid(0x40) (sub_19D758 @0x19D758)
-        // tells whether media is inserted/formatted. Our readModelParam reads the param's +12
-        // int (the same accessor the 0x12C path proved); for a PrmNumberList the stock getter
-        // uses getNumber(0), whose object layout vs +12 is NOT separately verified here (the
-        // library offsets for PrmNumberList::GET/getNumber are not pinned) -> treated as a
-        // best-effort read, gated by a sane range. [needs-device: card inserted] to seal the
-        // getNumber(0) semantics. No card in the emulator -> validity 0 -> hidden (shots<0),
-        // which is correct stock parity (stock hides the count when no media), NOT a fake 120.
-        int mediaValid = 0, shotsN = -1;
-        bool mvOk = eng_->readModelParam("model/MEDIA", 64, 0x40, &mediaValid);
-        if (mvOk && mediaValid &&
-            eng_->readModelParam("model/MEDIA", 0, 0x103, &shotsN) && shotsN >= 0 && shotsN < 1000000)
-            out->shotsRemaining = shotsN;                              // LIVE (media valid)
+        // --- shots remaining + flash mark: what the stock widgets read (shooting/0004) ---
+        const char *rec = modeD == 5 ? "model/STILL_REC_PANORAMA" : "model/STILL_REC";
+        int shotsOk = 0, shotsN = -1;
+        eng_->readModelParam(rec, SEL_STILLREMAIN, 0x1FB, &shotsOk);
+        if (shotsOk == 1 && eng_->readModelParam(rec, SEL_STILLREMAIN, 0x10A, &shotsN) && shotsN >= 0)
+            out->shotsRemaining = shotsN > 9999 ? 9999 : shotsN;
         else
-            out->shotsRemaining = -1;                                 // no valid media / unread -> hide (no fabrication)
+            out->shotsRemaining = -1;                                 // no usable card / unread -> hide
+        out->flashMark = readFlashMark(rec);
         out->wifiStatus = WIFI_NONE;
 
         if (logNow) {
@@ -846,7 +857,7 @@ public:
                  apVal, apValid, ssNum, ssDen, ssValid, out->shutterNum, out->shutterDen,
                  batLvl, batP, batOk ? 1 : 0, out->batteryPct,
                  isoRaw, isoWrap, isoRes, isoNum, isoAutoMin, isoAutoMax,
-                 out->has[SET_ISO] ? out->v[SET_ISO] : -1, mediaValid, out->shotsRemaining);
+                 out->has[SET_ISO] ? out->v[SET_ISO] : -1, shotsOk, out->shotsRemaining);
             // Issue 2/3 instrument: capture the stock view state so the shooting-only OSD gating and
             // the "READING CAMERA" (model/CAMERA readable only when shooting is current-view) can be
             // pinned on device across modes (shooting / playback / stock-menu / app). camModelReadable

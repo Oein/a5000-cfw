@@ -42,6 +42,8 @@ enum MonitorDisplay {
 enum MonitorGrid { GRID_THIRDS, GRID_SQUARE, GRID_DIAGONAL_SQUARE, GRID_OFF };
 enum { LUMA_HISTOGRAM_BINS = 32 };
 
+enum FlashMark { FLASH_MARK_NONE = 0, FLASH_MARK_CHARGING, FLASH_MARK_READY };   // pop-up raised
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -50,6 +52,7 @@ struct CameraState {
     int  shutterNum, shutterDen;       // 0 unknown (1/640 -> 1, 640)
     int  batteryPct;                   // -1 unknown (no SDCom source known in M1)
     int  shotsRemaining;               // -1 unknown
+    int  flashMark;                    // FlashMark
     int  focusState;                   // FocusState
     int  movieState;                   // MovieState
     int  movieSec;                     // recorded seconds while MOVIE_REC
@@ -83,7 +86,7 @@ struct CameraState {
         liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
-        batteryPct = -1; shotsRemaining = -1; focusState = FOCUS_IDLE; stampMs = 0;
+        batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; stampMs = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         airplaneMode = false;
         wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfDistMm = 0; mfNearestMm = 0;

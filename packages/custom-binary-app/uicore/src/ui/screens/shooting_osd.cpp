@@ -835,6 +835,8 @@ private:
             g.text(c, GF_OSD_26, 90, 40, ft, kWhite);
         }
 
+        if (s.flashMark != FLASH_MARK_NONE) drawFlashMark(c, 212, 18, s.flashMark == FLASH_MARK_READY || now / 625 % 2 == 0);
+
         // Right side, right-aligned at 640-dp(10): [REC] [shots] [battery 26dp*0.75 x 13dp] [13sp pct]
         const int rowCy = 41;                       // vertical centre of the top row's content
         int rx = PANEL_W - dp(10);
@@ -1035,6 +1037,17 @@ private:
     }
 
     // OsdIcons.Battery: stroked body (stroke = max(1.5, h/8)), nub 0.1w at 30..70% h, fill inset 1.6*stroke.
+    // Bolt + orange lamp, as on the stock screen. The lamp blinks while the flash charges.
+    static void drawFlashMark(Canvas &c, int x, int y, bool lamp) {
+        for (int i = 0; i < 26; i++) {
+            if (i < 13) c.fillRect(x + 8 - i * 8 / 13, y + i, 6, 1, kWhite);
+            else        c.fillRect(x + 8 - (i - 13) * 8 / 13, y + i, 6 - (i - 13) / 3, 1, kWhite);
+        }
+        if (!lamp) return;
+        static const int half[5] = { 5, 5, 4, 3, 2 };            // 10 x 10 disc
+        for (int i = 0; i < 5; i++) { c.fillRect(x + 24 - half[i], y + 18 + i, 2 * half[i], 1, rgb(255, 140, 0)); c.fillRect(x + 24 - half[i], y + 17 - i, 2 * half[i], 1, rgb(255, 140, 0)); }
+    }
+
     static void drawBattery(Canvas &c, int x, int y, int w, int h, int pct) {
         int st = h / 8; if (st < 2) st = 2;
         int nub = w / 10; if (nub < 2) nub = 2;

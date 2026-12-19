@@ -72,6 +72,7 @@ public:
         if (fw) o->wifiStatus = !strcmp(fw, "connecting") ? WIFI_CONNECTING : !strcmp(fw, "connected") ? WIFI_CONNECTED
                               : !strcmp(fw, "ap") ? WIFI_AP : WIFI_NONE;
         o->batteryPct = battery_; o->shotsRemaining = shots_;
+        const char *ff = getenv("A5K_FAKE_FLASH"); o->flashMark = ff ? atoi(ff) : FLASH_MARK_NONE;   // FlashMark
         o->movieState = movie_ ? MOVIE_REC : MOVIE_IDLE;
         o->movieSec = movie_ ? (int)((nowMs() - movieStart_) / 1000) : 0;
         o->movieRemainSec = movie_ ? 1800 - o->movieSec : 1800;
