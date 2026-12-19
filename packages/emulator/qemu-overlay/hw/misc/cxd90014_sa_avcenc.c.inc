@@ -1,0 +1,430 @@
+/*
+ * CXD90014 SA0 H.264 recorder for 60i (opt-in: avc-interlaced-fixture=on).
+ *
+ * The host prepares every access unit up to its slice data.  A request is a
+ * slot of 0x900 bytes at input + 0x11C, index (sequence - 1) & 7:
+ *   +0x14 units of 12 bytes {bus address, bits, kind}, +0x104 their number,
+ *   +0x174/+0x178 size of the picture in macroblocks.
+ * Kinds: 0 SPS, 1 PPS, 2 SEI, 3 slice header, 4 access unit delimiter,
+ * 7 buffering period SEI.  A unit starts with its NAL header byte and has
+ * neither a start code nor emulation prevention bytes.  The slice header ends
+ * with the CABAC alignment bits.  docs/RE/movie/0005.
+ *
+ * The model adds start codes, emulation prevention and the slice data of a
+ * test picture [H]: eight colour bars, and in the middle one macroblock as a
+ * mark.  Its place are the low four bits of the picture order count, white or
+ * black is the next bit, so order and parity of the fields can be seen.  The
+ * mark and the start of each bar are I_PCM.  Intra prediction without
+ * residual gives the rest of an I field and, in P and B fields, removes the
+ * marks of other fields; everything else there is skipped.  A field then has
+ * about 500 bytes.  The stream must stay small: the guest's CPUs share the
+ * time that -icount allows, and a late V task ends a 60i recording
+ * (docs/RE/movie/0004 section 9).
+ */
+#define SA_AVCE_SLOTS       0x11c
+#define SA_AVCE_SLOT_SIZE   0x900
+#define SA_AVCE_UNITS       20
+#define SA_AVCE_UNIT_MAX    0x400
+#define SA_AVCE_LANE        16
+
+typedef struct SaCabac {
+    GByteArray *out;
+    uint32_t low, range, outstanding;
+    unsigned used;                  /* bits in the last byte, 8: full */
+    bool first;
+    uint8_t state[128], mps[128];   /* by context index */
+} SaCabac;
+
+/* Table 9-44 */
+static const uint8_t sa_cabac_range_lps[64][4] = {
+    { 128, 176, 208, 240 }, { 128, 167, 197, 227 },
+    { 128, 158, 187, 216 }, { 123, 150, 178, 205 },
+    { 116, 142, 169, 195 }, { 111, 135, 160, 185 },
+    { 105, 128, 152, 175 }, { 100, 122, 144, 166 },
+    { 95, 116, 137, 158 }, { 90, 110, 130, 150 },
+    { 85, 104, 123, 142 }, { 81, 99, 117, 135 },
+    { 77, 94, 111, 128 }, { 73, 89, 105, 122 },
+    { 69, 85, 100, 116 }, { 66, 80, 95, 110 },
+    { 62, 76, 90, 104 }, { 59, 72, 86, 99 },
+    { 56, 69, 81, 94 }, { 53, 65, 77, 89 },
+    { 51, 62, 73, 85 }, { 48, 59, 69, 80 },
+    { 46, 56, 66, 76 }, { 43, 53, 63, 72 },
+    { 41, 50, 59, 69 }, { 39, 48, 56, 65 },
+    { 37, 45, 54, 62 }, { 35, 43, 51, 59 },
+    { 33, 41, 48, 56 }, { 32, 39, 46, 53 },
+    { 30, 37, 43, 50 }, { 29, 35, 41, 48 },
+    { 27, 33, 39, 45 }, { 26, 31, 37, 43 },
+    { 24, 30, 35, 41 }, { 23, 28, 33, 39 },
+    { 22, 27, 32, 37 }, { 21, 26, 30, 35 },
+    { 20, 24, 29, 33 }, { 19, 23, 27, 31 },
+    { 18, 22, 26, 30 }, { 17, 21, 25, 28 },
+    { 16, 20, 23, 27 }, { 15, 19, 22, 25 },
+    { 14, 18, 21, 24 }, { 14, 17, 20, 23 },
+    { 13, 16, 19, 22 }, { 12, 15, 18, 21 },
+    { 12, 14, 17, 20 }, { 11, 14, 16, 19 },
+    { 11, 13, 15, 18 }, { 10, 12, 15, 17 },
+    { 10, 12, 14, 16 }, { 9, 11, 13, 15 },
+    { 9, 11, 12, 14 }, { 8, 10, 12, 14 },
+    { 8, 9, 11, 13 }, { 7, 9, 11, 12 },
+    { 7, 9, 10, 12 }, { 7, 8, 10, 11 },
+    { 6, 8, 9, 11 }, { 6, 7, 9, 10 },
+    { 6, 7, 8, 9 }, { 2, 2, 2, 2 },
+};
+
+/* Table 9-45; the MPS transition is one up, at most 62. */
+static const uint8_t sa_cabac_next_lps[64] = {
+    0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12,
+    13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24,
+    24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33,
+    33, 33, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
+};
+
+/* Initial values m, n of the contexts in use: I, then cabac_init_idc 0-2. */
+static const struct {
+    uint8_t context;
+    int8_t value[4][2];
+} sa_cabac_contexts[] = {
+    { 3, { { 20, -15 }, { 20, -15 },
+        { 20, -15 }, { 20, -15 } } },
+    { 4, { { 2, 54 }, { 2, 54 },
+        { 2, 54 }, { 2, 54 } } },
+    { 5, { { 3, 74 }, { 3, 74 },
+        { 3, 74 }, { 3, 74 } } },
+    { 6, { { -28, 127 }, { -28, 127 },
+        { -28, 127 }, { -28, 127 } } },
+    { 7, { { -23, 104 }, { -23, 104 },
+        { -23, 104 }, { -23, 104 } } },
+    { 9, { { -1, 54 }, { -1, 54 },
+        { -1, 54 }, { -1, 54 } } },
+    { 10, { { 7, 51 }, { 7, 51 },
+        { 7, 51 }, { 7, 51 } } },
+    { 11, { { 0, 0 }, { 23, 33 },
+        { 22, 25 }, { 29, 16 } } },
+    { 12, { { 0, 0 }, { 23, 2 },
+        { 34, 0 }, { 25, 0 } } },
+    { 13, { { 0, 0 }, { 21, 0 },
+        { 16, 0 }, { 14, 0 } } },
+    { 14, { { 0, 0 }, { 1, 9 },
+        { -2, 9 }, { -10, 51 } } },
+    { 17, { { 0, 0 }, { 5, 57 },
+        { 2, 65 }, { 26, 16 } } },
+    { 18, { { 0, 0 }, { -13, 78 },
+        { -6, 71 }, { -4, 85 } } },
+    { 19, { { 0, 0 }, { -11, 65 },
+        { -13, 79 }, { -24, 102 } } },
+    { 20, { { 0, 0 }, { 1, 62 },
+        { 5, 52 }, { 5, 57 } } },
+    { 24, { { 0, 0 }, { 18, 64 },
+        { 26, 34 }, { 20, 40 } } },
+    { 25, { { 0, 0 }, { 9, 43 },
+        { 19, 22 }, { 20, 10 } } },
+    { 26, { { 0, 0 }, { 29, 0 },
+        { 40, 0 }, { 29, 0 } } },
+    { 27, { { 0, 0 }, { 26, 67 },
+        { 57, 2 }, { 54, 0 } } },
+    { 28, { { 0, 0 }, { 16, 90 },
+        { 41, 36 }, { 37, 42 } } },
+    { 29, { { 0, 0 }, { 9, 104 },
+        { 26, 69 }, { 12, 97 } } },
+    { 30, { { 0, 0 }, { -46, 127 },
+        { -45, 127 }, { -32, 127 } } },
+    { 31, { { 0, 0 }, { -20, 104 },
+        { -15, 101 }, { -22, 117 } } },
+    { 32, { { 0, 0 }, { 1, 67 },
+        { -4, 76 }, { -2, 74 } } },
+    { 33, { { 0, 0 }, { -13, 78 },
+        { -6, 71 }, { -4, 85 } } },
+    { 34, { { 0, 0 }, { -11, 65 },
+        { -13, 79 }, { -24, 102 } } },
+    { 35, { { 0, 0 }, { 1, 62 },
+        { 5, 52 }, { 5, 57 } } },
+    { 60, { { 0, 41 }, { 0, 41 },
+        { 0, 41 }, { 0, 41 } } },
+    { 64, { { -9, 83 }, { -9, 83 },
+        { -9, 83 }, { -9, 83 } } },
+    { 65, { { 4, 86 }, { 4, 86 },
+        { 4, 86 }, { 4, 86 } } },
+    { 66, { { 0, 97 }, { 0, 97 },
+        { 0, 97 }, { 0, 97 } } },
+    { 67, { { -7, 72 }, { -7, 72 },
+        { -7, 72 }, { -7, 72 } } },
+    { 85, { { -17, 123 }, { -7, 92 },
+        { 0, 80 }, { 11, 80 } } },
+    { 86, { { -12, 115 }, { -5, 89 },
+        { -5, 89 }, { 5, 76 } } },
+    { 87, { { -16, 122 }, { -7, 96 },
+        { -7, 94 }, { 2, 84 } } },
+    { 88, { { -11, 115 }, { -13, 108 },
+        { -4, 92 }, { 5, 78 } } },
+};
+
+static void sa_cabac_bit(SaCabac *c, unsigned bit)
+{
+    if (c->used == 8) {
+        uint8_t zero = 0;
+
+        g_byte_array_append(c->out, &zero, 1);
+        c->used = 0;
+    }
+    c->out->data[c->out->len - 1] |= bit << (7 - c->used++);
+}
+
+static void sa_cabac_put(SaCabac *c, unsigned bit)
+{
+    if (c->first) {
+        c->first = false;
+    } else {
+        sa_cabac_bit(c, bit);
+    }
+    for (; c->outstanding; c->outstanding--) {
+        sa_cabac_bit(c, !bit);
+    }
+}
+
+static void sa_cabac_renorm(SaCabac *c)
+{
+    while (c->range < 256) {
+        if (c->low < 256) {
+            sa_cabac_put(c, 0);
+        } else if (c->low >= 512) {
+            c->low -= 512;
+            sa_cabac_put(c, 1);
+        } else {
+            c->low -= 256;
+            c->outstanding++;
+        }
+        c->range <<= 1;
+        c->low <<= 1;
+    }
+}
+
+static void sa_cabac_restart(SaCabac *c)
+{
+    c->low = 0;
+    c->range = 510;
+    c->first = true;
+    c->outstanding = 0;
+}
+
+static void sa_cabac_init(SaCabac *c, GByteArray *out, const SaAvcSlice *slice)
+{
+    unsigned column = slice->type == 2 ? 0 : 1 + slice->cabac_init;
+
+    c->out = out;
+    c->used = 8;
+    sa_cabac_restart(c);
+    for (unsigned i = 0; i < ARRAY_SIZE(sa_cabac_contexts); i++) {
+        const int8_t *v = sa_cabac_contexts[i].value[column];
+        int state = MAX(1, MIN(126, ((v[0] * slice->qp) >> 4) + v[1]));
+        unsigned context = sa_cabac_contexts[i].context;
+
+        c->mps[context] = state > 63;
+        c->state[context] = state > 63 ? state - 64 : 63 - state;
+    }
+}
+
+static void sa_cabac_encode(SaCabac *c, unsigned context, unsigned bin)
+{
+    uint8_t *state = &c->state[context];
+    uint32_t lps = sa_cabac_range_lps[*state][c->range >> 6 & 3];
+
+    c->range -= lps;
+    if (bin != c->mps[context]) {
+        c->low += c->range;
+        c->range = lps;
+        c->mps[context] ^= !*state;
+        *state = sa_cabac_next_lps[*state];
+    } else {
+        *state = MIN(*state + 1, 62);
+    }
+    sa_cabac_renorm(c);
+}
+
+/* A terminating one also flushes; its last bit is the stop bit of a slice. */
+static void sa_cabac_terminate(SaCabac *c, unsigned bin)
+{
+    c->range -= 2;
+    if (bin) {
+        c->low += c->range;
+        c->range = 2;
+    }
+    sa_cabac_renorm(c);
+    if (bin) {
+        sa_cabac_put(c, c->low >> 9 & 1);
+        sa_cabac_bit(c, c->low >> 8 & 1);
+        sa_cabac_bit(c, 1);
+    }
+}
+
+typedef enum SaAvceMb { SA_MB_NONE, SA_MB_SKIP, SA_MB_PCM, SA_MB_INTRA } SaAvceMb;
+
+/* I_PCM macroblock of bar @bar; @luma 0: the luma of the bar. */
+static void sa_avce_pcm(SaCabac *c, unsigned bar, uint8_t luma)
+{
+    static const uint8_t bars[8][3] = {     /* 75 %, BT.709 */
+        { 180, 128, 128 }, { 168, 44, 136 }, { 145, 147, 44 }, { 133, 63, 52 },
+        { 63, 193, 204 }, { 51, 109, 212 }, { 28, 212, 120 }, { 16, 128, 128 },
+    };
+    uint8_t samples[384];
+
+    memset(samples, luma ? luma : bars[bar][0], 256);
+    memset(samples + 256, bars[bar][1], 64);
+    memset(samples + 320, bars[bar][2], 64);
+    g_byte_array_append(c->out, samples, sizeof(samples));
+    c->used = 8;
+    sa_cabac_restart(c);
+}
+
+/* Slice data of one field after the slice header in @out. */
+static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
+                               unsigned width, unsigned height)
+{
+    g_autofree uint8_t *above = g_new0(uint8_t, width);
+    unsigned middle = height / 2, lane = (width - SA_AVCE_LANE) / 2;
+    unsigned mark = lane + slice->poc % SA_AVCE_LANE;
+    uint8_t mark_luma = slice->poc & SA_AVCE_LANE ? 16 : 235;
+    bool intra = slice->type == 2;
+    unsigned skip = slice->type == 1 ? 24 : 11;
+    SaCabac c;
+
+    sa_cabac_init(&c, out, slice);
+    for (unsigned mb = 0; mb < width * height; mb++) {
+        unsigned x = mb % width, y = mb / width, bar = x * 8 / width;
+        uint8_t a = x ? above[x - 1] : SA_MB_NONE, b = above[x];
+        bool marked = x == mark && y == middle;
+        /* In an I field the bar goes on below the mark. */
+        bool pcm = marked || (intra && ((x == mark && y == middle + 1) ||
+                              (!y && (!x || (x - 1) * 8 / width != bar))));
+        bool skipped = !intra && (y != middle || x < lane ||
+                                  x >= lane + SA_AVCE_LANE);
+        /* Number of neighbours with a type other than skip. */
+        unsigned coded = (a > SA_MB_SKIP) + (b > SA_MB_SKIP);
+        unsigned type = 3 + coded;      /* contexts of the I types */
+        unsigned type_next = 3;
+
+        if (!intra) {
+            sa_cabac_encode(&c, skip + coded, skipped);
+        }
+        if (!skipped && slice->type == 0) {
+            sa_cabac_encode(&c, 14, 1);
+            type = type_next = 17;
+        } else if (!skipped && slice->type == 1) {
+            sa_cabac_encode(&c, 27 + coded, 1);
+            sa_cabac_encode(&c, 30, 1);
+            sa_cabac_encode(&c, 31, 1);
+            sa_cabac_encode(&c, 32, 1);
+            sa_cabac_encode(&c, 32, 0);
+            sa_cabac_encode(&c, 32, 1);
+            type = type_next = 32;
+        }
+        if (!skipped) {
+            sa_cabac_encode(&c, type, 1);
+            sa_cabac_terminate(&c, pcm);
+        }
+        if (pcm) {
+            sa_avce_pcm(&c, bar, marked ? mark_luma : 0);
+        } else if (!skipped) {
+            /*
+             * Intra16x16 without coefficients, from the left in the first
+             * row (modes 1, 1) and from above elsewhere (modes 0, 2).
+             */
+            unsigned step = intra ? 3 : 1;
+
+            sa_cabac_encode(&c, type_next + step, 0);
+            sa_cabac_encode(&c, type_next + step + 1, 0);
+            sa_cabac_encode(&c, type_next + (intra ? 6 : 3), 0);
+            sa_cabac_encode(&c, type_next + (intra ? 7 : 3), !y);
+            sa_cabac_encode(&c, 64 + (a == SA_MB_INTRA) + (b == SA_MB_INTRA),
+                            1);
+            sa_cabac_encode(&c, 67, y != 0);
+            if (y) {
+                sa_cabac_encode(&c, 67, 0);
+            }
+            sa_cabac_encode(&c, 60, 0);     /* same quantizer */
+            /* luma DC: none; I_PCM and no neighbour count as coded */
+            sa_cabac_encode(&c, 85 + (a == SA_MB_NONE || a == SA_MB_PCM) +
+                            2 * (b == SA_MB_NONE || b == SA_MB_PCM), 0);
+        }
+        above[x] = pcm ? SA_MB_PCM : skipped ? SA_MB_SKIP : SA_MB_INTRA;
+        sa_cabac_terminate(&c, mb == width * height - 1);
+    }
+}
+
+/* Append one NAL unit with start code and emulation prevention bytes. */
+static void sa_avce_nal(GByteArray *out, const uint8_t *data, uint32_t size)
+{
+    static const uint8_t start_code[] = { 0, 0, 0, 1 }, prevention = 3;
+    unsigned zeros = 0;
+
+    g_byte_array_append(out, start_code, sizeof(start_code));
+    for (uint32_t i = 0; i < size; i++) {
+        if (zeros >= 2 && data[i] <= 3) {
+            g_byte_array_append(out, &prevention, 1);
+            zeros = 0;
+        }
+        g_byte_array_append(out, &data[i], 1);
+        zeros = data[i] ? 0 : zeros + 1;
+    }
+}
+
+/*
+ * Build the access unit of request slot @slot (physical address) in @out and
+ * its part of the report: units, number, class and reference flag.  Unit
+ * addresses in @report are offsets in @out.
+ */
+static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
+                                uint8_t *report)
+{
+    uint32_t count = sa_rd32(slot + 0x104);
+    uint32_t width = sa_rd32(slot + 0x174), height = sa_rd32(slot + 0x178);
+    SaAvcSlice slice;
+    bool done = false;
+
+    if (count > SA_AVCE_UNITS || width < SA_AVCE_LANE || width > 120 ||
+        height < 4 || height > 68) {
+        return false;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        uint64_t unit = slot + 0x14 + 12 * i;
+        uint32_t bus = sa_rd32(unit), bits = sa_rd32(unit + 4);
+        uint32_t kind = sa_rd32(unit + 8), start = out->len;
+        g_autoptr(GByteArray) nal = g_byte_array_new();
+
+        if (done || (bits & 7) || bits < 16 || bits / 8 > SA_AVCE_UNIT_MAX ||
+            (bus & 0x60000000)) {
+            return false;
+        }
+        g_byte_array_set_size(nal, bits / 8);
+        cpu_physical_memory_read(zj_pa(bus), nal->data, nal->len);
+        if (kind == 0 && !sa_avc_parse_sps(&s->avc_params, nal->data,
+                                           nal->len)) {
+            return false;
+        }
+        if (kind == 1 && !sa_avc_parse_pps(&s->avc_params, nal->data,
+                                           nal->len)) {
+            return false;
+        }
+        if (kind == 3) {
+            if (!sa_avc_parse_slice(&s->avc_params, nal->data, nal->len, true,
+                                    &slice) ||
+                !s->avc_params.cabac || !slice.field) {
+                return false;
+            }
+            sa_avce_slice_data(nal, &slice, width, height);
+            done = true;
+        }
+        sa_avce_nal(out, nal->data, nal->len);
+        stl_le_p(report + 8 + i * 12, start);
+        stl_le_p(report + 12 + i * 12, (out->len - start) * 8);
+        stl_le_p(report + 16 + i * 12, kind);
+    }
+    if (!done) {
+        return false;
+    }
+    stl_le_p(report + 0xf8, count);
+    /* 1 IDR, 2 I, 3 P, 4 B */
+    stw_le_p(report + 0x100, slice.idr ? 1 : slice.type == 2 ? 2 :
+                             slice.type == 0 ? 3 : 4);
+    stw_le_p(report + 0x102, slice.reference);
+    return true;
+}

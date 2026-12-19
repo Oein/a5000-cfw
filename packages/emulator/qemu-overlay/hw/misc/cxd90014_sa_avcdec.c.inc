@@ -21,7 +21,7 @@
  *   +0x28 byte cursor, +0x2C/+0x30 elementary stream ring.  For MP4 the
  *   ring holds NAL units with a 4-byte big-endian length, parameter sets
  *   first.  For AVCHD it holds the stream as it is in the file, with start
- *   codes and parameter sets in every access unit with an IDR picture.
+ *   codes and an SPS in every access unit that starts a group of pictures.
  */
 #define SA_AVCD_RING_HEADER 0x64
 #define SA_AVCD_MAX_WIDTH   1920
@@ -172,6 +172,7 @@ static bool sa_avcd_parameters(SaAvcDec *d, uint32_t slice)
     g_autoptr(GByteArray) sps = g_byte_array_new();
     g_autoptr(GByteArray) pps = g_byte_array_new();
     uint32_t at = 0, walked = 0;
+    unsigned kind = 0;
 
     if (d->parameters && !d->annexb) {
         return true;
@@ -179,14 +180,16 @@ static bool sa_avcd_parameters(SaAvcDec *d, uint32_t slice)
     if (d->annexb) {
         uint8_t b[4];
 
-        /* Step back to the access unit delimiter or the first SPS. */
-        for (uint32_t back = 4; back < SA_AVCD_BEFORE; back++) {
+        /* Step back to the SPS, but not over another picture. */
+        for (uint32_t back = 4; back < SA_AVCD_BEFORE && kind != 7; back++) {
             at = sa_avcd_es_add(d, slice, d->es_size - back);
             sa_avcd_es_read(d, at, b, 4);
-            if (!b[0] && !b[1] && b[2] == 1 && (b[3] & 31) == 7) {
-                break;
+            kind = !b[0] && !b[1] && b[2] == 1 ? b[3] & 31 : 0;
+            if (kind == 1 || kind == 5) {
+                return false;
             }
         }
+        d->unit = at;
     }
     for (unsigned n = 0; n < 16 && walked < SA_AVCD_BEFORE; n++) {
         SaAvcNal nal;
@@ -219,10 +222,9 @@ static bool sa_avcd_parameters(SaAvcDec *d, uint32_t slice)
 
 /*
  * Collect pictures from ring offset @at into the group of pictures.  Stops
- * at the next IDR (length words only: a 60i stream can have an IDR in every
- * frame), at data that is not a NAL chain, or after the picture whose slice
- * header holds @anchor plus @ahead further ones.  Returns the index of the
- * anchor's picture, or -1.
+ * at the next IDR, at data that is not a NAL chain, or after the picture whose
+ * slice header holds @anchor plus @ahead further ones.  Returns the index of
+ * the anchor's picture, or -1.
  */
 static int sa_avcd_collect(SaAvcDec *d, uint32_t at, uint32_t anchor,
                            unsigned ahead)
@@ -238,16 +240,14 @@ static int sa_avcd_collect(SaAvcDec *d, uint32_t at, uint32_t anchor,
             bool first = nal.head[1] & 0x80;    /* first_mb_in_slice = 0 */
 
             if (first && type == 5 && d->count) {
-                if (target < 0) {
-                    d->count = 0;
-                } else if (!d->annexb) {
+                if (target >= 0) {
                     break;
                 }
+                d->count = 0;
             }
             if (first) {
                 if (d->count == SA_AVCD_GOP_MAX ||
-                    (target >= 0 && d->count > target + ahead &&
-                     !(d->paired && (d->count & 1)))) {
+                    (target >= 0 && d->count > target + ahead)) {
                     break;
                 }
                 d->pictures[d->count++] = (SaAvcPicture) {
@@ -274,6 +274,138 @@ static int sa_avcd_collect(SaAvcDec *d, uint32_t at, uint32_t anchor,
     return target;
 }
 
+/* Undo the emulation prevention in the first bytes of a NAL unit. */
+static uint32_t sa_avcd_rbsp(const uint8_t *nal, uint32_t size, uint8_t *out,
+                             uint32_t limit)
+{
+    uint32_t n = 0;
+
+    for (uint32_t i = 0, zeros = 0; i < size && n < limit; i++) {
+        if (zeros >= 2 && nal[i] == 3) {
+            zeros = 0;
+            continue;
+        }
+        zeros = nal[i] ? 0 : zeros + 1;
+        out[n++] = nal[i];
+    }
+    return n;
+}
+
+/*
+ * The same for a stream with start codes.  Groups of pictures are open: B
+ * pictures after an I picture can refer to the group before it, and only the
+ * first I picture of a recording is an IDR.  So the group here may hold
+ * several groups of the stream, the access units are kept in d->es, and the
+ * picture order count gives the display order.
+ */
+static int sa_avcd_collect_es(SaAvcDec *d, uint32_t at, uint32_t anchor,
+                              unsigned ahead)
+{
+    uint32_t walked = 0, complete = d->es->len;
+    int target = -1;
+    bool sps = false;
+    SaAvcNal nal;
+
+    while (walked < d->es_size / 2 && sa_avcd_nal(d, at, &nal)) {
+        unsigned type = nal.head[0] & 31;
+        bool slice = type == 1 || type == 5;
+        uint32_t start = d->es->len + 4, length;
+        uint8_t head[0x400];
+
+        if (!slice && (type < 6 || type > 12)) {
+            break;
+        }
+        if (slice && (nal.head[1] & 0x80) &&
+            (d->count == SA_AVCD_PICTURES ||
+             (target >= 0 && d->count > target + ahead &&
+              !(d->paired && (d->count & 1))))) {
+            break;
+        }
+        sa_avcd_append_nal(d, nal.start, nal.size, d->es);
+        length = sa_avcd_rbsp(d->es->data + start, nal.size, head,
+                              sizeof(head));
+        if (type == 7) {
+            sps = sa_avc_parse_sps(&d->params, head, length);
+        } else if (type == 8) {
+            sa_avc_parse_pps(&d->params, head, length);
+        } else if (slice) {
+            SaAvcPicture *picture;
+
+            if (nal.head[1] & 0x80) {       /* first_mb_in_slice = 0 */
+                const SaAvcPicture *last =
+                    d->count ? &d->pictures[d->count - 1] : NULL;
+                int64_t base = last ? last->poc_base : 1LL << 32;
+                uint32_t before = last ? last->poc_last : 0;
+                uint32_t period = 1u << d->params.poc_bits;
+                SaAvcSlice h;
+
+                if (!sa_avc_parse_slice(&d->params, head, length, false, &h)) {
+                    break;
+                }
+                if (h.idr) {
+                    base = ((base >> 32) + 1) << 32;
+                } else if (last && h.poc < before &&
+                           before - h.poc >= period / 2) {
+                    base += period;
+                } else if (last && h.poc > before &&
+                           h.poc - before > period / 2) {
+                    base -= period;
+                }
+                picture = &d->pictures[d->count++];
+                *picture = (SaAvcPicture) {
+                    .head = nal.start,
+                    .order = base + h.poc,
+                    .poc_base = h.reference || !last ? base : last->poc_base,
+                    .poc_last = h.reference || !last ? h.poc : before,
+                    .random = sps && h.type == 2,
+                    .idr = h.idr,
+                };
+                sps = false;
+                if ((anchor + d->es_size - nal.start) % d->es_size <= 16) {
+                    target = d->count - 1;
+                }
+            }
+            if (!d->count) {
+                break;
+            }
+            picture = &d->pictures[d->count - 1];
+            picture->next = nal.next;
+            picture->size = (nal.next + d->es_size - picture->head) %
+                            d->es_size;
+            picture->stream = complete = d->es->len;
+        }
+        walked += (nal.next + d->es_size - at) % d->es_size;
+        at = nal.next;
+    }
+    g_byte_array_set_size(d->es, complete);
+    return target;
+}
+
+/* Forget the pictures that no later picture can refer to. */
+static void sa_avcd_slide_es(SaAvcDec *d)
+{
+    unsigned first = 0, random = 0;
+    uint32_t bytes;
+
+    for (unsigned i = 1; i < d->count; i++) {
+        if (d->pictures[i].random) {
+            first = random;
+            random = i;
+        }
+    }
+    if (!first) {
+        return;
+    }
+    bytes = d->pictures[first - 1].stream;
+    g_byte_array_remove_range(d->es, 0, bytes);
+    d->count -= first;
+    memmove(d->pictures, d->pictures + first,
+            d->count * sizeof(d->pictures[0]));
+    for (unsigned i = 0; i < d->count; i++) {
+        d->pictures[i].stream -= bytes;
+    }
+}
+
 static uint32_t sa_avcd_hash(const SaAvcDec *d, const SaAvcPicture *picture)
 {
     g_autofree uint8_t *data = g_malloc(picture->size);
@@ -298,13 +430,13 @@ static bool sa_avcd_decode_group(SaAvcDec *d, unsigned count)
     g_autoptr(GByteArray) stream = g_byte_array_new();
     uint32_t positions[SA_AVCD_GOP_MAX];
     uint32_t frame_bytes = d->width * d->height * 3 / 2;
-    unsigned frames = 0, fields = 0;
+    unsigned frames = 0;
     gsize length = 0;
 
     for (unsigned i = 0; i < count; i++) {
         SaAvcPicture *picture = &d->pictures[i];
         uint32_t at = sa_avcd_es_add(d, picture->head,
-                                     d->es_size - (d->annexb ? 3 : 4));
+                                     d->es_size - 4);
         SaAvcNal nal;
 
         positions[i] = stream->len;
@@ -343,18 +475,7 @@ static bool sa_avcd_decode_group(SaAvcDec *d, unsigned count)
         }
         d->pictures[i].frame = frames++;
     }
-    /* A second field belongs to the frame of the field before it. */
-    for (unsigned i = 0; i < count; i++) {
-        if (d->pictures[i].frame < 0) {
-            if (!i || d->pictures[i - 1].second_field) {
-                return false;
-            }
-            d->pictures[i].frame = d->pictures[i - 1].frame;
-            d->pictures[i].second_field = true;
-            fields++;
-        }
-    }
-    if (fields && fields != frames) {
+    if (frames != count) {
         return false;
     }
 
@@ -365,10 +486,122 @@ static bool sa_avcd_decode_group(SaAvcDec *d, unsigned count)
     }
     g_clear_pointer(&d->pixels, g_bytes_unref);
     d->pixels = g_bytes_new_take(pixels, length);
+    d->first_frame = 0;
     d->decoded = count;
     qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc group decoded, %u pictures, "
                   "%u frames %ux%u\n", count, frames, d->width, d->height);
     return true;
+}
+
+/*
+ * Decode the first @count pictures of d->es and keep the frames that @target
+ * and the pictures after it need.
+ */
+static bool sa_avcd_decode_es(SaAvcDec *d, unsigned count, unsigned target)
+{
+    unsigned step = d->paired ? 2 : 1, frames = 0;
+    uint32_t frame_bytes = d->width * d->height * 3 / 2;
+    g_autoptr(GByteArray) stream = g_byte_array_new();
+    /*
+     * After a jump to an I picture that is not an IDR, the B pictures shown
+     * before it cannot be decoded; they show the I picture [H].
+     */
+    int64_t lead = d->pictures[0].idr ? INT64_MIN : d->pictures[0].order;
+    gsize length = 0;
+    int first;
+
+    for (unsigned i = 0; i < count; i++) {
+        SaAvcPicture *picture = &d->pictures[i];
+        uint32_t start = i ? picture[-1].stream : 0;
+
+        picture->hash = sa_avcd_hash(d, picture);
+        picture->frame = 0;
+        if (i % step) {
+            picture->frame = picture[-1].frame;
+        } else if (picture->order >= lead) {
+            for (unsigned k = 0; k < count; k += step) {
+                picture->frame += d->pictures[k].order < picture->order &&
+                                  d->pictures[k].order >= lead;
+            }
+            frames++;
+        }
+        if (d->pictures[i - i % step].order >= lead) {
+            g_byte_array_append(stream, d->es->data + start,
+                                picture->stream - start);
+        }
+    }
+    first = d->pictures[target].frame;
+    for (unsigned i = target; i < count; i++) {
+        first = MIN(first, d->pictures[i].frame);
+    }
+
+    g_autofree char *trim = g_strdup_printf("trim=start_frame=%d", first);
+    const char *const decode[] = {
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-apply_cropping",
+        "0", "-threads", "2", "-f", "h264", "-i", "@in", "-vf", trim,
+        "-fps_mode", "passthrough", "-pix_fmt", "yuv420p",
+        "-f", "rawvideo", "@out", NULL,
+    };
+    char *pixels = sa_host_tool(decode, stream, &length);
+
+    if (!pixels || length != (gsize)(frames - first) * frame_bytes) {
+        g_free(pixels);
+        return false;
+    }
+    g_clear_pointer(&d->pixels, g_bytes_unref);
+    d->pixels = g_bytes_new_take(pixels, length);
+    d->first_frame = first;
+    d->decoded = count;
+    qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc group decoded, %u pictures, "
+                  "%u frames %ux%u\n", count, frames, d->width, d->height);
+    return true;
+}
+
+/* sa_avcd_find for a stream with start codes */
+static const SaAvcPicture *sa_avcd_find_es(SaAvcDec *d, uint32_t anchor)
+{
+    unsigned kept;
+    int target = -1;
+
+    if (!d->es) {
+        d->es = g_byte_array_new();
+    }
+    /* Follow the chain from the last submitted picture. */
+    d->count = d->submitted;
+    d->decoded = 0;
+    if (d->count) {
+        sa_avcd_slide_es(d);
+        g_byte_array_set_size(d->es, d->pictures[d->count - 1].stream);
+        kept = d->submitted = d->count;
+        target = sa_avcd_collect_es(d, d->pictures[kept - 1].next, anchor,
+                                    SA_AVCD_LOOKAHEAD);
+    }
+    /* First picture, or a jump: an I picture with its SPS near the cursor. */
+    for (unsigned back = 3; back < 20 && target < 0; back++) {
+        uint32_t at = sa_avcd_es_add(d, anchor, d->es_size - back);
+        SaAvcNal nal;
+
+        if (sa_avcd_nal(d, at, &nal) && (nal.head[0] & 27) == 1 &&
+            (nal.head[1] & 0x80) && sa_avcd_parameters(d, nal.start)) {
+            d->submitted = d->count = 0;
+            g_byte_array_set_size(d->es, 0);
+            target = sa_avcd_collect_es(d, d->unit, anchor,
+                                        SA_AVCD_LOOKAHEAD);
+        }
+    }
+    /* The stream after the target may not be written yet. */
+    unsigned least = d->paired ? (target | 1) + 1 : target + 1;
+
+    if (d->paired) {
+        d->count &= ~1u;
+    }
+    if (target < 0 || least > d->count ||
+        (!sa_avcd_decode_es(d, d->count, target) &&
+         !sa_avcd_decode_es(d, least, target))) {
+        return NULL;                /* try again at the next pass */
+    }
+    d->submitted = target + 1;
+    return &d->pictures[target];
 }
 
 /* Find the submitted picture in the decoded group; decode if necessary. */
@@ -386,9 +619,19 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
         }
     }
 
-    /* Follow the chain from the last submitted picture. */
     unsigned kept = d->submitted;
-    bool annexb = d->annexb;
+
+    if (d->annexb || !kept) {
+        const SaAvcPicture *picture;
+
+        d->annexb = true;
+        picture = sa_avcd_find_es(d, anchor);
+        if (picture || kept) {
+            return picture;
+        }
+        d->annexb = false;
+    }
+    /* Follow the chain from the last submitted picture. */
     g_autofree SaAvcPicture *saved = g_memdup2(d->pictures,
                                                sizeof(d->pictures));
     d->count = kept;
@@ -396,11 +639,10 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
     target = kept ? sa_avcd_collect(d, d->pictures[kept - 1].next, anchor,
                                     SA_AVCD_LOOKAHEAD) : -1;
     /* First picture, or a jump: it must be an IDR near the cursor. */
-    for (unsigned try = 0; try < 34 && target < 0; try++) {
-        uint32_t at = sa_avcd_es_add(d, anchor, d->es_size - 3 - try / 2);
+    for (unsigned back = 3; back < 20 && target < 0; back++) {
+        uint32_t at = sa_avcd_es_add(d, anchor, d->es_size - back);
         SaAvcNal nal;
 
-        d->annexb = try & 1;
         if (sa_avcd_nal(d, at, &nal) && (nal.head[0] & 31) == 5 &&
             (nal.head[1] & 0x80) && sa_avcd_parameters(d, nal.start)) {
             d->count = 0;
@@ -408,17 +650,10 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
         }
     }
     /* The stream after the target may not be written yet. */
-    unsigned least = d->paired ? (target | 1) + 1 : target + 1;
-
-    if (d->paired) {
-        d->count &= ~1u;
-    }
-    if (target < 0 || least > d->count ||
-        (!sa_avcd_decode_group(d, d->count) &&
-         !sa_avcd_decode_group(d, least))) {
+    if (target < 0 || (!sa_avcd_decode_group(d, d->count) &&
+                       !sa_avcd_decode_group(d, target + 1))) {
         memcpy(d->pictures, saved, sizeof(d->pictures));
         d->count = d->submitted = kept;     /* try again at the next pass */
-        d->annexb = annexb;
         return NULL;
     }
     d->submitted = target + 1;
@@ -535,7 +770,8 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
     }
     uint32_t bytes = width * height * 3 / 2;
     q->pixels = g_bytes_new_from_bytes(d->pixels,
-                                       (gsize)picture->frame * bytes, bytes);
+                                       (gsize)(picture->frame - d->first_frame) *
+                                       bytes, bytes);
     q->width = width;
     q->height = height;
     q->rows = !field ? 3 : q->record[0x28] & 1 ? 2 : 1;
@@ -644,6 +880,7 @@ static void sa_avcd_reset(CxdSaState *s)
     sa_avcd_drop(d);
     g_clear_pointer(&d->parameters, g_byte_array_unref);
     g_clear_pointer(&d->pixels, g_bytes_unref);
+    g_clear_pointer(&d->es, g_byte_array_unref);
     memset(d, 0, sizeof(*d));
     d->timer = timer;
 }
