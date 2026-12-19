@@ -683,7 +683,7 @@ public:
         if (modeD == 5) {
             out->modeMark = MODE_MARK_PANORAMA;
             readPanorama(out);
-        } else if (storeRead(0x010708BF, dial) && dial[0] == 5) out->modeMark = MODE_MARK_MOVIE;   // 0x12C keeps the movie's P/A/S/M
+        } else if (storeRead(0x010708BF, dial) && dial[0] == 0x13) out->modeMark = MODE_MARK_MOVIE;   // 0x12C keeps the movie's P/A/S/M
 
         // --- focus MODE / AF-mode: PATH B eventId 13 (LIVE; labels RE-fixed) --
         // The eventId-13 raw is the engine focus value and EQUALS the stock menu
