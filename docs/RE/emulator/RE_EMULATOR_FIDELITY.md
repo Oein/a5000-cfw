@@ -1949,17 +1949,51 @@ steps above was measured before this change.
 Open: AE lock, exposure time in the saved files and the
 guarded CFW comparison. The focus drive is in 20.13.
 
-### 20.13 AF-S search in the model (2026-12-19)
+### 20.13 AF-S in the model (2026-12-19)
 
 `a5k-lens.autofocus=on` declares AF class 1 and the focus
 blocks, answers them, moves the focus group and reports the
 drive status. `cxd90014-afe` returns a single-peak contrast
 curve for all windows at `0xF3021000`, with the peak at
 `x-subject` ([focus/0003](<../focus/0003. af-search-start-and-evaluation-inputs.md>)).
-With AF-S selected, a stock half press now sends scan block
-`0x1F`, the lens moves and the body reads the contrast
-registers. The body sends stop block `0x1C` after three or
-four samples and never drives to the peak. The four subject
-positions tried gave the same result. AF is therefore not
-working yet, although the green focus mark appeared on
-three of the four presses. The option is off by default.
+The options are off by default.
+
+With AF-S selected, a stock half press now runs the whole
+search: one or two scans with block `0x1F`, then one absolute
+move with block `0x1D`. One fresh boot, five 5 s half presses,
+a different subject position for each. Positions are in lens
+units, and one step unit is 20:
+
+| Subject | Final `0x1D` target | Error |
+|---|---|---|
+| `0x4400` | `0x4365` | −155 |
+| `0x4B00` | `0x4B1F` | +31 |
+| `0x4E00` | `0x4E15` | +21 |
+| `0x4300` | `0x42DA` | −38 |
+| `0x4800` | `0x4827` | +39 |
+
+The first row is the first press after boot. After that move
+the body started one more scan, stopped it and left the lens
+at `0x43CD`, 51 units from the subject. The green dot and
+green AF frames were on screen 3 s into the press for
+`0x4B00`. For `0x4300` the search took 3.2 s and the screen was
+taken before it ended.
+
+Three model details were needed:
+
+1. `1F 00` means that the scan has finished. Sent at command
+   time it made the body abort after three or four samples.
+2. Each drive status is held for two V, because the body
+   evaluates contrast every 66 ms and exchanges with the lens
+   every 33 ms.
+3. The contrast belongs to the lens position two V earlier
+   (exposure, then readout). Without this delay all targets
+   were 123 to 219 units behind the direction of the scan.
+
+The curve, its width and the values of the contrast words are
+test inputs, not measurements. The contrast does not depend on
+the picture, so this shows the control path and not optical
+focus.
+
+Open: the guarded CFW comparison, AF-C, the focus areas and
+the AF class of a real SELP1650.

@@ -50,7 +50,7 @@
  *   10 (2 B): [1] bit0 = 0 (436B7C60).
  *   all others (08, 0A, 0B, 0D, any later id): zero-filled [hypothesis:
  *      only presence is checked, 9.5].
- * Timing: the reply starts ~50 us after the body's P5.4 falls (the body
+ * Timing: the reply starts LENS_TURN_NS after the body's P5.4 falls (the body
  * holds it high for its TX + 450 us, 9.3) [hypothesis] and streams at the
  * line rate; never while P5.4 is high (P5.4 acts as the body's "request
  * to send" [hypothesis]).  The bytes that have arrived are copied into
@@ -120,6 +120,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
  * stalled some power-offs (docs/RE/emulator/RE_LENS_EMOUNT.md).
  */
 #define LENS_TURN_NS        (350 * SCALE_US)
+/*
+ * Power-off notice 16: a SEL2870 took 549 ms to answer it [V, LexOptical
+ * capture]; an early answer can collide with the body's 300 us TX tail timer
+ * (docs/RE/emulator/RE_INTERMITTENT_FAULTS.md section 1a).
+ */
+#define LENS_POFF_TURN_NS   (549 * (int64_t)SCALE_MS)
 #define LENS_RX_BURST       8               /* UART1 IFLS RX 1/2 = 8 B */
 #define LENS_MAXF           1024
 /* blocks 05 / 06 incl. id, stock field bitmap (lens_sync) */
@@ -164,12 +170,14 @@ struct LensState {
     bool released;              /* TX line (P2.10) released after block 16 */
     bool autofocus;             /* property: AF class 1 and the focus blocks */
     uint16_t focus;             /* focus position, larger = nearer */
+    uint16_t focus_past[2];     /* focus one and two V ago */
     uint16_t focus_target;
     uint16_t focus_rate;        /* position units per V, 0 = stopped */
     uint8_t scan;               /* LENS_SCAN_* */
     uint16_t scan_end, scan_step;
     uint8_t scan_v, scan_phase; /* V per sample, V since the last sample */
     uint8_t drive_status;       /* block 06 +0x1A bits 6:4 for this V */
+    uint8_t ack_id, ack_wait;   /* "id 00" to send, exchanges before it */
     bool drive_ended;
     uint16_t iris_av;           /* last accepted Info1 aperture request */
 };
@@ -377,6 +385,11 @@ static void lens_tail_cb(void *opaque)
     }
 }
 
+static int64_t lens_turn_ns(LensState *s)
+{
+    return s->poff_notice ? LENS_POFF_TURN_NS : LENS_TURN_NS;
+}
+
 static void lens_in(void *opaque, int n, int level)
 {
     LensState *s = opaque;
@@ -423,7 +436,7 @@ static void lens_in(void *opaque, int n, int level)
         if (s->state == LENS_HS && s->h2_seen) {
             lens_set_state(s, LENS_UART);
         } else if (s->state == LENS_UART && s->reply_len) {
-            s->reply_start = now + LENS_TURN_NS;
+            s->reply_start = now + lens_turn_ns(s);
             /* last stop bit, then the UART's own 32-bit timeout follows */
             timer_mod(s->tail_t, s->reply_start +
                       (int64_t)s->reply_len * LENS_NS_PER_BYTE);
@@ -448,7 +461,7 @@ static void lens_in(void *opaque, int n, int level)
              * a partial packet (DATASIZE_NG); the 1 ms handshake echo did
              * exactly that on block 08 (202 bytes, 2.8 ms).
              */
-            at = now + LENS_TURN_NS;
+            at = now + lens_turn_ns(s);
             if (!level && s->reply_len && s->reply_start) {
                 at = MAX(at, s->reply_start +
                              (int64_t)(s->reply_len + 4) * LENS_NS_PER_BYTE);
@@ -559,10 +572,14 @@ double a5k_lens_transmission(DeviceState *dev)
     return s->iris_av ? exp2((LENS_AV_OPEN - s->iris_av) / 256.0) : 1.0;
 }
 
+/*
+ * The evaluated image was exposed two V before the body reads it.  Without
+ * the delay the body's peak lagged the scan by one sample [observed].
+ */
 double a5k_lens_contrast(DeviceState *dev, uint16_t subject)
 {
     LensState *s = A5K_LENS(dev);
-    double d = (s->focus - subject) / 384.0;
+    double d = (s->focus_past[1] - subject) / 384.0;
 
     return 1.0 / (1.0 + d * d);
 }
@@ -576,45 +593,55 @@ static void lens_focus_stop(LensState *s)
 {
     s->focus_rate = 0;
     s->scan = LENS_SCAN_NONE;
+    s->drive_status = 0;
 }
 
 /*
- * One V of focus travel.  A scan (block 1F) reports drive status 1 when the
- * start bound is reached, 2 for every later sample and 3 at the end bound
- * (docs/RE/focus/0003; the sequence is inferred from the body's consumer).
- * Samples are scan_v V apart, the cadence of the body's contrast reads.
+ * One V of focus travel.  A scan (block 1F) reports drive status 1 at the
+ * start bound, 2 for every later sample and 3 at the end bound, each for
+ * scan_v exchanges.  "1F 00" means that the scan has finished: the body
+ * aborts when it sees that answer before status 3 (docs/RE/focus/0003
+ * section 11).
  */
 static void lens_focus_step(LensState *s)
 {
-    int d = s->focus_target - s->focus;
+    int d;
 
-    s->drive_status = 0;
+    s->focus_past[1] = s->focus_past[0];
+    s->focus_past[0] = s->focus;
+    if (s->scan == LENS_SCAN_RUN) {
+        if (++s->scan_phase < s->scan_v) {
+            return;
+        }
+        s->scan_phase = 0;
+        if (s->drive_status == 3) {
+            lens_focus_stop(s);
+            s->drive_ended = true;
+        }
+    }
     if (!s->focus_rate) {
         return;
     }
-    if (s->scan == LENS_SCAN_RUN && ++s->scan_phase < s->scan_v) {
-        return;
-    }
-    s->scan_phase = 0;
-    s->focus += CLAMP(d, -s->focus_rate, s->focus_rate);
-    if (s->scan == LENS_SCAN_RUN) {
-        s->drive_status = 2;
-    }
-    if (s->focus != s->focus_target) {
-        return;
-    }
-    if (s->scan == LENS_SCAN_APPROACH) {
+    if (s->scan == LENS_SCAN_APPROACH && s->focus == s->focus_target) {
         s->scan = LENS_SCAN_RUN;
         s->drive_status = 1;
         s->focus_target = s->scan_end;
         s->focus_rate = s->scan_step;
         return;
     }
+    d = s->focus_target - s->focus;
+    s->focus += CLAMP(d, -s->focus_rate, s->focus_rate);
     if (s->scan == LENS_SCAN_RUN) {
-        s->drive_status = 3;
+        s->drive_status = 2;
+        if (s->focus == s->focus_target) {
+            s->drive_status = 3;
+            s->ack_id = 0x1f;
+            s->ack_wait = 0;
+        }
+    } else if (s->scan == LENS_SCAN_NONE && s->focus == s->focus_target) {
+        s->focus_rate = 0;
+        s->drive_ended = true;
     }
-    lens_focus_stop(s);
-    s->drive_ended = true;
 }
 
 /* A scan bound in units: 0 position, 2 multiples of the step, 3 distance code. */
@@ -645,12 +672,14 @@ static void lens_focus_scan(LensState *s, const uint8_t *d)
     near = lens_focus_limit(near);
     inf = lens_focus_limit(inf);
     s->scan = LENS_SCAN_APPROACH;
-    s->scan_v = MAX(d[2], 1);           /* byte 2: 2 with 66 ms samples [H] */
+    /* Byte 2 is V per sample [H]; the body evaluates every second V. */
+    s->scan_v = MAX(d[2], 2);
     s->scan_phase = 0;
     s->scan_step = MAX(d[4] & 0x3f, 1) * LENS_STEP_UNIT;
     s->focus_target = dir == 1 ? inf : near;
     s->scan_end = dir == 1 ? near : inf;
     s->focus_rate = LENS_FAST_RATE;
+    s->drive_status = 0;
     s->drive_ended = false;
 }
 
@@ -659,7 +688,7 @@ static void lens_focus_drive(LensState *s, const uint8_t *d)
 {
     int amount = (int16_t)lduw_le_p(d + 1);
 
-    s->scan = LENS_SCAN_NONE;
+    lens_focus_stop(s);
     if (d[4] & 8) {
         s->focus_target = amount < 0 ? LENS_FOCUS_INF : LENS_FOCUS_NEAR;
     } else if (d[4] & 4) {
@@ -675,12 +704,9 @@ static void lens_focus_drive(LensState *s, const uint8_t *d)
     s->drive_ended = false;
 }
 
-/* Focus blocks after block 04 in the Info2 frame; returns the reply bytes. */
-static size_t lens_focus_commands(LensState *s, const uint8_t *b, size_t n,
-                                  uint8_t *out)
+/* Focus blocks after block 04 in the Info2 frame. */
+static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
 {
-    size_t o = 0;
-
     for (size_t pos = 5 + 14; pos < n - 3; ) {
         uint8_t id = b[pos];
         size_t len = id < ARRAY_SIZE(lens_blk) ? lens_blk[id][0] : 0;
@@ -710,12 +736,11 @@ static size_t lens_focus_commands(LensState *s, const uint8_t *b, size_t n,
             break;
         }
         if (id == 0x1c || id == 0x1d || id == 0x1f) {
-            out[o++] = id;
-            out[o++] = 0x00;
+            s->ack_id = id == 0x1f ? 0 : id;
+            s->ack_wait = 2;    /* 1D: two exchanges later [V SEL2870] */
         }
         pos += len;
     }
-    return o;
 }
 
 static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
@@ -867,7 +892,7 @@ static void lens_next_cb(void *opaque)
 static void lens_sync(LensState *s, const uint8_t *b, size_t n)
 {
     uint8_t *r = s->reply;
-    size_t o, ack = 0;
+    size_t o;
 
     if (b[5] == 0x03 && n >= 29 && s->aperture && s->focal_length) {
         uint16_t first = lduw_le_p(b + 9);
@@ -891,11 +916,12 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
     }
     /*
      * Focus commands ride in the Info2 frame after block 04 (A = 14).  The
-     * lens answers "id 00" ahead of block 06 in its second frame [V capture
-     * SEL2870: 04 .. 1D FF FF 10 2C, then a lens frame 1D 00 06 ..].
+     * lens answers "id 00" ahead of block 06 in its second frame when the
+     * command is done [V capture SEL2870: 04 .. 1D FF FF 10 2C, later a
+     * lens frame 1D 00 06 ..].
      */
     if (s->autofocus) {
-        ack = lens_focus_commands(s, b, n, s->next + 5);
+        lens_focus_commands(s, b, n);
     }
     lens_focus_step(s);
     if (s->drive_status) {
@@ -905,7 +931,14 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
     }
     o = 5 + lens_put_block(s, r + 5, 0x05);
     lens_set_reply(s, lens_frame(r, o, 1, b[4] + 1));
-    o = 5 + ack;
+    o = 5;
+    if (s->ack_wait) {
+        s->ack_wait--;
+    } else if (s->ack_id && (s->ack_id != 0x1d || !s->focus_rate)) {
+        s->next[o++] = s->ack_id;
+        s->next[o++] = 0x00;
+        s->ack_id = 0;
+    }
     o += lens_put_block(s, s->next + o, 0x06);
     s->next_len = lens_frame(s->next, o, 1, b[4] + 1);
     s->sync_frames++;
@@ -1028,6 +1061,7 @@ static void lens_reset(DeviceState *dev)
     s->next_len = 0;
     lens_focus_stop(s);         /* the focus group itself stays where it is */
     s->drive_ended = false;
+    s->ack_id = 0;
     s->iris_av = 0;
 }
 
@@ -1036,6 +1070,7 @@ static void lens_init(Object *obj)
     LensState *s = A5K_LENS(obj);
 
     s->focus = 0x4700;          /* mid range at power-up [H] */
+    s->focus_past[0] = s->focus_past[1] = s->focus;
 
     qdev_init_gpio_in(DEVICE(obj), lens_in, 3);
     qdev_init_gpio_out(DEVICE(obj), s->out, 2);

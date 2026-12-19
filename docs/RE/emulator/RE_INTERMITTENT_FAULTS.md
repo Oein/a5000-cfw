@@ -70,7 +70,11 @@ therefore about 365–570 us [D]. With a 549 ms reply the 300 us tail has long f
 Limits: the captures come from a NEX-7 and other lenses, not from an a5000 with the SELP1650. Only one of them
 contains a power-off. The moment at which a real lens releases P2.10 was not captured.
 
-**State of the fix.** The present model (350 us turnaround, one-shot timer that ends exactly on time) leaves about
+**Update 2026-12-19 (observed).** The lens model now answers block 0x16 after 549 ms and releases P2.10 with that
+reply. Fourteen lever-off and wake cycles (8 in shooting, 6 from playback) all suspended, with no busy timer exit.
+Suspend took 4.3 to 6.4 s, and about 15 s in the first cycle, the same as before the change.
+
+**State of the fix before this update.** The model (350 us turnaround, one-shot timer that ends exactly on time) leaves about
 290 us of margin [O, `po-fix-shoot`]. It removes the race but the block 16 timing is still not realistic.
 
 **Proposed change.** In `cxd90014_lens.c`, answer block 0x16 after about 500 ms and release P2.10 with that reply,
