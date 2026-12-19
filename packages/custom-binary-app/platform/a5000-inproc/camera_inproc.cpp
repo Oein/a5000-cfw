@@ -525,7 +525,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -625,6 +625,25 @@ public:
         unsigned char metres[4];                                   // stock prints the number only when this is 1
         if (eng_->readModelParam("model/CAMERA", 4, 0x10A, &mm) && storeRead(0x01070CC1, metres) && metres[0] == 1)
             out->mfDistMm = mm > 999499 || mm == -1 ? -1 : mm;
+    }
+
+    // Movie state and times, as the stock labels read them (viewUnified2 ACT_LabelMovieStanby 0x2A953C,
+    // ACT_LabelMovieRecTime 0x2A733C, ACT_LabelMovieRemain 0x2A827C; movie/0006).
+    void readMovie(CameraState *out) {
+        static const char kMovie[] = "@M0D4";
+        const int fm = eng_->currentFuncEventMode();
+        int rec = -1, h = 0, m = 0, s = 0, left = -1;
+        const bool ok = eng_->readModelParam(kMovie, 1, 0x101, &rec);
+        if (fm != movieFm_ || rec != movieRec_) {
+            movieFm_ = fm; movieRec_ = rec;
+            logf("cam: movie funcMode %d, record state %d%s", fm, rec, ok ? "" : " (unread)");
+        }
+        const bool view = out->modeMark == MODE_MARK_MOVIE || (fm >= 14 && fm <= 17) || fm == 20;
+        if (!ok || !view) return;
+        out->movieState = rec == 2 ? MOVIE_REC : rec == 1 ? MOVIE_STARTING : MOVIE_STANDBY;
+        if (rec == 2 && eng_->readModelParam(kMovie, 32, 0x300, &h) && eng_->readModelParam(kMovie, 32, 0x301, &m) &&
+            eng_->readModelParam(kMovie, 32, 0x302, &s)) out->movieSec = h * 3600 + m * 60 + s;
+        if (eng_->readModelParam(kMovie, 35, 0x303, &left) && left >= 0) out->movieRemainSec = left;
     }
 
     // The AF state of the stock view: STILL_REC group 6 and 14, CAMERA group 14 and 24 (focus/0004 s13).
@@ -756,6 +775,7 @@ public:
             out->modeMark = MODE_MARK_PANORAMA;
             readPanorama(out);
         } else if (storeRead(0x010708BF, dial) && dial[0] == 0x13) out->modeMark = MODE_MARK_MOVIE;   // 0x12C keeps the movie's P/A/S/M
+        readMovie(out);
 
         // --- focus MODE / AF-mode: PATH B eventId 13 (LIVE; labels RE-fixed) --
         // The eventId-13 raw is the engine focus value and EQUALS the stock menu
@@ -1393,6 +1413,7 @@ private:
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
+    int movieFm_, movieRec_;                      // last values, for the log
     a5kinproc::SdcomClient sdcom_;   // lazy, offset-resolved; inert until an SDCom-only apply
 };
 volatile int InprocCamera::s_prepRunning = 0;

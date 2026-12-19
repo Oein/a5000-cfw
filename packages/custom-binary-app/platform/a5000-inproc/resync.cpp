@@ -472,6 +472,8 @@ int stockPlaybackViewMode(Engine *eng) {
     return mode;
 }
 
+volatile unsigned g_shutterPress, g_moviePress;   // press counters (input_createevent.cpp)
+
 int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     if (!log) log = nolog;
     if (!eng || !eng->ok() || !eng->cvpdmConstructed()) return -1;
@@ -487,9 +489,18 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     }
     int ms = mode < 0 ? 0 : 300;                                  // a changed mode first answers for the old one
     msleep(ms);
-    for (; ms < 4000 && !browserReady(eng); ms += 100) msleep(100);
+    // Between the two calls the stock is initialised for playback. A shutter or MOVIE press ends the wait at
+    // once. When MOVIE has moved the stock to its movie screen, that screen made its own rec init, and a second
+    // one during the start left the engine in Movie standby after the recording (menu/0013 s1.4).
+    const int fm0 = c.fm;
+    const unsigned shutter = g_shutterPress, movie = g_moviePress;
+    for (; ms < 4000 && !browserReady(eng) && g_shutterPress == shutter && g_moviePress == movie; ms += 100) msleep(100);
+    for (int w = 0; w < 1500 && g_moviePress != movie && eng->currentFuncEventMode() == fm0; w += 100) msleep(100);
+    int r2 = 1, vr2 = VT_RAN;
+    const bool moved = g_moviePress != movie && eng->currentFuncEventMode() != fm0;
     c.step = 1;
-    int r2 = -9, vr2 = callOnViewThread(eng, bpOnView, &c, &r2);
+    if (!moved) { r2 = -9; vr2 = callOnViewThread(eng, bpOnView, &c, &r2); }
+    else log("menu-prep: funcMode %d -> %d on a key, no rec init from us", fm0, eng->currentFuncEventMode());
     int st = bkRead1(eng, BK_INIT_STATE);
     lockRelease(lk);
     bool ok = browserReady(eng);

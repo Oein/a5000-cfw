@@ -181,9 +181,9 @@ struct HandToStock {
     int                autoStock;   // 1 = funcMode gate handed us to stock (stock funcMode 21/23 or non-native); auto-resumes
     int                preFm;       // stock funcMode at begin() (-1 unknown)
     int                pdAtBegin;   // our present-disable state at begin() (restored on resume)
-    bool               returnToShooting; // report a completed hand-off to the menu worker
+    HandoffExit        exit;        // where the closed stock item leaves the user
 };
-HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, -1, 0, false };
+HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, -1, 0, EXIT_MENU };
 static HandoffWatch g_htsWatch;          // decides when the stock view has closed
 static volatile long g_shutPressMs = 0; // last shutter PRESS edge
 static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
@@ -240,6 +240,17 @@ static void presentDisable(bool on) {
         g_pdSet = 0;
         plog("hts: menu present-disable OFF (mgr+%d=%u restored)", a5kinproc::UPDATEMGR_PRESENT_DISABLE_WORD, g_pdSaved);
     }
+}
+
+// Ask the stock UpdateManager to send its next record even when the bitmap did not change (mgr+96, cleared by
+// the stock gate 0x5DCAB4 after one submit). The stock movie screen has ONE plane (screen 5, unit type
+// 0x8004092E, DDR1) and redraws it in place, so it submits once and never again (display/0015). Without
+// this the panel keeps the plane of the side that had the screen before.
+static void forceStockSubmit(a5kinproc::Engine *e) {
+    if (!e || !e->ok()) return;
+    typedef void *(*fn_mg)();
+    void *mgr = ((fn_mg)((e->libObj() + a5kinproc::OFF_fbc_mgr_get) | 1))();
+    if (mgr) *(volatile unsigned *)((unsigned char *)mgr + a5kinproc::UPDATEMGR_FORCE_SUBMIT_WORD) = 1;
 }
 
 // Present-disable after a hand-off (boot/0029 s1, menu/0013 s5.1). While the stock camera had the panel its own
@@ -306,14 +317,20 @@ int my_vdfSend(const void *recs, int count) {
     // render thread is mid-write (see present(): it only ever writes the OTHER buffer).
     // While handed to stock (g_hts.active) we DO NOT swap: the stock submit then
     // carries the stock view's OWN buffer, so the opened view is visible/interactive.
+    // The swap goes into a COPY. `recs` is the UpdateManager's own pending record (mgr+172), and the stock
+    // completion (0x5DC986) reads the address there: a move from DDR0 (0x8..0xB) to DDR1 (0xC) releases the
+    // DDR resource. With our address written into it the release never came, and a movie recording that
+    // needs it stayed in "starting" for good (display/0015).
+    unsigned char out[2 * 32];
     if (g_vh.swap && !g_hts.active && recs && g_vh.physOff >= 0) {
         unsigned pub = g_vh.ourPhys;    // atomic 32-bit load of the published phys
         __sync_synchronize();           // acquire: pair with present()'s release store
         if (pub) {
-            unsigned char *rr = (unsigned char *)recs;
-            int n = count > 2 ? 2 : count;
+            int n = count > 2 ? 2 : count;       // the stock sends at most 2 (0x5DCC1C)
+            memcpy(out, recs, 32 * n);
+            recs = out; count = n;
             for (int i = 0; i < n; i++) {
-                unsigned char *rec = rr + 32 * i;
+                unsigned char *rec = out + 32 * i;
                 unsigned short w2 = *(unsigned short *)(rec + 4), w3 = *(unsigned short *)(rec + 6);
                 unsigned short w4 = *(unsigned short *)(rec + 8), w5 = *(unsigned short *)(rec + 10);
                 bool isPanel = (w2 == 640 || w3 == 640 || w4 == 640 || w3 == 480 || w5 == 480);
@@ -925,6 +942,7 @@ public:
         int doSwap  = env_int("A5K_VDF_NOSWAP", 0) ? 0 : 1;
         int physOff = env_int("A5K_VDF_PHYSOFF", 20);
         if (!vh_install(lo_, initPub, doSwap, physOff)) { plog("vdf: hook install failed -> fallback"); return false; }
+        forceStockSubmit(eng_);        // a single-plane stock screen would not submit again by itself
         s_self = this;
         // our step-back hands the grm_sens_work memory back (0013 s3) -- only when we hold it
         g_releaseStockBuf = ownPlane_ ? 0 : releaseHook;
@@ -1121,6 +1139,7 @@ public:
         pthread_mutex_lock(&g_bufMu);
         if (patha_) teardownPathA();   // release GRM bitmaps + RESTORE stock mgr+100 (reversible)
         vh_uninstall();                // no-op if Path A (hook never installed)
+        forceStockSubmit(eng_);        // the panel goes back to the stock plane, also on the movie screen
         for (int i = 0; i < 2; i++) {
             if (bufMap_[i]) {
                 ::munmap((void *)(((unsigned long)bufMap_[i]) & ~0xfffUL), mapLen_);
@@ -1497,7 +1516,8 @@ bool handToStock_active() { return g_hts.active != 0; }
 // Begin: an action opened a stock view. Suspend OUR present (present() + my_vdfSend
 // react to g_hts.active) and release input to stock immediately. Snapshot the
 // current-view global for the resume poll. RAM-only, reversible, brick-0.
-void handToStock_begin(Engine *eng, bool returnToShooting) {
+unsigned lastKeyPressed();   // input_createevent.cpp
+void handToStock_begin(Engine *eng, HandoffExit exit) {
     if (!eng || !eng->ok()) { uicore::logf("hts: begin skipped (engine unresolved)"); return; }
     g_hts.eng         = eng;
     g_hts.curViewAddr = eng->libObj() + OFF_g_currentView;
@@ -1505,7 +1525,7 @@ void handToStock_begin(Engine *eng, bool returnToShooting) {
     g_hts.preFm       = eng->currentFuncEventMode();
     g_hts.startMs     = hts_mono_ms();
     g_htsWatch.begin(g_hts.preFm, g_hts.startMs);
-    g_hts.returnToShooting = returnToShooting;
+    g_hts.exit = exit;
     __sync_synchronize();
     g_hts.pdAtBegin = g_pdSet || g_pdPending;
     g_hts.active = 1;                    // present()/my_vdfSend now step back
@@ -1570,10 +1590,8 @@ bool handToStock_poll() {
         uicore::logf("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms -> restore present + input", why, cur, m, age);
         g_resumeChkMs = now;
         plog("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms", why, cur, m, age);
-        // Half-press closes native Focus Magnifier straight to shooting. Keep
-        // the normal menu resume for other exits from that view.
-        const bool magnifierShutterExit = g_htsWatch.item == 24 && g_shutPressMs > g_hts.startMs;
-        return (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) && (g_hts.returnToShooting || magnifierShutterExit || g_htsWatch.placed);
+        return (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) &&
+               (g_htsWatch.placed || handoffEndsInShooting(g_hts.exit, lastKeyPressed()));
     }
     return false;
 }
@@ -1773,6 +1791,11 @@ void funcModeTick() {
             uicore::logf("hts: after resume +%lds: %s", dt / 1000, b);
             if (++chk == 2) { chk = 0; g_resumeChkMs = 0; }
         }
+    }
+    {   // the screen changed hands: the new owner's plane needs one submit
+        static int lastActive = 0;
+        int a = g_hts.active ? 1 : 0;
+        if (a != lastActive) { lastActive = a; forceStockSubmit(e); }
     }
     int m = e->currentFuncEventMode();
     g_funcMode = m;

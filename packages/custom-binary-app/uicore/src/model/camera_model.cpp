@@ -26,6 +26,7 @@ bool stepViaCatalog(CameraControl &cam, const CameraState &st, int id, int dir) 
 namespace {
 const long kIdleReadMs = 2000;
 const long kFastReadMs = 250;
+const long kMovieReadMs = 500;                 // the recorded time counts seconds
 const long kApplyTimeoutMs = 3500;     // a shift applies in ~2 s
 const long kConnectRetryMs = 2000;
 }
@@ -284,7 +285,8 @@ void CameraModel::tick() {
     if (now >= nextRead_ || (dirty_ && now >= nextRead_)) {
         bool ok = refresh();
         dirty_ = false;
-        long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0) ? kFastReadMs : kIdleReadMs;
+        long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0) ? kFastReadMs
+                : st_.movieState >= MOVIE_STARTING ? kMovieReadMs : kIdleReadMs;
         nextRead_ = now + (ok ? iv : kConnectRetryMs);
     }
     if (inFlight_ >= 0) {

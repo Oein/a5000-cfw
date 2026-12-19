@@ -335,12 +335,12 @@ public:
     }
 
     // thumb = the 160x120 EXIF thumbnail; otherwise the 1920x1080 preview, or the thumbnail when the
-    // file has none. Movies get no bitmap (play badge).
+    // file has none. An MP4 has its picture in the .THM file beside it. AVCHD has none here (play badge only).
     bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (i < 0 || i >= n_ || maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
         Entry &en = ent_[i];
-        if (en.movie) return false;
+        if (en.movie) return loadThm(en.path, maxW, maxH, out);
 
         int fd = open(en.path, O_RDONLY);
         if (fd < 0) return false;
@@ -378,6 +378,25 @@ public:
             }
         }
         freeMeta(&m);
+        close(fd);
+        return ok;
+    }
+
+    // MAH0xxxx.MP4 -> MAH0xxxx.THM, a plain 160x120 JPEG the stock writes after the recording
+    static bool loadThm(const char *path, int maxW, int maxH, MediaImage *out) {
+        if (!hasExt(path, ".MP4")) return false;
+        char p[sizeof(((Entry *)0)->path)];
+        snprintf(p, sizeof p, "%s", path);
+        memcpy(p + strlen(p) - 3, "THM", 3);
+        int fd = open(p, O_RDONLY);
+        if (fd < 0) return false;
+        struct stat st;
+        bool ok = false;
+        if (fstat(fd, &st) == 0 && st.st_size > 4 && st.st_size <= kThumbMaxBytes) {
+            unsigned char *b = (unsigned char *)malloc((size_t)st.st_size);
+            ok = b && read(fd, b, (size_t)st.st_size) == (ssize_t)st.st_size && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
+            free(b);
+        }
         close(fd);
         return ok;
     }

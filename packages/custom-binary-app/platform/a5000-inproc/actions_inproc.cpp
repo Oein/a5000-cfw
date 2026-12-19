@@ -8,6 +8,7 @@
 // UI-side (confirm modal + EXPERIMENTAL gate in menu_actions.cpp); this layer only performs the
 // (RAM-only) hand-off and never second-guesses it into a flash write.
 #include "engine.h"
+#include "handoff_watch.h"
 #include "resync.h"                 // callOnViewThread
 #include "uicore/platform.h"       // SysAction / SysActionResult
 #include "uicore/log.h"
@@ -32,7 +33,7 @@ using uicore::SA_UNSUPPORTED;
 
 // HAND-TO-STOCK (display_rigel.cpp): step our route-b overlay back + release input so
 // an opened stock view is visible and interactive; it auto-resumes when the view closes.
-void handToStock_begin(Engine *eng, bool returnToShooting = false);
+void handToStock_begin(Engine *eng, HandoffExit exit = EXIT_MENU);
 void handToStock_cancel();
 
 // Launch an Android PMCA app (OM Tweak etc.) through the chroot ActivityManager CLI. `am` runs in
@@ -224,8 +225,12 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
             int g = arg ? atoi(arg) : -1;
             if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
-            // Send to Computer, View on TV and Focus Magnifier close to shooting.
-            handToStock_begin(eng, g == 174 || g == 175 || g == 184);
+            // Send to Computer, View on TV and Focus Magnifier close to shooting. The full-screen pickers
+            // do so when a value is confirmed (measured in stock, menu/0012 s8).
+            const bool picker = g == 193 /*Shoot Mode*/ || g == 7 /*Drive*/ || g == 187 /*Focus Area*/ ||
+                                g == 23 /*White Balance*/ || g == 25 /*Creative Style*/ ||
+                                g == 26 /*Picture Effect*/ || g == 31 /*Smile/Face Det.*/;
+            handToStock_begin(eng, g == 174 || g == 175 || g == 184 ? EXIT_SHOOTING : picker ? EXIT_PICKER : EXIT_MENU);
             // On the view thread, like the stock menu (menu/0012 s3.8: Send to Computer / View on TV
             // called from our thread hung at "checking the image database file"). Direct call only
             // when the view thread cannot take it.

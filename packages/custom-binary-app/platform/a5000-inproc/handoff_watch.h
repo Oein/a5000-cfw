@@ -8,6 +8,17 @@ static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m =
 // 14..17 (settings/0006).
 static inline bool funcModeIsShooting(int m) { return m == 1 || (m >= 3 && m <= 12) || (m >= 14 && m <= 17); }
 
+// Where a closed stock item leaves the user: our menu, or the shooting screen.
+enum HandoffExit { EXIT_MENU = 0, EXIT_SHOOTING, EXIT_PICKER };
+
+// Stock closes every screen to shooting on a half press (0x02, 0x03, 0x25, 0x2B) and on MOVIE (0x05). A
+// full-screen picker (Drive Mode, White Balance, ...) also closes to shooting when a value is confirmed, and
+// goes back to the menu only on MENU (0x11). key: the code of the last key pressed.
+static inline bool handoffEndsInShooting(HandoffExit e, unsigned key) {
+    if (e == EXIT_SHOOTING || key == 0x02 || key == 0x03 || key == 0x25 || key == 0x2b || key == 0x05) return true;
+    return e == EXIT_PICKER && key != 0x11;
+}
+
 struct HandoffWatch {
     enum Result { WAIT, CLOSED, MISSED, NOTHING, TIMEOUT };
     int  pre, item;             // funcMode at the hand-off, funcMode the stock view ran in

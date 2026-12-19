@@ -37,5 +37,15 @@ int main() {
     expect("nothing opened", 3, {}, 20000, H::NOTHING, 4000, 4000);
     expect("funcMode unreadable", -1, {}, 90000, H::NOTHING, 4000, 4000);
     expect("funcMode lost with the view up", 3, {{300, 23}, {5000, -1}}, 90000, H::TIMEOUT, 60000, 60000);
+    auto ends = [&](const char *name, HandoffExit e, unsigned key, bool want) {
+        bool ok = handoffEndsInShooting(e, key) == want;
+        printf("%s exit: %s\n", ok ? "PASS" : "FAIL", name); failures += !ok;
+    };
+    ends("picker confirmed", EXIT_PICKER, 0x06, true);
+    ends("picker cancelled with MENU", EXIT_PICKER, 0x11, false);
+    ends("Version closed", EXIT_MENU, 0x06, false);
+    ends("half press in Version", EXIT_MENU, 0x02, true);
+    ends("MOVIE in Version", EXIT_MENU, 0x05, true);
+    ends("Focus Magnifier closed with MENU", EXIT_SHOOTING, 0x11, true);
     return failures != 0;
 }

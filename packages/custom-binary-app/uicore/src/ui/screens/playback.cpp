@@ -304,7 +304,7 @@ private:
             hasShown_ = false; curIdx_ = -1;
             // The preview takes a moment to decode: the first frame shows the thumbnail, the next one the preview.
             int budget = 1;
-            if (seenIdx_ != pi && !movie) small = thumb(m, pi, &budget);
+            if (seenIdx_ != pi) small = thumb(m, pi, &budget);
             seenIdx_ = pi;
             if (!small) {
                 MediaImage im; im.px = 0;

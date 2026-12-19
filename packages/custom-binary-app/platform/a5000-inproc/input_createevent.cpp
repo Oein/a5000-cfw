@@ -39,7 +39,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -72,6 +72,8 @@ enum { OFF_InfraDialRecv  = 0x710370,    // InfraDial::eventReceiveCallback (Thu
 volatile unsigned g_ring[512];
 volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
 static volatile bool g_ringHalfPress[512];
+static volatile unsigned g_lastPress;      // code of the last key pressed, whoever it went to
+static volatile long     g_moviePressMs;   // last MOVIE press, 0 = handled
 volatile unsigned g_head;        // producer cursor
 unsigned          g_tail;        // consumer cursor (poll thread only)
 
@@ -209,6 +211,11 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             bool &wasHeld = held[code - 0x02u];
             shutterPressEdge = down && !wasHeld;
             wasHeld = down;
+        }
+        if (down) {
+            g_lastPress = code;
+            if (code == 0x05u) { g_moviePressMs = now; a5kinproc::g_moviePress++; }
+            if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
         unsigned i = g_head;
         g_ringMs[i & 511] = now;
@@ -526,6 +533,10 @@ public:
             if (s > 0) { struct timespec t = { 0, s * 1000000L }; nanosleep(&t, 0); }
             return 0;
         }
+        if (max > 0 && movieStarted()) {
+            out[0].kind = EV_RETURN_TO_SHOOTING;
+            return 1;
+        }
         // Keys arrive asynchronously on the engine thread; wait up to timeoutMs in
         // small slices, returning as soon as any are queued (keeps the frame cadence).
         long waited = 0;
@@ -551,6 +562,19 @@ public:
     }
 
 private:
+    // MOVIE records from every stock screen, and the screen closes (movie/0006). The key goes to the stock
+    // camera. Our screens close once the recording has begun, so they stay when stock refuses the key.
+    bool movieStarted() {
+        static long next = 0;
+        const long t = g_moviePressMs, now = mono_ms();
+        if (!t || now < next) return false;
+        next = now + 200;
+        int rec = -1;
+        const bool on = eng_ && eng_->ok() && eng_->readModelParam("@M0D4", 1, 0x101, &rec) && (rec == 1 || rec == 2);
+        if (on || now - t > 6000) g_moviePressMs = 0;
+        return on;
+    }
+
     // DEBUG key injection (self-test with NO physical input, e.g. operator away):
     // write an ISV decimal code to /android/a5k/key -> we emit one press+release and
     // consume the file. Codes: 103=UP 108=DOWN 105=LEFT 106=RIGHT 232=ENTER 514=MENU
@@ -666,6 +690,7 @@ pthread_t CreateEventInput::g_worker;
 } // namespace
 
 namespace a5kinproc {
+unsigned lastKeyPressed() { return g_lastPress; }
 uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput(eng); }
 
 // HAND-TO-STOCK: drop input ownership immediately so createEvent + InfraDial pass
