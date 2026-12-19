@@ -1,5 +1,8 @@
 # RE: image sensor → capture front end → ISP → live view (fw 1.10)
 
+> **Corrections (2026-12-19).** For AIF channels, `+0x00` bit 0 means "start pending" and `+0x04` bit 31 means "running"
+> ([RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) section 3). The text below calls bit 0 busy until completion, which is how the model still behaves.
+
 Static RE of `av-cam.bin` (VA = PA − 0x40000000, Thumb-2) with Hex-Rays on windev (`C:\a5000\emu\sensor\sens2.i64`, a copy
 of `ui_avcam.i64`), plus dynamic runs of the unmodified firmware with the `a5ktrace` plugin (`fn=` probes) and
 `-d unimp` (the catch-all `cxd90014-regfile` logs every access to unmodelled blocks). Addresses are av-cam VAs unless

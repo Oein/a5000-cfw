@@ -311,7 +311,7 @@ keeps control bit 0 set until the transfer ends.
 
 ## 4. Corrections to existing documents
 
-None of these files was edited.
+Applied on 2026-12-19, except the `RE_WARM_RESUME.md` and `imaging/0014` rows, which add context and correct nothing.
 
 | Document | Correction |
 |---|---|

@@ -1,5 +1,8 @@
 # RE: display scan-out (VPH display controller, AIF DMA, vsync IRQs, Rigel → VDF path)
 
+> **Corrections (2026-12-19).** For AIF channels, `+0x00` bit 0 means "start pending" and `+0x04` bit 31 means "running"
+> ([RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) section 3). The text below calls bit 0 busy until the end, which is how the model still behaves.
+
 Static RE of firmware 1.10 for the `sony-a5000` QEMU machine. This doc follows `RE_DISPLAY_GPU.md`, whose §4.3 left the
 scan-out block unidentified. That gap is now closed. Sources:
 `av-cam.bin` (VA 0x43541000; IDA db `C:\a5000\emu\vdf_avcam.i64`, a copy of `gfx_avcam.bin.i64`), `re/ida/libObj.so.c`,

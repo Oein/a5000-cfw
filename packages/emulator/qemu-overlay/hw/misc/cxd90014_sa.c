@@ -1398,7 +1398,8 @@ static void zj_report(uint32_t rpt, size_t n, uint32_t size)
 /*
  * Encode 0x14/0x16 and tanz strip encode 0x19 (command buffer
  * 43AB67A6 / 43AB69EE, same layout).  A strip (0x19, one vertical strip of
- * +0x18 MCU columns, input streamed from SPICA, +0x34 = 0x65000000) only
+ * +0x18 MCU columns, input streamed from SPICA, +0x34 = 0x65000000 for a
+ * still and 0x62000000 for a panorama) only
  * reports the size its scan would have [H]: the image is written whole by
  * the sort (0x1A) that follows the strips.
  */

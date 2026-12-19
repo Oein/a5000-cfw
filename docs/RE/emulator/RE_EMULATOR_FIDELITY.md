@@ -1056,6 +1056,10 @@ three samples. All three additional runs passed the 99-record checks.
 
 ### 20.1 AF-S half-press trace
 
+> **Correction (2026-12-19, [focus/0003](<../focus/0003. af-search-start-and-evaluation-inputs.md>) section 10).** Byte
+> `0x43D78A03` is an AF-done latch. The `MarioAfcState*` methods belong to AF-C, and block `0x22` is the AF-C path. Neither
+> is a checkpoint for AF-S. Declaring only block `0x1D` is not enough. Section 20.13 has the working AF-S model.
+
 In the separate kit-lens build with the experimental aperture and focal-length properties enabled,
 the stock Focus Mode menu changed MF to AF-S and Backup `0x010700AF` read `02`. A 5 s half-press
 reached `4375B4D0` and `43A5BB06` on both edges (`0x8301`/1, then `0x8302`/0).

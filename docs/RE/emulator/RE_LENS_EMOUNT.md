@@ -1,5 +1,9 @@
 # RE: E-mount lens communication (fw 1.10)
 
+> **Corrections (2026-12-19).** Section 14.3, "AF stops in the body before the lens protocol", holds for AF class 0. With class 1 the command is
+> built and then removed by the capability filter ([focus/0003](<../focus/0003. af-search-start-and-evaluation-inputs.md>)).
+> Real lens turnaround times are in the public captures ([RE_INTERMITTENT_FAULTS](RE_INTERMITTENT_FAULTS.md) section 1a).
+
 Scope: how the a5000 body finds, powers and talks to an E-mount lens, and what the emulator must model so that a
 virtual lens (for example the E PZ 16-50 kit lens) is accepted. Method: static RE of `av-cam.bin` with IDA 9.4 +
 Hex-Rays (`C:\a5000\emu\lens\lens_avcam.i64`, a copy of `smc_avcam.i64`) plus runs of the unmodified firmware in the
