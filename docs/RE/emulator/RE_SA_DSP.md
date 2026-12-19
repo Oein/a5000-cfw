@@ -2010,3 +2010,27 @@ CFW twin produced the same primary scan bytes and decoded
 pixels. The successful guard-up hash and clean overlay were
 checked after power-lever suspension and quit. See
 [the native save and scene evidence](../imaging/0014.%20sweep-panorama-notification-and-save-path.md).
+
+#### The full-stitch picture is upright (2026-12-19)
+
+The Up/Wide command held 58 frames, `0x870` (2160) at `+0x1C`,
+`0x12D8` (4824) at `+0x20`, the output address at `+0x24` and
+`0x1100` (4352) at `+0x28`. A pitch of 4352 bytes fits a row of
+2160 packed YC pixels. The buffer is therefore an upright picture,
+2160 wide, with the sweep length in rows and the pitch in bytes.
+The earlier model wrote 2160 rows of 3872 pixels at twice the pitch
+and accepted that length only.
+
+The word at `+0x04` points to a table of 16-byte entries, one per
+stitched frame, with the first and last row of each strip in 16.16
+fixed point. It held 58 entries, evenly spaced, although the model
+had compared 59 frames. The stock engine leaves one frame out of a
+Wide stitch. The model refused that request, the sweep ended and no
+JPEG was saved. It now follows the requested count and length. That
+the omitted frame is the newest one is an assumption.
+
+With this change the guarded CFW saved Up/Wide and Down/Wide as
+5536 × 2160 JPEGs with EXIF Orientation 6. Sampled pixels matched
+the RGB input with mean absolute errors 1.289 and 1.282 over 57
+frame steps; the nearest wrong phase gave 3.7 or more. Stock has
+not been run in these two combinations yet.

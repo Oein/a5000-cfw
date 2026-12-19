@@ -119,6 +119,7 @@ typedef struct ApolloMosaic {
     uint32_t previous_hash;
     unsigned count, components;
     int first, end, previous_x;
+    int kept_first, kept_end;          /* extent without the newest frame */
     uint8_t pixels[];
 } ApolloMosaic;
 
@@ -457,6 +458,8 @@ static void apollo_collect(CxdSaState *s, uint64_t first_frame,
         m->count = 0;
         return;
     }
+    m->kept_first = m->first;
+    m->kept_end = m->end;
     if (x < m->first) {
         apollo_copy_strip(m, second_frame, x, x, m->first, s->apollo_vertical);
         m->first = x;
@@ -488,45 +491,65 @@ static bool sa_vertical_stitch(CxdSaState *s, bool write_pixels)
     }
 
     const CxdSaState *source = CXD_SA(s->apollo_source);
-    const ApolloMosaic *m = source->mosaic;
+    ApolloMosaic *m = source->mosaic;
     uint64_t command = base + descriptor;
-    uint32_t height = sa_rd32(command + 0x1c);
-    uint32_t width = sa_rd32(command + 0x20);
+    uint32_t across = sa_rd32(command + 0x1c);
+    uint32_t length = sa_rd32(command + 0x20);
     uint32_t output = sa_rd32(command + 0x24);
     uint32_t pitch = sa_rd32(command + 0x28);
 
-    if (!m || m->count != sa_rd32(command) || m->count < 2 ||
-        width != 3872 || height != 2160 || pitch != 4352 ||
-        output < 0x0c800000 || output > 0x20000000 - 2 * pitch * height ||
+    uint32_t frames = sa_rd32(command);
+
+    /*
+     * The engine may compare one frame more than it stitches: a Wide sweep
+     * compared 59 and asked for 58.  Taken to be the newest one [H].
+     */
+    if (!m || frames < 2 || (m->count != frames && m->count != frames + 1) ||
+        length < 2 || length > 5536 || across != 2160 || pitch != 4352 ||
+        output < 0x0c800000 || output > 0x20000000 - pitch * length ||
         sa_rd32(base + map + 0x1c) != output) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "cxd90014-sa: vertical stitch refused: %u frames of %u, "
+                      "%ux%u pitch %u output 0x%08x map 0x%08x\n",
+                      m ? m->count : 0, frames, across, length, pitch,
+                      output, sa_rd32(base + map + 0x1c));
         return false;
     }
 
+    if (m->count == frames + 1) {
+        m->first = m->kept_first;
+        m->end = m->kept_end;
+        m->count = frames;
+    }
     if (write_pixels) {
+        /*
+         * The picture is upright: rows of 2160 packed YC pixels, one per step
+         * along the sweep.  The stock engine rotates it left for the JPEG, and
+         * the mosaic already holds that rotated raster.
+         */
         unsigned canvas_width = m->end - m->first;
-        g_autofree uint8_t *line = g_malloc(width * 2u);
-        for (unsigned y = 0; y < height; y++) {
-            unsigned sy = y * APOLLO_FRAME_WIDTH / height;
-            for (unsigned x = 0; x < width; x += 2) {
-                unsigned left = m->first + x * canvas_width / width;
-                unsigned right = m->first + (x + 1) * canvas_width / width;
-                const uint8_t *row = &m->pixels[sy * APOLLO_CANVAS_WIDTH *
+        g_autofree uint8_t *line = g_malloc(across * 2u);
+        for (unsigned y = 0; y < length; y++) {
+            const uint8_t *column = &m->pixels[(m->first + y * canvas_width / length) *
                                                m->components];
-                const uint8_t *a = row + left * m->components;
-                const uint8_t *b = row + right * m->components;
+            for (unsigned x = 0; x < across; x += 2) {
+                const uint8_t *a = column + (size_t)((across - 1 - x) *
+                    APOLLO_FRAME_WIDTH / across) * APOLLO_CANVAS_WIDTH * m->components;
+                const uint8_t *b = column + (size_t)((across - 2 - x) *
+                    APOLLO_FRAME_WIDTH / across) * APOLLO_CANVAS_WIDTH * m->components;
                 line[2 * x] = m->components == 3 ? (a[1] + b[1] + 1) / 2 : 128;
                 line[2 * x + 1] = a[0];
                 line[2 * x + 2] = m->components == 3 ? (a[2] + b[2] + 1) / 2 : 128;
                 line[2 * x + 3] = b[0];
             }
-            cpu_physical_memory_write(base + output + (uint64_t)y * pitch * 2,
-                                      line, width * 2u);
+            cpu_physical_memory_write(base + output + (uint64_t)y * pitch,
+                                      line, across * 2u);
         }
     }
     qemu_log_mask(LOG_GUEST_ERROR,
                   "cxd90014-sa: vertical stitch %s %ux%u pitch %u from %u "
                   "Apollo frames to 0x%08x\n",
-                  write_pixels ? "output" : "setup", width, height, pitch,
+                  write_pixels ? "output" : "setup", across, length, pitch,
                   m->count, output);
     return true;
 }
@@ -1310,7 +1333,7 @@ static void zj_sort(CxdSaState *s, uint64_t cb)
 
     if (out && zj_find_hdr(s, zj_pa(out), &h)) {
         ApolloMosaic *m = s->mosaic;
-        bool vertical_pano = h.h == 2160 && (h.w == 3872 || h.w == 5536);
+        bool vertical_pano = h.h == 2160 && h.w >= 2160 && h.w <= 5536;
         bool horizontal_pano = h.h == 1856 && (h.w == 8192 || h.w == 12416);
         int frame_width = s->apollo_vertical ? APOLLO_FRAME_HEIGHT : APOLLO_FRAME_WIDTH;
         if (s->apollo_jpeg_scene &&
