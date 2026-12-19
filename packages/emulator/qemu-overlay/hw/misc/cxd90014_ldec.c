@@ -39,12 +39,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(LdecState, CXD_LDEC)
 #define LDEC_MAX_IN   (8 << 20)
 #define LDEC_MAX_OUT  (16 << 20)
 
+typedef struct LzState {
+    size_t pos, o;                      /* consumed input, produced output */
+    bool in_chunk;                      /* inside a compressed chunk */
+} LzState;
+
 struct LdecState {
     SysBusDevice parent_obj;
     MemoryRegion regs, win;
     uint32_t r[0x40];
     uint8_t *in;
     size_t inlen;
+    uint8_t *out;                       /* output of the running job */
+    size_t outcap;
+    LzState lz;
     bool running;
     qemu_irq irq;
 };
@@ -52,74 +60,79 @@ struct LdecState {
 #define R(o) (s->r[(o) / 4])
 
 /*
- * Decode as much of in[0..inlen) as forms whole chunks.  Returns the output
- * length; *complete is true when the input ended exactly on a chunk
- * boundary.  Returns -1 on a malformed stream.
+ * Decode the input that has arrived since the last call.  The DMAC delivers
+ * a job as one window write per word, so the decoder keeps its position
+ * (the hardware decodes the stream once, as it comes in): pos / o are the
+ * input and output positions of the last complete group (flag byte and its
+ * 8 items), and a group that is still short of input is taken again from
+ * there.  Returns the output length; *complete is true when the input ended
+ * exactly on a chunk boundary.  Returns -1 on a malformed stream.
  */
-static long lz77_stream(const uint8_t *in, size_t inlen, uint8_t *out,
-                        size_t cap, bool *complete)
+static long lz77_feed(LzState *z, const uint8_t *in, size_t inlen,
+                      uint8_t *out, size_t cap, bool *complete)
 {
     static const uint8_t lens[16] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
                                      14, 15, 16, 32, 64};
-    size_t i = 0, op = 0;
     *complete = false;
-    while (i < inlen) {
-        uint8_t type = in[i];
-        if (type == 0x0f) {                 /* stored chunk */
-            if (i + 4 > inlen) {
-                return op;
+    while (z->pos < inlen) {
+        size_t j = z->pos, o = z->o;
+        bool end = false;
+
+        if (!z->in_chunk) {
+            if (in[j] == 0x0f) {            /* stored chunk */
+                if (j + 4 > inlen) {
+                    return z->o;
+                }
+                uint32_t l = in[j + 2] | in[j + 3] << 8;
+                if (j + 4 + l > inlen) {
+                    return z->o;
+                }
+                memcpy(out + o, in + j + 4, MIN(l, cap - o));
+                z->o += MIN(l, cap - o);
+                z->pos += 4 + l;
+                continue;
             }
-            uint32_t l = in[i + 2] | in[i + 3] << 8;
-            if (i + 4 + l > inlen) {
-                return op;
+            if (in[j] != 0xf0) {
+                return -1;
             }
-            memcpy(out + op, in + i + 4, MIN(l, cap - op));
-            op += MIN(l, cap - op);
-            i += 4 + l;
+            z->pos++;
+            z->in_chunk = true;
             continue;
         }
-        if (type != 0xf0) {
-            return -1;
-        }
-        size_t j = i + 1, o = op;
-        bool end = false;
-        while (!end) {
-            if (j >= inlen) {
-                return op;                  /* chunk not complete yet */
-            }
-            uint8_t flags = in[j++];
-            for (int b = 0; b < 8 && !end; b++) {
-                if (flags >> b & 1) {
-                    if (j + 2 > inlen) {
-                        return op;
-                    }
-                    uint8_t d0 = in[j], d1 = in[j + 1];
-                    j += 2;
-                    uint32_t l = lens[d0 >> 4];
-                    uint32_t bd = (d0 & 0xf) << 8 | d1;
-                    if (bd == 0) {
-                        end = true;
-                        break;
-                    }
-                    for (uint32_t k = 0; k < l && o < cap; k++, o++) {
-                        out[o] = o >= bd ? out[o - bd] : 0;
-                    }
-                } else {
-                    if (j >= inlen) {
-                        return op;
-                    }
-                    if (o < cap) {
-                        out[o++] = in[j];
-                    }
-                    j++;
+
+        uint8_t flags = in[j++];
+        for (int b = 0; b < 8 && !end; b++) {
+            if (flags >> b & 1) {
+                if (j + 2 > inlen) {
+                    return z->o;            /* group not complete yet */
                 }
+                uint8_t d0 = in[j], d1 = in[j + 1];
+                j += 2;
+                uint32_t l = lens[d0 >> 4];
+                uint32_t bd = (d0 & 0xf) << 8 | d1;
+                if (bd == 0) {
+                    end = true;
+                    break;
+                }
+                for (uint32_t k = 0; k < l && o < cap; k++, o++) {
+                    out[o] = o >= bd ? out[o - bd] : 0;
+                }
+            } else {
+                if (j >= inlen) {
+                    return z->o;
+                }
+                if (o < cap) {
+                    out[o++] = in[j];
+                }
+                j++;
             }
         }
-        op = o;
-        i = j;
+        z->pos = j;
+        z->o = o;
+        z->in_chunk = !end;
     }
-    *complete = true;
-    return op;
+    *complete = !z->in_chunk;
+    return z->o;
 }
 
 static void ldec_update(LdecState *s)
@@ -127,9 +140,17 @@ static void ldec_update(LdecState *s)
     qemu_set_irq(s->irq, s->running == false && R(0x34) != 0);
 }
 
+/* Forget the decoder position and output (job start / end). */
+static void ldec_rewind(LdecState *s)
+{
+    g_clear_pointer(&s->out, g_free);
+    s->lz = (LzState){ 0 };
+}
+
 static void ldec_finish(LdecState *s, uint32_t status)
 {
     s->running = false;
+    ldec_rewind(s);
     R(0x34) = status;
     ldec_update(s);
 }
@@ -143,8 +164,14 @@ static void ldec_try(LdecState *s)
     if (!s->running || !pages || cap > LDEC_MAX_OUT) {
         return;
     }
-    g_autofree uint8_t *out = g_malloc0(cap);
-    long n = lz77_stream(s->in, s->inlen, out, cap, &complete);
+    if (s->outcap != cap) {
+        ldec_rewind(s);
+    }
+    if (!s->out) {                      /* first input of the job */
+        s->out = g_malloc0(cap);
+        s->outcap = cap;
+    }
+    long n = lz77_feed(&s->lz, s->in, s->inlen, s->out, cap, &complete);
     if (n < 0) {
         qemu_log_mask(LOG_GUEST_ERROR, "cxd-ldec: bad stream at %zu bytes\n",
                       s->inlen);
@@ -153,7 +180,7 @@ static void ldec_try(LdecState *s)
     }
     if (complete && (size_t)n > cap - 4096) {
         address_space_write(&address_space_memory, R(0x10),
-                            MEMTXATTRS_UNSPECIFIED, out, n);
+                            MEMTXATTRS_UNSPECIFIED, s->out, n);
         ldec_finish(s, 1);
     }
 }
@@ -177,6 +204,7 @@ static void ldec_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             R(0x34) = 0;
         } else if (R(0x04) & 1) {       /* released: start a new job */
             s->inlen = 0;
+            ldec_rewind(s);
             s->running = true;
             R(0x34) = 0;
         }
@@ -230,6 +258,7 @@ static void ldec_reset(DeviceState *dev)
     LdecState *s = CXD_LDEC(dev);
     memset(s->r, 0, sizeof(s->r));
     s->inlen = 0;
+    ldec_rewind(s);
     s->running = false;
 }
 

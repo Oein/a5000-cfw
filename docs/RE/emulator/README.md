@@ -96,6 +96,7 @@ saved a pair and suspended on both APL routes.
 | [RE_USB_APP_INSTALL.md](RE_USB_APP_INSTALL.md) | USB app install (`pmca-console install -f <apk>`) over the virtual cable |
 | [RE_WIFI.md](RE_WIFI.md) | Wi-Fi (Atheros AR6003 on SDIO): RE and emulation spec |
 | [RE_GUEST_SHELL.md](RE_GUEST_SHELL.md) | Guest root shell and file transfer while the stock UI runs |
+| [RE_MOVIE_STANDBY.md](RE_MOVIE_STANDBY.md) | Why Movie standby was almost frozen: the mode dial photos made the LDEC model decode each stream many times and the virtual clock fell behind. First MENU 53 s → 5.5 s. Recording from Movie standby still fails often |
 
 ## Hardware / provenance references
 | Report | One-line status |
