@@ -2032,5 +2032,5 @@ the omitted frame is the newest one is an assumption.
 With this change the guarded CFW saved Up/Wide and Down/Wide as
 5536 × 2160 JPEGs with EXIF Orientation 6. Sampled pixels matched
 the RGB input with mean absolute errors 1.289 and 1.282 over 57
-frame steps; the nearest wrong phase gave 3.7 or more. Stock has
-not been run in these two combinations yet.
+frame steps; the nearest wrong phase gave 3.7 or more. The stock
+twins decode to the same pixels.
