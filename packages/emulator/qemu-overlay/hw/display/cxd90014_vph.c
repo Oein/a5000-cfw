@@ -32,6 +32,15 @@
  * bypassed (+0x24 = 0) and is set up for the channel's row (+0x28).
  * Without the option the bytes are shown as grey luma, as before.
  *
+ * Frame boxes (0x5600 panel, 0x6600 line [?]): the engine's face frames.
+ *   +0x00       line widths, four fields: 0x00220033 on the panel
+ *   +0x04       enable mask, bit n = box n (12 boxes)
+ *   +0x08 + 8n  [30:28] palette entry, [26:16] y, [10:0] height
+ *   +0x0C + 8n  [26:16] x, [10:0] width
+ *   +0x68 + 4i  palette, 8 entries: [23:16] Y, [15:8] Cb, [7:0] Cr, both signed
+ * Read back for known faces (docs/RE/emulator/RE_DISPLAY_SCANOUT.md).  That the
+ * boxes cover the OSD, and that the line runs inside the box, are assumptions.
+ *
  * Test images go through guest memory: -global cxd90014-aif.lv-source=...
  * fills the buffer at the resize output (hw/dma/cxd90014_aif.c).
  */
@@ -321,6 +330,38 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
     }
 }
 
+static void vph_boxes(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
+                      hwaddr unit)
+{
+    uint32_t widths = R(unit), on = R(unit + 4);
+    uint32_t vw = (widths >> 16) & 0xf, hw = widths & 0xf;
+
+    for (int n = 0; n < 12; n++) {
+        uint32_t ya = R(unit + 8 + 8 * n), xa = R(unit + 12 + 8 * n);
+        uint32_t c = R(unit + 0x68 + 4 * ((ya >> 28) & 7));
+        uint32_t x0 = (xa >> 16) & 0x7ff, w = xa & 0x7ff;
+        uint32_t y0 = (ya >> 16) & 0x7ff, h = ya & 0x7ff;
+        int l = (c >> 16) & 0xff, cb = (int8_t)(c >> 8), cr = (int8_t)c;
+        int r = l + 1402 * cr / 1000, b = l + 1772 * cb / 1000;
+        int g = l - (344 * cb + 714 * cr) / 1000;
+
+        if (!(on & BIT(n))) {
+            continue;
+        }
+        c = 0xff000000u | MIN(MAX(r, 0), 255) << 16 |
+            MIN(MAX(g, 0), 255) << 8 | MIN(MAX(b, 0), 255);
+        for (uint32_t y = y0; y < MIN(y0 + h, H); y++) {
+            bool edge = y < y0 + hw || y + hw >= y0 + h;
+
+            for (uint32_t x = x0; x < MIN(x0 + w, W); x++) {
+                if (edge || x < x0 + vw || x + vw >= x0 + w) {
+                    dst[y * W + x] = c;
+                }
+            }
+        }
+    }
+}
+
 static void vph_update(void *opaque)
 {
     VphState *s = opaque;
@@ -332,6 +373,7 @@ static void vph_update(void *opaque)
     }
     vph_compose(s, surface_data(surf), W, H, R(0x144) & 1, 0, 2,
                 (R(0x404) & 1) ? 4 : 2, false);
+    vph_boxes(s, surface_data(surf), W, H, 0x5600);
     dpy_gfx_update_full(s->con);
 }
 
@@ -367,6 +409,7 @@ static void vph_hdmi_update(void *opaque)
     } else {
         vph_compose(s, dst, W, H, R(0x184) & 1, 1, 3,
                     (R(0x414) & 1) ? 4 : 2, true);
+        vph_boxes(s, dst, W, H, 0x6600);
     }
     dpy_gfx_update_full(s->hdmi_con);
 }
