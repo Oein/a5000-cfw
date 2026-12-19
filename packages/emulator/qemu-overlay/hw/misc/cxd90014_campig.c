@@ -61,6 +61,21 @@
  *   one-shots (1336 x 202 = 10 ms, 1336 x 7868 = 389 ms, RE_CAPTURE_
  *   COMPLETION §2.1); the [1 ms, 2 s] clamp and the 33367 us fallback for
  *   +0x220 = 0 are emulator choices.
+ *   Reservation (docs/RE/flash/0002 "Sgc1 reservation"): modes 3/4 write
+ *   +0x210 = 1 also when bit 0 is still set and only report 0x108
+ *   (436A7588..436A75B0), so a start write during a frame reserves the next
+ *   one.  Event A moves callback 2 from the "next" to the "current" slot.
+ *   The flash prefire job reserves step 2 within the 20 ms frame of step 1
+ *   and needs a callback for both, so with +0x208 bit 0 = 1 (mode 3) event A
+ *   belongs to the frame start: raised one line in.  hypothesis: what
+ *   +0x224 = V-1 means then; mode 4 (bit 0 = 0) keeps A at that line.
+ *   In those mode-3 frames the armed paths of units 0/1 complete at the frame
+ *   boundary instead of on the free-running tick (GPIO "oneshot").  The
+ *   CamCore object has one completion slot (+0x84, 43A408AA) and each
+ *   prefire step refills it right after event B, so the completion of a job
+ *   armed in a frame has to come with that frame's end.  Completing at the
+ *   start too covers a job armed just before a late start write; that part
+ *   only compensates for emulated guest latency.
  * CamCore::Iif 0x400..0x4FF (RE_CAPTURE_COMPLETION §3/§5.3): +0x410 bit 0
  *   is the input-frame run bit, set only by software (Iif start 436A5BD4,
  *   436A5C64 -> 43A45CF4).  CamCore start 43A40058 returns 0x208 while it
@@ -111,9 +126,12 @@ struct CamPigState {
     QEMUTimer *sg;
     bool sg_run;
     qemu_irq long_sg_active;
+    qemu_irq oneshot[2];                /* mode-3 frame running, to units 0/1 */
+    bool follow_sg;                     /* units 0/1: paths follow that frame */
     bool hold_armed_completion;
     bool sweep_sync;
     bool sg_b;                          /* next event is the frame end */
+    bool sg_next;                       /* a start write reserved a frame */
     bool sg_hold;                       /* frame end waits for the A ack */
     int64_t sg_t0;                      /* frame start, ns */
     int64_t sg_len, sg_a;               /* frame length, event A offset */
@@ -135,6 +153,13 @@ static void iif_frame_end(CamPigState *s)
     }
 }
 
+static void sg_oneshot(CamPigState *s, bool active)
+{
+    for (int i = 0; i < 2; i++) {
+        qemu_set_irq(s->oneshot[i], active);
+    }
+}
+
 static void sg_frame_start(CamPigState *s, int64_t t0)
 {
     uint32_t v = (R(0x220) >> 16) + 1, h = (R(0x220) & 0xFFFF) + 1;
@@ -147,14 +172,18 @@ static void sg_frame_start(CamPigState *s, int64_t t0)
         s->sg_len = muldiv64((uint64_t)v * h, NANOSECONDS_PER_SECOND, SG_HZ);
         s->sg_a = muldiv64((uint64_t)l * h, NANOSECONDS_PER_SECOND, SG_HZ);
     }
+    if (!(R(0x210) & 0x100) && (R(0x208) & 1)) {
+        s->sg_a = muldiv64(h, NANOSECONDS_PER_SECOND, SG_HZ);
+    }
     s->sg_len = MAX(MIN(s->sg_len, 2 * NANOSECONDS_PER_SECOND),
                     SCALE_MS);
     s->sg_a = MIN(s->sg_a, s->sg_len);
     s->sg_t0 = t0;
-    s->sg_b = false;
+    s->sg_b = s->sg_next = false;
     s->sg_run = true;
     qemu_set_irq(s->long_sg_active,
                  R(0x210) == 1 && v == 1336 && h == 7868 && l == 1335);
+    sg_oneshot(s, !(R(0x210) & 0x100) && (R(0x208) & 1));
     trace_cxd_campig_sg_start(s->base, R(0x210), v, h, l, s->sg_len / 1000);
     timer_mod(s->sg, t0 + s->sg_a);
 }
@@ -199,16 +228,37 @@ static void sg_frame_end(CamPigState *s)
 
     s->sg_hold = false;
     iif_frame_end(s);
+    sg_oneshot(s, false);
     s->st4c |= 1;                       /* event B */
     trace_cxd_campig_sg_event(s->base, 'B');
     qemu_set_irq(s->long_sg_active, 0);
-    if (R(0x210) & 0x100) {
+    if ((R(0x210) & 0x100) || s->sg_next) {
         sg_frame_start(s, MAX(s->sg_t0 + s->sg_len, now));
     } else {
         R(0x210) &= ~1u;                /* one-shot done */
         s->sg_run = false;
     }
     pig_update(s);
+}
+
+static void pig_complete(CamPigState *s)
+{
+    if (s->armed && !s->hold_armed_completion) {
+        trace_cxd_campig_frame(s->base, s->armed);
+        s->st48 |= s->armed;
+        s->armed = 0;
+        pig_update(s);
+    }
+}
+
+static void pig_oneshot(void *opaque, int line, int level)
+{
+    CamPigState *s = opaque;
+
+    if (s->follow_sg != !!level) {
+        s->follow_sg = level;
+        pig_complete(s);
+    }
 }
 
 static void pig_vd(void *opaque)
@@ -218,11 +268,8 @@ static void pig_vd(void *opaque)
     if (s->input_unit && !s->sg_run) {
         iif_frame_end(s);
     }
-    if (s->armed && !s->hold_armed_completion) {
-        trace_cxd_campig_frame(s->base, s->armed);
-        s->st48 |= s->armed;
-        s->armed = 0;
-        pig_update(s);
+    if (!s->follow_sg) {
+        pig_complete(s);
     }
     qemu_irq_pulse(s->frame);
     timer_mod(s->vd, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -292,10 +339,13 @@ static void pig_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
         if (s->input_unit) {
             if ((v & 1) && !s->sg_run) {
                 sg_frame_start(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            } else if (v & 1) {
+                s->sg_next = true;
             } else if (!(v & 1) && s->sg_run) {
                 timer_del(s->sg);
-                s->sg_run = s->sg_hold = false;
+                s->sg_run = s->sg_hold = s->sg_next = false;
                 trace_cxd_campig_sg_stop(s->base);
+                sg_oneshot(s, false);
                 qemu_set_irq(s->long_sg_active, 0);
             }
         }
@@ -339,9 +389,11 @@ static void pig_reset(DeviceState *dev)
     memset(s->r, 0, sizeof(s->r));
     s->st48 = s->st4c = s->armed = 0;
     timer_del(s->sg);
-    s->sg_run = s->sg_b = s->sg_hold = false;
+    s->sg_run = s->sg_b = s->sg_hold = s->sg_next = false;
     s->hold_armed_completion = false;
+    s->follow_sg = false;
     qemu_set_irq(s->long_sg_active, 0);
+    sg_oneshot(s, false);
     timer_mod(s->vd, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               FRAME_US * SCALE_US);
 }
@@ -359,6 +411,8 @@ static void pig_init(Object *obj)
     qdev_init_gpio_out(DEVICE(obj), &s->frame, 1);
     qdev_init_gpio_out_named(DEVICE(obj), &s->long_sg_active,
                             "long-sg-active", 1);
+    qdev_init_gpio_out_named(DEVICE(obj), s->oneshot, "oneshot", 2);
+    qdev_init_gpio_in_named(DEVICE(obj), pig_oneshot, "follow-oneshot", 1);
     qdev_init_gpio_in_named(DEVICE(obj), pig_hold_armed_completion,
                            "hold-armed-completion", 1);
     s->vd = timer_new_ns(QEMU_CLOCK_VIRTUAL, pig_vd, s);

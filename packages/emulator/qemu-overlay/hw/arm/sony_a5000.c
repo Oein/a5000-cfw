@@ -229,6 +229,7 @@ struct A5KMachineState {
     bool handoff_live;              /* blob holds a live page copy */
     bool ss_after_stage1;           /* SS chosen: snapshot after stage 1 */
     bool flash_up;                  /* flash head popped up (key F) */
+    bool flash_prefire;             /* -M flash-prefire: capture-time flash */
     bool panel_flipped;
     bool key_panel;
     GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
@@ -1068,15 +1069,41 @@ static bool a5k_ca_xfer(A5KMachineState *s, int ch, uint8_t *buf, int len)
     return false;
 }
 
+/*
+ * Capture with flash (-M flash-prefire=on), docs/RE/flash/0002 "Capture-time
+ * readiness".  CaptureStartRes data[1] bit 0 = flash ready; the engine then
+ * answers with CaptureSettingNotfy data[1] bit 7 = prelight (mode 1..3) and
+ * waits [V: static and live]:
+ *   6 PrefireStartNotify ->, 7 PrefireStartRes <-, 9 PrefireEnableNotify ->,
+ *   (prelight read-out) 8 MainfireValueNotify <-, then 2 and 10 as for an
+ *   exposure without flash.
+ * A pipeline step with readout type 3 takes another 9 after its 8.
+ * Payloads are zero, i.e. no prelight contribution [H].
+ */
+static void a5k_ca_exposure_info(A5KMachineState *s)
+{
+    /* FocalLengthNotify, PupilPositionNotify */
+    a5k_ca_post(s, 2, 0, a5k_ca_room(0x53), SCALE_MS);
+    a5k_ca_post(s, 10, 0, 10, SCALE_MS);
+}
+
 /* a CPU -> micro command arrived: the micro's next step */
 static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
                             int len)
 {
     if (cmd == 1) {
         memcpy(s->ca_setting, d, MIN(len, (int)sizeof(s->ca_setting)));
-        /* CaptureSettingNotfy -> FocalLengthNotify, PupilPositionNotify */
-        a5k_ca_post(s, 2, 0, a5k_ca_room(0x53), SCALE_MS);
-        a5k_ca_post(s, 10, 0, 10, SCALE_MS);
+        if (s->flash_prefire && len > 1 && (d[1] & 0x80)) {
+            a5k_ca_post(s, 6, 0, a5k_ca_room(0x18), SCALE_MS);
+            a5k_ca_post(s, 7, 2, 4, SCALE_MS);
+            return;
+        }
+        a5k_ca_exposure_info(s);
+    } else if (cmd == 7) {
+        a5k_ca_post(s, 9, 0, a5k_ca_room(1), SCALE_MS);
+        a5k_ca_post(s, 8, 2, 10, SCALE_MS);
+    } else if (cmd == 8) {
+        a5k_ca_exposure_info(s);
     }
 }
 
@@ -1129,7 +1156,13 @@ static void a5k_ca_request(A5KMachineState *s)
      * CaptureStartRes (accepted), then fetch CaptureSettingNotfy.
      * Payload lengths: a5k_ca_room().
      */
+    int slot = s->ca_qn;
+
     a5k_ca_post(s, 0, 0, a5k_ca_room(15), SCALE_MS);
+    if (s->flash_prefire && s->flash_up && s->ca_qn > slot) {
+        /* the model has no charge time: a raised head is ready [H] */
+        s->ca_q[slot].data[1] |= 1;
+    }
     a5k_ca_post(s, 1, 2, 22, SCALE_MS);
 }
 
@@ -2897,7 +2930,7 @@ static void a5k_init(MachineState *ms)
         static const struct { hwaddr base; int irq; } pig[] = {
             { 0xF3000000, 36 }, { 0xF3100000, 37 }, { 0xF3120000, 35 },
         };
-        DeviceState *pig_unit0 = NULL;
+        DeviceState *pig_unit[2] = { NULL };
         for (int i = 0; i < ARRAY_SIZE(pig); i++) {
             dev = qdev_new("cxd90014-campig");
             qdev_prop_set_uint64(dev, "base", pig[i].base);
@@ -2910,12 +2943,18 @@ static void a5k_init(MachineState *ms)
             qdev_connect_gpio_out(dev, 0, i < 2 ?
                                   qdev_get_gpio_in(aif[i], 0) :
                                   qdev_get_gpio_in(sif, 0));
-            if (i == 0) {
-                pig_unit0 = dev;
-            } else if (i == 2) {
+            if (i < 2) {
+                pig_unit[i] = dev;
+            } else {
+                for (int k = 0; k < 2; k++) {
+                    qdev_connect_gpio_out_named(
+                        dev, "oneshot", k,
+                        qdev_get_gpio_in_named(pig_unit[k],
+                                               "follow-oneshot", 0));
+                }
                 qdev_connect_gpio_out_named(
                     dev, "long-sg-active", 0,
-                    qdev_get_gpio_in_named(pig_unit0,
+                    qdev_get_gpio_in_named(pig_unit[0],
                                            "hold-armed-completion", 0));
             }
         }
@@ -3377,6 +3416,16 @@ static void a5k_set_smcf(Object *o, const char *v, Error **errp)
  * recomputed.  Used to locate which slot-A fields carry which inputs; never
  * set by default.
  */
+static bool a5k_get_flash_prefire(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->flash_prefire;
+}
+
+static void a5k_set_flash_prefire(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->flash_prefire = enabled;
+}
+
 static bool a5k_get_ccnr_gray(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->ccnr_gray;
@@ -3723,6 +3772,10 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "sd-card",
         "SD slot card switch at run time (qom-set /machine sd-card on|off); "
         "pair with HMP eject -f sd0 / change sd0 FILE for the medium");
+    object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
+                                   a5k_set_flash_prefire);
+    object_class_property_set_description(oc, "flash-prefire",
+        "flash ready at capture and the prefire command exchange");
     object_class_property_add_bool(oc, "ccnr-gray", a5k_get_ccnr_gray,
                                    a5k_set_ccnr_gray);
     object_class_property_set_description(oc, "ccnr-gray",

@@ -211,6 +211,11 @@ board for that instance). Units 0xF3000000/0xF3100000 keep today's behaviour exc
   `+0x4C` never set).
 
 ### 5.2 Sgc1 sync generator (0xF3120000 only)
+> **Correction (2026-12-19).** Three rules below changed. A start write during a frame reserves the next frame. In
+> mode 3 (`+0x208` bit 0 = 1) event A comes one line after the frame start. In those frames the armed paths of units
+> 0/1 complete at the frame boundary, not on the 33 367 µs tick. Evidence: the last section of
+> [flash/0002](<../flash/0002. popup-charge-ready-path.md>). Mode 4 and live view are unchanged.
+
 State: `running` (= `+0x210` bit 0), frame start time, a QEMU timer.
 * Clock **27 MHz** (H). `V = (R(0x220) >> 16) + 1`, `H = (R(0x220) & 0xFFFF) + 1`, frame = `V·H / 27` µs
   (live 33 367 µs). Clamp to [1 ms, 2 s] and fall back to 33 367 µs if `+0x220` is 0 (hypothesis: the clamp).
