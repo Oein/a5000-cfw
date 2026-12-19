@@ -186,7 +186,11 @@ Fill (0x13): +0x18 width (pixels), +0x1C lines, +0x20 pitch, +0x44 output, +0x68
 - Bus addresses map as PA = 0x80000000 + (bus & 0x1FFFFFFF).
 - **Header lookup:**
   - The model searches the 1 KiB below the output (or input) for a DQT that parses through SOS.
-  - The last header found is kept for later strips and for the sort, whose output follows other data.
+  - The last header found is kept for the sort, whose output follows other data.
+- **Strip (0x19):** geometry and quantisers come from the command buffer (+0x18, +0x1C, +0x80, +0xC0), so a strip needs
+  no header. Before 2026-12-19 the model looked for one. The first strip of the first capture goes to the second stream,
+  has no header below it, and was wrongly reported as full (status 0x80). The firmware then moved to the next quality
+  level ([imaging/0016](<../imaging/0016. framing-crop-jpeg-tables-and-makernote-bytes.md>), section 2).
 - **Encode (0x14 / 0x16):**
   - It writes a baseline scan with the header's own Huffman and Q tables, then `FF D9`.
   - The picture is synthetic: neutral chroma, a luma ramp from left to right, and a checker of 4×4-MCU tiles. Every

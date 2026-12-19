@@ -836,8 +836,8 @@ hashes. LibRaw unpacked the ARW at 5504 × 3656. Lever OFF
 reached native suspension and all four original SD media
 records retained their hashes.
 
-The next cold clone on that binary selected APL route 0
-while its CamCore/RC atlas used route 1. Native route-0 VFX
+The next cold clone on that binary selected APL route 0,
+and its CamCore/RC atlas also used route 0 (imaging/0016). Native route-0 VFX
 transport completed the 24-, 72- and 64-pixel jobs and the
 stock firmware saved one JPEG/ARW pair with the same decode
 results as the route-1 run. Lever OFF reached suspended and
