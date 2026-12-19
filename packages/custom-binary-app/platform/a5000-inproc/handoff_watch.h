@@ -1,0 +1,41 @@
+// When has a stock view that we handed the screen to closed again? Pure logic, no engine access, so
+// test/host/handoff_watch_test.cpp can replay recorded funcMode traces.
+#pragma once
+
+// Stock views: playback 21, menu / DISP info 23, Enlarge Image 22, Specify Printing 2 (menu/0012 s3.8).
+static inline bool funcModeIsStockView(int m) { return m == 21 || m == 23 || m == 22 || m == 2; }
+// Shooting funcModes: 1, P/A/S/M 3..6, iAuto 7, SCN 8, 9..11, Panorama 12 (camera/0001), Movie P/A/S/M
+// 14..17 (settings/0006).
+static inline bool funcModeIsShooting(int m) { return m == 1 || (m >= 3 && m <= 12) || (m >= 14 && m <= 17); }
+
+struct HandoffWatch {
+    enum Result { WAIT, CLOSED, MISSED, NOTHING, TIMEOUT };
+    int  pre, item;             // funcMode at the hand-off, funcMode the stock view ran in
+    bool saw, back;             // the view came up; it looks closed now
+    long start, backSince, missedSince;
+
+    void begin(int mode, long now) {
+        pre = mode; item = -1; saw = back = false; start = now; backSince = missedSince = 0;
+    }
+    // m: funcMode (-1 unknown). foreign: an Android view is in front. moved: the current view is not the
+    // one from begin().
+    Result step(int m, bool foreign, bool moved, long now, long timeoutMs) {
+        bool view = funcModeIsStockView(m) || foreign;
+        if (!saw && (moved || view || (m >= 0 && pre >= 0 && m != pre))) { saw = true; item = m; }
+        // The first change can be the shooting mode itself instead of the view: a mode change that was
+        // still landing, or a Shooting Mode screen that opened and closed while the worker was stalled
+        // (menu/0012 s6). Take the view's own funcMode once it shows, and treat a settled shooting mode
+        // as a closed view. If the view opens later after all, the funcMode gate steps back for it.
+        if (saw && funcModeIsStockView(m) && funcModeIsShooting(item)) item = m;
+        back = saw && !view && !moved && m >= 0 && m != item;
+        bool missed = saw && !view && !moved && m == item && funcModeIsShooting(m);
+        if (!back) backSince = 0; else if (!backSince) backSince = now;
+        if (!missed) missedSince = 0; else if (!missedSince) missedSince = now;
+        if (back && now - backSince >= 400) return CLOSED;          // debounce view-to-view transitions
+        if (missed && now - missedSince >= 4000) return MISSED;
+        if (!saw && now - start >= 4000) return NOTHING;            // the item opened no screen
+        // Fail-safe, only with an unreadable funcMode: while a stock view is up the panel and the keys are
+        // with the stock camera, which is the safe state, and a user may take long in a Date/Time screen.
+        return m < 0 && now - start >= timeoutMs ? TIMEOUT : WAIT;
+    }
+};
