@@ -132,6 +132,7 @@ struct AifState {
     bool lv_sweep_vertical;
     bool vfx_primary_irq;
     bool lv_c_warned;
+    bool movie_layer;               /* decoded movie picture to the layer */
     bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
     uint32_t review_buffers[4];
     uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
@@ -288,14 +289,17 @@ static uint8_t lv_sample(AifState *s, uint32_t x, uint32_t y,
 
 static uint32_t aif_bus_rd(uint64_t a);
 
-/* The RC output codec 0xF388E000 compresses rows of @bytes (stored). */
-static bool aif_rc_ycc(AifState *s, uint32_t bytes)
+/* The output codec at @unit compresses rows of @bytes (stored). */
+static bool aif_ycc_output(AifState *s, uint64_t unit, uint32_t bytes)
 {
-    const uint64_t unit = 0xf388e000;
-
     return s->yc_codec && !(bytes % CXD_YCC_BLOCK) &&
            !(aif_bus_rd(unit + CXD_YCC_BYPASS) & 1) &&
            aif_bus_rd(unit + CXD_YCC_BYTES) == bytes;
+}
+
+static bool aif_rc_ycc(AifState *s, uint32_t bytes)
+{
+    return aif_ycc_output(s, 0xf388e000, bytes);
 }
 
 /* Scene colour for the compressed YC output, same geometry as lv_sample. */
@@ -1465,6 +1469,75 @@ static void aif_mark_spica_output(AifState *s)
     cpu_physical_memory_write(0x80000000ull + addr, marker, size);
 }
 
+/*
+ * Movie playback: PCP unit 0 (0xF3480000) reads a decoded picture and the
+ * AIF group's channel 3 stores it as the layer surface.  Registers used:
+ * PCP +0x44 size, +0x50 bytes per row and rows, +0x110 luma, +0x118 chroma,
+ * +0x158/+0x160 luma window.  The source is 4:2:0 with separate fields, each
+ * half of a 1920x1088 allocation (the SA0 decoder's layout).
+ */
+static void aif_movie_move(AifState *s)
+{
+    enum { pcp = 0xf3480000, writer = 0xf3802000, field = 1920 * 1088 / 2 };
+    uint32_t size = aif_bus_rd(pcp + 0x44);
+    uint32_t width = size >> 16, lines = size & 0xffff;
+    uint32_t bytes = R(CH(3) + 0x24), to = R(CH(3) + 0x20);
+    uint32_t luma = aif_bus_rd(pcp + 0x110);
+    uint32_t chroma = aif_bus_rd(pcp + 0x118);
+    uint32_t pitch = ROUND_UP(width, 16);
+    uint32_t end = aif_bus_rd(pcp + 0x160);
+    uint8_t row[1920] = { 0 }, uv[1920], out[1920];
+
+    if (!s->movie_layer || s->base != 0xf3800000 ||
+        R(CH(0)) != 0x803 || R(CH(3)) != 3 ||
+        R(CH(0) + 0x20) != 0x60000000 || R(CH(0) + 0x24) != 2 * bytes ||
+        R(CH(0) + 0x2c) != lines - 1 || R(CH(3) + 0x28) ||
+        R(CH(3) + 0x2c) != lines - 1 ||
+        aif_bus_rd(0xf3801100) != 0x10000009 ||
+        !(aif_bus_rd(pcp + 0x10) & 1) ||
+        aif_bus_rd(pcp + 0x50) != (bytes << 16 | lines)) {
+        return;
+    }
+    if (!width || !lines || lines > 1088 || bytes > sizeof(row) ||
+        bytes < width || bytes % CXD_YCC_PIXELS || pitch > sizeof(row) ||
+        luma < 0x100000 || luma < aif_bus_rd(pcp + 0x158) ||
+        end > 0x20000000 || end <= luma || end - luma < 2 * field ||
+        chroma < 0x100000 || chroma > 0x20000000 - field ||
+        to < 0x80100000 || to > 0xa0000000 - lines * bytes) {
+        qemu_log_mask(LOG_UNIMP, "cxd90014-aif: movie layer %ux%u row %u "
+                      "luma %08x chroma %08x not moved\n", width, lines,
+                      bytes, luma, chroma);
+        return;
+    }
+
+    bool ycc = aif_ycc_output(s, writer, bytes);
+    for (uint32_t y = 0; y < lines; y++) {
+        uint64_t from = 0x80000000ull + luma + (y & 1) * field +
+                        (y / 2) * pitch;
+
+        cpu_physical_memory_read(from, row, width);
+        if (ycc) {
+            uint32_t cy = y / 2;        /* one chroma row for two rows */
+
+            memset(uv, 128, sizeof(uv));
+            cpu_physical_memory_read(0x80000000ull + chroma +
+                                     (cy & 1) * (field / 2) +
+                                     (cy / 2) * pitch, uv, width);
+            for (uint32_t x = 0; x < bytes; x += CXD_YCC_PIXELS) {
+                uint8_t px[2 * CXD_YCC_PIXELS];
+
+                for (uint32_t i = 0; i < CXD_YCC_PIXELS; i++) {
+                    px[2 * i] = uv[x + i];
+                    px[2 * i + 1] = row[x + i];
+                }
+                cxd_ycc_pack(px, out + x);
+            }
+        }
+        cpu_physical_memory_write((uint64_t)to + y * bytes, ycc ? out : row,
+                                  bytes);
+    }
+}
+
 static void aif_complete(AifState *s)
 {
     if (!s->busy) {
@@ -1499,6 +1572,7 @@ static void aif_complete(AifState *s)
     }
     if ((s->base == 0xf3800000 || s->base == 0xf3900000) && s->busy == 9) {
         aif_vfx_photo_move(s);
+        aif_movie_move(s);
     }
     aif_raw_still_frame(s);
     aif_ccnr_rc_crop(s);
@@ -1898,6 +1972,7 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
+    DEFINE_PROP_BOOL("movie-layer", AifState, movie_layer, false), /* board */
     DEFINE_PROP_BOOL("yc-codec", AifState, yc_codec, false), /* board */
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
     DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */

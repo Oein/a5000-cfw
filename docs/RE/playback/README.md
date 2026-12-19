@@ -1,12 +1,13 @@
 # docs/RE/playback
 
-Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 3 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
+Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 4 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
 
 | No. | Title | One-line summary |
 |---|---|---|
 | 0001 | [video-playback](<0001. video-playback.md>) | Movie playback pipeline: container (AVCHD/MP4) → InfraMovieDecoder → SA ZIMA (AVC) → VDF YUV pin → VPH ch51, audio SA codecs, transport/control panel, route-b integration model |
 | 0002 | [raw-gallery-thumbnail](<0002. raw-gallery-thumbnail.md>) | Gallery data model (MprIf/ObjMedia/AV index DB), funcMode-21 views (ViewIndexPb/ViewSinglePb), RAW thumbnail/preview = embedded ScreenNail (not a re-develop), InfraCacheMgr thumbnail cache, route-b integration model |
 | 0003 | [stock-browser-position](<0003. stock-browser-position.md>) | Reading the stock browser's groups, item counts and current content; why a stock screen cannot yet be opened at a chosen file |
+| 0004 | [end-of-stream-and-stop-contract](<0004. end-of-stream-and-stop-contract.md>) | What the DSPs owe the firmware at the end of a clip and after MENU: the video stop answer does not wait for queued pictures, audio replies `0x68`, `0x66`, `0x72`. Implemented as `-M movie-play=on`; natural end, MENU, pause and resume work for MP4. AVCHD does not play yet |
 | — | [movie/0003 §2](../movie/<0003. record-dataflow-and-playback-paths.md>) | **D3** two-path split: Path A on-camera gallery = `ObjPlayerMprAcsr::PlayMovie/PlayStillSingle`→libmpr/AviMMgr→ch51 (intra-im.elf, no SDCom); Path B = SDCom Player factory `Decode/Display/Record/DetectFace` (still-only, category 5). **Movie playback: zero SDCom surface** (precise negative) |
 
 ## Key conclusions (summary)

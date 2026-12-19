@@ -76,6 +76,7 @@
 #include "qom/object.h"
 #include "exec/cpu-common.h"      /* cpu_physical_memory_read (buffer observation) */
 #include "trace.h"
+#include <zlib.h>
 
 /*
  * Buffer observation (1:1 request/response strategy, docs/RE/subsystems/0005).
@@ -140,6 +141,52 @@ typedef struct CxdSaAacSetup {
     CxdSaAacRing reports;
 } CxdSaAacSetup;
 
+#define SA_AVCD_RECORD  0x120
+#define SA_AVCD_QUEUE   10
+#define SA_AVCD_GOP_MAX 64
+
+typedef struct SaAvcPicture {
+    uint32_t head, next, size;      /* ring offsets, bytes incl. lengths */
+    uint32_t hash;
+    int frame;                      /* display index within the group */
+    bool second_field;
+} SaAvcPicture;
+
+typedef struct SaAvcQueued {
+    uint8_t record[SA_AVCD_RECORD];
+    uint32_t width, height;
+    GBytes *pixels;
+} SaAvcQueued;
+
+/* H.264 playback decoder, cxd90014_sa_avcdec.c.inc */
+typedef struct SaAvcDec {
+    QEMUTimer *timer;
+    uint32_t table;
+    uint32_t es_base, es_size, width, height;
+    GByteArray *parameters;         /* SPS and PPS, Annex B */
+    SaAvcPicture pictures[SA_AVCD_GOP_MAX];
+    unsigned count, decoded, submitted;
+    GBytes *pixels;                 /* decoded group, display order */
+    SaAvcQueued queue[SA_AVCD_QUEUE];
+    unsigned head, queued, slot, published;
+    uint32_t refused;
+} SaAvcDec;
+
+/* AAC playback decoder, cxd90014_sa_aacdec.c.inc */
+typedef struct SaAacDec {
+    uint32_t workspace;
+    CxdSaAacSetup rings;
+    uint32_t last_poll, heartbeat;
+    unsigned reply;
+    bool playing, silent, ended, cut, resume, stop;
+    uint32_t cut_at, resume_at, stop_at;    /* samples since start */
+    uint32_t progress, consumed;
+    uint32_t pcm_write, pcm_read;   /* ring offsets */
+    GByteArray *history;            /* ADTS, last two access units */
+    GByteArray *held;               /* decoded samples not yet published */
+    uint32_t last[2];
+} SaAacDec;
+
 struct CxdSaState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
@@ -198,6 +245,10 @@ struct CxdSaState {
     CxdSaAacSetup aac_setup;
     uint32_t avc_report_count;
     bool avc_drained;                   /* command 3: all output is out */
+    bool avc_decode;
+    bool aac_decode;
+    SaAvcDec avcdec;
+    SaAacDec aacdec;
     uint8_t id[SA_IDLEN];
 };
 
@@ -223,6 +274,8 @@ static int sa_src_reg(hwaddr w, hwaddr *reg)
 }
 
 static bool sa_vertical_stitch(CxdSaState *s, bool write_pixels);
+static void sa_avcd_start(CxdSaState *s);
+static bool sa_aacd_boot(CxdSaState *s);
 
 static void sa_done(void *opaque)
 {
@@ -271,6 +324,9 @@ static void sa_done(void *opaque)
         if (s->sa3_aac_setup || s->sa3_aac_heartbeat) {
             s->sa3_aac_shared = R(0x210);
         }
+    }
+    if (sa_aacd_boot(s)) {
+        s->factor[2] |= 0x80;
     }
     sa_update(s);
 }
@@ -689,6 +745,8 @@ static void sa_start(CxdSaState *s)
     s->aac_sample_count = 0;
     s->aac_status_index = 0;
     s->audio_ac3_active = false;
+    s->aacdec.workspace = 0;
+    sa_avcd_start(s);
     s->starts++;
     trace_cxd_sa_start(s->index, s->starts, R(SA_ENTRY), R(SA_PROG),
                        R(SA_MBOX_A), R(SA_MBOX_A + 4), R(SA_MBOX_A + 8),
@@ -2200,12 +2258,19 @@ static void sa_aac_handle_codec(CxdSaState *s)
     }
 }
 
+#include "cxd90014_sa_avcdec.c.inc"
+#include "cxd90014_sa_aacdec.c.inc"
+
 static void zj_done(CxdSaState *s, int ch)
 {
     uint32_t w0 = R(zj_mbox[ch]), w1 = R(zj_mbox[ch] + 4);
     unsigned type = (w0 >> 8) & 0xFF;
 
     s->zj_busy[ch] = false;
+    if (ch == 2 && sa_aacd_service(s)) {
+        R(SA_DOORBELL) &= ~0x000000FFu;
+        return;
+    }
     if (ch == 2 && s->sa3_aac_shared) {
         sa_aac_service_heartbeat(s);
         if (s->sa3_aac_setup &&
@@ -3098,6 +3163,11 @@ static void sa_write_word(CxdSaState *s, hwaddr w, uint32_t v, uint32_t m)
         return;
     }
     case SA_RUN:
+        R(w) = (R(w) & ~m) | (v & m);
+        if ((m & 1) && !(v & 1)) {
+            sa_avcd_reset(s);
+        }
+        return;
     case SA_PROG:
     case 0x01C:
     case SA_ENTRY:
@@ -3198,6 +3268,8 @@ static void sa_reset(DeviceState *dev)
     s->aac_sample_count = 0;
     s->aac_status_index = 0;
     s->audio_ac3_active = false;
+    sa_avcd_reset(s);
+    sa_aacd_reset(s);
     sa_update(s);
 }
 
@@ -3253,12 +3325,16 @@ static void sa_init(Object *obj)
     s->zj_t[0] = timer_new_ns(QEMU_CLOCK_VIRTUAL, zj_timer_a, s);
     s->zj_t[1] = timer_new_ns(QEMU_CLOCK_VIRTUAL, zj_timer_b, s);
     s->zj_t[2] = timer_new_ns(QEMU_CLOCK_VIRTUAL, zj_timer_c, s);
+    s->avcdec.timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, sa_avcd_poll, s);
 }
 
 static void sa_finalize(Object *obj)
 {
     CxdSaState *s = CXD_SA(obj);
     g_free(s->mosaic);
+    sa_avcd_reset(s);
+    sa_aacd_reset(s);
+    timer_free(s->avcdec.timer);
 }
 
 static const Property sa_props[] = {
@@ -3287,6 +3363,8 @@ static const Property sa_props[] = {
     DEFINE_PROP_BOOL("avc-interlaced-fixture", CxdSaState,
                      avc_interlaced_fixture, false),
     DEFINE_PROP_BOOL("avc-mp4-spans", CxdSaState, avc_mp4_spans, false),
+    DEFINE_PROP_BOOL("avc-decode", CxdSaState, avc_decode, false),
+    DEFINE_PROP_BOOL("aac-decode", CxdSaState, aac_decode, false),
     DEFINE_PROP_BOOL("sa3-install-source-c", CxdSaState,
                      sa3_install_source_c, false),
     DEFINE_PROP_BOOL("sa3-aac-setup", CxdSaState, sa3_aac_setup, false),

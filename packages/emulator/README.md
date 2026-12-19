@@ -35,7 +35,7 @@ The `qemu/` directory is **not published**. It is rebuilt from upstream QEMU `v1
 ```
 Developers working in `qemu/` (branch `sony-a5000`) run `tools/export-qemu.sh` after each QEMU commit to refresh `qemu-overlay/` and the patch.
 SD card: `-drive if=sd` / `A5K_SD`.
-Machine options, appended to `run.sh` as extra `-M` arguments (e.g. `./run.sh -M rtc-lost=on`): `rtc-lost=on` = clock backup lost (first-boot area/date/time setup); `lens=none|ekit` = empty E-mount (default) or kit lens (power + handshake + the UART1 serial HLE, `../../docs/RE/emulator/RE_LENS_EMOUNT.md` §9); `shoot-mode=p|a|s|m|scn` = power up in that shooting mode instead of SCN (`../../docs/RE/emulator/RE_MODE_DIAL.md`); camera clock = QEMU RTC (`-rtc base=...`).
+Machine options, appended to `run.sh` as extra `-M` arguments (e.g. `./run.sh -M rtc-lost=on`): `rtc-lost=on` = clock backup lost (first-boot area/date/time setup); `lens=none|ekit` = empty E-mount (default) or kit lens (power + handshake + the UART1 serial HLE, `../../docs/RE/emulator/RE_LENS_EMOUNT.md` §9); `shoot-mode=p|a|s|m|scn` = power up in that shooting mode instead of SCN (`../../docs/RE/emulator/RE_MODE_DIAL.md`); camera clock = QEMU RTC (`-rtc base=...`). `movie-play=on` = H.264 and AAC decoders for MP4 playback in the stock gallery (host `ffmpeg` and `ffprobe` do the decoding, `../../docs/RE/playback/0004. end-of-stream-and-stop-contract.md` §9; add `yc-codec=on` for colour).
 
 ### Keys (QEMU window)
 | Host key | Camera button | Emulated hardware path |
