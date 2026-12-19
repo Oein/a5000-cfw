@@ -26,6 +26,12 @@
  * lines per field; doubled for the interlaced formats of +0x410 [18:16]).
  * Without a signal console 1 shows a dark "no signal" surface.
  *
+ * yc-codec=on (board: -M yc-codec=on): a 1 B/px YUV layer holds 2:1
+ * compressed YC 4:2:2 (hw/misc/cxd90014_ycc.h).  Codec units: panel
+ * 0xF3442000, line 0xF3443000; the layer is expanded while the unit is not
+ * bypassed (+0x24 = 0) and is set up for the channel's row (+0x28).
+ * Without the option the bytes are shown as grey luma, as before.
+ *
  * Test images go through guest memory: -global cxd90014-aif.lv-source=...
  * fills the buffer at the resize output (hw/dma/cxd90014_aif.c).
  */
@@ -33,6 +39,7 @@
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/misc/cxd90014_ycc.h"
 #include "hw/qdev-properties.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
@@ -65,6 +72,7 @@ struct VphState {
     bool syshs_frame_pulse;
     bool sysv_subcount;
     bool zebra_preview;
+    bool yc_codec;
 };
 
 #define R(o) (s->vph[(o) / 4])
@@ -200,20 +208,39 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
         }
         uint32_t row_bytes = split_line ? 2 * line_half : lb;
 
+        /* Compressed layer: one stored byte per pixel (cxd90014_ycc.h). */
+        uint32_t unit = ky == 0 ? 0x2000 : 0x3000;
+        bool packed = s->yc_codec && !yc && !(lb % CXD_YCC_BLOCK) &&
+                      !(R(unit + CXD_YCC_BYPASS) & 1) &&
+                      R(unit + CXD_YCC_BYTES) == lb;
+        if (packed) {
+            uint32_t pad = ky == 0 ? (R(0x424) >> 16) & 0xff : 0;
+
+            yw = pad < lb ? lb - pad : lb;
+            yc = true;
+        }
+
         /* Stock LCD IRE window. The stripe geometry is a test pattern. */
         uint32_t zebra_ctrl = R(0x5120);
-        bool zebra = s->zebra_preview && ky == 0 && !yc &&
+        bool zebra = s->zebra_preview && ky == 0 && (!yc || packed) &&
                      (R(0x144) >> 24) == 1 && (zebra_ctrl & BIT(20));
         uint8_t zebra_min = zebra_ctrl;
         uint8_t zebra_max = zebra_ctrl >> 8;
 
         if (base && lb && lb <= 8192 && lines < 4096) {
-            g_autofree uint8_t *row = g_malloc(MAX(lb, row_bytes));
+            g_autofree uint8_t *row = g_malloc(MAX(2 * lb, row_bytes));
+            g_autofree uint8_t *code = packed ? g_malloc(lb) : NULL;
             for (uint32_t y = 0; y < H; y++) {
                 uint32_t sy = (uint64_t)y * lines / H;
                 address_space_read(&address_space_memory,
                                    base + (uint64_t)sy * pitch,
-                                   MEMTXATTRS_UNSPECIFIED, row, lb);
+                                   MEMTXATTRS_UNSPECIFIED,
+                                   packed ? code : row, lb);
+                if (packed) {
+                    for (uint32_t x = 0; x < lb; x += CXD_YCC_BLOCK) {
+                        cxd_ycc_unpack(code + x, row + 2 * x);
+                    }
+                }
                 if (split_line) {
                     address_space_read(&address_space_memory,
                                        aux_base + (uint64_t)sy * aux_pitch +
@@ -225,6 +252,10 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
                     if (yc) {
                         uint32_t px = (uint64_t)x * yw / W, p = px & ~1u;
                         int l = row[px * 2 + 1];
+                        if (zebra && l >= zebra_min && l <= zebra_max &&
+                            ((x + y) & 4)) {
+                            l /= 4;
+                        }
                         int cb = row[p * 2] - 128, cr = row[p * 2 + 2] - 128;
                         int r = l + (1402 * cr) / 1000;
                         int g = l - (344 * cb + 714 * cr) / 1000;
@@ -470,6 +501,7 @@ static const Property vph_properties[] = {
     DEFINE_PROP_BOOL("syshs-frame-pulse", VphState, syshs_frame_pulse, false),
     DEFINE_PROP_BOOL("sysv-subcount", VphState, sysv_subcount, false),
     DEFINE_PROP_BOOL("x-zebra-preview", VphState, zebra_preview, false),
+    DEFINE_PROP_BOOL("yc-codec", VphState, yc_codec, false),
 };
 
 static void vph_class_init(ObjectClass *klass, const void *data)

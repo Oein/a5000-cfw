@@ -216,6 +216,7 @@ struct A5KMachineState {
                                      * loaded at runtime; docs/RE/emulator/RE_WARM_RESUME) */
     bool ac_power;
     bool ccnr_gray;
+    bool yc_codec;                  /* -M yc-codec: colour 1 B/px layers */
     bool ac_power_override;         /* Keep replayed power fields by default. */
     bool hdmi;                      /* -M hdmi=on|off: cable plugged */
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
@@ -2739,6 +2740,7 @@ static void a5k_init(MachineState *ms)
      * line output = console 1 (HMP: screendump FILE vph 1) */
     dev = qdev_new("cxd90014-vph");
     qdev_set_id(dev, g_strdup("vph"), &error_fatal);
+    qdev_prop_set_bit(dev, "yc-codec", s->yc_codec);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3440000);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, 0xF3402000);
@@ -2821,6 +2823,7 @@ static void a5k_init(MachineState *ms)
             qdev_prop_set_uint64(aif[i], "base", base);
             qdev_prop_set_uint32(aif[i], "nch", aifg[i].nch);
             qdev_prop_set_bit(aif[i], "frame-sync", i < 2);
+            qdev_prop_set_bit(aif[i], "yc-codec", s->yc_codec);
             if (base == 0xF3881000) {
                 /* RC output ch26 = nibble 3 writes the ch51 live-view
                  * buffer; debug lv-source frames go there only
@@ -3416,6 +3419,16 @@ static void a5k_set_smcf(Object *o, const char *v, Error **errp)
  * recomputed.  Used to locate which slot-A fields carry which inputs; never
  * set by default.
  */
+static bool a5k_get_yc_codec(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->yc_codec;
+}
+
+static void a5k_set_yc_codec(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->yc_codec = enabled;
+}
+
 static bool a5k_get_flash_prefire(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->flash_prefire;
@@ -3772,6 +3785,10 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "sd-card",
         "SD slot card switch at run time (qom-set /machine sd-card on|off); "
         "pair with HMP eject -f sd0 / change sd0 FILE for the medium");
+    object_class_property_add_bool(oc, "yc-codec", a5k_get_yc_codec,
+                                   a5k_set_yc_codec);
+    object_class_property_set_description(oc, "yc-codec",
+        "live-view / movie layer as 2:1 compressed YC 4:2:2 (colour panel)");
     object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
                                    a5k_set_flash_prefire);
     object_class_property_set_description(oc, "flash-prefire",

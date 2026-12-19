@@ -52,6 +52,10 @@
  * +0x28 skip after each line, +0x2C lines - 1, outer loops +0x30..+0x44).
  * file: is a binary PGM (P5, maxval <= 255), scaled nearest-neighbour to
  * the programmed geometry.  Default (empty): nothing is written.
+ *
+ * yc-codec=on (board: -M yc-codec=on) writes that buffer the way the RC
+ * does, as 2:1 compressed YC 4:2:2 (hw/misc/cxd90014_ycc.h).  bars are then
+ * in colour and file: also accepts a PPM (P6).
  */
 
 #include "qemu/osdep.h"
@@ -61,6 +65,7 @@
 #include "hw/sysbus.h"
 #include "hw/irq.h"
 #include "hw/misc/a5k_capture.h"
+#include "hw/misc/cxd90014_ycc.h"
 #include "hw/qdev-properties.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
@@ -127,6 +132,7 @@ struct AifState {
     bool lv_sweep_vertical;
     bool vfx_primary_irq;
     bool lv_c_warned;
+    bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
     uint32_t review_buffers[4];
     uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
     uint32_t rot_wait;              /* delays waited for the channel pair */
@@ -280,6 +286,67 @@ static uint8_t lv_sample(AifState *s, uint32_t x, uint32_t y,
     return 0;
 }
 
+static uint32_t aif_bus_rd(uint64_t a);
+
+/* The RC output codec 0xF388E000 compresses rows of @bytes (stored). */
+static bool aif_rc_ycc(AifState *s, uint32_t bytes)
+{
+    const uint64_t unit = 0xf388e000;
+
+    return s->yc_codec && !(bytes % CXD_YCC_BLOCK) &&
+           !(aif_bus_rd(unit + CXD_YCC_BYPASS) & 1) &&
+           aif_bus_rd(unit + CXD_YCC_BYTES) == bytes;
+}
+
+/* Scene colour for the compressed YC output, same geometry as lv_sample. */
+static void lv_sample_rgb(AifState *s, uint32_t x, uint32_t y,
+                          uint32_t w, uint32_t h, uint8_t rgb[3])
+{
+    static const uint8_t bars[8] = { 7, 3, 6, 2, 5, 1, 4, 0 }; /* B G R */
+
+    if (s->lv_mode == LV_FILE && s->scene_components == 3) {
+        memcpy(rgb, s->lv_img + 3 * ((uint64_t)y * s->lv_h / h * s->lv_w +
+                                     (uint64_t)x * s->lv_w / w), 3);
+        return;
+    }
+    if (s->lv_mode == LV_BARS) {
+        unsigned bar = bars[(uint64_t)x * 8 / w];
+
+        for (int c = 0; c < 3; c++) {
+            rgb[c] = bar & (1u << c) ? 191 : 16;
+        }
+        return;
+    }
+    memset(rgb, lv_sample(s, x, y, w, h), 3);
+}
+
+/* One compressed output row of @pixels from the live-view scene. */
+static void lv_row_ycc(AifState *s, uint32_t y, uint32_t pixels,
+                       uint32_t lines, uint8_t *out)
+{
+    for (uint32_t x = 0; x < pixels; x += CXD_YCC_PIXELS) {
+        uint8_t px[2 * CXD_YCC_PIXELS];
+
+        for (uint32_t i = 0; i < CXD_YCC_PIXELS; i += 2) {
+            uint8_t a[3], b[3];
+
+            lv_sample_rgb(s, MIN(x + i, pixels - 1), y, pixels, lines, a);
+            lv_sample_rgb(s, MIN(x + i + 1, pixels - 1), y, pixels, lines, b);
+            int r = a[0] + b[0], g = a[1] + b[1], bl = a[2] + b[2];
+
+            /* full-range BT.601, the inverse of the panel model's matrix */
+            px[2 * i] = CLAMP(128 + ((-43 * r - 85 * g + 128 * bl + 256) >> 9),
+                              0, 255);
+            px[2 * i + 1] = (77 * a[0] + 150 * a[1] + 29 * a[2] + 128) >> 8;
+            px[2 * i + 2] = CLAMP(128 +
+                                  ((128 * r - 107 * g - 21 * bl + 256) >> 9),
+                                  0, 255);
+            px[2 * i + 3] = (77 * b[0] + 150 * b[1] + 29 * b[2] + 128) >> 8;
+        }
+        cxd_ycc_pack(px, out + x);
+    }
+}
+
 /*
  * Write one luma frame along channel k's address generator.  Address
  * generator (docs/RE/emulator/RE_LIVEVIEW_IMAGE.md §1.2): after each transfer of +0x24
@@ -315,6 +382,7 @@ static void aif_lv_inject(AifState *s, int k)
     }
     trace_cxd_aif_inject(s->base, k, a, sz, (uint32_t)lines);
 
+    bool ycc = s->lv_mode != LV_SWEEP && aif_rc_ycc(s, sz);
     g_autofree uint8_t *row = g_malloc(sz);
     uint64_t addr = 0x80000000ull + a;
     uint32_t y = 0;
@@ -322,8 +390,12 @@ static void aif_lv_inject(AifState *s, int k)
         for (uint32_t i2 = 0; i2 < cnt[2]; i2++) {
             for (uint32_t i1 = 0; i1 < cnt[1]; i1++) {
                 for (uint32_t i0 = 0; i0 < cnt[0]; i0++, y++) {
-                    for (uint32_t x = 0; x < sz; x++) {
-                        row[x] = lv_sample(s, x, y, sz, (uint32_t)lines);
+                    if (ycc) {
+                        lv_row_ycc(s, y, sz, (uint32_t)lines, row);
+                    } else {
+                        for (uint32_t x = 0; x < sz; x++) {
+                            row[x] = lv_sample(s, x, y, sz, (uint32_t)lines);
+                        }
                     }
                     address_space_write(&address_space_memory, addr,
                                         MEMTXATTRS_UNSPECIFIED, row, sz);
@@ -683,6 +755,7 @@ static void aif_review_output(AifState *s)
     }
 
     uint8_t row[1024] = { 0 };
+    bool ycc = aif_rc_ycc(s, sizeof(row));
     trace_cxd_aif_inject(s->base, 3, bus, sizeof(row), rows);
     for (uint32_t y = 0; y < rows; y++) {
         if (preview_width) {
@@ -693,6 +766,17 @@ static void aif_review_output(AifState *s)
 
                 row[x] = 128 + a5k_capture_luma_offset(mcu_x, mcu_y,
                                                       preview_width / 16);
+            }
+        }
+        if (ycc && preview_width) {
+            for (uint32_t x = 0; x < sizeof(row); x += CXD_YCC_PIXELS) {
+                uint8_t px[2 * CXD_YCC_PIXELS];
+
+                for (uint32_t i = 0; i < CXD_YCC_PIXELS; i++) {
+                    px[2 * i] = 128;
+                    px[2 * i + 1] = row[x + i];
+                }
+                cxd_ycc_pack(px, row + x);
             }
         }
         address_space_write(&address_space_memory,
@@ -1712,7 +1796,8 @@ static void aif_realize(DeviceState *dev, Error **errp)
         } else if (strstart(s->lv_source, "file:", &path) && *path) {
             s->lv_mode = LV_FILE;
             /* -global reaches every group: load only where it is used */
-            if (s->lv_ch >= 0 && !aif_load_scene(s, path, false, errp)) {
+            if (s->lv_ch >= 0 &&
+                !aif_load_scene(s, path, s->yc_codec, errp)) {
                 return;
             }
         } else {
@@ -1795,6 +1880,7 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
+    DEFINE_PROP_BOOL("yc-codec", AifState, yc_codec, false), /* board */
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
     DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */
 };

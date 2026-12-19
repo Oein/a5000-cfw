@@ -11,6 +11,10 @@ unless MMIO. `[?]` = not proven.
 
 ## 0. TL;DR
 
+> **Correction (2026-12-18).** The "one 8-bit luma plane" reading below is wrong. The buffer holds 2:1
+> hardware-compressed YC 4:2:2 (§3). The geometry, the writer and the reader are unchanged. The opt-in colour
+> model is in [Compressed YC model](#compressed-yc-model--m-yc-codecon).
+
 * **ch51 carries one 8-bit plane, not packed YUYV.** In live view the VPH YUV descriptor says: planar 1 B/sample
   (`+32 = 1`), **1024 × 516 samples, line pitch 1152 B**, and **no C plane** (C address `+16 = 0`, interleave flag
   `+64 = 0`). The AIF channel is programmed as a 1-D line walker: `+0x24 = 0x400` bytes per line, `+0x28 = 0x80` =
@@ -154,7 +158,7 @@ window to explain the difference in line counts.
 | width × height | 1024 × 516 samples (`+0x24` × (`+0x2C` + 1)) |
 | line pitch | 1152 B (`+0x24` + `+0x28`) |
 | buffers | two, 0x134000 apart (0x8CE00000, 0x8CF34000), alternating per frame |
-| chroma | **none is programmed on this path** (C address 0, `+64 = 0`, only ch51 started). The sample is luma by the RC's own accounting (§2.2) |
+| chroma | Corrected in §3: carried in the same plane, compressed. Original reading: **none is programmed on this path** (C address 0, `+64 = 0`, only ch51 started). The sample is luma by the RC's own accounting (§2.2) |
 | subsampling | n/a for the programmed data. If a C plane is ever present, `+64 = 1` and desc +16/+20/+24 describe it. The RC's ×2 memory rule implies a 4:2:2 C plane of the same size as Y [?] |
 | range | **not encoded in any register found** [?]. Assume BT.601 8-bit. Decoding Y as full range (grey = Y) is the neutral choice until the panel tone LUT (`0x51AC..0x51E4`) is decoded |
 | display | VPH scaler 1024 × 516 → 640 × 480 over the panel's active area |
@@ -314,9 +318,7 @@ the host converts. A static source is fine; a sequence can advance one frame per
 
 ## 6. Open questions
 
-1. Colour (§3): is the luma-only RC output (param[24] = 1, no C sub-info in the YC pin) the real live-view
-   configuration, or a consequence of emulator state? What does VPH show for a C-less planar layer: neutral chroma,
-   or a fixed colour register?
+1. Colour (§3): resolved, the plane is compressed YC 4:2:2. Its bit layout is still unknown.
 2. Value range (video 16–235 or full 0–255) of the RC output and of the VPH input. Decode the panel tone LUT
    `0x51AC..0x51E4` and the remaining "CSC" units 0x340/0x380/0x3C0 (unit 0 is the scaler).
 3. The RC bus-address conversion (`0x8CF34000` → `0x0CF34000`) and the meaning of the `0x40xxxxxx` space used by
@@ -403,3 +405,41 @@ the panel descriptor continued to update. An older RC
 register sample may therefore describe the normal path
 before entry. The next trace needs to identify the
 producer selected while the magnifier is active.
+
+## Compressed YC model (`-M yc-codec=on`)
+
+The option is off by default. With it on, the live-view and movie layers carry colour through guest memory.
+
+**The bit layout is ours, not Sony's.** No ARM code parses the buffer and no dump of a real one exists, so
+`include/hw/misc/cxd90014_ycc.h` defines a private, synthetic layout that only has to agree between the emulated
+writer and reader. Eight 4:2:2 pixels (16 bytes) become 8 bytes. An all-zero block decodes to black. Flat blocks
+survive exactly; in a host test on random blocks the mean luma error was 1.3 levels and the worst 17. This loss says
+nothing about the loss on hardware.
+
+| Part | Behaviour |
+|---|---|
+| Reader, `cxd90014_vph.c` | Expands a 1 B/px layer when the codec unit (`F3442000` panel, `F3443000` line) has bypass `+0x24` bit 0 clear and `+0x28` equal to the channel's row length. The trailing pad in `+0x424` bits 23..16 is not displayed |
+| Writer, `cxd90014_aif.c` | Compresses the `lv-source` frame and the capture review when `F388E000` has bypass clear and the same row length |
+| Still playback | `F3442000` is bypassed there and keeps stale geometry. The packed 2 B/px path is unchanged |
+
+`lv-source=bars` is in colour with the option on, and `lv-source=file:` also accepts a PPM (P6). These are
+test sources. They do not model what the sensor and image pipeline would produce.
+
+**Measured on stock firmware 1.10:**
+
+| Run | Panel result |
+|---|---|
+| `bars`, option on | eight colours, within 2 levels of 191/16 in every channel; OSD drawn on top |
+| PPM with saturated bars, option on | within 2 levels of 235/16 in every channel |
+| `bars`, option off, same binary | grey steps 191, 170, 134, 112, 79, 57, 22, 16, as before |
+| no `lv-source`, option off | black, as before |
+| still capture then PLAY, option on | 5/5 displayed, `F3442000 +0x24 = 1`, 2 B/px buffer |
+| MP4 playback, option on, private S80 diagnostic build | 180 of 180 frames written compressed; the panel shows the six bars of the source clip in their own colours |
+
+The movie run depends on diagnostic models that are not in the overlay: a host H.264 decoder, live reservations
+taken from a trace plugin, and a PCP mover (see [playback/0001](<../playback/0001. video-playback.md>)). It shows that the
+compressed path carries movie colour. It does not show that the emulator plays movies on its own. During that movie
+`F3442000` read bypass 0, `+0x28 = 0x5C0` and `+0x2C = 0x438`, which matches the writer `F3802000`.
+
+**Open.** The panel model uses a full-range BT.601 matrix and does not expand 16..235, so saturated movie bars
+reach 16..238 rather than 0..255. Whether the real VPH expands the range is not known (§6, item 2).

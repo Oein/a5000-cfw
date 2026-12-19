@@ -51,7 +51,7 @@ saved a pair and suspended on both APL routes.
 |---|---|
 | [RE_SENSOR_ISP.md](RE_SENSOR_ISP.md) | Image sensor → capture front end → ISP → live view |
 | [RE_LIVEVIEW.md](RE_LIVEVIEW.md) | Live-view / AE pipeline status and the live F-number gap |
-| [RE_LIVEVIEW_IMAGE.md](RE_LIVEVIEW_IMAGE.md) | Live-view image content: ch51 pixel format, resize writer, injection |
+| [RE_LIVEVIEW_IMAGE.md](RE_LIVEVIEW_IMAGE.md) | Live-view image content: ch51 is compressed YC 4:2:2, resize writer, injection. Opt-in colour model `-M yc-codec=on` with a private layout |
 | [RE_LIVEVIEW_PIPELINE.md](RE_LIVEVIEW_PIPELINE.md) | Why YC output 0 never reaches state 2 (EE/Image pipeline, SYSV V) |
 | [RE_LIVEVIEW_REQUEST.md](RE_LIVEVIEW_REQUEST.md) | Why the panel YUV live view is never requested |
 | [RE_STILL_CAPTURE.md](RE_STILL_CAPTURE.md) | Still capture: RAW-buffer DMM gate and the loader boot mode |
