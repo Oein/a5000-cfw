@@ -28,6 +28,10 @@ Legend: ✅ confirmed/wired on real device/emulator · 🔶 delegated to stock b
 
 [0003](<0003. af-search-start-and-evaluation-inputs.md>) lists the four gates between a half press and the focus search: the lens AF class, the capability bitmap of block `0x01` (the opening command is block `0x1F`), the lens reply and drive status, and 27 contrast windows read from registers at `0xF3021000`. It ends with a model specification. In the emulator the stock AF-S search now completes and drives the lens to the modelled peak ([fidelity report](../emulator/RE_EMULATOR_FIDELITY.md) 20.13).
 
+## AF-C, focus areas, DMF and AE lock (2026-12-19, static)
+
+[0004](<0004. af-c-focus-areas-dmf-and-ae-lock.md>) gives what the emulator must supply: lens block `0x22` for AF-C, the 27 window rectangles at `0xF3020850..0xF3020914`, the ring byte in block `0x05` `+0x3D`, and the two words that prove an AE lock. Nothing in it has been run yet.
+
 ## Device-only Unconfirmed (key points)
 - Real-device confirmation of group187 AF area raw↔label (Wide vs Multi, etc.).
 - Flexible spot coordinates (group188) round trip, SDCom param 317 focusPoint coordinate system/range.
