@@ -53,6 +53,7 @@ namespace {
 // _ZN13BackupManager9Bkup_ReadEiPv, Thumb). Returns 0 on success. READ ONLY -- the store
 // consistency check below never writes Backup.
 static const unsigned long OFF_Bkup_Read = 0x345A5A;
+static const unsigned long OFF_Bkup_Write = 0x345A2C;   // BackupManager::Bkup_Write(id, const void *)
 
 // model/CAMERA param 0x12C carries the engine "s_exposureMode" D value (NOT the
 // uicore A-side value). Map it to uicore SET_EXPOSURE_MODE (app/docs/
@@ -72,6 +73,9 @@ static int modeDtoUicore(int d) {
         case 13: return 5;   // night-portrait
         case 14: return 9;   // sunset
         case 16: return 12;  // sports / action
+        case 19: return 23;  // hand-held twilight
+        case 20: return 24;  // anti motion blur
+        case 31: return 31;  // macro
         default: return 0;   // unknown -> AUTO (logged raw)
     }
 }
@@ -644,6 +648,11 @@ public:
         if (rec == 2 && eng_->readModelParam(kMovie, 32, 0x300, &h) && eng_->readModelParam(kMovie, 32, 0x301, &m) &&
             eng_->readModelParam(kMovie, 32, 0x302, &s)) out->movieSec = h * 3600 + m * 60 + s;
         if (eng_->readModelParam(kMovie, 35, 0x303, &left) && left >= 0) out->movieRemainSec = left;
+        int v = 0;
+        if (eng_->cvpdmGroupRead(5, &v)) out->movieFormat = v;
+        if (eng_->cvpdmGroupRead(6, &v)) out->movieRecSetting = v;
+        out->movieAudioOff = eng_->cvpdmGroupRead(43, &v) && v == 1;
+        out->movieWindCut = eng_->cvpdmGroupRead(46, &v) && v == 0;
     }
 
     // The AF state of the stock view: STILL_REC group 6 and 14, CAMERA group 14 and 24 (focus/0004 s13).
@@ -938,6 +947,7 @@ public:
         else
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
         out->flashMark = readFlashMark(rec);
+        out->capturing = a5kinproc::stillCapturing(eng_);
         readFocusBar(rec, (fmFM == 6 || fmFM == 10) && out->modeMark != MODE_MARK_MOVIE, out);
         out->wifiStatus = WIFI_NONE;
 
@@ -965,6 +975,67 @@ public:
                  eng_->viewIsNative(), eng_->currentFuncEventMode(), gotMode ? 1 : 0);
         }
         return true;
+    }
+
+    // Shoot Mode: what the stock mode screen (ViewModeDialGuide, viewUnified8 sub_2C16C and sub_2BFB8) does
+    // when a mode is confirmed: the same stored bytes, the same model request, then the shooting view for that
+    // mode. The scenes' bytes are those of the group-193 Element (viewUnified2 0x241E.. setValue). menu/0015.
+    struct ModeRow { short ui; unsigned char exp, dial, auto_, scene; const char *view; short arg; };
+    static const ModeRow *modeRow(int ui) {
+        static const ModeRow k[] = {
+            { 16, 1, 2, 0, 0, "@V083", 3 }, { 18, 2, 3, 0, 0, "@V083", 4 }, { 17, 3, 4, 0, 0, "@V083", 5 }, { 19, 4, 5, 0, 0, "@V083", 6 },
+            { 0, 6, 1, 6, 0, "@V083", 1 }, { uicore::MODE_PICK_SUPERIOR, 8, 0x12, 8, 0, "@V083", 2 },
+            { 2, 9, 6, 0, 1, "@V083", 9 },   { 12, 16, 7, 0, 1, "@V083", 9 }, { 31, 31, 8, 0, 1, "@V083", 9 }, { 3, 11, 9, 0, 1, "@V083", 9 },
+            { 9, 14, 10, 0, 1, "@V083", 9 }, { 4, 12, 11, 0, 1, "@V083", 9 }, { 5, 13, 12, 0, 1, "@V083", 9 },
+            { 23, 19, 13, 0, 1, "@V083", 9 }, { 24, 20, 14, 0, 1, "@V083", 9 },
+            { uicore::MODE_PICK_MOVIE_P, 1, 0x13, 0, 0, "@V04F", 18 }, { uicore::MODE_PICK_MOVIE_A, 2, 0x13, 0, 0, "@V04F", 18 },
+            { uicore::MODE_PICK_MOVIE_S, 3, 0x13, 0, 0, "@V04F", 18 }, { uicore::MODE_PICK_MOVIE_M, 4, 0x13, 0, 0, "@V04F", 18 },
+            { uicore::MODE_PICK_PANORAMA, 0, 0x0F, 0, 0, "@V057", 21 },
+        };
+        for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i].ui == ui) return &k[i];
+        return 0;
+    }
+    struct ModeCall { a5kinproc::Engine *eng; const ModeRow *m; };
+    static int modeOnView(void *p) {
+        ModeCall *c = (ModeCall *)p;
+        const ModeRow &m = *c->m;
+        const int fm = c->eng->currentFuncEventMode();
+        if (!a5kinproc::resyncFuncModeAllowed(fm)) return -1;              // only from a shooting screen
+        if (a5kinproc::stillCapturing(c->eng)) return -3;                  // a change now loses the picture
+        int rec = -1;
+        if (c->eng->readModelParam("@M0D4", 1, 0x101, &rec) && rec > 0) return -2;   // not while a movie is recorded
+        typedef int (*bk_wr)(unsigned, const void *);
+        bk_wr wr = (bk_wr)((c->eng->libObj() + OFF_Bkup_Write) | 1);
+        const bool movie = m.dial == 0x13;
+        if (m.scene) {
+            // Stock first enters Scene Selection with the stored scene, then its list stores the new one.
+            typedef int (*bk_rd)(unsigned, void *);
+            bk_rd rd = (bk_rd)((c->eng->libObj() + OFF_Bkup_Read) | 1);
+            unsigned char dial[64] = { 0 }, last[64] = { 0 };
+            if (rd(0x010708BF, dial) == 0 && rd(0x0107015E, last) == 0 && (dial[0] < 6 || dial[0] > 14)) wr(0x01070009, last);
+            wr(0x0107015E, &m.exp);
+        } else if (m.exp) {
+            wr(movie ? 0x01070314 : 0x01070009, &m.exp);                     // the movie view reads its P/A/S/M from 0x314
+        }
+        wr(0x010708BF, &m.dial);
+        if (m.auto_) wr(0x01070A5E, &m.auto_);
+        if (m.exp) c->eng->modelSet1("model/CAMERA", 0x10, 0x12A, m.exp);
+        else c->eng->modelSet1("model/STILL_REC_PANORAMA", 0x2E, 0x1DF, 0);
+        if (m.scene) {
+            const unsigned char off = 0;
+            wr(0x0107019D, &off);
+            c->eng->modelSet1("model/STILL_REC", 0x18, 0x171, 0);
+        }
+        c->eng->openStockView(m.view, m.arg);
+        return 1;
+    }
+    bool setShootMode(int ui) {
+        const ModeRow *m = modeRow(ui);
+        if (!m || !eng_ || !eng_->ok() || a5kinproc::resyncPending()) return false;   // (as in applySetting)
+        ModeCall c = { eng_, m };
+        int r = 0, vr = a5kinproc::callOnViewThread(eng_, modeOnView, &c, &r);
+        logf("cam: shoot mode %d -> dial %d, 0x12A %d, %s %d: vt %d ret %d", ui, m->dial, m->exp, m->view, m->arg, vr, r);
+        return vr == a5kinproc::VT_RAN && r == 1;
     }
 
     // SET (catalog, the OSD quick bar / dial): every route below is the stock menu item's own
@@ -1072,13 +1143,7 @@ public:
             return rb == internal;
         }
         if (catalogId != SET_EXPOSURE_MODE) return false;
-        // Shooting mode: NO in-process write (menu/0012 s3, MEASURED). The group-193 Element's setValue
-        // (Still P/A/S/M ids 14..17) stores 0x01070009 and asks the engine, but the engine stays in the old
-        // mode and 0x010708BF (written by the stock mode screen) is not touched -- a half write. The stock
-        // a5000 changes the mode only in view/MODE_DIAL_GUIDE (what group 193's execProc opens), so the
-        // caller hands off to that stock item instead (shooting_osd.cpp, menu row S01).
-        logf("cam: mode set ui%d -> no in-process route (stock Shooting Mode screen only)", val);
-        return false;
+        return setShootMode(val);
     }
 
     // Menu commit (docs/RE/menu/0012): an ENUM row's option -> the engine value of the item's group,

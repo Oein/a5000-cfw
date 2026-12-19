@@ -186,7 +186,8 @@ enum ModalKind { MOD_NONE = 0, MOD_MODE, MOD_DRIVE };
 enum { GRID_COLS = 3, GRID_ROWS = 5 };               // OptionPicker grid geometry
 
 // Display order (iAuto, P, A, S, M, then the advanced/scene modes) over SET_EXPOSURE_MODE values.
-const int kModeOrder[]  = { 0, 16, 18, 17, 19, 24, 23, 2, 3, 12, 31, 5, 4, 9 };
+const int kModeOrder[]  = { 0, MODE_PICK_SUPERIOR, 16, 18, 17, 19, MODE_PICK_MOVIE_P, MODE_PICK_MOVIE_A, MODE_PICK_MOVIE_S, MODE_PICK_MOVIE_M, MODE_PICK_PANORAMA,
+                            24, 23, 2, 3, 12, 31, 5, 4, 9 };
 const int kModeOrderN   = (int)(sizeof kModeOrder / sizeof kModeOrder[0]);
 // Track A drive order: single, burst, speed-priority burst, bracket.
 const int kDriveOrder[] = { 0, 1, 3, 2 };
@@ -211,12 +212,18 @@ void fitPx(const Gfx &g, int font, const char *s, int maxPx, char *out, int outN
 // P/A/S/M are shown as a compact text glyph in the grid icon slot (balanced with the scene pictograms),
 // so their labels drop the leading letter to avoid showing it twice. Scene modes keep their full name.
 const char *modeLetter(int v) {
-    switch (v) { case 16: return "P"; case 17: return "S"; case 18: return "A"; case 19: return "M"; }
+    switch (v) { case 16: return "P"; case 17: return "S"; case 18: return "A"; case 19: return "M"; case MODE_PICK_SUPERIOR: return "iA+"; }
     return 0;
 }
 const char *modeLabelKo(int v) {
     switch (v) {
         case 0:  return "자동";
+        case MODE_PICK_SUPERIOR: return "프리미엄 자동";
+        case MODE_PICK_MOVIE_P:  return "동영상 P";
+        case MODE_PICK_MOVIE_A:  return "동영상 A";
+        case MODE_PICK_MOVIE_S:  return "동영상 S";
+        case MODE_PICK_MOVIE_M:  return "동영상 M";
+        case MODE_PICK_PANORAMA: return "파노라마";
         case 16: return "프로그램";
         case 18: return "조리개 우선";
         case 17: return "셔터 우선";
@@ -374,8 +381,7 @@ public:
         modal_ = kind;
         const CameraState &st = m.state();
         if (kind == MOD_MODE) {
-            int cur = 0; st.get(SET_EXPOSURE_MODE, &cur);
-            modalSel_ = indexOf(kModeOrder, kModeOrderN, cur);
+            modalSel_ = indexOf(kModeOrder, kModeOrderN, currentPick(st));
         } else {
             int dv = 0, tv = 0; st.get(SET_DRIVE, &dv); st.get(SET_SELF_TIMER, &tv);
             dSel_ = indexOf(kDriveOrder, kDriveOrderN, dv);
@@ -388,6 +394,14 @@ public:
     void modalAction(Action a, CameraModel &m) {
         if (modal_ == MOD_MODE) { modeGridAction(a, m); return; }
         driveAction(a, m);
+    }
+
+    // the kModeOrder value of the camera's present mode
+    static int currentPick(const CameraState &s) {
+        int cur = 0; s.get(SET_EXPOSURE_MODE, &cur);
+        if (s.modeMark == MODE_MARK_PANORAMA) return MODE_PICK_PANORAMA;
+        if (s.modeMark == MODE_MARK_MOVIE) return cur == 18 ? MODE_PICK_MOVIE_A : cur == 17 ? MODE_PICK_MOVIE_S : cur == 19 ? MODE_PICK_MOVIE_M : MODE_PICK_MOVIE_P;
+        return s.superiorAuto ? MODE_PICK_SUPERIOR : cur;
     }
 
     // OptionPicker grid: dial/LEFT/RIGHT step sequentially, UP/DOWN move one grid row (same column).
@@ -406,10 +420,10 @@ public:
                 break;
             }
             case ACT_CONFIRM: {
-                // A platform with a direct mode write takes it. The a5000 has none that stores like stock
-                // (menu/0012 s3): the stock Shooting Mode item takes over -- its own mode screen, all 18
-                // modes -- instead of a pick that silently does nothing or half-stores.
+                // While a picture is taken the grid waits. If the platform refuses for another reason (no route,
+                // or not now), the stock mode screen takes over.
                 int v = kModeOrder[modalSel_];
+                if (m.state().capturing) break;
                 if (!m.setSetting(SET_EXPOSURE_MODE, v)) stockItem(m, "shoot-mode");
                 modal_ = MOD_NONE; break;
             }
@@ -731,7 +745,7 @@ private:
         g.text(c, GF_UI_27, 28, 38, "촬영 모드", kWhite);
         c.fillRect(0, HEADER_H, PANEL_W, 2, kRule);
 
-        int cur = -1; if (s.modeMark == MODE_MARK_NONE) s.get(SET_EXPOSURE_MODE, &cur);   // the grid has no panorama / movie cell
+        const int cur = currentPick(s);
         int n = kModeOrderN;
         int rows = (n + GRID_COLS - 1) / GRID_COLS;
         int selRow = modalSel_ / GRID_COLS;
@@ -758,7 +772,9 @@ private:
                 // icon, centred in the slot. Only fall back to a letter glyph if the icon
                 // atlas lacks it (keeps the row aligned either way).
                 int ic = modeIcon(v), iw = 0, ih = 0;
-                if (g.hasIcons() && ic >= 0 && g.iconSize(ic, &iw, &ih)) {
+                if (v >= MODE_PICK_MOVIE_P) {
+                    drawModeMark(c, cx + 4, cy + (chd - 34) / 2, v == MODE_PICK_PANORAMA ? MODE_MARK_PANORAMA : MODE_MARK_MOVIE);
+                } else if (g.hasIcons() && ic >= 0 && g.iconSize(ic, &iw, &ih)) {
                     int sw = iw * 7 / 8, sh = ih * 7 / 8;        // ~87%: pictograms a touch smaller in-cell
                     g.iconScaled(c, ic, cx + 6 + (SLOT - sw) / 2, cy + (chd - sh) / 2, 7, 8);
                 } else {
@@ -857,6 +873,7 @@ private:
             g.text(c, GF_OSD_16, x + 6, 38, label, kActive);
         } else if (s.modeMark != MODE_MARK_NONE) {
             drawModeMark(c, x, 14, s.modeMark);
+            if (s.modeMark == MODE_MARK_MOVIE) g.text(c, GF_OSD_21, x + 49, 48, modeText(mv), kWhite);   // the movie's own P / A / S / M
         } else if (g.hasIcons() && mi >= 0) {
             g.icon(c, mi, x, 10);
         } else {                                    // boxed text fallback (Track A: 16sp bold, 2dp white box)
@@ -868,7 +885,7 @@ private:
         }
         int di = driveIcon(dr, st), fi = focusIcon(fm, af);
         if (g.hasIcons()) {
-            g.icon(c, di, 87, 15);
+            if (s.movieState == MOVIE_IDLE) g.icon(c, di, 87, 15);      // a movie has no drive mode
             g.icon(c, fi, 148, 15);
         } else {
             const char *ft = fm == 6 ? "MF" : fm == 10 ? "DMF" : (af == 2 ? "AF-C" : "AF-S");
@@ -912,6 +929,7 @@ private:
             int w = g.textWidth(GF_OSD_24, buf);
             g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, rgb(255, 48, 48));
         }
+        if (movie) drawMovieSettings(c, g, s);
         int ael = 0;
         if (s.get(SET_AE_LOCK, &ael) && ael) {         // AE lock tag under the mode icon
             c.rectOutline(17, 70, 52, 28, kWhite);
@@ -927,6 +945,31 @@ private:
             }
         }
         drawCardSession(c, g, s);
+    }
+
+    // Second row during a movie: file format, record setting, and the microphone or wind mark as on the stock screen.
+    void drawMovieSettings(Canvas &c, const Gfx &g, const CameraState &s) {
+        char buf[48];
+        snprintf(buf, sizeof buf, "%s  %s", optLabel("movie-format", s.movieFormat), optLabel("movie-rec", s.movieRecSetting));
+        int x = 87;
+        g.text(c, GF_OSD_21, x, 91, buf, kWhite);
+        x += g.textWidth(GF_OSD_21, buf) + 14;
+        if (s.movieAudioOff) {
+            c.fillRect(x + 4, 71, 6, 13, kWhite);                                        // microphone
+            c.fillRect(x, 78, 2, 7, kWhite); c.fillRect(x + 12, 78, 2, 7, kWhite);
+            c.fillRect(x + 1, 85, 12, 2, kWhite); c.fillRect(x + 6, 87, 2, 5, kWhite);
+            g.text(c, GF_OSD_16, x + 18, 91, "OFF", kWhite);
+        } else if (s.movieWindCut) {
+            static const int wave[24] = { 0,0,1,2,3,3,3,3,2,1,0,0,0,0,1,2,3,3,3,3,2,1,0,0 };
+            c.fillRect(x, 70, 2, 22, kWhite);                                            // wind flag
+            for (int i = 0; i < 24; i++) { c.fillRect(x + 2 + i, 71 + wave[i], 1, 2, kWhite); c.fillRect(x + 2 + i, 82 + wave[i], 1, 2, kWhite); }
+            c.fillRect(x + 25, 71, 2, 13, kWhite);
+        }
+    }
+    static const char *optLabel(const char *key, int raw) {
+        const MenuItem &it = kMenuItems[menuItemIndex(key)];
+        for (int i = 0; i < it.nOpts; i++) if (it.opts[i].eng == raw) return it.opts[i].label;
+        return "";
     }
 
     // emuNAND card-session tag, right-aligned under the top row (settings/0006 s9). Nothing in a stock

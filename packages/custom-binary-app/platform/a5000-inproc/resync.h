@@ -44,6 +44,8 @@ int engineResync(Engine *eng, ResyncLog log, char *why, int whyLen, unsigned fla
 void restorePowerSaveTimer(Engine *eng, ResyncLog log);
 
 // The shooting-screen allow-list of the gate (getCurrentFuncEventMode codes, settings/0006 §5).
+// A still is being exposed (STILL_REC group 3, 0x103 = 1) or taken over after the exposure (2); 0 = idle. menu/0015.
+bool stillCapturing(Engine *eng);
 bool resyncFuncModeAllowed(int funcMode);
 
 // True when a reload happened in this boot and no resync is recorded yet: the engine may still

@@ -440,6 +440,7 @@ int bpOnView(void *p) {
     BpCall *c = (BpCall *)p;
     Engine *eng = c->eng;
     c->fm = eng->currentFuncEventMode();
+    if (c->step == 0 && stillCapturing(eng)) return -1;       // asked again later
     if (!resyncFuncModeAllowedC(c->fm)) return -1;             // only from a shooting screen, as the resync
     void *view = pickView(eng, nolog);
     c->view = view;
@@ -457,10 +458,11 @@ int bpOnView(void *p) {
     typedef int (*init_fn)(void *, void *, int, int, int);
     return ((init_fn)((eng->vu() + OFF_BMU_setInitForRec) | 1))(bmu, view, 0, 1, 2);
 }
-bool browserReady(Engine *eng) {
+int browserAnswer(Engine *eng) {                              // 0 = ready, 1 = nothing to show, -1 = no answer yet
     int v = -1;
-    return eng->readModelParam("@M010", 6, 0x403, &v) && v == 0;
+    return eng->readModelParam("@M010", 6, 0x403, &v) ? v : -1;
 }
+bool browserReady(Engine *eng) { return browserAnswer(eng) == 0; }
 }  // namespace
 
 int stockPlaybackViewMode(Engine *eng) {
@@ -470,6 +472,12 @@ int stockPlaybackViewMode(Engine *eng) {
     typedef int (*GetMode)(void *, int *);
     ((GetMode)((eng->vu() + OFF_VM_getFromBackup) | 1))(&dummy, &mode);
     return mode;
+}
+
+bool stillCapturing(Engine *eng) {
+    int v = 0;
+    return (eng->readModelParam("model/STILL_REC", 3, 0x103, &v) && v > 0) ||
+           (eng->currentFuncEventMode() == 12 && eng->readModelParam("model/STILL_REC_PANORAMA", 3, 0x103, &v) && v > 0);
 }
 
 volatile unsigned g_shutterPress, g_moviePress;   // press counters (input_createevent.cpp)
@@ -503,9 +511,10 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     else log("menu-prep: funcMode %d -> %d on a key, no rec init from us", fm0, eng->currentFuncEventMode());
     int st = bkRead1(eng, BK_INIT_STATE);
     lockRelease(lk);
-    bool ok = browserReady(eng);
-    log("menu-prep: setInitForPlay(mode %d) -> @M010 %s after %d ms; setInitForRec vt %d ret %d, 0x10708B9 = %d",
-        c.mode, ok ? "up" : "still down", ms, vr2, r2, st);
+    int ans = browserAnswer(eng);
+    bool ok = ans == 0;
+    log("menu-prep: setInitForPlay(mode %d) -> @M010 %s (%d) after %d ms; setInitForRec vt %d ret %d, 0x10708B9 = %d",
+        c.mode, ok ? "up" : "still down", ans, ms, vr2, r2, st);
     return ok && vr2 == VT_RAN && r2 == 1 ? 1 : -1;
 }
 

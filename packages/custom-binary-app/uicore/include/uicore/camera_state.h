@@ -42,6 +42,8 @@ enum MonitorDisplay {
 enum MonitorGrid { GRID_THIRDS, GRID_SQUARE, GRID_DIAGONAL_SQUARE, GRID_OFF };
 enum { LUMA_HISTOGRAM_BINS = 32 };
 
+// Extra values for setSetting(SET_EXPOSURE_MODE): modes of the picker that the catalog does not have.
+enum ModePick { MODE_PICK_SUPERIOR = 100, MODE_PICK_MOVIE_P, MODE_PICK_MOVIE_A, MODE_PICK_MOVIE_S, MODE_PICK_MOVIE_M, MODE_PICK_PANORAMA };
 enum ModeMark { MODE_MARK_NONE = 0, MODE_MARK_PANORAMA, MODE_MARK_MOVIE };       // modes outside SET_EXPOSURE_MODE
 enum PanoDir { PANO_RIGHT = 0, PANO_LEFT, PANO_UP, PANO_DOWN };                 // = the menu option order
 enum FlashMark { FLASH_MARK_NONE = 0, FLASH_MARK_CHARGING, FLASH_MARK_READY };   // pop-up raised
@@ -64,9 +66,12 @@ struct CameraState {
     int  focusState;                   // FocusState
     AfFrame afFrames[AF_FRAMES_MAX];
     int  afFrameN;                     // -1 = the platform does not report AF frames
+    bool capturing;                    // a still is being exposed or processed: the mode cannot change
     int  movieState;                   // MovieState
     int  movieSec;                     // recorded seconds while MOVIE_REC
     int  movieRemainSec;               // card time left for a movie, -1 unknown
+    int  movieFormat, movieRecSetting; // engine values of the menu rows movie-format / movie-rec, -1 unknown
+    bool movieAudioOff, movieWindCut;  // Audio Recording Off / Wind Noise Reduction On
     int  zoomPermille;                 // 0 wide .. 1000 tele, -1 = lens has no zoom info
     int  focalMm;                      // current focal length, 0 unknown
     int  zoomMag10;                    // magnification x10 (18 = x1.8), 0 unknown
@@ -106,7 +111,9 @@ struct CameraState {
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
+        capturing = false;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
+        movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;
         wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;
     }
