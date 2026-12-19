@@ -285,7 +285,10 @@ struct Platform {
     // so the shooting screen is Sony's stock OSD and only our MENU is custom. 0 = host-sim
     // (no passthrough; our UI draws everything, as before).
     void (*setStockShooting)(bool on);
-    Platform() : display(0), input(0), camera(0), storage(0), clock(0), log(0), bindings(0), bindingCount(0), media(0), wifi(0), nfc(0), keymapStore(0), setStockShooting(0) {}
+    // Called every tick: shooting = the shooting screen is on top, false = one of our screens covers the
+    // live view. The platform hides what the camera itself draws over the live view (face frames).
+    void (*coverLiveView)(bool shooting);
+    Platform() : display(0), input(0), camera(0), storage(0), clock(0), log(0), bindings(0), bindingCount(0), media(0), wifi(0), nfc(0), keymapStore(0), setStockShooting(0), coverLiveView(0) {}
 };
 
 } // namespace uicore

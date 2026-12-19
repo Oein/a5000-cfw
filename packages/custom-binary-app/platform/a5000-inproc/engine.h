@@ -277,6 +277,33 @@ public:
         return req(model, cmd, list);
     }
 
+    // The same enqueue with two int params (value2 is left out when param2 is 0).
+    int modelSet2(const char *model, unsigned long cmd, unsigned int param1, int value1, unsigned int param2, int value2) {
+        if (!ok_ || !model) return -1;
+        typedef void *(*pl_ctor)(void *);
+        typedef void *(*ip_ctor)(void *, int);
+        typedef void  (*pl_add)(void *, unsigned long, void *);
+        typedef int   (*req_fn)(const char *, unsigned long, void *);
+        pl_add  add  = (pl_add) ((libObj_ + OFF_ParamList_add)  | 1);
+        ip_ctor ipc  = (ip_ctor)((vu_     + OFF_IntParam_ctor)  | 1);
+        void *list = malloc(8), *p = malloc(0x10), *q = param2 ? malloc(0x10) : 0;
+        if (!list || !p || (param2 && !q)) { free(list); free(p); free(q); return -1; }
+        ((pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1))(list);
+        ipc(p, value1); add(list, param1, p);
+        if (q) { ipc(q, value2); add(list, param2, q); }
+        return ((req_fn)((libObj_ + OFF_requestModelExecute) | 1))(model, cmd, list);
+    }
+
+    // Face frames and the automatic shutter (smile) on / off, with the two requests of the stock views
+    // (viewUnified2 sub_F0310 = on, sub_F0880 = off; display/0014). The frames are drawn by the display
+    // hardware over every plane, so a screen of ours that covers the live view turns them off like the
+    // stock menu does. In both requests 1 means hidden / held.
+    bool setLiveFrames(bool on) {
+        int a = modelSet2("@M00B", 0x30, 0x1BF, on ? 2 : 1, 0x1C0, 0);
+        int b = modelSet2("@M00F", 0x37, 0x212, on ? 0 : 1, 0, 0);
+        return a >= 0 && b >= 0;
+    }
+
     // ---- SET one int param through the stock MENU-PAGE path (menu/0012 s3.4, Lens Comp.) -------------
     // CmnMRUtil::requestModelExecute(const char *model, ulong cmd, ParamList *) (cmnviewMRUtil.so, the
     // overload without a view; it calls the ViewBase overload with view = NULL, as stock callers do):

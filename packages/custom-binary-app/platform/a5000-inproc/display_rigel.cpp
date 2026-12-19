@@ -1821,6 +1821,9 @@ void funcModeTick() {
 }
 
 
+// A stock view or a hand-off owns the screen.
+bool stockOwnsScreen() { return g_hts.active != 0; }
+
 void stockShooting_begin(Engine *eng) {
     g_hts.eng = eng;
     g_hts.passthrough = 1;

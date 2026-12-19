@@ -44,6 +44,7 @@ void                   rigelVdfProbe(Engine *eng);            // RE probe: dump 
 void                   handToStock_end();                     // force-resume our overlay if we quit mid hand-off
 void                   stockShooting_begin(Engine *eng);      // route-b: hand shooting (live-view/OSD+input) to stock
 void                   stockShooting_end();                   // route-b: re-engage our UI (menu)
+bool                   stockOwnsScreen();
 uicore::Input         *createCreateEventInput(Engine *eng);   // §21 engine-input hook
 uicore::CameraControl *createInprocCamera(Engine *eng);
 void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng);   // no-op unless A5K_DEBUG
@@ -127,6 +128,22 @@ static void setStockShootingHook(bool on) {
     if (!g_hookEng) return;
     if (on) a5kinproc::stockShooting_begin(g_hookEng);
     else    a5kinproc::stockShooting_end();
+}
+
+// Hide the engine's face frames while a screen of ours covers the live view. The stock shooting view
+// turns them on whenever it comes back from a stock screen, so the state is set again shortly after that.
+static void coverLiveViewHook(bool shooting) {
+    static bool shown = true;
+    static long backAt = 0;                                     // when the stock shooting view came back, 0 = not waiting
+    if (!g_hookEng) return;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    long now = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    if (a5kinproc::stockOwnsScreen()) { shown = true; backAt = now; return; }
+    if (backAt && now - backAt < 700) return;
+    backAt = 0;
+    if (shooting == shown) return;
+    if (g_hookEng->setLiveFrames(shooting)) shown = shooting;
+    uicore::logf("inproc: face frames %s", shooting ? "on" : "off");
 }
 
 void *worker(void *) {
@@ -285,6 +302,7 @@ void *worker(void *) {
     bool wantStockShooting = env_int("A5K_STOCK_SHOOTING", 0) ||
                              access("/android/a5k/stock_shooting", F_OK) == 0;
     plat.setStockShooting = wantStockShooting ? &setStockShootingHook : 0;
+    plat.coverLiveView = wantStockShooting ? 0 : &coverLiveViewHook;
     uicore::logf("inproc: shooting OSD = %s", wantStockShooting ? "STOCK (passthrough; our UI = menu only)" : "OURS (Path A full-rate)");
 
     // Platform main owns display/input init (App::init only drives camera).

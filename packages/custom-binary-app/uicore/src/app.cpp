@@ -206,6 +206,7 @@ int App::run() {
             beat();
             nfcService(*this);
             beat();
+            if (plat_.coverLiveView) plat_.coverLiveView(nScreens_ <= 1);
             tTick = plat_.clock->nowMs() - t;
             t = plat_.clock->nowMs();
             // Render only when something actually changed: a key/touch, a fresh camera
@@ -232,6 +233,7 @@ int App::run() {
             break;
         }
     }
+    if (plat_.coverLiveView && nScreens_ > 1) plat_.coverLiveView(true);
     logf("app: loop end");
     emergencyShutdown();
     return 0;
