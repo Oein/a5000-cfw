@@ -49,9 +49,13 @@
  * count * 0x200, unity colour ratios.  hypothesis: real values come from
  * the sensor; the scale of count and of the sums is not known.  The
  * live-view passes are left without results unless live-metering is set.
- * Then a mode-0 pass fills count and sumB of the 99 cells with
+ * Then a mode-0 pass closes the auto-exposure loop with the level
  *   scene luma / 118 * live-metering * iris * exposure sent to the sensor
- * so the auto-exposure loop closes (RE_EMULATOR_FIDELITY.md 20.12).
+ * (RE_EMULATOR_FIDELITY.md 20.12).  sumA is count * level, sumB is the level
+ * itself in fixed units.  Center and Spot metering read eight window sums
+ * instead (docs/RE/imaging/0015): the descriptor at +0x108C holds the windows
+ * at +0x8A as u16 {x0, y0, x1, y1} with inclusive ends, and the address of the
+ * result block at +0x160; the sums are u32 at result +0x10.
  */
 
 #include "qemu/osdep.h"
@@ -99,6 +103,7 @@ struct CxdOpdState {
     bool face_detector_stop;
     bool face_stop_reported;
     uint32_t live_metering;             /* mid-grey code at 1/30 s, gain 1 */
+    uint32_t window_scale;              /* calibration byte, 113 or 86 */
     DeviceState *scene_aif;
     DeviceState *sensor;
     DeviceState *lens;
@@ -168,6 +173,12 @@ static void opd_face_command(CxdOpdState *s)
 #define OPD_RES_KIND    0xF48
 #define OPD_ZCOLS       11
 #define OPD_ZROWS       9
+#define OPD_DESC_SIZE   0x26
+#define OPD_WIN_DESC    0x108C
+#define OPD_WIN_SIZE    0x16C
+#define OPD_NWINDOW     8
+#define OPD_LEVEL_B     853         /* sumB per unit of level [H] */
+#define OPD_LEVEL_B_MAX 0x1FFFF
 #define OPD_MIDGREY     0x200       /* hypothesis: per-pixel mean */
 
 static hwaddr opd_bus_to_pa(uint32_t bus)
@@ -175,28 +186,108 @@ static hwaddr opd_bus_to_pa(uint32_t bus)
     return bus < 0x20000000 ? (hwaddr)bus | 0x80000000 : 0;
 }
 
-static double opd_zone_level(CxdOpdState *s, int c, int r)
+/* Metered level of the area [x0, x1) x [y0, y1) in a frame of w x h. */
+static double opd_level(CxdOpdState *s, unsigned x0, unsigned x1,
+                        unsigned y0, unsigned y1, unsigned w, unsigned h)
 {
     unsigned sum = 0;
 
     for (int y = 0; y < 8; y++) {
         for (int x = 0; x < 8; x++) {
-            sum += cxd_aif_lv_luma(s->scene_aif, c * 8 + x, r * 8 + y,
-                                   OPD_ZCOLS * 8, OPD_ZROWS * 8);
+            sum += cxd_aif_lv_luma(s->scene_aif, x0 * 8 + (x1 - x0) * x,
+                                   y0 * 8 + (y1 - y0) * y, w * 8, h * 8);
         }
     }
     return sum / 64.0 / 118 * s->live_metering * cxd_p2s_exposure(s->sensor) *
            (s->lens ? a5k_lens_transmission(s->lens) : 1.0);
 }
 
-static void opd_write_result(CxdOpdState *s, bool live)
+static uint32_t opd_level_b(double level)
+{
+    return MIN(level * OPD_LEVEL_B, OPD_LEVEL_B_MAX);
+}
+
+static void opd_write_windows(CxdOpdState *s)
+{
+    hwaddr desc = opd_bus_to_pa(R(OPD_WIN_DESC)), res;
+    uint8_t d[OPD_WIN_SIZE];
+    const uint8_t *full = d + 0x8A + 8;     /* window 1 is the whole frame */
+    unsigned fx, fy, fw, fh;
+
+    if (!desc) {
+        return;
+    }
+    address_space_read(&address_space_memory, desc, MEMTXATTRS_UNSPECIFIED,
+                       d, sizeof(d));
+    res = opd_bus_to_pa(ldl_le_p(d + 0x160));
+    fx = lduw_le_p(full);
+    fy = lduw_le_p(full + 2);
+    if (!res || lduw_le_p(full + 4) < fx || lduw_le_p(full + 6) < fy) {
+        return;
+    }
+    fw = lduw_le_p(full + 4) + 1 - fx;
+    fh = lduw_le_p(full + 6) + 1 - fy;
+    for (int i = 0; i < OPD_NWINDOW; i++) {
+        const uint8_t *p = d + 0x8A + 8 * i;
+        unsigned x0 = lduw_le_p(p), y0 = lduw_le_p(p + 2);
+        unsigned x1 = lduw_le_p(p + 4) + 1, y1 = lduw_le_p(p + 6) + 1;
+        uint32_t sum = 0;
+
+        if (x1 > x0 && y1 > y0 && x0 >= fx && y0 >= fy &&
+            x1 <= fx + fw && y1 <= fy + fh) {
+            sum = (uint64_t)opd_level_b(opd_level(s, x0 - fx, x1 - fx, y0 - fy,
+                                                  y1 - fy, fw, fh)) *
+                  ((uint64_t)(x1 - x0) * (y1 - y0) >> 2) / MAX(s->window_scale, 1);
+        }
+        address_space_stl_le(&address_space_memory, res + 0x10 + 4 * i, sum,
+                             MEMTXATTRS_UNSPECIFIED, NULL);
+    }
+}
+
+static void opd_write_live(CxdOpdState *s)
+{
+    hwaddr res = opd_bus_to_pa(R(OPD_RESULT));
+    hwaddr desc = opd_bus_to_pa(R(OPD_DESC));
+    g_autofree uint8_t *b = g_malloc0(OPD_RES_KIND + 2);
+    uint8_t d[OPD_DESC_SIZE];
+    const uint8_t *cb = d + 0x10, *rb = d + 0x1C;
+
+    opd_write_windows(s);
+    if (!res || !desc) {
+        return;
+    }
+    address_space_read(&address_space_memory, desc, MEMTXATTRS_UNSPECIFIED,
+                       d, sizeof(d));
+    for (int z = 0; z < OPD_ZCOLS * OPD_ZROWS; z++) {
+        int c = z % OPD_ZCOLS, r = z / OPD_ZCOLS;
+        uint8_t *cell = b + z * 12;
+        double level;
+        uint32_t n;
+
+        if (cb[c + 1] <= cb[c] || rb[r + 1] <= rb[r] ||
+            cb[c + 1] > cb[OPD_ZCOLS] || rb[r + 1] > rb[OPD_ZROWS]) {
+            continue;
+        }
+        n = MIN((cb[c + 1] - cb[c]) * (rb[r + 1] - rb[r]) * 64, 0xFFFF);
+        level = opd_level(s, cb[c], cb[c + 1], rb[r], rb[r + 1],
+                          cb[OPD_ZCOLS], rb[OPD_ZROWS]);
+        stw_le_p(cell, n);                  /* scale: [H] */
+        stl_le_p(cell + 4, n * MIN(level, 16383.0));
+        stl_le_p(cell + 8, opd_level_b(level));
+    }
+    stw_le_p(b + OPD_RES_KIND, OPD_MODE_ZONES);
+    address_space_write(&address_space_memory, res, MEMTXATTRS_UNSPECIFIED,
+                        b, OPD_RES_KIND + 2);
+}
+
+static void opd_write_result(CxdOpdState *s)
 {
     hwaddr res = opd_bus_to_pa(R(OPD_RESULT));
     hwaddr desc = opd_bus_to_pa(R(OPD_DESC));
     uint8_t cb[OPD_ZCOLS + 1] = { 0 }, rb[OPD_ZROWS + 1] = { 0 };
     g_autofree uint8_t *b = g_malloc0(OPD_RES_KIND + 2);
 
-    if (!res || (live && !desc)) {
+    if (!res) {
         return;
     }
     if (desc) {
@@ -213,10 +304,6 @@ static void opd_write_result(CxdOpdState *s, bool live)
         uint8_t *cell = b + z * 12, *rec = b + 0x78C + z * 16;
 
         stw_le_p(cell, n);
-        if (live) {
-            stl_le_p(cell + 8, n * MIN(opd_zone_level(s, c, r), 16383.0));
-            continue;
-        }
         stl_le_p(cell + 4, n * OPD_MIDGREY);
         stl_le_p(cell + 8, n * OPD_MIDGREY);
         stw_le_p(b + 0x538 + z * 2, OPD_MIDGREY);
@@ -239,9 +326,9 @@ static void opd_done(void *opaque)
                          R(OPD_DETSA_TOKEN);
 
     if (R(OPD_MODE) & OPD_MODE_ZONES) {
-        opd_write_result(s, false);
+        opd_write_result(s);
     } else if (!R(OPD_MODE) && s->live_metering && s->sensor) {
-        opd_write_result(s, true);
+        opd_write_live(s);
     }
 
     for (int k = 0; k < OPD_NUNIT; k++) {
@@ -381,6 +468,7 @@ static const Property opd_props[] = {
     /* hypothesis: completion delay, see header */
     DEFINE_PROP_UINT32("start-us", CxdOpdState, start_us, 1000),
     DEFINE_PROP_UINT32("live-metering", CxdOpdState, live_metering, 0),
+    DEFINE_PROP_UINT32("window-scale", CxdOpdState, window_scale, 113),
     DEFINE_PROP_LINK("scene-aif", CxdOpdState, scene_aif, "cxd90014-aif",
                      DeviceState *),
     DEFINE_PROP_LINK("sensor", CxdOpdState, sensor, "cxd90014-p2s",
@@ -405,8 +493,94 @@ static const TypeInfo opd_info = {
     .class_init = opd_class_init,
 };
 
+/*
+ * Contrast evaluation registers 0xF3021000..0xF3021357: nine windows of each
+ * of three kinds (docs/RE/focus/0003).  The model gives every window the same
+ * single-peak curve over the lens position.  Word scale and meaning: [H].
+ */
+#define TYPE_CXD_AFE "cxd90014-afe"
+OBJECT_DECLARE_SIMPLE_TYPE(CxdAfeState, CXD_AFE)
+
+#define AFE_SIZE    0x358
+#define AFE_FLOOR   0x400
+#define AFE_PEAK    0x10000
+
+struct CxdAfeState {
+    SysBusDevice parent_obj;
+    MemoryRegion mr;
+    DeviceState *lens;
+    uint32_t subject;           /* focus position of the sharp image */
+};
+
+/* Word index inside its window, or -1 for the global and tail words. */
+static int afe_window_word(hwaddr off)
+{
+    if (off >= 0x250 && off < 0x34c) {
+        return (off - 0x250) % 0x1c / 4;
+    }
+    if (off >= 0x10 && off < 0x250) {
+        unsigned w = (off - 0x10) % 0xc0 / 4;
+
+        return w < 18 ? w % 6 : (w - 18) % 10;
+    }
+    return -1;
+}
+
+static uint64_t afe_read(void *opaque, hwaddr off, unsigned size)
+{
+    CxdAfeState *s = opaque;
+    int w = afe_window_word(off);
+
+    if (!s->lens || w < 0 || w > 5) {
+        return 0;
+    }
+    if (off == 0x10) {
+        qemu_log_mask(LOG_UNIMP, "cxd90014-afe: contrast read t=%" PRId64
+                      " ms\n", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    }
+    if (w > 3) {
+        return AFE_FLOOR;
+    }
+    return AFE_FLOOR + AFE_PEAK * a5k_lens_contrast(s->lens, s->subject);
+}
+
+static void afe_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "cxd90014-afe: wr 0x%" HWADDR_PRIx " = 0x%"
+                  PRIx64 "\n", off, v);
+}
+
+static const MemoryRegionOps afe_ops = {
+    .read = afe_read,
+    .write = afe_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void afe_init(Object *obj)
+{
+    CxdAfeState *s = CXD_AFE(obj);
+
+    memory_region_init_io(&s->mr, obj, &afe_ops, s, TYPE_CXD_AFE, AFE_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
+    s->subject = 0x4400;
+    object_property_add_link(obj, "lens", "a5k-lens", (Object **)&s->lens,
+                             object_property_allow_set_link,
+                             OBJ_PROP_LINK_STRONG);
+    object_property_add_uint32_ptr(obj, "x-subject", &s->subject,
+                                   OBJ_PROP_FLAG_READWRITE);
+}
+
+static const TypeInfo afe_info = {
+    .name = TYPE_CXD_AFE,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(CxdAfeState),
+    .instance_init = afe_init,
+};
+
 static void opd_register(void)
 {
+    type_register_static(&afe_info);
     type_register_static(&opd_info);
 }
 type_init(opd_register)

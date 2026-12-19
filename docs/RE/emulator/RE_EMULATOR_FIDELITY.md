@@ -1887,8 +1887,8 @@ the second `81`. These registers moved with the metering:
 | `0x36` u16 LE | gain code g, gain = 4096 / (4096 − g) | inferred from the value range, `0xDFF` = 8× |
 
 **Model.** `cxd90014-p2s` keeps these registers and reports
-time × gain. `cxd90014-opd.live-metering=N` fills each cell
-with scene luma / 118 × N × iris × exposure. N is the code
+time × gain. `cxd90014-opd.live-metering=N` sets the level of
+each cell to scene luma / 118 × N × iris × exposure. N is the code
 of a mid-grey scene at 1/30 s, unity gain and an open iris.
 It can be changed in a running VM with `qom-set` on
 `x-live-metering`. The value is a scene brightness chosen by
@@ -1927,5 +1927,39 @@ With both options off the new build shows 30 s F1.0 like
 the previous pinned binary. On both builds some half presses
 show no values at all.
 
-Open: metering modes, AE lock, exposure time in the saved
-files, the guarded CFW comparison, and the focus drive.
+**Center and Spot.** These two modes stayed at 30 s F3.5
+until the model also wrote the eight window sums behind
+register `+0x108C` ([imaging/0015](<../imaging/0015. center-and-spot-metering-inputs.md>)).
+The second sum of a grid cell is now a level and no longer
+grows with the count, as the same report requires. Stock,
+P mode, N = 80, a scene that is bright in the middle and
+dark at the edges, modes set by physical keys, three half
+presses each:
+
+| Mode | Backup `0x01070058` | Shown exposure |
+|---|---|---|
+| Multi | 01 | 1/125 F5.6 twice, 1/160 F5.6 once |
+| Center | 03 | 1/320 F8.0 three times |
+| Spot | 04 | 1/500 F8.0 three times |
+
+The order is the expected one, because the smaller the
+metered area, the brighter it is. The table of brightness
+steps above was measured before this change.
+
+Open: AE lock, exposure time in the saved files and the
+guarded CFW comparison. The focus drive is in 20.13.
+
+### 20.13 AF-S search in the model (2026-12-19)
+
+`a5k-lens.autofocus=on` declares AF class 1 and the focus
+blocks, answers them, moves the focus group and reports the
+drive status. `cxd90014-afe` returns a single-peak contrast
+curve for all windows at `0xF3021000`, with the peak at
+`x-subject` ([focus/0003](<../focus/0003. af-search-start-and-evaluation-inputs.md>)).
+With AF-S selected, a stock half press now sends scan block
+`0x1F`, the lens moves and the body reads the contrast
+registers. The body sends stop block `0x1C` after three or
+four samples and never drives to the peak. The four subject
+positions tried gave the same result. AF is therefore not
+working yet, although the green focus mark appeared on
+three of the four presses. The option is off by default.

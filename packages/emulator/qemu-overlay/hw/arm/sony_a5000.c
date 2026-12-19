@@ -3041,6 +3041,14 @@ static void a5k_init(MachineState *ms)
             sysbus_realize_and_unref(SYS_BUS_DEVICE(s->lens_dev), &error_fatal);
             object_property_set_link(OBJECT(s->opd_dev), "lens",
                                      OBJECT(s->lens_dev), &error_fatal);
+            if (object_property_get_bool(OBJECT(s->lens_dev), "autofocus",
+                                         &error_fatal)) {
+                dev = qdev_new("cxd90014-afe");
+                object_property_set_link(OBJECT(dev), "lens",
+                                         OBJECT(s->lens_dev), &error_fatal);
+                sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+                sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3021000);
+            }
             qdev_connect_gpio_out_named(s->gpio, "out", 5 * 32 + 4,
                                         qdev_get_gpio_in(s->lens_dev, 0));
             qdev_connect_gpio_out_named(s->gpio, "out", 2 * 32 + 11,
