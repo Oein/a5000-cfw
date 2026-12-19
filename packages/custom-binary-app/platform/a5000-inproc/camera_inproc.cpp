@@ -95,7 +95,7 @@ enum {
     SEL_WB       = 19,   // 0x138 WB preset             (PATH A) WrapperWhiteBalance
     SEL_APERTURE = 52,   // 0x1B5 F*100, 0x27E valid    (PATH A)
     SEL_SHUTTER  = 53,   // 0x1B8 num / 0x1B9 den, 0x27F valid (PATH A) WrapperShutterSpeed
-    SEL_AELOCK   = 63,   // 0x1DC  ==1 locked           (PATH A)
+    SEL_AELOCK   = 66,   // 0x1E2 metering state, 1 or 3 = not locked (PATH A, stock AEL icon)
     SEL_ISO      = 72,   // 0x1F4 cur / 0x1F5 autoMin / 0x1F6 autoMax (PATH A) WrapperIso
 };
 // model/STILL_REC READ selectors ("@M00F" in the stock widgets).
@@ -735,10 +735,10 @@ public:
             setV(out, SET_EV, 15 - evRaw);
         else setV(out, SET_EV, 0);
 
-        // --- AE lock: PATH A sel 63 / 0x1DC (LIKELY bool) --------------------
-        int ael = 0;
-        if (eng_->readModelParam("model/CAMERA", SEL_AELOCK, 0x1DC, &ael))
-            setV(out, SET_AE_LOCK, ael == 1 ? 1 : 0);
+        // --- AE lock: the value the stock AEL icon reads. Measured: 1 free, 0 locked (focus/0004 s10.4)
+        int ael = 1;
+        if (eng_->readModelParam("model/CAMERA", SEL_AELOCK, 0x1E2, &ael))
+            setV(out, SET_AE_LOCK, ael != 1 && ael != 3 ? 1 : 0);
         else setV(out, SET_AE_LOCK, 0);
 
         // --- aperture: PATH A sel 52 / 0x1B5 F*100, guarded by 0x27E valid --
