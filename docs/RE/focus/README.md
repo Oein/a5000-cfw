@@ -17,8 +17,8 @@ Premise: live view/exposure/capture in general are in [sdcom](../sdcom/README.md
 | Flexible spot coordinates | eventId **188** / PARAMID_AF_AREA_POINT_CTRL / SDCom param 317 focusPoint | Coordinates to AF window | Engine OSD | ⚠️ possible (group188), not wired/unverified |
 | AF trigger + "focus achieved" | Half-press S1 (0x1F1) / SDCom AutoFocus 0x1006·Cancel 0x1007 / completion events 0x200A·0x200C~F·0x2001 | Contrast AF→lens motor | Engine focus frame (focus achieved=green) | 🔶 trigger=stock passthrough (by design), state read=event subscription possible, unverified |
 | Focus magnification (focus zoom) | SDCom 0x1032/0x1033/0x1036 / PARAMID_CAM_EXPAND_FOCUS_* | Live YUV digital magnification | **Engine video plane + engine OSD box** | ⚠️ commandable via SDCom, video/box rendered by engine (not our ch53) |
-| MF assist | menu node MFAssist / PARAMID_MF_ASSIST_MODE / MSGID_SET_MF_ASSIST_MODE_CMD (non-SDCom) | Automatic focus magnification on ring rotation | Engine | ⚠️ distance read PROVEN (focusmem), toggle not wired |
-| MF focus distance value | im.elf memory +148 (memory `mf-focus-distance`) | Reported by lens communicator | ACT_BarFocus_MF / our OSD possible | ✅ read PROVEN on real device |
+| MF assist | menu node MFAssist / PARAMID_MF_ASSIST_MODE / MSGID_SET_MF_ASSIST_MODE_CMD (non-SDCom) | Automatic focus magnification on ring rotation | Engine | ✅ automatic magnified view matches stock in the emulator; Off checked on the CFW only (focus/0004 §11) |
+| MF focus distance value | `model/CAMERA` group 4 `0x10A` (mm), group 88 `0x295` / `0x296` (bar position / state); also im.elf memory +148 | Reported by lens communicator | ACT_BarFocus_MF; our OSD draws the same bar | ✅ emulator, focus/0004 §11 |
 | Peaking | **Non-SDCom**. PARAMID_PEAKING_* / Backup level 0x01070352 · color 0x01070360 / menu nodes 54·55 | ObjRenderer→OSAL VDF service (isomorphic to zebra) | **Engine VDF renders edges onto the video plane** | ⚠️ Not possible via SDCom. Backup (persistent) or in-proc OSAL injection (unverified) |
 | AF assist light | **Non-SDCom**. PARAMID_AF_LIGHT_AUTO / Backup 0x0107005C / menu node 16 | Physical LED | — | ⚠️ Backup or W1 group route |
 
@@ -30,7 +30,7 @@ Legend: ✅ confirmed/wired on real device/emulator · 🔶 delegated to stock b
 
 ## AF-C, focus areas, DMF and AE lock (2026-12-19, static)
 
-[0004](<0004. af-c-focus-areas-dmf-and-ae-lock.md>) gives what the emulator must supply: lens block `0x22` for AF-C, the 27 window rectangles at `0xF3020850..0xF3020914`, the ring byte in block `0x05` `+0x3D`, and the two words that prove an AE lock. AF-C and the focus areas run on stock in the emulator since 2026-12-19 (section 9); DMF and the AE lock proof are open.
+[0004](<0004. af-c-focus-areas-dmf-and-ae-lock.md>) gives what the emulator must supply: lens block `0x22` for AF-C, the 27 window rectangles at `0xF3020850..0xF3020914`, the ring byte in block `0x05` `+0x3D`, and the two words that prove an AE lock. AF-C and the focus areas run on stock in the emulator since 2026-12-19 (section 9); The AE lock is proven (section 10), and DMF, direct MF and MF assist match stock (section 11).
 
 ## Device-only Unconfirmed (key points)
 - Real-device confirmation of group187 AF area raw↔label (Wide vs Multi, etc.).

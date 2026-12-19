@@ -62,8 +62,8 @@ struct CameraState {
     int  zoomPermille;                 // 0 wide .. 1000 tele, -1 = lens has no zoom info
     int  focalMm;                      // current focal length, 0 unknown
     int  zoomMag10;                    // magnification x10 (18 = x1.8), 0 unknown
-    int  mfDistMm;                     // MF focus distance: 0 unknown, -1 infinity, else mm
-    int  mfNearestMm;                  // lens minimum focus distance (mm), 0 unknown
+    int  mfBarPermille;                // focus distance bar (MF / DMF): 0 near .. 1000 far, -1 = not shown
+    int  mfDistMm;                     // its distance label: 0 none, -1 infinity, else mm
     int  wifiStatus;                   // WifiStatus
     bool airplaneMode;
     int  nfcState;                     // NfcState (NFS_OFF when there is no NFC backend)
@@ -99,7 +99,7 @@ struct CameraState {
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; stampMs = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         airplaneMode = false;
-        wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfDistMm = 0; mfNearestMm = 0;
+        wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;
     }
     bool get(int id, int *out) const {
         if (id <= SET_NONE || id >= SET_COUNT || !has[id]) return false;

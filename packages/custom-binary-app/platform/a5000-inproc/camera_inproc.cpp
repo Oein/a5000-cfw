@@ -101,6 +101,7 @@ enum {
 // model/STILL_REC READ selectors ("@M00F" in the stock widgets).
 enum {
     SEL_STILLREMAIN = 7, // 0x10A shots, 0x1FB ==1 valid ACT_LabelStillRemain
+    SEL_LENSFOCUS   = 18, // 0x1E1 0 / 1 = no focus distance bar ACT_BarFocus_MF
     SEL_FLASHMODE   = 40, // 0x1AA 0 auto, 2 off ACT_IconFlashEmission
     SEL_FLASHPOPUP  = 41, // 0x1AB 0 = raised
     SEL_FLASHCHARGE = 42, // 0x1AC 0 done, 1 charging
@@ -112,6 +113,7 @@ enum {
     EV_DRIVE     = 7,
     EV_FOCUSMODE = 13,
     EV_EXPCOMP   = 20,
+    EV_FOCUSDIST = 88,   // ACT_BarFocus_MF
     EV_METERING  = 22,
     EV_GRID_LINE = 49,
     EV_AIRPLANE_MODE = 181,
@@ -521,7 +523,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -602,6 +604,25 @@ public:
         if (charge != 0 || !eng_->readModelParam(rec, SEL_FLASHMODE, 0x1AA, &mode)) return uicore::FLASH_MARK_NONE;
         if (mode == 0 && (!eng_->readModelParam(rec, SEL_FLASHAUTO, 0x1AD, &noFire) || noFire)) return uicore::FLASH_MARK_NONE;
         return mode == 2 || mode < 0 || mode > 6 ? uicore::FLASH_MARK_NONE : uicore::FLASH_MARK_READY;
+    }
+
+    // The focus distance bar of the stock view (ACT_BarFocus_MF, vu 0x24A138; focus/0004 s11). model/CAMERA
+    // group 88: 0x296 = 4..9 the focus moves (show, and start the 3 s timer again), 3 = hide, 0..2 = no change;
+    // 0x295 = position, 119 = far end. Group 4 0x10A = distance in mm. Only in MF and DMF, not in Movie mode.
+    void readFocusBar(const char *rec, bool manual, CameraState *out) {
+        int lens = 0, st = 3, pos = 0, mm = 0;
+        if (!manual || !eng_->readModelParam(rec, SEL_LENSFOCUS, 0x1E1, &lens) || lens == 0 || lens == 1 ||
+            eng_->currentFuncEventMode() == 24 ||                  // the magnified view has its own bar
+            !eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x296, &st) || st == 3) { focusBarEnd_ = 0; return; }
+        eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x295, &pos);
+        const unsigned long now = monoMs();
+        if (st >= 4 && st <= 9 && (focusBarEnd_ == 0 || st != focusBarSt_ || pos != focusBarPos_)) focusBarEnd_ = now + 3000;
+        focusBarSt_ = st; focusBarPos_ = pos;
+        if ((long)(focusBarEnd_ - now) <= 0) return;
+        out->mfBarPermille = pos <= 0 ? 0 : pos >= 119 ? 1000 : pos * 1000 / 119;
+        unsigned char metres[4];                                   // stock prints the number only when this is 1
+        if (eng_->readModelParam("model/CAMERA", 4, 0x10A, &mm) && storeRead(0x01070CC1, metres) && metres[0] == 1)
+            out->mfDistMm = mm > 999499 || mm == -1 ? -1 : mm;
     }
 
     bool readState(CameraState *out) {
@@ -846,6 +867,7 @@ public:
         else
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
         out->flashMark = readFlashMark(rec);
+        readFocusBar(rec, (fmFM == 6 || fmFM == 10) && out->modeMark != MODE_MARK_MOVIE, out);
         out->wifiStatus = WIFI_NONE;
 
         if (logNow) {
@@ -1311,6 +1333,8 @@ private:
     a5kinproc::Engine *eng_;
     bool connected_;
     unsigned reads_;
+    unsigned long focusBarEnd_;                  // readFocusBar: hide time (0 = hidden), last state and position
+    int focusBarSt_, focusBarPos_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
     int sessLogged_;                 // last card-session state logged (-1 = none yet)

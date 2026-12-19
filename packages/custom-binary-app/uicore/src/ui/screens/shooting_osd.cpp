@@ -33,7 +33,6 @@ const Color kWhite    = { 255, 255, 255, 255 };
 const long kExposureGuideMs = 2500;
 const long  kTargetTimeoutMs = 6000;
 const long  kZoomShowMs = 2000;
-const long  kMfShowMs = 3000;       // NEAR--FAR bar stays this long after a focus change
 const long  kFlashMs = 220;          // shutter blackout fade
 
 enum Target { T_MAIN, T_ALT, T_ISO, T_EV };
@@ -246,7 +245,7 @@ const char *driveLabelKo(int v) {
 
 class ShootingScreen : public Screen {
 public:
-    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), mfUntil_(0), lastMf_(1), disp_(DISP_GRAPHIC),
+    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), histogramVisible_(false), exposureGuideUntil_(0),
                        qbOpen_(false), qbSel_(0), modal_(MOD_NONE), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
@@ -1006,16 +1005,12 @@ private:
 
     // W--o--T zoom bar (after a zoom lever press) and NEAR--o--FAR bar (MF / DMF).
     void drawBars(Canvas &c, const Gfx &g, const CameraState &s, long now) {
-        int fm = 0; s.get(SET_FOCUS_MODE, &fm);
-        if (s.mfDistMm != lastMf_) { if (lastMf_ != 1) mfUntil_ = now + kMfShowMs; lastMf_ = s.mfDistMm; }
-        if ((fm == 6 || fm == 10) && s.mfDistMm != 0 && now < mfUntil_) {   // transient, like Track A's focus-position bar
-            int frac = s.mfDistMm < 0 ? 1000
-                     : (s.mfNearestMm > 0 && s.mfDistMm > s.mfNearestMm ? 1000 - s.mfNearestMm * 1000 / s.mfDistMm : 0);
-            char t[16];
+        if (s.mfBarPermille >= 0) {                  // the engine decides when it shows (focus/0004 s11)
+            char t[16] = "";                         // label steps of the stock bar (viewUnified2 0x2BB9D4)
             if (s.mfDistMm < 0) snprintf(t, sizeof t, "INF");
-            else if (s.mfDistMm < 1000) snprintf(t, sizeof t, "%d.%02dm", 0, s.mfDistMm / 10);
-            else snprintf(t, sizeof t, "%d.%dm", s.mfDistMm / 1000, (s.mfDistMm % 1000) / 100);
-            drawBar(c, g, 372, GF_OSD_24, "NEAR", "FAR", frac, t);
+            else if (s.mfDistMm > 949) snprintf(t, sizeof t, "%dm", (s.mfDistMm + 500) / 1000);
+            else if (s.mfDistMm > 0) snprintf(t, sizeof t, "0.%dm", s.mfDistMm < 100 ? 1 : (s.mfDistMm + 50) / 100);
+            drawBar(c, g, 372, GF_OSD_24, "NEAR", "FAR", s.mfBarPermille, t);
         }
         if (s.zoomPermille >= 0 && now < zoomUntil_) {
             char t[24];
@@ -1222,8 +1217,7 @@ private:
     }
 
     Target target_;
-    long   lastUse_, zoomUntil_, mfUntil_;
-    int    lastMf_;
+    long   lastUse_, zoomUntil_;
     int    disp_;
     long   histogramAt_;
     bool   histogramVisible_;

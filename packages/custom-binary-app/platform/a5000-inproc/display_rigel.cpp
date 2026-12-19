@@ -1776,7 +1776,8 @@ void funcModeTick() {
     }
     int m = e->currentFuncEventMode();
     g_funcMode = m;
-    bool stockView = funcModeIsStockView(m) || !e->viewIsNative();
+    // 24 is the magnified view. MF Assist opens it on its own when the focus ring turns (focus/0004 s11).
+    bool stockView = funcModeIsStockView(m) || m == 24 || !e->viewIsNative();
 #ifdef A5K_DEBUG
     {   // debug trace (boot/0029 s5b): every funcMode / native-view change, 80 ms resolution
         static int lastFm = -99, lastNat = -1;

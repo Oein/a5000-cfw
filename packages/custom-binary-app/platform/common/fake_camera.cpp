@@ -80,7 +80,7 @@ public:
         o->movieSec = movie_ ? (int)((nowMs() - movieStart_) / 1000) : 0;
         o->movieRemainSec = movie_ ? 1800 - o->movieSec : 1800;
         o->zoomPermille = zoomPm_; o->focalMm = 16 + zoomPm_ * 34 / 1000; o->zoomMag10 = 10 + zoomPm_ * 30 / 1000;
-        if (focusMode_ == 6 || focusMode_ == 10) { o->mfDistMm = 1200; o->mfNearestMm = 250; }
+        if (focusMode_ == 6 || focusMode_ == 10) { o->mfBarPermille = 400; o->mfDistMm = 1200; }
         o->valid = true;
         return true;
     }
