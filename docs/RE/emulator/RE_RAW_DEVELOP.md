@@ -855,3 +855,24 @@ four original media hashes matched. See
 
 See `ccnr-overlay-matched-routes/` and
 `s28-single-stream/f385-s09-dark-lv-{rebased,matched,matched-repeat}/`.
+
+## RAW-only still in the CCNR model (2026-12-19)
+
+With Quality = RAW the capture never finished in the emulator: no file, engine left in the capture state. With RAW+JPEG the same session
+saved both files. The difference is in the develop pass (observed, bus trace):
+
+| | RAW+JPEG | RAW |
+|---|---|---|
+| VFX group `0xF3800000` | channels 0, 3 and 4 | channels 0 and 3 |
+| Channel 3 feeds | SPICA and the main JPEG | the resize unit `0xF30A1000` |
+| Resize unit channel 0 control | `0x42801` (route 4, from channel 4) | `0x22801` (route 2, from channel 3) |
+| Strips | right edge first, then left to right | left to right, right edge last |
+| Strip copies in the RC group | 136, 144, 56 and 96 bytes | also 72, 120 and 128 bytes |
+| Output | main JPEG and 1920 x 1080 preview | preview only, at `0x1DC00000` |
+
+`cxd90014_aif.c` waited for the JPEG consumer. It now accepts route 2 as the only consumer of a strip, any strip width up to 144 bytes, and
+a right trim below 44. All 88 strips complete, the firmware encodes the 1920 x 1080 preview and the 160 x 120 thumbnail, and writes the ARW.
+
+Results with the S28 options (`RE_SA_JPEG`, menu/0012): stock and the guarded CFW each saved one ARW of 20,512,768 bytes and no JPEG. RAW+JPEG
+still saves both. Our gallery shows the thumbnail and the embedded preview of the RAW-only file. NAND was byte-identical. Both menus grey
+out Image Size while Quality is RAW.

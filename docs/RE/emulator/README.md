@@ -59,7 +59,7 @@ saved a pair and suspended on both APL routes.
 | [RE_CAPTURE_COMPLETION.md](RE_CAPTURE_COMPLETION.md) | Sgc1 exposure completion + Iif frame end; OPD grid, Gate 3 |
 | [RE_CAPTURE_TRIGGER.md](RE_CAPTURE_TRIGGER.md) | Capture sequencer (CapSeqID×phase two-level state machine), EnterCap gate, what must be injected to trigger capture deterministically |
 | [RE_REVERIFY_BLOCKERS.md](RE_REVERIFY_BLOCKERS.md) | Re-verification ledger (2026-12-09): every prior "cannot/blocked/impossible" claim re-tested — 3 flipped, 3 narrowed to one input, 1 unchanged |
-| [RE_RAW_DEVELOP.md](RE_RAW_DEVELOP.md) | RAW development passes, flag 22 bit 0x400 and the IDT engine |
+| [RE_RAW_DEVELOP.md](RE_RAW_DEVELOP.md) | RAW development passes, flag 22 bit 0x400 and the IDT engine; RAW-only stills in the CCNR model |
 | [RE_EMULATOR_FIDELITY.md §20](RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15) | Experimental live-view OPD result moves P-mode exposure from 30 s to 1/4000 s. The tested lens properties leave the OSD at F1.0. |
 | [RE_PLAYBACK_SWITCH.md](RE_PLAYBACK_SWITCH.md) | PLAY / AUTOREPAIR after camera stop: the Sgc1 line-latch spin |
 

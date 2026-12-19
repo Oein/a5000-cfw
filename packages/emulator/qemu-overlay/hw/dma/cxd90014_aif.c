@@ -974,9 +974,7 @@ static void aif_ccnr_rc_crop(AifState *s)
     if (!s->ccnr_rc_crop || s->base != 0xf3891000 || s->busy != 0xc ||
         R(source) != 0x2001 || R(destination) != 1 ||
         (row_bytes != 136 && row_bytes != max_row_bytes &&
-         !(atlas_strip && (row_bytes == 56 || row_bytes == 96 ||
-                           (destination_rows == source_rows &&
-                            row_bytes < max_row_bytes)))) ||
+         !(atlas_strip && row_bytes && row_bytes < max_row_bytes)) ||
         R(destination + 0x24) != row_bytes ||
         R(source + 0x28) != source_pitch - row_bytes ||
         R(destination + 0x28) != destination_pitch - row_bytes ||
@@ -1199,10 +1197,8 @@ static void apl_start_write(void *opaque, hwaddr off, uint64_t value,
                (rows == APL_ROWS || rows == APL_FULL_ROWS) &&
                aif_bus_rd(0xf3851828) == APL_SOURCE_PITCH / 2 &&
                ((rows == APL_FULL_ROWS && width && width <= 72) ||
-                (width == 24 && left == 44 && !right) ||
-                (width == 72 && ((!left && right == 44) ||
-                                 (x == 5384 && left == 44 && !right))) ||
-                (width == 64 && left == 44 && right == 44))) {
+                (width && width <= 72 && (!left || left == 44) &&
+                 right <= 44))) {
         s->apl_bytes = 2 * width;
         s->apl_rows = rows;
         s->apl_route = (output >> 24) & 0xf;
@@ -1270,6 +1266,25 @@ static bool ccnr_vfx_match(AifState *s)
          R(CH(4) + 0x24) == bytes && R(CH(4) + 0x2c) == APL_ROWS - 1);
 }
 
+/*
+ * A RAW-only still has no main JPEG: APL -> VFX channel 3 -> resize unit makes
+ * the 1920 x 1080 preview, and neither channel 4 nor SPICA is started.
+ */
+static bool ccnr_preview_vfx(const AifState *s)
+{
+    const unsigned bytes = s->r[(CH(0) + 0x24) / 4];
+
+    return s->base == 0xf3800000 && s->ccnr_receiver &&
+        s->ccnr_receiver->ccnr_iib_identity && s->busy == 9 &&
+        bytes && bytes <= 144 &&
+        (s->r[CH(0) / 4] & ~0xf0000u) == 0x801 && s->r[CH(3) / 4] == 0x20801 &&
+        s->r[(CH(0) + 0x20) / 4] == 0x60000000 &&
+        s->r[(CH(3) + 0x20) / 4] == 0x60000000 &&
+        s->r[(CH(3) + 0x24) / 4] == bytes &&
+        s->r[(CH(0) + 0x2c) / 4] == APL_ROWS - 1 &&
+        s->r[(CH(3) + 0x2c) / 4] == APL_ROWS - 1;
+}
+
 /* The downstream channels can arm before the APL start. Validate the
  * producer route only when checking whether those channels can consume it. */
 static bool ccnr_vfx_source_ready(const AifState *vfx, const AifState *owner)
@@ -1330,13 +1345,13 @@ static bool ccnr_thumb_match(AifState *s)
 {
     return s && (s->base == 0xf30a1000 || s->base == 0xf30b1000) &&
         s->ccnr_iib_identity &&
-        s->busy == 3 && R(CH(0)) == 0x42801 && R(CH(1)) == 1 &&
+        s->busy == 3 && R(CH(1)) == 1 &&
+        /* fed by VFX channel 4, or by channel 3 for a RAW-only still */
+        (R(CH(0)) == 0x42801 || R(CH(0)) == 0x22801) &&
         R(CH(0) + 0x20) == 0x60000000 &&
         R(CH(0) + 0x2c) == APL_ROWS - 1 && R(CH(1) + 0x2c) == 1079 &&
-        ((R(CH(0) + 0x24) == 144 &&
-          (R(CH(1) + 0x24) == 48 || R(CH(1) + 0x24) == 44)) ||
-         (R(CH(0) + 0x24) == 128 &&
-          (R(CH(1) + 0x24) == 32 || R(CH(1) + 0x24) == 36)));
+        R(CH(0) + 0x24) && R(CH(0) + 0x24) <= 144 &&
+        R(CH(1) + 0x24) && R(CH(1) + 0x24) <= 48;
 }
 
 static bool ccnr_thumb_geometry(AifState *s, const AifState *owner)
@@ -1530,10 +1545,44 @@ bool cxd_aif_pipeline_still(DeviceState *dev, CxdAifScene *scene)
     return true;
 }
 
+/* One strip of a RAW-only still: the resize unit is the only consumer. */
+static bool ccnr_preview_strip(AifState *vfx)
+{
+    AifState *owner = vfx->ccnr_receiver;
+    AifState *thumb = ccnr_thumb_active(owner);
+    const unsigned bytes = owner->apl_bytes;
+    const uint64_t from = 0x80000000ull + owner->apl_bus +
+        2 * aif_bus_rd(0xf3851818);
+
+    if (!thumb || !ccnr_vfx_source_ready(vfx, owner) ||
+        thumb->r[CH(0) / 4] != 0x22801) {
+        return false;
+    }
+    g_autofree uint8_t *pixels = g_malloc(APL_ROWS * bytes);
+    for (unsigned y = 0; y < APL_ROWS; y++) {
+        address_space_read(&address_space_memory, from + y * APL_SOURCE_PITCH,
+                           MEMTXATTRS_UNSPECIFIED, pixels + y * bytes, bytes);
+    }
+    if (!ccnr_thumb_write(thumb, owner, pixels)) {
+        return false;
+    }
+    timer_del(thumb->done);
+    thumb->ccnr_wait = 0;
+    aif_complete(thumb);
+    thumb->thumbnail_consumed = false;
+    owner->apl_pending = false;
+    owner->apl_status |= APL_IRQ_DONE;
+    apl_irq_update(owner);
+    return true;
+}
+
 static void ccnr_iib_transport(AifState *s)
 {
     if (ccnr_store_vfx(s)) {
         ccnr_store_strip(s);
+        return;
+    }
+    if (ccnr_preview_vfx(s) && ccnr_preview_strip(s)) {
         return;
     }
     if (ccnr_vfx_match(s) && ccnr_vfx_source_ready(s, s->ccnr_receiver) &&
@@ -1809,7 +1858,7 @@ static void aif_timer(void *opaque)
 
     const unsigned width = R(CH(0) + 0x24);
     const bool vfx_wait = ccnr_store_vfx(s) ? !ccnr_store_ready(s) :
-        ccnr_vfx_match(s) &&
+        (ccnr_vfx_match(s) || ccnr_preview_vfx(s)) &&
         (!ccnr_vfx_source_ready(s, s->ccnr_receiver) ||
          (width != 48 &&
           !ccnr_thumb_active(s->ccnr_receiver)));
