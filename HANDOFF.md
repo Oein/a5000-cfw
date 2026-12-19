@@ -1,4 +1,132 @@
-# HANDOFF — 2026-12-18
+# HANDOFF — 2026-12-19
+
+The owner asked for this update and for a stop. No VM, build or agent of this
+session is running. The real camera was not used. The goal "emuNAND + CFW
+complete" is **not met yet**. Older handoffs follow below as history; where they
+differ, this section is current.
+
+Definition of done (owner): the CFW boots, and every stock menu item works
+through our UI in the emulator with the same result as stock, with the guarded
+NAND unchanged.
+
+## State in short
+
+| Area | State |
+|---|---|
+| Integrated 101-row menu walk, guarded CFW against stock | Every row has a result (boot/0029). S85 is greyed on both sides on battery. S88 and S93 are refused by design in a card session, with a reason on screen |
+| emuNAND guard | NAND unchanged in the audited sessions, including Setting Reset (S101) |
+| Half press sometimes ignored | Fixed. It was an emulator fault |
+| Stall at power-off after wake | Timing margin improved. The stall is not proved gone |
+| Flash capture | Open. Stops before the main exposure |
+| S41/S42 peaking level and colour | Register sweep not run |
+| Final guarded CFW run on the new emulator binary | Not run |
+
+## Committed and pushed since the previous handoff
+
+- `41be9cc`: a half press closes every CFW screen.
+- `682a307`: the CFW volume is correct after a cold boot (it showed 0, stock 1),
+  and Setting Reset is allowed in a card session.
+- `ef1a906`: stock Initialize compared with the guarded CFW. After the restart
+  33 of 16033 properties differ. Among menu settings these are S88 and the
+  shooting mode, which the emulator option `shoot-mode=p` forces. Stock then
+  asks for area, date and time; the CFW does not ask and keeps them.
+- `dca1930`: shutter interrupts are edge-latched in the GPIO and GIC models.
+  Before: 3 of 58 half presses lost. After: 100 of 100 worked. See
+  `docs/RE/emulator/RE_ENGINE_TICK.md` §12.6.
+- `028c1a5`: the lens model answers 350 us after P5.4 falls, and an overdue
+  one-shot timer match is taken before the guest reads it. The least time from
+  the tail callback to the next step rose from 88 us to 290 us. The old build
+  did not stall in 55 power-offs, so the runs do not prove a fix. The 350 us
+  value is a hypothesis. See `docs/RE/emulator/RE_LENS_EMOUNT.md`.
+
+The three-wake regression with capture passed with 0 failed checks on
+`emu-track/qemu.s1edge`. That binary also contains the uncommitted options
+below. The committed tree alone has not been built and tested.
+
+## Uncommitted work in the tree
+
+Left by the stopped agents. Both options are off by default. A backup is in
+`part2c-menu-walk/agents-uncommitted.patch` and `cxd90014_ycc.h`.
+
+1. `-M yc-codec=on`: colour live view and movie layer. Files:
+   `cxd90014_vph.c`, `cxd90014_aif.c`, `cxd90014_ycc.h` (new), part of
+   `sony_a5000.c`, `RE_LIVEVIEW_IMAGE.md` and `docs/RE/emulator/README.md`.
+   Logs and images in recovery agree with the doc for the bars, PPM and
+   option-off runs. The compressed bit layout is ours, not Sony's. This looks
+   ready for a last review and a commit.
+2. `-M flash-prefire=on`: the flash exchange, in the rest of the
+   `sony_a5000.c` diff. A capture with the head up does not complete with it.
+3. `docs/RE/playback/0001` and its README: one run of a private build in which
+   a stop acknowledgement ended the clip normally. Ready for review and commit.
+
+## Resume here
+
+Paths are relative to `packages/emulator/state/recovery/`.
+
+1. **Flash.** The exchange 0, 1, 6, 7, 9, 8, 2, 10 runs in full and all ten
+   prefire steps pass. The completion step `0x4385C1A4` waits for `0x82` of
+   event flag `0x16`; `0x80` arrives and `0x2` does not. Find the function that
+   returns to `0x43A3DC6F`, and the hardware event that calls it. Decompiling at
+   that address only gave an empty stub, so start from the real function entry
+   before it. Repeat with
+   `bash flash.sh TAG on "$PWD/qemu.s1edge"` from `emu-track/`; give the binary
+   as an absolute path. Details: last section of `docs/RE/flash/0002`.
+2. **Commit** items 1 and 3 above, separately. Commit item 2 only with its
+   limit stated.
+3. **S41/S42.** `s41-s42-peaking-sweep/` has `boot.sh`, `open.sh`, `step.sh`
+   and `regdiff.py`, card and NAND. Compare with the table in
+   `docs/RE/backup/0004`: `F3445150` bit 0 enables; `F3445118` High `0001003A`,
+   Mid `00010038`, Low `00010036`; `F3445148` Red `515AF000`, Yellow
+   `D2109200`, White `EB808000`.
+4. **Docs.** `docs/RE/menu/0012` rows S80 (available whenever the browser has
+   images), S95 and S101; `docs/AI_DOCS/0002.TODO.md` (shutter item, power-off
+   stall, flash, walk status); `packages/custom-binary-app/STATUS.md`; READMEs.
+5. **Deeper open items.** S28 crop, S54 AF behaviour, S70/S85 AVCHD, S80 volume
+   during movie playback, S10 flash exposure, more panorama cases.
+6. **Final guarded CFW run** with the release payload on the new emulator
+   binary, then clean up.
+
+## Rebuild the walk pair
+
+The host rebooted, so `/dev/shm/a5k-walk` and `/dev/shm/a5k-emu` are gone. The
+evidence on disk is intact. From the repository root:
+
+```sh
+R=packages/emulator/state/recovery; V=/dev/shm/a5k-walk; mkdir -p $V/{stock,cfw}
+zstd -d $R/sweep-motion-model/run.nand.zst -o $V/stock/run.nand   # sha256 7e4c1ff2...
+cp $V/stock/run.nand $V/cfw/run.nand
+cp --sparse=always $R/sweep-motion-model/card.img $V/stock/card.img
+python3 $R/part2c-menu-walk/provision-cfw.py
+python3 $R/part2c-menu-walk/card2.py   # needs MP_ROOT/101ANV01 on the card
+```
+
+`card2.py` fails on a fresh card until the camera has created `101ANV01`. The
+fresh card already holds the current UI build, so it is only needed after that.
+This gives a fresh pair, not the settings of the lost one. Boot with `boot.sh
+stock` or `boot.sh cfw`; `A5K_QEMU` selects the binary. Then use `ready.sh`,
+`guard.sh NAME`, `walk.py` and `close.sh SIDE NAME`. Use the same NAME for
+guard and close. Run one walk VM at a time.
+
+## Binaries and tools
+
+- Emulator: `emu-track/qemu.s1edge`, sha256 `bbb110a7...`. Rebuild with
+  `emu-track/rebuild.sh`. The default pinned binary is still
+  `packages/emulator/qemu/build-linux-acc/qemu-system-arm.b5663e8`, without
+  these fixes.
+- CFW payload: `a5kinproc.so` md5 `516a2228...`, `a5kresync.so` md5 `587c5d19...`.
+- Helpers copied out of the scratchpad: `emu-track/tools/` (`dec.py` decompile,
+  `bl.py` callers, `raw.py` flag setters, `lit.py` screen check). `flash.sh` and
+  `porun.sh` still call the scratchpad copy of `lit.py`. `part2c-menu-walk/RESUME.md`
+  is older than this file.
+
+## Clean up when the work is finished
+
+`s41-s42-peaking-sweep/{card.img,run.nand}`, `canonical-Dec18-final/a5k_regress.*`
+and the session scratchpad. `/` has 50 GB free (88 % used).
+
+---
+
+# Previous handoff — 2026-12-18
 
 ## Owner-requested stop
 
