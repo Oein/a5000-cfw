@@ -196,6 +196,7 @@ struct CxdSaState {
     uint32_t sa3_aac_shared;
     CxdSaAacSetup aac_setup;
     uint32_t avc_report_count;
+    bool avc_drained;                   /* command 3: all output is out */
     uint8_t id[SA_IDLEN];
 };
 
@@ -676,6 +677,7 @@ static void sa_start(CxdSaState *s)
                      R(SA_MBOX_A) == 0x90000000;
     s->avc_initialized = false;
     s->avc_report_count = 0;
+    s->avc_drained = false;
     s->sa3_aac_shared = 0;
     s->aac_setup = (CxdSaAacSetup) { 0 };
     s->aac_last_poll = 0;
@@ -742,7 +744,8 @@ static uint32_t sa_read_word(CxdSaState *s, hwaddr w)
             return R(w);
         case 0x20 ... 0x2C:         /* SA->host mailbox */
             if (src == 0 && reg == 0x20 && s->avc_program && !s->running) {
-                return s->avc_initialized ? 0x03290001 : 0x03290000;
+                return !s->avc_initialized ? 0x03290000 :
+                       s->avc_drained ? 0x03290003 : 0x03290001;
             }
             if (src == 0 && reg == 0x24 && s->avc_initialized) {
                 return s->avc_report_count;
@@ -2025,17 +2028,45 @@ static void sa_aac_finish_command(CxdSaState *s, uint32_t slot,
     sa_aac_write_word(s->sa3_aac_shared + 0x100, 0);
 }
 
+static bool sa_audio_silent_end(CxdSaState *s)
+{
+    uint32_t shared = s->sa3_aac_shared;
+    uint8_t silence[SA_AC3_SAMPLES_PER_FRAME * 4] = { 0 };
+    SaAacAccessUnit units[SA_AAC_BATCH_AUS];
+    size_t size = 0;
+    g_autofree char *encoded =
+        sa_audio_host_encode(silence, sa_audio_frame_samples(s) * 4,
+                             s->audio_ac3_active, &size);
+
+    if (!encoded || !(s->audio_ac3_active ?
+                      sa_audio_parse_ac3((uint8_t *)encoded, size, units, 1) :
+                      sa_aac_parse_adts((uint8_t *)encoded, size, units, 1))) {
+        return false;
+    }
+    sa_aac_write_au(s, &units[0], true);
+    sa_aac_write_word(shared + 0x28, s->aac_es_write);
+    sa_aac_write_word(shared + 0x30, s->aac_report_write);
+    return true;
+}
+
 static void sa_aac_drain_to(CxdSaState *s, uint32_t slot,
                             uint32_t requested_samples)
 {
     const uint32_t batch = sa_audio_frame_samples(s) * SA_AAC_BATCH_AUS;
     uint32_t remaining;
 
-    /*
-     * Leave the boundary unresolved if the requested end is in an AU
-     * that has already been published. It is unsafe to relabel it.
-     */
-    if (!s->aac_pcm_read || requested_samples <= s->aac_sample_count) {
+    if (!s->aac_pcm_read) {
+        return;
+    }
+    if (requested_samples <= s->aac_sample_count) {
+        /*
+         * The requested end is already out.  The host still needs one report
+         * with the end bit, so add a silent AU after it [H].
+         */
+        if (sa_audio_silent_end(s)) {
+            s->aac_pcm_read = 0;
+            sa_aac_finish_command(s, slot, 0x44);
+        }
         return;
     }
     remaining = requested_samples - s->aac_sample_count;
@@ -2060,6 +2091,9 @@ static void sa_aac_handle_codec(CxdSaState *s)
         }
         cpu_physical_memory_read(shared + 0x10C, command, sizeof(command));
         if (ldl_le_p(command) == 0x43 && ldl_le_p(command + 4) == 0x0C) {
+            qemu_log_mask(LOG_UNIMP, "cxd90014-sa3: audio end at sample %u, "
+                          "published %u\n", ldl_le_p(command + 8),
+                          s->aac_sample_count);
             sa_aac_drain_to(s, slot, ldl_le_p(command + 8));
             return;
         }
@@ -3012,6 +3046,14 @@ static void sa_write_word(CxdSaState *s, hwaddr w, uint32_t v, uint32_t m)
                 sa_trace_avc_input(s);
                 sa_publish_idr_avc_report(s);
             }
+            /* End of a recording, docs/RE/movie/0004 section 8.5. */
+            if (s->avc_initialized && w == 0x110 && R(w) == 3) {
+                s->avc_drained = true;
+            }
+            if (s->avc_initialized && w == 0x110 && R(w) == 6) {
+                s->avc_initialized = s->avc_drained = false;
+                s->avc_report_count = 0;
+            }
             return;
         }
     }
@@ -3069,6 +3111,7 @@ static void sa_reset(DeviceState *dev)
     s->avc_program = false;
     s->avc_initialized = false;
     s->avc_report_count = 0;
+    s->avc_drained = false;
     s->sa3_aac_shared = 0;
     s->aac_setup = (CxdSaAacSetup) { 0 };
     s->aac_last_poll = 0;

@@ -59,10 +59,12 @@
  */
 
 #include "qemu/osdep.h"
+#include <math.h>
 #include "hw/sysbus.h"
 #include "hw/irq.h"
 #include "hw/dma/cxd90014_aif.h"
 #include "hw/misc/cxd90014_lens.h"
+#include "hw/misc/cxd90014_opd.h"
 #include "hw/misc/cxd90014_p2s.h"
 #include "hw/qdev-properties.h"
 #include "qemu/timer.h"
@@ -104,6 +106,8 @@ struct CxdOpdState {
     bool face_stop_reported;
     uint32_t live_metering;             /* mid-grey code at 1/30 s, gain 1 */
     uint32_t window_scale;              /* calibration byte, 113 or 86 */
+    uint32_t flash_level;               /* still level of a code-0 flash */
+    double prefire;                     /* code-0 units, next still pass */
     DeviceState *scene_aif;
     DeviceState *sensor;
     DeviceState *lens;
@@ -179,6 +183,7 @@ static void opd_face_command(CxdOpdState *s)
 #define OPD_NWINDOW     8
 #define OPD_LEVEL_B     853         /* sumB per unit of level [H] */
 #define OPD_LEVEL_B_MAX 0x1FFFF
+#define OPD_STILL_SCALE 18          /* live target 19 -> still target 344 [H] */
 #define OPD_MIDGREY     0x200       /* hypothesis: per-pixel mean */
 
 static hwaddr opd_bus_to_pa(uint32_t bus)
@@ -280,6 +285,32 @@ static void opd_write_live(CxdOpdState *s)
                         b, OPD_RES_KIND + 2);
 }
 
+void cxd_opd_prefire(DeviceState *dev, uint8_t code)
+{
+    if (dev) {
+        CXD_OPD(dev)->prefire = exp2(code / 8.0);
+    }
+}
+
+/*
+ * Level of a still cell for the flash photometry, low 13 bits of sumB
+ * (docs/RE/flash/0003 section 5): ambient, plus the prefire light in the
+ * first pass after the prefire command [H: pass order].  The flash light
+ * follows the subject's reflectance and the iris, not the exposure time.
+ */
+static uint32_t opd_still_level(CxdOpdState *s, int c, int r)
+{
+    double level = opd_level(s, c, c + 1, r, r + 1, OPD_ZCOLS, OPD_ZROWS) *
+                   OPD_STILL_SCALE;
+    double exposure = s->live_metering * cxd_p2s_exposure(s->sensor);
+
+    if (exposure > 0) {
+        level += level / OPD_STILL_SCALE / exposure * s->flash_level *
+                 s->prefire;
+    }
+    return MIN(level, 0x1FFF);
+}
+
 static void opd_write_result(CxdOpdState *s)
 {
     hwaddr res = opd_bus_to_pa(R(OPD_RESULT));
@@ -305,12 +336,20 @@ static void opd_write_result(CxdOpdState *s)
 
         stw_le_p(cell, n);
         stl_le_p(cell + 4, n * OPD_MIDGREY);
-        stl_le_p(cell + 8, n * OPD_MIDGREY);
+        stl_le_p(cell + 8, s->live_metering && s->sensor ?
+                 opd_still_level(s, c, r) : n * OPD_MIDGREY);
         stw_le_p(b + 0x538 + z * 2, OPD_MIDGREY);
         stl_le_p(rec, n * OPD_MIDGREY);
         stl_le_p(rec + 4, n);                   /* ratio a/n = 1.0 */
         stl_le_p(rec + 8, n);
         stl_le_p(rec + 12, n);                  /* ratio b/n = 1.0 */
+    }
+    if (s->prefire) {
+        uint8_t *mid = b + (4 * OPD_ZCOLS + 5) * 12;
+
+        qemu_log_mask(LOG_UNIMP, "cxd90014-opd: prefire pass, centre level %u\n",
+                      ldl_le_p(mid + 8));
+        s->prefire = 0;
     }
     stw_le_p(b + OPD_RES_KIND, OPD_MODE_ZONES);
     address_space_write(&address_space_memory, res, MEMTXATTRS_UNSPECIFIED,
@@ -468,6 +507,7 @@ static const Property opd_props[] = {
     /* hypothesis: completion delay, see header */
     DEFINE_PROP_UINT32("start-us", CxdOpdState, start_us, 1000),
     DEFINE_PROP_UINT32("live-metering", CxdOpdState, live_metering, 0),
+    DEFINE_PROP_UINT32("flash-level", CxdOpdState, flash_level, 20),
     DEFINE_PROP_UINT32("window-scale", CxdOpdState, window_scale, 113),
     DEFINE_PROP_LINK("scene-aif", CxdOpdState, scene_aif, "cxd90014-aif",
                      DeviceState *),

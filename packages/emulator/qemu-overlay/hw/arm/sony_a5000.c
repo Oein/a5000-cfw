@@ -29,6 +29,7 @@
 #include "qemu/cutils.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "cpu.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
@@ -44,6 +45,7 @@
 #include "hw/sd/sdhci.h"
 #include "hw/misc/cxd90014_adc.h"
 #include "hw/misc/cxd90014_jog.h"
+#include "hw/misc/cxd90014_opd.h"
 #include "ui/input.h"
 #include "hw/misc/cxd90014_sio.h"
 #include "hw/misc/a5k_nfc.h"
@@ -232,6 +234,10 @@ struct A5KMachineState {
     bool ss_after_stage1;           /* SS chosen: snapshot after stage 1 */
     bool flash_up;                  /* flash head popped up (key F) */
     bool flash_prefire;             /* -M flash-prefire: capture-time flash */
+    bool flash_charge;              /* charge request, slot-B TLV 0x0A */
+    uint32_t flash_recharge;        /* -M flash-recharge: ms after a fire */
+    uint32_t flash_drained;         /* ms of charging still needed */
+    int64_t flash_charge_at;        /* virtual ms of the last charge update */
     bool panel_flipped;
     bool key_panel;
     GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
@@ -796,6 +802,27 @@ static uint8_t *a5k_submicro_tlv(uint8_t *f, int id, int minlen)
 }
 
 /*
+ * Flash charge (docs/RE/flash/0003 section 6.1), only with -M
+ * flash-prefire=on.  It advances while the CPU requests charge.  The micro
+ * reports BUSY for the first four fifths and FULL at the end.  The duration
+ * is a test input; the real one is not known.
+ */
+static bool a5k_flash_busy(A5KMachineState *s)
+{
+    return s->flash_drained > s->flash_recharge / 5;
+}
+
+static void a5k_flash_update(A5KMachineState *s)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+
+    if (s->flash_charge) {
+        s->flash_drained -= MIN(now - s->flash_charge_at, s->flash_drained);
+    }
+    s->flash_charge_at = now;
+}
+
+/*
  * Lens power is switched by the micro (Backup 0x01250007 = 1): the CPU asks
  * in its slot-B TLV 0x0A data[1] bit0 (av-cam 436B760C), the micro answers
  * in TLV 0x03 data[3] bit0 (consumer 436B75CC; RE_LENS_EMOUNT.md 2.3).  Only
@@ -817,6 +844,8 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
     bool dirty = false;
 
     if (tx[0] == 0x31 && (t = a5k_submicro_tlv(tx, 0x0a, 2))) {
+        a5k_flash_update(s);
+        s->flash_charge = t[0] & 4;
         s->lens_pwr_req = t[1] & 1;
         if (s->lens_dev) {
             /* the micro switches the lens supply with its ack */
@@ -829,6 +858,11 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
         (t[0] & 7) == 2) {
         /* Slot B provides the popup feedback separately from the Slot A key. */
         t[0] = (t[0] & ~7) | 1;
+        dirty = true;
+    }
+    if (s->flash_prefire && (t = a5k_submicro_tlv(out, 0x0b, 13))) {
+        /* bit 0 = FULL, bits 1-2 = BUSY */
+        t[12] = (t[12] & ~7) | !s->flash_drained | a5k_flash_busy(s) << 1;
         dirty = true;
     }
     if (s->lens_ekit && s->lens_pwr_req &&
@@ -1073,14 +1107,16 @@ static bool a5k_ca_xfer(A5KMachineState *s, int ch, uint8_t *buf, int len)
 
 /*
  * Capture with flash (-M flash-prefire=on), docs/RE/flash/0002 "Capture-time
- * readiness".  CaptureStartRes data[1] bit 0 = flash ready; the engine then
+ * readiness", and flash/0003.  CaptureStartRes data[1] bit 0 = flash ready,
+ * bits 6-7 = 1 = built-in flash; the engine then
  * answers with CaptureSettingNotfy data[1] bit 7 = prelight (mode 1..3) and
  * waits [V: static and live]:
  *   6 PrefireStartNotify ->, 7 PrefireStartRes <-, 9 PrefireEnableNotify ->,
  *   (prelight read-out) 8 MainfireValueNotify <-, then 2 and 10 as for an
  *   exposure without flash.
  * A pipeline step with readout type 3 takes another 9 after its 8.
- * Payloads are zero, i.e. no prelight contribution [H].
+ * PrefireStartNotify data[2] / [3] are the lowest and highest output code:
+ * 0 and FF leave the range open [H: the real limits are not known].
  */
 static void a5k_ca_exposure_info(A5KMachineState *s)
 {
@@ -1094,14 +1130,25 @@ static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
                             int len)
 {
     if (cmd == 1) {
+        if (s->flash_prefire && len > 1 && (d[1] & 0x14)) {
+            s->flash_drained = s->flash_recharge;   /* fires this frame */
+        }
         memcpy(s->ca_setting, d, MIN(len, (int)sizeof(s->ca_setting)));
         if (s->flash_prefire && len > 1 && (d[1] & 0x80)) {
+            int slot = s->ca_qn;
+
             a5k_ca_post(s, 6, 0, a5k_ca_room(0x18), SCALE_MS);
+            if (s->ca_qn > slot) {
+                s->ca_q[slot].data[3] = 0xff;
+            }
             a5k_ca_post(s, 7, 2, 4, SCALE_MS);
             return;
         }
         a5k_ca_exposure_info(s);
     } else if (cmd == 7) {
+        if (len > 1) {
+            cxd_opd_prefire(s->opd_dev, d[1]);
+        }
         a5k_ca_post(s, 9, 0, a5k_ca_room(1), SCALE_MS);
         a5k_ca_post(s, 8, 2, 10, SCALE_MS);
     } else if (cmd == 8) {
@@ -1161,9 +1208,8 @@ static void a5k_ca_request(A5KMachineState *s)
     int slot = s->ca_qn;
 
     a5k_ca_post(s, 0, 0, a5k_ca_room(15), SCALE_MS);
-    if (s->flash_prefire && s->flash_up && s->ca_qn > slot) {
-        /* the model has no charge time: a raised head is ready [H] */
-        s->ca_q[slot].data[1] |= 1;
+    if (s->flash_prefire && s->ca_qn > slot) {
+        s->ca_q[slot].data[1] = 0x40 | (s->flash_up && !a5k_flash_busy(s));
     }
     a5k_ca_post(s, 1, 2, 22, SCALE_MS);
 }
@@ -3455,6 +3501,12 @@ static void a5k_set_flash_prefire(Object *o, bool enabled, Error **errp)
     A5K_MACHINE(o)->flash_prefire = enabled;
 }
 
+static void a5k_flash_recharge(Object *o, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &A5K_MACHINE(o)->flash_recharge, errp);
+}
+
 static bool a5k_get_ccnr_gray(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->ccnr_gray;
@@ -3807,6 +3859,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
         "live-view / movie layer as 2:1 compressed YC 4:2:2 (colour panel)");
     object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
                                    a5k_set_flash_prefire);
+    object_class_property_add(oc, "flash-recharge", "uint32",
+                              a5k_flash_recharge, a5k_flash_recharge,
+                              NULL, NULL);
+    object_class_property_set_description(oc, "flash-recharge",
+        "flash charging time in ms after a fire (with flash-prefire)");
     object_class_property_set_description(oc, "flash-prefire",
         "flash ready at capture and the prefire command exchange");
     object_class_property_add_bool(oc, "ccnr-gray", a5k_get_ccnr_gray,

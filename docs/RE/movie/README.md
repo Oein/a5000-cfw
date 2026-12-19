@@ -31,4 +31,4 @@ Recommended model = **same as shooting passthrough** ([route-b-stock-osd-passthr
 
 ## AVCHD
 
-[0004](<0004. avchd-segment-end-and-clip-listing.md>) explains the one-picture AVCHD file in the emulator: the SA0 model labels every report as an I-picture, so the multiplexer divides the recording at the third report. It also lists the gates a copied clip has to pass before stock shows it.
+[0004](<0004. avchd-segment-end-and-clip-listing.md>) explains the one-picture AVCHD file in the emulator: the SA0 model labelled every report as an I-picture, so the multiplexer divided the recording at the third report. After that fix, a skipped V number and unanswered encoder commands still blocked the file. With all three corrected, stock saves a complete AVCHD clip (section 10). It also lists the gates a copied clip has to pass before stock shows it.
