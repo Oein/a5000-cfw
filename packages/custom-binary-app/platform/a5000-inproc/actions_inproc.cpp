@@ -111,6 +111,11 @@ int pbOnView(void *p) {
         }
         case 100:                                                        // Print Setting
             c->how = 3; return ((f2)((vu + OFF_dpofOption) | 1))(c->view, 2);
+        case 101: {                                                      // Enlarge: the item's own execProc
+            bool called = false;
+            int r = c->eng->cvpdmCall(Engine::CVPDM_EXEC, 115, 0, &called);
+            c->how = called && r ? 4 : -2; return r;
+        }
     }
     c->how = -2; return 0;
 }
@@ -119,6 +124,7 @@ bool pbCodeKnown(int g, int code) {
         case 109: return code == 0 || code == 1;
         case 110: return code >= 8 && code <= 11;
         case 111: return code == 18 || code == 19;
+        case 115: return code == 101;
         case 116: return code == 2 || code == 3 || code == 4;
         case 117: return code == 5 || code == 6 || code == 100;
     }
@@ -237,14 +243,30 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
         }
         case SYS_STOCK_PB: {
             // arg "<group>:<code>" (menu_cascade commit of an MR_PB row): one stock playback list button.
+            // The gallery adds ":<content>" = the stock view mode of the selected file (0 still, 1 MP4,
+            // 2 AVCHD). When the stored view mode hides that file, or is the Date View (3) and the item
+            // is greyed there (files the image database does not know), the mode changes to the file's
+            // folder view first. The item's own greying then decides, so no empty view is ever opened.
             int g = arg ? atoi(arg) : -1;
             const char *c = arg ? strchr(arg, ':') : 0;
             int code = c ? atoi(c + 1) : -1;
             if (!eng || !eng->ok() || !pbCodeKnown(g, code)) return SA_UNSUPPORTED;
-            // The stock menu refuses a greyed item with its caution (menu/0013 s2) -- same here.
             bool okg = false;
             int grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
-            if (okg && grey) { logf("action: pb list group %d code %d -> greyed in stock", g, code); return SA_NOT_AVAILABLE; }
+            const char *t = strchr(c + 1, ':');
+            if (t && g != 110) {                // 110 (View Mode) sets its own
+                int want = atoi(t + 1), cur = stockPlaybackViewMode(eng);
+                if (cur != want && !(want == 0 && cur == 3 && okg && !grey)) {
+                    int r = browserPrepare(eng, uicore::logf, want);
+                    if (r != 1) return SA_NOT_AVAILABLE;
+                    grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
+                }
+            }
+            // The stock menu refuses a greyed item with its caution (menu/0013 s2) -- same here.
+            if (okg && grey) {
+                logf("action: pb list group %d code %d -> greyed in stock", g, code);
+                return SA_NOT_AVAILABLE;
+            }
             void *view = pbView(eng, g);
             if (!view) { logf("action: pb list group %d: no live Element view", g); return SA_UNSUPPORTED; }
             handToStock_begin(eng);
@@ -256,9 +278,9 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
                 handToStock_cancel();
                 return SA_UNSUPPORTED;
             }
-            static const char *hows[] = { "openPlayback", "image-index option", "setInitForPlay+openPlayback", "print-setting option" };
+            static const char *hows[] = { "openPlayback", "image-index option", "setInitForPlay+openPlayback", "print-setting option", "execProc" };
             logf("action: pb list group %d code %d view %p -> %s ret %d", g, code, view,
-                 pc.how >= 0 && pc.how <= 3 ? hows[pc.how] : "refused", r);
+                 pc.how >= 0 && pc.how <= 4 ? hows[pc.how] : "refused", r);
             if (pc.how < 0) { handToStock_cancel(); return SA_UNSUPPORTED; }
             return SA_DONE;
         }

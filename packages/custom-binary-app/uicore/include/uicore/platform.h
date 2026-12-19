@@ -36,6 +36,7 @@ public:
     // Block up to timeoutMs, fill out[] with up to max events, return count.
     virtual int  poll(InputEvent *out, int max, int timeoutMs) = 0;
     virtual void setNativeShootingKeys(unsigned /*mask*/) {}
+    virtual void setZoomKeys(bool /*ours*/) {}      // true over the menu / gallery: the camera must not zoom behind them
     virtual void shutdown() = 0;
 };
 
@@ -69,7 +70,8 @@ enum SysAction {
                          // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
                          // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
     SYS_STOCK_PB         // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
-                         // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting).
+                         // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting, 101 = Enlarge).
+                         // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform

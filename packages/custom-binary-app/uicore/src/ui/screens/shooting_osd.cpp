@@ -312,11 +312,16 @@ public:
             case ACT_NAV_RIGHT: dispatchKey(SK_RIGHT, now, app, m); break;
             case ACT_CONFIRM:   dispatchKey(SK_CENTER, now, app, m); break;
             // Dedicated hardware buttons stay fixed (so MENU / PLAY are always reachable).
-            case ACT_PLAYBACK:  if (app.media()) app.media()->refresh();       // new captures since the last scan
-                                app.pushScreen(createPlaybackScreen()); break;   // M3 gallery
+            case ACT_PLAYBACK:  openGallery(app); break;                          // M3 gallery
             case ACT_MENU:      app.pushScreen(createMenuScreen()); break;        // M2 cascade main menu
             default: break;
         }
+    }
+
+    void openGallery(App &app) {
+        if (app.media()) app.media()->refresh();       // new captures since the last scan
+        app.model().menuOpened();                      // the gallery hands some actions to the stock browser (menu/0013 s1.2)
+        app.pushScreen(createPlaybackScreen());
     }
 
     // Run one assignable function (shared by every customizable key). Keeps the quick-bar /
@@ -330,7 +335,7 @@ public:
             case SF_SHUTTER:      lastUse_ = now; target_ = T_MAIN; break;
             case SF_MODE_PICKER:  openModal(MOD_MODE, m);  break;
             case SF_DRIVE_PICKER: openModal(MOD_DRIVE, m); break;
-            case SF_PLAYBACK:     app.pushScreen(createPlaybackScreen()); break;
+            case SF_PLAYBACK:     openGallery(app); break;
             case SF_MENU:         app.pushScreen(createMenuScreen());     break;
             case SF_DISP:         cycleDisplay(m.state()); break;
             case SF_AE_LOCK: {                                           // toggle AE lock

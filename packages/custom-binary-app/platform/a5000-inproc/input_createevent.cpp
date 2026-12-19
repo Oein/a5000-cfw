@@ -161,6 +161,7 @@ static void ktRec(unsigned id, int dec) {
 enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
+static volatile int g_zoomOurs;                  // zoom lever: ours over the menu / gallery, else the camera's
 
 static unsigned nativeShootingKeyBit(unsigned code) {
     switch (code) {
@@ -379,7 +380,7 @@ static bool patchDialHook(unsigned long libObj) {
 // IMPORTANT (real-device log interpretation): the "burst" of 0x22/0x23/0x25/0x2b/0x02
 // that looked like unmapped directions is NOT directions -- 0x22=TELE(zoom), 0x23=WIDE
 // (zoom), and 0x02/0x25/0x2b are the SAME physical key, shutter half-press S1 (hw 0x1F1),
-// fanned out to three view categories. S1 and zoom are never mapped to a consumed key.
+// fanned out to three view categories. S1 is never mapped to a consumed key, zoom only while g_zoomOurs.
 // The primary S1 press edge separately requests a menu exit while stock still sees
 // the shutter press and release it needs for AF and capture.
 // Control-wheel ROTATION reuses the a5000 keymap's dial scan codes (keymap.cpp:
@@ -396,7 +397,9 @@ static int codeToIsv(unsigned code) {
         case 0x0f: return 207;   // LANC playback   -> ACT_PLAYBACK
         case 0x10: return 595;   // DELETE / trash  -> ACT_DELETE
         case 0x11: return 514;   // MENU            -> ACT_MENU       [HW-confirmed]
-        default:   return -1;    // shutter 0x02/0x25/0x2b, zoom 0x22/0x23, idle etc. -> pass to stock
+        case 0x22: return g_zoomOurs ? 610 : -1;   // TELE -> ACT_ZOOM_T
+        case 0x23: return g_zoomOurs ? 611 : -1;   // WIDE -> ACT_ZOOM_W
+        default:   return -1;    // shutter 0x02/0x25/0x2b, idle etc. -> pass to stock
     }
 }
 
@@ -446,6 +449,8 @@ public:
         __sync_lock_test_and_set(&g_nativeShootingKeys, mask);
     }
 
+    void setZoomKeys(bool ours) { g_zoomOurs = ours; }
+
     int poll(InputEvent *out, int max, int timeoutMs) {
         // Heartbeat + ownership: this runs once per app.run() frame on the worker.
         // Refreshing g_hb_ms here is the fail-safe -- if the loop stops, consume
@@ -465,9 +470,13 @@ public:
 #endif
         // Hand-to-stock: while a stock view (openView) owns the panel, RELEASE input
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
+        bool wasStock = a5kinproc::handToStock_active();
         a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
         if (a5kinproc::handToStock_active()) g_own = 0;
         else if (g_patched) {                     // own input only once the hook is live
+            if (wasStock) {                       // the gate just took the panel back: what is queued went to stock
+                g_tail = g_head; g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
+            }
             g_own = 1;
             if (g_dial_handback && !g_dial_patched && access("/android/a5k/stop", F_OK) != 0) {
                 g_dial_handback = 0;              // the dial went to a stock screen: take it back
@@ -592,6 +601,12 @@ private:
                     code != 0x25u && code != 0x2bu)
                     logf("input: UNMAPPED id=0x%08x code=0x%x edge=%u", id, code, edge);
                 continue;
+            }
+            if ((code == 0x22u || code == 0x23u) && edge != 1u) {   // a held lever repeats: one step per push
+                static long lastZoom = -1000;
+                bool repeat = idMs - lastZoom < 400;
+                lastZoom = idMs;
+                if (repeat) continue;
             }
             logf("input: id=0x%08x code=0x%x edge=%u -> raw=%d", id, code, edge, raw);
             out[n].kind = EV_KEY; out[n].raw = raw;

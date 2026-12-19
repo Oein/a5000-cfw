@@ -8,8 +8,9 @@
 //   - Input = abstract actions only: NAV_* / DIAL_MAIN_* move, CONFIRM opens / info, BACK or PLAYBACK or MENU
 //     leave (single -> grid -> exit), ZOOM_T opens the single view from the grid, DELETE.
 // Media comes through the Platform Media interface (list + scaled load -> RGBA); no decoding/file code here.
-// Not yet (follow-ups, see README): pinch/zoom + pan of the single view, slideshow, protect/rotate/DPOF,
-// movie playback (M3b a5kmpr), EXIF exposure data, async thumbnail decode on the device.
+//   - Movie OK, ZOOM_T in the single view, and DELETE when the platform cannot delete open the stock screens.
+// Not yet (follow-ups, see README): own zoom + pan, opening the stock screen at the selected file, EXIF
+// exposure data, async thumbnail decode on the device.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
 #include "uicore/screen.h"
 #include "uicore/app.h"
@@ -17,9 +18,11 @@
 #include "uicore/gfx.h"
 #include "uicore/platform.h"
 #include "uicore/log.h"
+#include "menu_actions.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <strings.h>
 
 namespace uicore {
 namespace {
@@ -133,11 +136,12 @@ public:
                 case ACT_NAV_UP: case ACT_ZOOM_W: case ACT_BACK: grid_ = true; infoOn_ = false; break;
                 case ACT_CONFIRM: {
                     MediaEntry e;
-                    if (m && m->info(pidx(n), &e) && e.movie) flash(app, "동영상 재생은 준비 중입니다");
+                    if (m && m->info(pidx(n), &e) && e.movie)
+                        toStock(app, 110, stockView(m, n) == 2 ? 11 : 10, stockView(m, n));   // View Mode: AVCHD / MP4
                     else infoOn_ = !infoOn_;
                     break;
                 }
-                case ACT_ZOOM_T:    flash(app, "확대는 준비 중입니다"); break;
+                case ACT_ZOOM_T:    if (!stockView(m, n)) toStock(app, 115, 101, 0); break;       // stills only, as in stock
                 case ACT_DELETE:    askDelete(app, m, n); break;
                 case ACT_PLAYBACK: case ACT_MENU: app.popScreen(); break;
                 default: break;
@@ -184,9 +188,28 @@ private:
     void wrapSel(int d, int n) { sel_ = ((sel_ + d) % n + n) % n; }
     void flash(App &app, const char *s) { strncpy(flash_, s, sizeof flash_ - 1); flash_[sizeof flash_ - 1] = 0; flashUntil_ = app.nowMs() + FLASH_MS; }
 
+    // The stock view mode that lists the selected file: 0 still, 1 MP4, 2 AVCHD.
+    int stockView(Media *m, int n) const {
+        MediaEntry e;
+        if (!m || !m->info(pidx(n), &e) || !e.movie) return 0;
+        const char *dot = strrchr(e.name, '.');
+        return dot && strncasecmp(dot, ".MP4", 4) ? 2 : 1;
+    }
+
+    // What this gallery cannot do itself runs in the stock playback screens, by the calls the menu rows
+    // use (menu/0013). They open at the stock browser's own position, not at our selection. The gallery
+    // closes, so the next PLAY lists the card again.
+    void toStock(App &app, int group, int code, int view) {
+        char arg[24]; snprintf(arg, sizeof arg, "%d:%d:%d", group, code, view);
+        MenuActionDesc d; memset(&d, 0, sizeof d);
+        d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = arg; d.title = "gallery"; d.group = group;
+        char msg[sizeof flash_];
+        if (runMenuAction(app, d, msg, sizeof msg) == SA_DONE) app.popScreen();
+        else flash(app, msg);
+    }
+
     void askDelete(App &app, Media *m, int n) {
-        (void)m; (void)n;
-        if (!app.opt().allowWrite) { flash(app, "쓰기 금지 모드 (--allow-write)"); return; }
+        if (!app.opt().allowWrite) { toStock(app, 109, 0, stockView(m, n)); return; }   // stock multi-select
         modal_ = true; modalDelete_ = false;                              // default focus = cancel (safe)
     }
 
@@ -270,18 +293,23 @@ private:
             cur_.px = 0; curIdx_ = -1;
             if (m->load(pi, 800, 480, false, &cur_)) curIdx_ = pi;       // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
         }
-        if (!cur_.px) { message(c, g, "미리보기 없음"); return; }
+        MediaEntry e;
+        bool movie = m->info(pi, &e) && e.movie;
+        if (cur_.px) drawPreview(c);
+        else if (!movie) message(c, g, "미리보기 없음");
+        if (movie) {
+            c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
+            playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
+        }
+    }
+
+    void drawPreview(Canvas &c) {
         // fit into logical 853x480 keeping aspect there, then squeeze x*0.75 to the panel
         long a = (long)cur_.w * 1000 / cur_.h;                            // aspect in logical space
         int lw, lh;
         if (a >= 853L * 1000 / 480) { lw = 853; lh = (int)(853L * 1000 / a); } else { lh = 480; lw = (int)(480L * a / 1000); }
         int dw = LX(lw), dx = (PANEL_W - dw) / 2, dy = (PANEL_H - lh) / 2;
         blit(c, dx, dy, dw, lh, cur_, 0, 0, cur_.w, cur_.h);
-        MediaEntry e;
-        if (m->info(pi, &e) && e.movie) {                                  // movie: play badge (OK = not wired yet)
-            c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
-            playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
-        }
     }
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {
@@ -296,7 +324,8 @@ private:
         else       { c.fillRect(0, 0, PANEL_W, TOP_H, rgba(0, 0, 0, 120)); c.fillRect(0, PANEL_H - 32, PANEL_W, 32, rgba(0, 0, 0, 120)); }
         if (ok) {
             char line[64];
-            if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);
+            if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
+            else if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);
             else         infoLine(line, sizeof line, e, n);
             g.text(c, GF_UI_20, 10, 25, line, kWhite, true);
         }

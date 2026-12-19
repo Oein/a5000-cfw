@@ -448,7 +448,7 @@ int bpOnView(void *p) {
     void *bmu = ((get_fn)((eng->vu() + OFF_BMU_getInstance) | 1))(0);
     if ((unsigned long)bmu != eng->vu() + OFF_BMU_object) return -3;
     if (c->step == 0) {
-        int mode = stockPlaybackViewMode(eng);
+        int mode = c->mode >= 0 ? c->mode : stockPlaybackViewMode(eng);
         c->mode = mode;
         if (mode < 0 || mode > 9) return -4;                    // 10 = no stored view mode: leave it
         typedef int (*sip_fn)(void *, void *, int, int, int);
@@ -472,20 +472,21 @@ int stockPlaybackViewMode(Engine *eng) {
     return mode;
 }
 
-int browserPrepare(Engine *eng, ResyncLog log) {
+int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     if (!log) log = nolog;
     if (!eng || !eng->ok() || !eng->cvpdmConstructed()) return -1;
-    if (browserReady(eng)) return 0;
+    if (mode < 0 && browserReady(eng)) return 0;
     int lk = lockAcquire();                                      // never next to a resync
     if (lk < 0) { log("menu-prep: resync lock busy"); return -2; }
-    BpCall c = { eng, 0, -1, 0, 0, 0 };
+    BpCall c = { eng, 0, mode, 0, 0, 0 };
     int r = -9, vr = callOnViewThread(eng, bpOnView, &c, &r);
     if (vr != VT_RAN || r != 1) {
         log("menu-prep: setInitForPlay not made (vt %d ret %d fm %d mode %d)", vr, r, c.fm, c.mode);
         lockRelease(lk);
         return (vr == VT_RAN && r == -1) || vr != VT_RAN ? -2 : -1;   // -2: not a shooting screen now / view thread busy
     }
-    int ms = 0;
+    int ms = mode < 0 ? 0 : 300;                                  // a changed mode first answers for the old one
+    msleep(ms);
     for (; ms < 4000 && !browserReady(eng); ms += 100) msleep(100);
     c.step = 1;
     int r2 = -9, vr2 = callOnViewThread(eng, bpOnView, &c, &r2);

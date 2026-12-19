@@ -77,6 +77,7 @@ struct Entry {
     bool movie, raw, dead;          // dead = deduped (ARW hidden behind a JPG)
     // lazily filled by info():
     bool   meta;
+    long   mtime;                   // 0 = not read yet (only movies and their neighbours need it)
     int    w, h;
     unsigned size;
     int    year, mon, day, hour, min, sec;
@@ -363,9 +364,44 @@ private:
             if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) scanFolder(sub, fno);
         }
         closedir(d);
+        scanMovies(root);
         int hidden = dedupRawJpeg();
         sortByDcf();
+        placeMovies();
         uicore::logf("media: DCIM '%s' -> %d item(s) (%d ARW hidden by JPG), oldest-first", root, liveCount(), hidden);
+    }
+
+    // Stock recordings live beside DCIM: MP_ROOT/<nnn>ANV01/*.MP4 and PRIVATE/AVCHD/BDMV/STREAM/*.MTS.
+    void scanMovies(const char *root) {
+        const char *sl = strrchr(root, '/');
+        int len = sl ? (int)(sl - root) : 0;
+        char p[256];
+        snprintf(p, sizeof p, "%.*s/PRIVATE/AVCHD/BDMV/STREAM", len, root);
+        scanFolder(p, 0);
+        snprintf(p, sizeof p, "%.*s/MP_ROOT", len, root);
+        DIR *d = opendir(p);
+        if (!d) return;
+        struct dirent *de; int fno;
+        while ((de = readdir(d)))
+            if (isDcfFolder(de->d_name, &fno)) { char sub[256]; snprintf(sub, sizeof sub, "%s/%s", p, de->d_name); scanFolder(sub, fno); }
+        closedir(d);
+    }
+    static long mtimeOf(Entry &e) {
+        struct stat st;
+        if (!e.mtime) e.mtime = stat(e.path, &st) == 0 ? (long)st.st_mtime : 1;
+        return e.mtime;
+    }
+    // Movies have their own numbering, so file them between the stills by time. A binary search keeps
+    // this to a few stat() calls per movie on a full card.
+    void placeMovies() {
+        for (int i = 0; i < n_; i++) {
+            if (!ent_[i].movie) continue;
+            Entry tmp = ent_[i]; long t = mtimeOf(tmp);
+            int lo = 0, hi = i;
+            while (lo < hi) { int mid = (lo + hi) / 2; if (mtimeOf(ent_[mid]) <= t) lo = mid + 1; else hi = mid; }
+            memmove(&ent_[lo + 1], &ent_[lo], (size_t)(i - lo) * sizeof ent_[0]);
+            ent_[lo] = tmp;
+        }
     }
 
     // RAW+JPEG dedup: mark an ARW dead when a JPG with the same folder+stem exists.
@@ -389,11 +425,12 @@ private:
     }
     int liveCount() const { return n_; }
 
+    static long dcfKey(const Entry &e) { return (e.movie ? 1000000000L : 0) + (long)e.folderNo * 100000 + e.fileNo; }   // stills first
     void sortByDcf() {
         for (int i = 1; i < n_; i++) {
             Entry tmp = ent_[i]; int j = i - 1;
-            long ki = (long)tmp.folderNo * 100000 + tmp.fileNo;
-            while (j >= 0 && (long)ent_[j].folderNo * 100000 + ent_[j].fileNo > ki) { ent_[j + 1] = ent_[j]; j--; }
+            long ki = dcfKey(tmp);
+            while (j >= 0 && dcfKey(ent_[j]) > ki) { ent_[j + 1] = ent_[j]; j--; }
             ent_[j + 1] = tmp;
         }
     }
