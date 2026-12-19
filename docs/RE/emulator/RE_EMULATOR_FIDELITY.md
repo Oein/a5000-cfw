@@ -1942,12 +1942,21 @@ presses each:
 | Center | 03 | 1/320 F8.0 three times |
 | Spot | 04 | 1/500 F8.0 three times |
 
+**Guarded CFW (2026-12-19).** The same scene and N, modes set in our
+menu, three half presses each. All three modes match stock:
+
+| Mode | Backup `0x01070058` | Shown exposure |
+|---|---|---|
+| Multi | 01 | 1/160 F5.6 twice, 1/125 F5.6 once |
+| Center | 03 | 1/320 F8 three times |
+| Spot | 04 | 1/500 F8 three times |
+
 The order is the expected one, because the smaller the
 metered area, the brighter it is. The table of brightness
 steps above was measured before this change.
 
-Open: AE lock, exposure time in the saved files and the
-guarded CFW comparison. The focus drive is in 20.13.
+Open: AE lock and the exposure time in the saved files. The
+focus drive is in 20.13.
 
 ### 20.13 AF-S in the model (2026-12-19)
 
