@@ -1859,3 +1859,73 @@ the local `eng-selp1650-exposure-focal` branch in
 are in `packages/emulator/state/recovery/lens-selp1650-exposure-focal/`.
 This fixed-position fixture verifies 16 mm still
 metadata. Zoom tracking and AF remain open.
+
+### 20.12 Closed live metering loop (2026-12-19)
+
+Section 20 showed that the engine's exposure follows the
+second sum of the 99 metering cells. A fixed sum cannot
+settle: the engine keeps lowering the exposure because
+the picture never gets darker. The overlay can now make
+the sum depend on the exposure the engine asked for.
+
+**Open-loop response (stock, P, manual focus, ISO 250
+shown).** With count n and second sum n × level in every
+cell the shown shutter was 30 s for level 0, 25 s for 1,
+13 s for 2, 6 s for 4 and 3.2 s for 8. At 16 and above the
+engine started to reduce the sensor exposure and ran to
+the limit. The first sum stayed 0 in these runs.
+
+**Sensor writes.** The serialiser payload (112 bytes) is a
+list of runs `81 LEN 81 REG DATA…`, where LEN counts from
+the second `81`. These registers moved with the metering:
+
+| Register | Meaning | Basis |
+|---|---|---|
+| `0x02` | frame length − 1 in 1/30 s units | send period 200, 133, 67 and 33 ms for 5, 3, 1 and 0 |
+| `0x04` | whole units skipped before the exposure starts | moves with `0x02` and `0x06`, meaning inferred |
+| `0x06` u16 LE | lines skipped after that | wraps between 543 and 562, so a unit is taken as 562 lines (inferred) |
+| `0x36` u16 LE | gain code g, gain = 4096 / (4096 − g) | inferred from the value range, `0xDFF` = 8× |
+
+**Model.** `cxd90014-p2s` keeps these registers and reports
+time × gain. `cxd90014-opd.live-metering=N` fills each cell
+with scene luma / 118 × N × iris × exposure. N is the code
+of a mid-grey scene at 1/30 s, unity gain and an open iris.
+It can be changed in a running VM with `qom-set` on
+`x-live-metering`. The value is a scene brightness chosen by
+the tester. It is not a calibrated sensor response. The
+exposure used is the one sent two packets earlier
+(`x-exposure-latency`). Values 0 to 3 gave the same result.
+
+**The lens is needed.** Without aperture data the program
+line had nothing to work with: the shown shutter jumped
+between about 1/160 and 1/2500 at the same brightness while
+the sensor exposure was steady. The SELP1650 fixture of
+20.10 and 20.11 is now part of the overlay, enabled by
+`a5k-lens.aperture=350` and `a5k-lens.focal-length=16`.
+Its iris position also dims the metered light. When it did
+not, a change of two stops in the scene moved the exposure
+by about five.
+
+Stock in P mode, five half presses per brightness. The
+table gives the settled value:
+
+| N | Shown exposure | Ev (Av + Tv) |
+|---|---|---|
+| 5 | 1/60 F3.5 | 9.5 |
+| 20 | 1/125 F5.6 | 11.9 |
+| 80 | 1/250 F8.0 | 14.0 |
+| 320 | 1/800 F8.0 | 15.6 |
+| 1280 | 1/2000 F11 | 17.9 |
+| 80 again | 1/250 F8.0 | 14.0 |
+
+Eight stops of scene brightness moved the exposure by 8.4
+stops, and returning to 80 returned to the same exposure.
+The first half press after a change sometimes still showed
+the old value. One press at 320 showed 1/1000.
+
+With both options off the new build shows 30 s F1.0 like
+the previous pinned binary. On both builds some half presses
+show no values at all.
+
+Open: metering modes, AE lock, exposure time in the saved
+files, the guarded CFW comparison, and the focus drive.

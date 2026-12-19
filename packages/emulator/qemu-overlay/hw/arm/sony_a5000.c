@@ -178,6 +178,7 @@ struct A5KMachineState {
     bool lens_ekit;
     bool lens_pwr_req;              /* slot-B TX TLV 0x0A data[1] bit0 */
     DeviceState *lens_dev;          /* a5k-lens (lens=ekit) */
+    DeviceState *opd_dev;
     Chardev *lens_uart;             /* UART1's chardev: the lens' wire */
     /* sub-micro power-off (docs/RE/emulator/RE_REBOOT.md section A.5, 4.4) */
     uint8_t poff_req;               /* slot-B TX TLV 0x0A data[1] & 0x42 */
@@ -2764,6 +2765,7 @@ static void a5k_init(MachineState *ms)
     {
         /* P2S sensor register writer, IRQ 38 */
         dev = qdev_new("cxd90014-p2s");
+        DeviceState *sensor = dev;
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3C00000);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(38)]);
@@ -2921,7 +2923,11 @@ static void a5k_init(MachineState *ms)
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3040000);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, pic[GIC_ID(73)]);
 
-        dev = qdev_new("cxd90014-opd");
+        dev = s->opd_dev = qdev_new("cxd90014-opd");
+        object_property_set_link(OBJECT(dev), "scene-aif", OBJECT(sweep_aif),
+                                 &error_fatal);
+        object_property_set_link(OBJECT(dev), "sensor", OBJECT(sensor),
+                                 &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF3030000);
         for (int k = 0; k < 4; k++) {
@@ -3033,6 +3039,8 @@ static void a5k_init(MachineState *ms)
             object_property_set_link(OBJECT(s->lens_dev), "uart",
                                      OBJECT(s->lens_uart), &error_fatal);
             sysbus_realize_and_unref(SYS_BUS_DEVICE(s->lens_dev), &error_fatal);
+            object_property_set_link(OBJECT(s->opd_dev), "lens",
+                                     OBJECT(s->lens_dev), &error_fatal);
             qdev_connect_gpio_out_named(s->gpio, "out", 5 * 32 + 4,
                                         qdev_get_gpio_in(s->lens_dev, 0));
             qdev_connect_gpio_out_named(s->gpio, "out", 2 * 32 + 11,

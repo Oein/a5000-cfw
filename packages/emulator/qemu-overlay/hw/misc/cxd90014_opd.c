@@ -48,12 +48,18 @@
  * mid-grey result: count = zone area from the descriptor, sumA = sumB =
  * count * 0x200, unity colour ratios.  hypothesis: real values come from
  * the sensor; the scale of count and of the sums is not known.  The
- * live-view passes are left without results as before.
+ * live-view passes are left without results unless live-metering is set.
+ * Then a mode-0 pass fills count and sumB of the 99 cells with
+ *   scene luma / 118 * live-metering * iris * exposure sent to the sensor
+ * so the auto-exposure loop closes (RE_EMULATOR_FIDELITY.md 20.12).
  */
 
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/dma/cxd90014_aif.h"
+#include "hw/misc/cxd90014_lens.h"
+#include "hw/misc/cxd90014_p2s.h"
 #include "hw/qdev-properties.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
@@ -92,6 +98,10 @@ struct CxdOpdState {
     uint32_t face_sequence;
     bool face_detector_stop;
     bool face_stop_reported;
+    uint32_t live_metering;             /* mid-grey code at 1/30 s, gain 1 */
+    DeviceState *scene_aif;
+    DeviceState *sensor;
+    DeviceState *lens;
     qemu_irq irq[OPD_NUNIT];
 };
 
@@ -165,14 +175,28 @@ static hwaddr opd_bus_to_pa(uint32_t bus)
     return bus < 0x20000000 ? (hwaddr)bus | 0x80000000 : 0;
 }
 
-static void opd_write_result(CxdOpdState *s)
+static double opd_zone_level(CxdOpdState *s, int c, int r)
+{
+    unsigned sum = 0;
+
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            sum += cxd_aif_lv_luma(s->scene_aif, c * 8 + x, r * 8 + y,
+                                   OPD_ZCOLS * 8, OPD_ZROWS * 8);
+        }
+    }
+    return sum / 64.0 / 118 * s->live_metering * cxd_p2s_exposure(s->sensor) *
+           (s->lens ? a5k_lens_transmission(s->lens) : 1.0);
+}
+
+static void opd_write_result(CxdOpdState *s, bool live)
 {
     hwaddr res = opd_bus_to_pa(R(OPD_RESULT));
     hwaddr desc = opd_bus_to_pa(R(OPD_DESC));
     uint8_t cb[OPD_ZCOLS + 1] = { 0 }, rb[OPD_ZROWS + 1] = { 0 };
     g_autofree uint8_t *b = g_malloc0(OPD_RES_KIND + 2);
 
-    if (!res) {
+    if (!res || (live && !desc)) {
         return;
     }
     if (desc) {
@@ -189,6 +213,10 @@ static void opd_write_result(CxdOpdState *s)
         uint8_t *cell = b + z * 12, *rec = b + 0x78C + z * 16;
 
         stw_le_p(cell, n);
+        if (live) {
+            stl_le_p(cell + 8, n * MIN(opd_zone_level(s, c, r), 16383.0));
+            continue;
+        }
         stl_le_p(cell + 4, n * OPD_MIDGREY);
         stl_le_p(cell + 8, n * OPD_MIDGREY);
         stw_le_p(b + 0x538 + z * 2, OPD_MIDGREY);
@@ -211,7 +239,9 @@ static void opd_done(void *opaque)
                          R(OPD_DETSA_TOKEN);
 
     if (R(OPD_MODE) & OPD_MODE_ZONES) {
-        opd_write_result(s);
+        opd_write_result(s, false);
+    } else if (!R(OPD_MODE) && s->live_metering && s->sensor) {
+        opd_write_result(s, true);
     }
 
     for (int k = 0; k < OPD_NUNIT; k++) {
@@ -337,12 +367,24 @@ static void opd_init(Object *obj)
     }
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_done, s);
     s->face_stop_done = timer_new_ns(QEMU_CLOCK_VIRTUAL, opd_face_stop_done, s);
+    /* the board creates the lens after this block */
+    object_property_add_link(obj, "lens", "a5k-lens", (Object **)&s->lens,
+                             object_property_allow_set_link,
+                             OBJ_PROP_LINK_STRONG);
+    /* scene brightness can be changed while the guest runs (qom-set) */
+    object_property_add_uint32_ptr(obj, "x-live-metering", &s->live_metering,
+                                   OBJ_PROP_FLAG_READWRITE);
 }
 
 static const Property opd_props[] = {
     DEFINE_PROP_UINT64("base", CxdOpdState, base, 0xF3030000), /* log */
     /* hypothesis: completion delay, see header */
     DEFINE_PROP_UINT32("start-us", CxdOpdState, start_us, 1000),
+    DEFINE_PROP_UINT32("live-metering", CxdOpdState, live_metering, 0),
+    DEFINE_PROP_LINK("scene-aif", CxdOpdState, scene_aif, "cxd90014-aif",
+                     DeviceState *),
+    DEFINE_PROP_LINK("sensor", CxdOpdState, sensor, "cxd90014-p2s",
+                     DeviceState *),
     DEFINE_PROP_BOOL("face-detector-stop", CxdOpdState, face_detector_stop,
                      false),
 };

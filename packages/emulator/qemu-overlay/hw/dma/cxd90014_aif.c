@@ -320,6 +320,22 @@ static void lv_sample_rgb(AifState *s, uint32_t x, uint32_t y,
     memset(rgb, lv_sample(s, x, y, w, h), 3);
 }
 
+uint8_t cxd_aif_lv_luma(DeviceState *dev, unsigned x, unsigned y,
+                        unsigned w, unsigned h)
+{
+    AifState *s = dev ? CXD_AIF(dev) : NULL;
+    uint8_t p[3];
+
+    if (!s || s->lv_mode == LV_NONE) {
+        return 118;
+    }
+    if (s->lv_mode == LV_SWEEP) {           /* packed YC: luma is the odd byte */
+        return lv_sample(s, 2 * x + 1, y, 2 * w, h);
+    }
+    lv_sample_rgb(s, x, y, w, h, p);
+    return (77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8;
+}
+
 /* One compressed output row of @pixels from the live-view scene. */
 static void lv_row_ycc(AifState *s, uint32_t y, uint32_t pixels,
                        uint32_t lines, uint8_t *out)

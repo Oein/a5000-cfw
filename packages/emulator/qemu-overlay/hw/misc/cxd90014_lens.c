@@ -90,6 +90,7 @@
  * later work.
  */
 #include "qemu/osdep.h"
+#include <math.h>
 #include "hw/sysbus.h"
 #include "hw/irq.h"
 #include "hw/qdev-properties.h"
@@ -98,6 +99,7 @@
 #include "qemu/timer.h"
 #include "qom/object.h"
 #include "hw/dma/cxd90014_mdma.h"
+#include "hw/misc/cxd90014_lens.h"
 #include "chardev/char.h"
 #include "trace.h"
 
@@ -160,6 +162,10 @@ struct LensState {
     uint16_t focal_length;      /* property: desired focal length mm (0 = off) */
     bool poff_notice;           /* block 16 shutdown reply still on the wire */
     bool released;              /* TX line (P2.10) released after block 16 */
+    uint16_t focus;             /* focus position, block 05 f04 [0..1] */
+    int16_t drive;              /* focus drive per V (block 1D), 0 = stopped */
+    uint16_t iris_av;           /* last accepted Info1 aperture request */
+    bool drive_ack;             /* answer "1D 00" ahead of the next 06 */
 };
 
 /* block table at 0x43ED86E0 (3.2): {A body->lens, B lens->body}, id incl. */
@@ -384,6 +390,7 @@ static void lens_in(void *opaque, int n, int level)
             lens_set_state(s, LENS_HS);
         } else if (!level) {
             lens_set_state(s, LENS_OFF);
+            s->iris_av = 0;
             s->reply_len = 0;
             s->reply_start = 0;
             timer_del(s->tail_t);
@@ -446,6 +453,97 @@ static void lens_in(void *opaque, int n, int level)
     timer_mod(s->echo_t, now + LENS_ECHO_NS);
 }
 
+/*
+ * Periodic blocks 05 / 06 of an AF lens (only with the aperture and
+ * focal-length properties set).  Field split by av-cam's field tables
+ * (05: sizes 8,1,8,3,10,28,2,6,1,2,8,6,6,6,1; 06: 2,11,9,4,6,7, ids 0x40..),
+ * meanings from av-cam's consumers 436CF33C / 436BEF5C and the public
+ * LexOptical captures of a SEL2870 on a NEX-7 (RE_LENS_EMOUNT.md 15):
+ *   05 f00 [0..1] [2..3] aperture (Av + 16) x 256 [V capture: f/5.6 = 0x150B]
+ *   05 f04 [0..1] focus position (0x0110 near .. 0x0700 inf), [2] 0x84 =
+ *          AF lens, [3] distance code, [4..5] [6..7] focal length x 10
+ *   06 f40 0x81 = AF lens; f42 [7..8] focus encoder around 0x4000
+ * Constant fields are the SEL2870's [H: the kit lens's own values].
+ */
+#define LENS_AV_OPEN        0x13db
+#define LENS_FOCUS_NEAR     0x0110
+#define LENS_FOCUS_INF      0x0700
+
+static const uint8_t lens_sel2870_05[96] = {
+    0x0b, 0x15, 0x0b, 0x15, 0x00, 0x28, 0x00, 0x00,             /* f00 */
+    0x07,                                                       /* f01 */
+    0x2a, 0x00, 0x2a, 0x00, 0x54, 0x01, 0x54, 0x01,             /* f02 */
+    0x00, 0x00, 0x00,                                           /* f03 */
+    0x00, 0x07, 0x84, 0xd9, 0xa8, 0x02, 0xbc, 0x02, 0x38, 0x01, /* f04 */
+    0x59, 0x01, 0xb0, 0x7f, 0x2f, 0x1d, 0x17, 0x12, 0x36, 0x88, /* f05 */
+    0x20, 0x10, 0x08, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x00, 0x00,                                                 /* f06 */
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00,                         /* f07 */
+    0x00,                                                       /* f08 */
+    0x02, 0x00,                                                 /* f09 */
+    0, 0, 0, 0, 0, 0, 0, 0,                                     /* f0a */
+    0x17, 0x17, 0x00, 0x00, 0x00, 0x00,                         /* f0b */
+    0xff, 0x59, 0x2e, 0x21, 0x43, 0x45,                         /* f0c */
+    0x36, 0x88, 0x20, 0x10, 0x08, 0x08,                         /* f0d */
+    0x11,                                                       /* f0e */
+};
+static const uint8_t lens_sel2870_06[39] = {
+    0x81, 0x00,                                                 /* f40 */
+    0xfe, 0x3f, 0x05, 0x4f, 0x10, 0xe7, 0x3e, 0x10, 0x50, 0x05, 0x3f,
+    0x14, 0x00, 0x19, 0x47, 0x47, 0xf9, 0x08, 0xfe, 0x3f,       /* f42 */
+    0x00, 0x00, 0x32, 0x00,                                     /* f43 */
+    0x53, 0x03, 0x00, 0x00, 0x00, 0x00,                         /* f44 */
+    0, 0, 0, 0, 0, 0, 0,                                        /* f45 */
+};
+
+static void lens_fill_05(LensState *s, uint8_t *o)
+{
+    /* Av = 2 log2(N); (Av + 16) * 256 */
+    uint16_t av = (uint16_t)lrint((2.0 * log2(s->aperture / 100.0) + 16.0) *
+                                  256.0);
+    uint16_t fl = s->focal_length * 10;
+
+    memcpy(o + 1, lens_sel2870_05, sizeof(lens_sel2870_05));
+    if (s->iris_av) {
+        av = s->iris_av;
+    }
+    stw_le_p(o + 1 + 0, av);
+    stw_le_p(o + 1 + 2, av);
+    stw_le_p(o + 1 + 20, s->focus);
+    /* distance code 0x93 (0.3 m) .. 0xFF (inf), linear in the position [H] */
+    o[1 + 23] = 0x93 + (s->focus - LENS_FOCUS_NEAR) * (0xFF - 0x93) /
+                (LENS_FOCUS_INF - LENS_FOCUS_NEAR);
+    stw_le_p(o + 1 + 24, fl);
+    stw_le_p(o + 1 + 26, fl);
+}
+
+static void lens_fill_06(LensState *s, uint8_t *o)
+{
+    uint16_t enc = 0x4000 + (s->focus - LENS_FOCUS_INF);
+
+    memcpy(o + 1, lens_sel2870_06, sizeof(lens_sel2870_06));
+    stw_le_p(o + 1 + 2, enc);           /* f41 [0..1] */
+    stw_le_p(o + 1 + 13 + 7, enc);      /* f42 [7..8] */
+    if (s->drive) {
+        o[1 + 1] = 0x02;                /* f40 [1]: 02 while driven [H] */
+    }
+}
+
+double a5k_lens_transmission(DeviceState *dev)
+{
+    LensState *s = A5K_LENS(dev);
+
+    return s->iris_av ? exp2((LENS_AV_OPEN - s->iris_av) / 256.0) : 1.0;
+}
+
+/* one V of focus drive (block 1D), position clamped at the end stops */
+static void lens_focus_step(LensState *s)
+{
+    int v = s->focus + s->drive;
+
+    s->focus = MIN(MAX(v, LENS_FOCUS_NEAR), LENS_FOCUS_INF);
+}
+
 static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
 {
     size_t len = id == 0x05 ? LENS_B05_LEN : id == 0x06 ? LENS_B06_LEN :
@@ -459,6 +557,10 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             int b = lens_caps[i] - 1;
             o[1 + b / 8] |= 1 << (b % 8);
         }
+        if (s->aperture && s->focal_length) {
+            /* The exposure-time lens snapshot uses the same focal units as 05. */
+            o[1 + (0x28 - 1) / 8] |= 1 << ((0x28 - 1) % 8);
+        }
         break;
     case 0x07:
         o[1] = s->power_class;  /* lensInfo[34] bits1:0 (436B7E5C) */
@@ -466,9 +568,36 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
     case 0x08:
         /* lensInfo +0x50 feeds Lens Information uc_AS_Support. */
         o[0x0c] = s->stabilization_support;
+        if (s->aperture && s->focal_length) {
+            /* Approximate the kit lens at 16 mm using known protocol fields. */
+            stw_le_p(o + 0x01, 0x13bd);
+            stw_le_p(o + 0x03, 0x1900);
+            o[0x12] = 0x16;
+            o[0x14] = 0x50;
+            o[0x15] = 0x35;
+            o[0x16] = 0x56;
+        }
         break;
     case 0x09:
         o[1] = s->drive_mode;   /* class 2 only: 1 -> mode 5, 2 -> 2 */
+        break;
+    case 0x05:
+        if (s->aperture && s->focal_length) {
+            lens_fill_05(s, o);
+        }
+        break;
+    case 0x06:
+        if (s->aperture && s->focal_length) {
+            lens_fill_06(s, o);
+        }
+        break;
+    case 0x28:
+        if (s->aperture && s->focal_length) {
+            uint16_t focal_tenths = s->focal_length * 10;
+
+            stw_le_p(o + 5, focal_tenths);
+            stw_le_p(o + 7, focal_tenths);
+        }
         break;
     }
     return len;
@@ -558,12 +687,56 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
     uint8_t *r = s->reply;
     size_t o;
 
+    if (b[5] == 0x03 && n >= 29 && s->aperture && s->focal_length) {
+        uint16_t first = lduw_le_p(b + 9);
+        uint16_t second = lduw_le_p(b + 11);
+
+        /* Diagnostic model: apply matching Info1 targets at the next poll. */
+        if (first == second && first >= 0x1000 && first <= 0x1d00 &&
+            (b[13] & 0x18) == 0x18) {
+            /* Public 16 mm capture reports 0x13db at the wide-open stop. */
+            uint16_t applied = CLAMP(first, LENS_AV_OPEN, 0x1900);
+
+            if (s->iris_av != applied) {
+                qemu_log_mask(LOG_UNIMP, "a5k-lens: iris 0x%04x -> 0x%04x\n",
+                              s->iris_av, applied);
+                s->iris_av = applied;
+            }
+        }
+    }
     if (b[5] != 0x04) {
         return;             /* Info1: no answer */
     }
+    /*
+     * A focus drive rides in the Info2 frame after block 04 (A = 14):
+     * 1D | u16 amount | speed | flags (av-cam 43A4AB06 / 436BC6A4).  The
+     * lens answers "1D 00" ahead of block 06 in its second frame [V capture
+     * SEL2870: 04 .. 1D FF FF 10 2C, then a lens frame 1D 00 06 ..].
+     * Model: amount 0xFFFF / 0x0001 = continuous toward near / infinity
+     * at `speed` position units per V, amount 0 = stop [H: the encoding of
+     * direction and amount].
+     */
+    if (s->aperture && s->focal_length &&
+        n >= 5 + 14 + 5 + 3 && b[5 + 14] == 0x1d) {
+        const uint8_t *d = b + 5 + 14;
+        int16_t amt = (int16_t)(d[1] | d[2] << 8);
+        int sp = d[3] ? d[3] : 0x20;
+
+        s->drive = amt == 0 ? 0 : amt < 0 ? -sp : sp;
+        s->drive_ack = true;
+        qemu_log_mask(LOG_UNIMP, "a5k-lens: focus drive %d speed %u flags 0x%02x "
+                      "at 0x%04x\n", amt, d[3], d[4], s->focus);
+    }
+    lens_focus_step(s);
     o = 5 + lens_put_block(s, r + 5, 0x05);
     lens_set_reply(s, lens_frame(r, o, 1, b[4] + 1));
-    o = 5 + lens_put_block(s, s->next + 5, 0x06);
+    o = 5;
+    if (s->drive_ack) {
+        s->next[o++] = 0x1d;
+        s->next[o++] = 0x00;
+        s->drive_ack = false;
+    }
+    o += lens_put_block(s, s->next + o, 0x06);
     s->next_len = lens_frame(s->next, o, 1, b[4] + 1);
     s->sync_frames++;
 }
@@ -683,11 +856,16 @@ static void lens_reset(DeviceState *dev)
     s->p05_n = 0;
     timer_del(s->next_t);
     s->next_len = 0;
+    s->drive = 0;               /* the focus group itself stays where it is */
+    s->drive_ack = false;
+    s->iris_av = 0;
 }
 
 static void lens_init(Object *obj)
 {
     LensState *s = A5K_LENS(obj);
+
+    s->focus = 0x0400;          /* mid range at power-up [H] */
 
     qdev_init_gpio_in(DEVICE(obj), lens_in, 3);
     qdev_init_gpio_out(DEVICE(obj), s->out, 2);

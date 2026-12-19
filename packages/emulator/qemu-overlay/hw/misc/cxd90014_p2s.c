@@ -24,6 +24,15 @@
  * transfer time; then 0x908 bit0 clears, 0x904 bit0 sets and IRQ 38 is
  * raised until 0x904 bit0 is written 1.  The transfer time is a
  * hypothesis: the driver waits at most 1-2 ms (436AE4EC / 436AE458).
+ *
+ * The payload is a list of runs "81 <len> 81 <reg> <data...>" with len
+ * counting from the second 81; zeros are filler.  Sensor registers seen to
+ * follow the brightness (docs/RE/emulator/RE_EMULATOR_FIDELITY.md 20.12):
+ *   0x02  frame length - 1, in 1/30 s units (the send period follows it)
+ *   0x04  whole units skipped before the exposure starts
+ *   0x06  u16 further lines skipped; a unit has about 562 lines [H]
+ *   0x36  u16 gain code g; gain = 4096 / (4096 - g) [H], 0xDFF = 8x
+ *
  * Everything else reads back as written; accesses outside the registers
  * named above are logged under -d unimp.
  */
@@ -31,6 +40,7 @@
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/misc/cxd90014_p2s.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
@@ -43,12 +53,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(P2SState, CXD_P2S)
 #define P2S_BASE   0xF3C00000
 #define P2S_SIZE   0x1000
 #define O(pa)      ((pa) - P2S_BASE)
+#define PAYLOAD    112              /* words 0x340..0x4FC */
+#define UNIT_LINES 562
 #define XFER_US    50               /* hypothesis: < the 1 ms driver wait */
 
 struct P2SState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
     uint32_t r[P2S_SIZE / 4];
+    uint8_t sensor[256];            /* shadow of the imager registers */
+    double exposure[8];             /* newest first, one per exposure packet */
+    uint32_t latency;               /* packets until an exposure is read out */
     uint32_t status;                /* 0x904 */
     bool busy;                      /* 0x908 bit0 */
     QEMUTimer *done;
@@ -79,6 +94,53 @@ static void p2s_done(void *opaque)
     p2s_update(s);
 }
 
+static double p2s_sensor_exposure(P2SState *s)
+{
+    int lines = (s->sensor[0x02] + 1 - s->sensor[0x04]) * UNIT_LINES -
+                lduw_le_p(s->sensor + 0x06);
+    int gain = MIN(lduw_le_p(s->sensor + 0x36), 4095);
+
+    return MAX(lines, 1) / (double)UNIT_LINES * 4096 / (4096 - gain);
+}
+
+static void p2s_track(P2SState *s)
+{
+    uint8_t b[PAYLOAD];
+    bool timing = false;
+
+    for (int i = 0; i < PAYLOAD; i++) {
+        b[i] = R(O(0xF3C00340) + 4 * i);
+    }
+    for (int i = 0; i + 3 < PAYLOAD; ) {
+        unsigned len = b[i + 1];
+
+        if (b[i] != 0x81 || b[i + 2] != 0x81 || len < 3 ||
+            i + 2 + len > PAYLOAD) {
+            i++;
+            continue;
+        }
+        for (unsigned k = 0; k < len - 2; k++) {
+            uint8_t reg = b[i + 3] + k;
+
+            s->sensor[reg] = b[i + 4 + k];
+            timing |= reg == 0x06;
+        }
+        i += 2 + len;
+    }
+    if (timing) {
+        memmove(s->exposure + 1, s->exposure,
+                sizeof(s->exposure) - sizeof(s->exposure[0]));
+        s->exposure[0] = p2s_sensor_exposure(s);
+    }
+}
+
+double cxd_p2s_exposure(DeviceState *dev)
+{
+    P2SState *s = CXD_P2S(dev);
+
+    return s->exposure[MIN(s->latency, ARRAY_SIZE(s->exposure) - 1)];
+}
+
 static void p2s_start(P2SState *s)
 {
     /* payload words 0x340.. hold one byte each; log the first 16 */
@@ -91,6 +153,7 @@ static void p2s_start(P2SState *s)
                         b[4] << 24 | b[5] << 16 | b[6] << 8 | b[7],
                         b[8] << 24 | b[9] << 16 | b[10] << 8 | b[11],
                         b[12] << 24 | b[13] << 16 | b[14] << 8 | b[15]);
+    p2s_track(s);
     s->busy = true;
     timer_mod(s->done, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               XFER_US * SCALE_US);
@@ -152,6 +215,8 @@ static void p2s_reset(DeviceState *dev)
 {
     P2SState *s = CXD_P2S(dev);
     memset(s->r, 0, sizeof(s->r));
+    memset(s->sensor, 0, sizeof(s->sensor));
+    memset(s->exposure, 0, sizeof(s->exposure));
     s->status = 0;
     s->busy = false;
     timer_del(s->done);
@@ -165,6 +230,9 @@ static void p2s_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     sysbus_init_irq(SYS_BUS_DEVICE(obj), &s->irq);
     s->done = timer_new_ns(QEMU_CLOCK_VIRTUAL, p2s_done, s);
+    s->latency = 2;
+    object_property_add_uint32_ptr(obj, "x-exposure-latency", &s->latency,
+                                   OBJ_PROP_FLAG_READWRITE);
 }
 
 static void p2s_class_init(ObjectClass *klass, const void *data)
