@@ -44,6 +44,13 @@ enum {
     LOADS_PER_FRAME = 3, FLASH_MS = 1800
 };
 
+// The panel plane holds 4 bits per colour. Spread the rounding error over a 4x4 pattern, so that smooth
+// areas of a photo do not show steps. The result is one of the 16 values that the plane can show.
+inline u8 dither4(int v, int x, int y) {
+    static const u8 kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+    return (u8)((v * 15 + kBayer[(y & 3) * 4 + (x & 3)] * 16 + 8) / 255 * 17);
+}
+
 // ---- bilinear scaled blit of src sub-rect (16.16 fixed) into a canvas rect (clipped) ----
 void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int sx0, int sy0, int sw, int sh) {
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || !im.px) return;
@@ -52,6 +59,7 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
     u8 *dst = c.pixels();
     for (int y = 0; y < dh; y++) {
         int Y = dy + y; if (Y < 0 || Y >= PANEL_H) continue;
+        if ((y & 63) == 63) beat();
         long fy = ((long)sy0 << 16) + stepY * y + (stepY >> 1) - 0x8000;
         if (fy < 0) fy = 0;
         int y0 = (int)(fy >> 16), wy = (int)((fy >> 8) & 0xff);
@@ -67,7 +75,7 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
             for (int ch = 0; ch < 3; ch++) {
                 int a = r0[x0 * 4 + ch] * (256 - wx) + r0[x1 * 4 + ch] * wx;
                 int b = r1[x0 * 4 + ch] * (256 - wx) + r1[x1 * 4 + ch] * wx;
-                o[ch] = (u8)((a * (256 - wy) + b * wy) >> 16);
+                o[ch] = dither4((a * (256 - wy) + b * wy) >> 16, X, Y);
             }
             o[3] = 255;
         }
@@ -98,12 +106,12 @@ void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie b
 class PlaybackScreen : public Screen {
 public:
     PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
-                       flashUntil_(0), curIdx_(-1), tick_(0), mediaRef_(0) {
+                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0) {
         memset(cache_, 0, sizeof cache_);
-        cur_.px = 0; cur_.w = cur_.h = 0;
+        shown_ = 0; hasShown_ = false;
         flash_[0] = 0;
     }
-    ~PlaybackScreen() { dropAll(); }
+    ~PlaybackScreen() { dropAll(); free(shown_); }
 
     Context context() const { return CTX_PLAYBACK; }
     const char *title() const { return "playback"; }
@@ -177,7 +185,9 @@ private:
 
     struct Slot { int key; long use; MediaImage img; };
     Slot cache_[CACHE];            // thumbnail cache, keyed by provider index
-    MediaImage cur_; int curIdx_;  // current full preview
+    u8 *shown_; bool hasShown_;    // the drawn preview of file curIdx_, 4 bits per colour, copied back on every redraw
+    int curIdx_;
+    int seenIdx_;                  // file whose thumbnail is on screen while its preview is still to load
     long tick_;
     Media *mediaRef_;              // provider-owned pixels go back through release()
 
@@ -237,8 +247,7 @@ private:
             if (cache_[i].img.px && mediaRef_) mediaRef_->release(&cache_[i].img);
             cache_[i].img.px = 0; cache_[i].key = 0; cache_[i].use = 0;
         }
-        if (cur_.px && mediaRef_) mediaRef_->release(&cur_);
-        cur_.px = 0; curIdx_ = -1;
+        hasShown_ = false; curIdx_ = seenIdx_ = -1;
     }
 
     const MediaImage *thumb(Media *m, int pi, int *budget) {
@@ -288,28 +297,68 @@ private:
     void drawSingle(Canvas &c, const Gfx &g, Media *m, int n) {
         int pi = pidx(n);
         mediaRef_ = m;
-        if (curIdx_ != pi) {
-            if (cur_.px) m->release(&cur_);
-            cur_.px = 0; curIdx_ = -1;
-            if (m->load(pi, 800, 480, false, &cur_)) curIdx_ = pi;       // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
-        }
         MediaEntry e;
-        bool movie = m->info(pi, &e) && e.movie;
-        if (cur_.px) drawPreview(c);
-        else if (!movie) message(c, g, "미리보기 없음");
+        bool known = m->info(pi, &e), movie = known && e.movie;
+        const MediaImage *small = 0;
+        if (curIdx_ != pi) {
+            hasShown_ = false; curIdx_ = -1;
+            // The preview takes a moment to decode: the first frame shows the thumbnail, the next one the preview.
+            int budget = 1;
+            if (seenIdx_ != pi && !movie) small = thumb(m, pi, &budget);
+            seenIdx_ = pi;
+            if (!small) {
+                MediaImage im; im.px = 0;
+                if (!shown_) shown_ = (u8 *)malloc((size_t)PANEL_W * PANEL_H * 2);
+                if (shown_ && m->load(pi, 800, 480, false, &im)) {       // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
+                    drawPreview(c, im, 0, im.h);
+                    m->release(&im);
+                    keepShown(c.pixels());
+                }
+                curIdx_ = pi;                                            // also after a failure: one try per visit
+            }
+        } else if (hasShown_) {
+            copyShown(c.pixels());
+            c.markDirty(0, 0, PANEL_W, PANEL_H);
+        }
+        if (small) {
+            // the 4:3 thumbnail of a wider picture has black bars above and below
+            int h = known && e.w > 0 && e.h > 0 ? (int)((long)small->w * e.h / e.w) : small->h;
+            if (h > small->h || h <= 0 || !barred(*small)) h = small->h;
+            drawPreview(c, *small, (small->h - h) / 2, h);
+        }
+        else if (!hasShown_ && !movie) message(c, g, "미리보기 없음");
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
         }
     }
 
-    void drawPreview(Canvas &c) {
+    // dither4() only makes multiples of 17, so 4 bits per colour keep the drawn picture exactly
+    void keepShown(const u8 *p) {
+        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) { shown_[i * 2] = (u8)(p[0] & 0xf0) | (p[1] >> 4); shown_[i * 2 + 1] = p[2] >> 4; }
+        hasShown_ = true;
+    }
+    void copyShown(u8 *p) const {
+        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) {
+            p[0] = (u8)((shown_[i * 2] >> 4) * 17); p[1] = (u8)((shown_[i * 2] & 15) * 17); p[2] = (u8)(shown_[i * 2 + 1] * 17); p[3] = 255;
+        }
+    }
+
+    // black first and last rows
+    static bool barred(const MediaImage &im) {
+        for (int x = 0; x < im.w; x++)
+            for (int ch = 0; ch < 3; ch++)
+                if (im.px[x * 4 + ch] > 24 || im.px[((size_t)(im.h - 1) * im.w + x) * 4 + ch] > 24) return false;
+        return true;
+    }
+
+    void drawPreview(Canvas &c, const MediaImage &im, int sy, int sh) {
         // fit into logical 853x480 keeping aspect there, then squeeze x*0.75 to the panel
-        long a = (long)cur_.w * 1000 / cur_.h;                            // aspect in logical space
+        long a = (long)im.w * 1000 / sh;                            // aspect in logical space
         int lw, lh;
         if (a >= 853L * 1000 / 480) { lw = 853; lh = (int)(853L * 1000 / a); } else { lh = 480; lw = (int)(480L * a / 1000); }
         int dw = LX(lw), dx = (PANEL_W - dw) / 2, dy = (PANEL_H - lh) / 2;
-        blit(c, dx, dy, dw, lh, cur_, 0, 0, cur_.w, cur_.h);
+        blit(c, dx, dy, dw, lh, im, 0, sy, im.w, sh);
     }
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {

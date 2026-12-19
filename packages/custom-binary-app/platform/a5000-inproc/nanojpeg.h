@@ -18,6 +18,11 @@ typedef enum _nj_result {
 } nj_result_t;
 
 int            njInit(void);
+void           njSetScale(int shift);      // 0, 1 (half size) or 2 (quarter size), for the next njDecode()
+void           njSetRowHook(void (*fn)(void));
+// With njSetPlanes(1) njDecode() leaves the Y, Cb and Cr planes as they are, and njGetImage() is not valid.
+void           njSetPlanes(int on);
+const unsigned char *njGetPlane(int i, int *w, int *h, int *stride);
 nj_result_t    njDecode(const void *jpeg, const int size);
 int            njGetWidth(void);
 int            njGetHeight(void);

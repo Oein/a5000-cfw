@@ -23,6 +23,9 @@
 //
 // SPEED + RAM (device: ~10 MB free, SD is FUSE/slow)
 // --------------------------------------------------
+//  * The full-screen view decodes the 1920x1080 preview that the camera stores in every file: the
+//    second MPF image of a JPEG, the IFD0 preview of an ARW. It is decoded at half size, which
+//    keeps the peak near 3 MB. Without a preview the thumbnail is used.
 //  * Thumbnails come from the EXIF embedded thumbnail (IFD1 JPEGInterchangeFormat, a
 //    ~160x120 baseline JPEG inside APP1) -- so a 6000x4000 24 MP still never fully
 //    decodes. Only that tiny JPEG is decoded (NanoJPEG).
@@ -40,7 +43,7 @@
 //
 // RAW+JPEG dedup: a RAW+JPEG shot writes DSCxxxxx.ARW AND DSCxxxxx.JPG. When both share
 // a basename in the same folder we keep only the JPG (fast real thumbnail) and hide the
-// ARW; a lone ARW stays listed (its embedded JPEG thumbnail, or a placeholder).
+// ARW; a lone ARW stays listed and shows its own embedded JPEGs.
 //
 // This file includes no im.elf internals and no uicore internals beyond platform.h.
 #include "uicore/platform.h"
@@ -65,6 +68,7 @@ enum {
     kMaxEntries   = 4000,            // DCF cap
     kApp1Max      = 68 * 1024,       // EXIF APP1 body cap (JPEG segment len is 16-bit)
     kThumbMaxBytes= 128 * 1024,      // sanity cap on an embedded thumbnail JPEG
+    kPrevMaxBytes = 2 * 1024 * 1024, // ...and on the embedded full-screen preview
     kMainMaxFile  = 2 * 1024 * 1024, // only full-decode a MAIN image when the file is this small
     kMainMaxPix   = 1200000          // ...and its dims are <= this (~1.2 MP -> <=3.6 MB RGB)
 };
@@ -85,10 +89,11 @@ struct Entry {
 
 // What one streamed pass over a JPEG/ARW head yields.
 struct JpegMeta {
-    unsigned char *app1;    // malloc'd Exif APP1 body ("Exif\0\0" + TIFF...) or 0
+    unsigned char *app1;    // malloc'd Exif APP1 body ("Exif\0\0" + TIFF...) or 0; for an ARW the same layout
     int            app1len;
     int            sofW, sofH;
     unsigned       thO, thL; // IFD1 thumbnail: offset (TIFF-relative) + length
+    unsigned       pvO, pvL; // full-screen preview JPEG: file offset + length, 0 = none
     unsigned       exW, exH; // EXIF PixelXDimension / ImageWidth
     char           date[20]; // "YYYY:MM:DD HH:MM:SS" or ""
 };
@@ -140,8 +145,39 @@ static void parseExif(JpegMeta *m) {
     bool be = (t[0] == 'M');
     unsigned ifd0 = rd32(t + 4, be), exifSub = 0;
     unsigned ifd1 = exifIfd(t, tn, ifd0, be, m, &exifSub);   // IFD0 (dims/date may be here)
+    if (m->thL) { m->pvO = m->thO; m->pvL = m->thL; m->thO = m->thL = 0; }   // ARW: IFD0 names the preview
     if (exifSub) exifIfd(t, tn, exifSub, be, m, 0);          // Exif sub-IFD (PixelXY, DateTimeOriginal)
     if (ifd1)    exifIfd(t, tn, ifd1, be, m, 0);             // IFD1 = thumbnail
+}
+
+// The second image of the multi-picture index (APP2 "MPF\0" + TIFF) is the 1920x1080 preview.
+// Offsets count from the TIFF header, which is at file offset `base`.
+static void parseMpf(const unsigned char *t, int n, off_t base, JpegMeta *m) {
+    if (n < 8) return;
+    bool be = (t[0] == 'M');
+    unsigned ifd = rd32(t + 4, be);
+    if (ifd > (unsigned)n || ifd + 2 > (unsigned)n) return;
+    unsigned cnt = rd16(t + ifd, be), e = ifd + 2;
+    for (unsigned i = 0; i < cnt && e + 12 <= (unsigned)n; i++, e += 12) {
+        if (rd16(t + e, be) != 0xB002) continue;
+        unsigned len = rd32(t + e + 4, be), at = rd32(t + e + 8, be);
+        if (len < 32 || at > (unsigned)n || at + 32 > (unsigned)n) return;
+        m->pvL = rd32(t + at + 16 + 4, be);
+        m->pvO = (unsigned)base + rd32(t + at + 16 + 8, be);
+        return;
+    }
+}
+
+// An ARW is a plain TIFF file. Its head goes into app1 behind a made-up Exif mark, so that the
+// offsets of parseExif() stay valid.
+static void readArwHead(int fd, JpegMeta *m) {
+    unsigned char *a = (unsigned char *)malloc(6 + kApp1Max);
+    if (!a) return;
+    memcpy(a, "Exif\0\0", 6);
+    int got = (int)pread(fd, a + 6, kApp1Max, 0);
+    if (got < 16) { free(a); return; }
+    m->app1 = a; m->app1len = 6 + got;
+    parseExif(m);
 }
 
 // Stream the JPEG/ARW markers from fd: read only segment headers (lseek over bodies),
@@ -149,7 +185,9 @@ static void parseExif(JpegMeta *m) {
 static void streamJpeg(int fd, JpegMeta *m) {
     memset(m, 0, sizeof *m);
     unsigned char h[4];
-    if (pread(fd, h, 2, 0) != 2 || h[0] != 0xFF || h[1] != 0xD8) return;   // SOI
+    if (pread(fd, h, 4, 0) != 4) return;
+    if (!memcmp(h, "II*\0", 4) || !memcmp(h, "MM\0*", 4)) { readArwHead(fd, m); return; }
+    if (h[0] != 0xFF || h[1] != 0xD8) return;                              // SOI
     off_t p = 2;
     for (int guard = 0; guard < 64; guard++) {
         if (pread(fd, h, 4, p) != 4) break;
@@ -167,6 +205,9 @@ static void streamJpeg(int fd, JpegMeta *m) {
                 if (pread(fd, a, want, body) == want && !memcmp(a, "Exif\0\0", 6)) { m->app1 = a; m->app1len = want; }
                 else free(a);
             }
+        } else if (mk == 0xE2 && blen >= 12 && !m->pvL) {                   // APP2: maybe MPF
+            unsigned char s[256]; int want = blen < (int)sizeof s ? blen : (int)sizeof s;
+            if (pread(fd, s, want, body) == want && !memcmp(s, "MPF\0", 4)) parseMpf(s + 4, want - 4, body + 4, m);
         } else if ((mk == 0xC0 || mk == 0xC1 || mk == 0xC2) && blen >= 5) { // SOF -> dims
             unsigned char s[5];
             if (pread(fd, s, 5, body) == 5) { m->sofH = (s[1] << 8) | s[2]; m->sofW = (s[3] << 8) | s[4]; }
@@ -183,6 +224,7 @@ static void freeMeta(JpegMeta *m) { if (m->app1) { free(m->app1); m->app1 = 0; }
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
 static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, MediaImage *out) {
     njInit();
+    njSetScale(0); njSetPlanes(0); njSetRowHook(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
     int sw = njGetWidth(), sh = njGetHeight();
     const unsigned char *src = njGetImage();
@@ -220,6 +262,48 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, 
     return true;
 }
 
+// The 1920x1080 preview: decoded at half size, then averaged down to maxW x maxH straight from the
+// Y, Cb and Cr planes. Peak = planes (1 MB) + result, without the RGB copy of decodeToRgba().
+static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
+static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH, MediaImage *out) {
+    njInit();
+    njSetScale(1); njSetPlanes(1);
+    njSetRowHook(uicore::beat);                // this takes long enough for the heartbeat (input/0004)
+    int w, h, st, cw = 0, ch = 0, cst = 0;
+    const unsigned char *py = 0, *pb = 0, *pr = 0;
+    if (njDecode(jpg, len) == NJ_OK && (py = njGetPlane(0, &w, &h, &st)) != 0) {
+        pb = njGetPlane(1, &cw, &ch, &cst); pr = njGetPlane(2, &cw, &ch, &cst);
+    }
+    if (!py || w < 1 || h < 1) { njDone(); return false; }
+    int dw = w, dh = h;
+    if (dw > maxW) { dh = (int)((long)dh * maxW / dw); dw = maxW; }
+    if (dh > maxH) { dw = (int)((long)dw * maxH / dh); dh = maxH; }
+    unsigned char *px = dw > 0 && dh > 0 ? (unsigned char *)malloc((size_t)dw * dh * 4) : 0;
+    if (!px) { njDone(); return false; }
+    for (int y = 0; y < dh; y++) {
+        int sy0 = (int)((long)y * h / dh), sy1 = (int)((long)(y + 1) * h / dh);
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
+        unsigned char *o = px + (size_t)y * dw * 4;
+        if ((y & 63) == 63) uicore::beat();
+        for (int x = 0; x < dw; x++, o += 4) {
+            int sx0 = (int)((long)x * w / dw), sx1 = (int)((long)(x + 1) * w / dw), sum = 0, cnt = 0;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            for (int yy = sy0; yy < sy1; yy++)
+                for (int xx = sx0; xx < sx1; xx++, cnt++) sum += py[(size_t)yy * st + xx];
+            int Y = (sum << 8) / cnt + 128, u = 0, v = 0;
+            if (cb && cr) { int cx = sx0 * cw / w; u = cb[cx] - 128; v = cr[cx] - 128; }
+            o[0] = clip8((Y + 359 * v) >> 8);
+            o[1] = clip8((Y - 88 * u - 183 * v) >> 8);
+            o[2] = clip8((Y + 454 * u) >> 8);
+            o[3] = 255;
+        }
+    }
+    njDone();
+    out->w = dw; out->h = dh; out->px = px;
+    return true;
+}
+
 // ======================= the Media provider ==================================
 class InprocMedia : public Media {
 public:
@@ -250,9 +334,9 @@ public:
         return true;
     }
 
-    // Both grid thumbnail and full preview come from the EXIF thumbnail (RAM-safe); the
-    // preview relies on the screen's bilinear upscale. Movies get no bitmap (play badge).
-    bool load(int i, int maxW, int maxH, bool /*thumb*/, MediaImage *out) {
+    // thumb = the 160x120 EXIF thumbnail; otherwise the 1920x1080 preview, or the thumbnail when the
+    // file has none. Movies get no bitmap (play badge).
+    bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (i < 0 || i >= n_ || maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
         Entry &en = ent_[i];
@@ -263,8 +347,16 @@ public:
         JpegMeta m; streamJpeg(fd, &m);
 
         bool ok = false;
-        // --- primary: the EXIF embedded thumbnail ---
-        if (m.app1 && m.thL > 0 && m.thL <= kThumbMaxBytes &&
+        // --- full-screen view: the embedded preview ---
+        if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
+            unsigned char *pv = (unsigned char *)malloc(m.pvL);
+            if (pv) {
+                if (pread(fd, pv, m.pvL, m.pvO) == (ssize_t)m.pvL) ok = decodePreview(pv, (int)m.pvL, maxW, maxH, out);
+                free(pv);
+            }
+        }
+        // --- grid, or no preview: the EXIF embedded thumbnail ---
+        if (!ok && m.app1 && m.thL > 0 && m.thL <= kThumbMaxBytes &&
             6 + m.thO + m.thL <= (unsigned)m.app1len) {
             const unsigned char *tj = m.app1 + 6 + m.thO;      // TIFF base = app1+6
             if (m.thL >= 3 && tj[0] == 0xFF && tj[1] == 0xD8)

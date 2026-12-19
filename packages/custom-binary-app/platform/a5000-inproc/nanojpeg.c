@@ -338,6 +338,20 @@ typedef struct _nj_ctx {
 
 static nj_context_t nj;
 
+// a5000: decode at 1/2 (shift 1) or 1/4 (shift 2) size. Each 8x8 block is averaged down as it is
+// decoded, so the planes of a 1920x1080 preview take a quarter of the memory at shift 1.
+static int nj_shift = 0;
+static void (*nj_row_hook)(void) = 0;   // called after each row of blocks (the worker's heartbeat)
+void njSetRowHook(void (*fn)(void)) { nj_row_hook = fn; }
+static int nj_planes = 0;                // 1 = stop at the component planes: no upsampling, no RGB copy
+void njSetPlanes(int on) { nj_planes = on; }
+const unsigned char *njGetPlane(int i, int *w, int *h, int *stride) {
+    if (i < 0 || i >= nj.ncomp) return 0;
+    *w = nj.comp[i].width; *h = nj.comp[i].height; *stride = nj.comp[i].stride;
+    return nj.comp[i].pixels;
+}
+void njSetScale(int shift) { nj_shift = shift < 0 ? 0 : shift > 2 ? 2 : shift; }
+
 nj_vlc_code_t *nj_vlctab[] = {NULL, NULL, NULL, NULL};
 
 static const char njZZ[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18,
@@ -569,14 +583,16 @@ NJ_INLINE void njDecodeSOF(void) {
     nj.mbsizey = ssymax << 3;
     nj.mbwidth = (nj.width + nj.mbsizex - 1) / nj.mbsizex;
     nj.mbheight = (nj.height + nj.mbsizey - 1) / nj.mbsizey;
+    nj.width = (nj.width + (1 << nj_shift) - 1) >> nj_shift;
+    nj.height = (nj.height + (1 << nj_shift) - 1) >> nj_shift;
     for (i = 0, c = nj.comp;  i < nj.ncomp;  ++i, ++c) {
         c->width = (nj.width * c->ssx + ssxmax - 1) / ssxmax;
         c->height = (nj.height * c->ssy + ssymax - 1) / ssymax;
-        c->stride = nj.mbwidth * c->ssx << 3;
+        c->stride = nj.mbwidth * c->ssx << (3 - nj_shift);
         if (((c->width < 3) && (c->ssx != ssxmax)) || ((c->height < 3) && (c->ssy != ssymax))) njThrow(NJ_UNSUPPORTED);
-        if (!(c->pixels = (unsigned char*) njAllocMem(c->stride * nj.mbheight * c->ssy << 3))) njThrow(NJ_OUT_OF_MEM);
+        if (!(c->pixels = (unsigned char*) njAllocMem(c->stride * nj.mbheight * c->ssy << (3 - nj_shift)))) njThrow(NJ_OUT_OF_MEM);
     }
-    if (nj.ncomp == 3) {
+    if (nj.ncomp == 3 && !nj_planes) {
         nj.rgb = (unsigned char*) njAllocMem(nj.width * nj.height * nj.ncomp);
         if (!nj.rgb) njThrow(NJ_OUT_OF_MEM);
     }
@@ -666,7 +682,7 @@ static int njGetVLC(nj_vlc_code_t* vlc, unsigned char* code) {
 
 NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
     unsigned char code = 0;
-    int value, coef = 0;
+    int value, coef = 0, flat = 1;
     njFillMem(nj.block, 0, sizeof(nj.block));
     c->dcpred += njGetVLC(&nj.vlctab[c->dctabsel][0], NULL);
     nj.block[0] = (c->dcpred) * nj.qtab[c->qtsel][0];
@@ -677,11 +693,33 @@ NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
         coef += (code >> 4) + 1;
         if (coef > 63) njThrow(NJ_SYNTAX_ERROR);
         nj.block[(int) njZZ[coef]] = value * nj.qtab[c->qtsel][coef];
+        flat = 0;
     } while (coef < 63);
+    if (flat) {   // DC only: one value for the whole block
+        int n = 8 >> nj_shift;
+        unsigned char v = njClip((nj.block[0] + 4 + 1024) >> 3);
+        for (value = 0;  value < n;  ++value, out += c->stride)
+            njFillMem(out, v, n);
+        return;
+    }
     for (coef = 0;  coef < 64;  coef += 8)
         njRowIDCT(&nj.block[coef]);
-    for (coef = 0;  coef < 8;  ++coef)
-        njColIDCT(&nj.block[coef], &out[coef], c->stride);
+    if (!nj_shift) {
+        for (coef = 0;  coef < 8;  ++coef)
+            njColIDCT(&nj.block[coef], &out[coef], c->stride);
+    } else {
+        unsigned char full[64];
+        int n = 8 >> nj_shift, step = 1 << nj_shift, x, y, i, j, sum;
+        for (coef = 0;  coef < 8;  ++coef)
+            njColIDCT(&nj.block[coef], &full[coef], 8);
+        for (y = 0;  y < n;  ++y, out += c->stride)
+            for (x = 0;  x < n;  ++x) {
+                for (sum = 0, j = 0;  j < step;  ++j)
+                    for (i = 0;  i < step;  ++i)
+                        sum += full[(y * step + j) * 8 + x * step + i];
+                out[x] = (unsigned char) ((sum + step * step / 2) >> (2 * nj_shift));
+            }
+    }
 }
 
 NJ_INLINE void njDecodeScan(void) {
@@ -706,11 +744,12 @@ NJ_INLINE void njDecodeScan(void) {
         for (i = 0, c = nj.comp;  i < nj.ncomp;  ++i, ++c)
             for (sby = 0;  sby < c->ssy;  ++sby)
                 for (sbx = 0;  sbx < c->ssx;  ++sbx) {
-                    njDecodeBlock(c, &c->pixels[((mby * c->ssy + sby) * c->stride + mbx * c->ssx + sbx) << 3]);
+                    njDecodeBlock(c, &c->pixels[((mby * c->ssy + sby) * c->stride + mbx * c->ssx + sbx) << (3 - nj_shift)]);
                     njCheckError();
                 }
         if (++mbx >= nj.mbwidth) {
             mbx = 0;
+            if (nj_row_hook) nj_row_hook();
             if (++mby >= nj.mbheight) break;
         }
         if (nj.rstinterval && !(--rstcount)) {
@@ -944,7 +983,7 @@ nj_result_t njDecode(const void* jpeg, const int size) {
     }
     if (nj.error != __NJ_FINISHED) return nj.error;
     nj.error = NJ_OK;
-    njConvert();
+    if (!nj_planes) njConvert();
     return nj.error;
 }
 
