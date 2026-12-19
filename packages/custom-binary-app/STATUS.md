@@ -2,11 +2,11 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-12-17
+Last updated: 2026-12-19
 
 ## Current emulator verification
 
-- Guarded acceptance passed five sessions and the final cold reload. The 64-row settings persistence sweep passed. The historical menu comparison reached 99 of 101 under its original scope, which included availability-only checks. The current host build reproduced all 15 earlier menu PNGs byte for byte. The integrated physical-key behavior walk remains open. [Acceptance and menu evidence](../../docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
+- Guarded acceptance passed five sessions and the final cold reload. The 64-row settings persistence sweep passed. The historical menu comparison reached 99 of 101 under its original scope, which included availability-only checks. The current host build reproduced all 15 earlier menu PNGs byte for byte. Every row of the integrated physical-key walk now has a result. S88 and S93 are refused in a card session, and S85 is greyed on battery on both sides. On emulator `5db4d04` the guarded CFW also matched stock for peaking registers and a flash capture. Open behavior gaps are listed in the TODO. [Acceptance and menu evidence](../../docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
 - On candidate `0bce3f4`, half-press closed the CFW menu and full press saved two color JPEG/ARW pairs. After a cold boot the guarded CFW gallery showed both color thumbnails. A second lever shutdown preserved all four file bytes and the guard-up NAND hash. [Capture and cold reload evidence](../../docs/RE/emulator/RE_RAW_DEVELOP.md)
 - Stock and guarded CFW matched 4K output and recovered the internal panel after leaving UHD playback with MENU and disconnecting HDMI. [Playback evidence](../../docs/RE/menu/0013.%20playback-items-root-cause-and-wiring.md)
 
