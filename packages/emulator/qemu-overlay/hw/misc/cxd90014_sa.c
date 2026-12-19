@@ -152,9 +152,16 @@ typedef struct SaAvcPicture {
     bool second_field;
 } SaAvcPicture;
 
+/* One NAL unit in the elementary stream ring: ring offsets. */
+typedef struct SaAvcNal {
+    uint32_t start, size, next;
+    uint8_t head[2];
+} SaAvcNal;
+
 typedef struct SaAvcQueued {
     uint8_t record[SA_AVCD_RECORD];
     uint32_t width, height;
+    unsigned rows;                  /* bit 0 even rows, bit 1 odd rows */
     GBytes *pixels;
 } SaAvcQueued;
 
@@ -163,6 +170,8 @@ typedef struct SaAvcDec {
     QEMUTimer *timer;
     uint32_t table;
     uint32_t es_base, es_size, width, height;
+    bool annexb;                    /* start codes, not length words */
+    bool paired;                    /* field pictures: two make a frame */
     GByteArray *parameters;         /* SPS and PPS, Annex B */
     SaAvcPicture pictures[SA_AVCD_GOP_MAX];
     unsigned count, decoded, submitted;
@@ -174,15 +183,18 @@ typedef struct SaAvcDec {
 
 /* AAC playback decoder, cxd90014_sa_aacdec.c.inc */
 typedef struct SaAacDec {
+    bool ac3;                       /* AC-3 (D601), not AAC (D701) */
+    uint32_t unit;                  /* samples per access unit */
     uint32_t workspace;
     CxdSaAacSetup rings;
     uint32_t last_poll, heartbeat;
     unsigned reply;
-    bool playing, silent, ended, cut, resume, stop;
+    bool playing, silent, ended, cut, resume, stop, dropping;
     uint32_t cut_at, resume_at, stop_at;    /* samples since start */
     uint32_t progress, consumed;
+    uint32_t drop;                  /* samples of the stream to leave out */
     uint32_t pcm_write, pcm_read;   /* ring offsets */
-    GByteArray *history;            /* ADTS, last two access units */
+    GByteArray *history;            /* ADTS or AC-3, last two units */
     GByteArray *held;               /* decoded samples not yet published */
     uint32_t last[2];
 } SaAacDec;
@@ -3393,8 +3405,19 @@ static const TypeInfo sa_info = {
     .class_init = sa_class_init,
 };
 
+#include "cxd90014_scs.c.inc"
+
+static const TypeInfo scs_info = {
+    .name = TYPE_CXD_SCS,
+    .parent = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(CxdScsState),
+    .instance_init = scs_init,
+    .class_init = scs_class_init,
+};
+
 static void sa_register(void)
 {
     type_register_static(&sa_info);
+    type_register_static(&scs_info);
 }
 type_init(sa_register)

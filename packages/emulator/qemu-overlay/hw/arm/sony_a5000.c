@@ -3066,6 +3066,12 @@ static void a5k_init(MachineState *ms)
         }
     }
 
+    /* Start code search units of the stock AVCHD player (0005 report) */
+    if (s->movie_play) {
+        sysbus_create_simple("cxd90014-scs", 0xF3490200, NULL);
+        sysbus_create_simple("cxd90014-scs", 0xF3590200, NULL);
+    }
+
     /* Debug view of guest frame buffers in a QEMU window (no MMIO; the
      * firmware cannot see it).  -M ...,fb=addr,w,h,stride,fmt[;...] or at
      * run time: qom-set /machine/fbview fb "..." */
@@ -3144,6 +3150,11 @@ static void a5k_init(MachineState *ms)
     /* Everything not yet modelled: a logging register file (reads back
      * the last value written, -d unimp shows every access), underneath the
      * real models at priority -1000. */
+    if (s->movie_play) {
+        /* The player's clock is the sound output of AudioIp channel 1. */
+        object_register_sugar_prop("cxd90014-regfile",
+                                   "audioip-monitor-playback", "on", true);
+    }
     a5k_regfile("io-f0", 0xF0000000, 0x08000000);
     a5k_regfile("io-f8", 0xF8000000, 0x00100000);
     a5k_regfile("io-fa", 0xFA000000, 0x04000000);

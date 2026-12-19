@@ -1,9 +1,11 @@
 /*
- * CXD90014 SA3 AAC playback decoder, program "D701" (opt-in: aac-decode=on).
+ * CXD90014 SA3 AAC playback decoder, program "D701", and AC-3 decoder,
+ * program "D601" (opt-in: aac-decode=on).
  *
- * Models the shared workspace contract of sa_aaclcdec.bin.  The AAC decoding
- * itself is done by the host's ffmpeg [H]; cursors, samples and replies are
- * the guest's.  Reports: docs/RE/playback/0001 section 8 and 0004 section 4.
+ * Models the shared workspace contract of sa_aaclcdec.bin, which the ARM
+ * also uses for sa_ac3dec.bin (AVCHD).  The decoding itself is done by the
+ * host's ffmpeg [H]; cursors, samples and replies are the guest's.
+ * Reports: docs/RE/playback/0001 section 8, 0004 section 4 and 0005.
  * "DSP" offsets below are file offsets in that program.
  *
  * Workspace (mailbox C):
@@ -16,12 +18,15 @@
  * Input report (32 bytes): word 0 bit 31 end of stream, bit 29 access unit,
  *   +0x14 access unit bytes.
  * Commands: 0x61 start, and at a given sample: 0x69 cut to silence, 0x71
- *   resume from the cut, 0x65 stop.  The targets must lie ahead.
+ *   resume from the cut or from a muted start, 0x65 stop.  The targets must
+ *   lie ahead, but a late 0x71 acts at once (DSP 0x6718..0x679C).  0x73 drops
+ *   that many samples of the stream; 0x71 waits for it (DSP 0x647C, 0x671C).
  * Replies:  0x24 ready, 0x70 cut done, 0x72 resume done, 0x66 stop done,
- *   0x68 end of stream.
+ *   0x68 end of stream, 0x74 samples dropped (the ARM ignores it).
  * Sample numbers count stereo frames from the start command.
  */
 #define SA_AACD_UNIT        1024        /* frames per access unit */
+#define SA_AACD_UNIT_AC3    1536
 #define SA_AACD_BATCH       14          /* access units per host call [H] */
 /*
  * Samples kept ahead of the reader.  The ARM gives each target as six to
@@ -29,6 +34,11 @@
  * answers a target that still lies ahead, so the lead must be smaller [H].
  */
 #define SA_AACD_LEAD        4096
+/*
+ * After a muted start the ARM gives 0x71 about 3200 samples, counted from the
+ * start, while its reader still stands.  Keep the silence shorter [H].
+ */
+#define SA_AACD_LEAD_MUTED  1024
 #define SA_AACD_UNIT_MAX    8184        /* ADTS frame limit less header */
 #define SA_AACD_REPLIES     10
 
@@ -109,7 +119,8 @@ static void sa_aacd_start(SaAacDec *d, const uint8_t *command)
     d->progress = d->consumed = 0;
     d->playing = true;
     d->silent = !ldl_le_p(command + 0x14);
-    d->cut = d->resume = d->stop = d->ended = false;
+    d->cut = d->resume = d->stop = d->ended = d->dropping = false;
+    d->drop = 0;
     g_byte_array_set_size(d->history, 0);
     g_byte_array_set_size(d->held, 0);
     sa_aac_write_word(d->workspace + 0x24, d->rings.pcm.base + offset);
@@ -171,6 +182,9 @@ static void sa_aacd_commands(SaAacDec *d)
         } else if (opcode == 0x71 && length == 0x0c) {
             d->resume = true;
             d->resume_at = value;
+        } else if (opcode == 0x73 && length == 0x0c) {
+            d->dropping = true;
+            d->drop += value;
         } else if (opcode == 0x65 && length == 0x0c) {
             d->stop = true;
             d->stop_at = value;
@@ -192,24 +206,24 @@ static void sa_aacd_commands(SaAacDec *d)
 }
 
 /*
- * AAC-LC needs one access unit of overlap, so each host call repeats the
+ * Both codecs need one access unit of overlap, so each host call repeats the
  * last two units of the call before it and drops their samples.
  */
-static uint8_t *sa_aacd_host_decode(const GByteArray *stream, uint32_t units,
+static uint8_t *sa_aacd_host_decode(const SaAacDec *d, uint32_t units,
                                     char **buffer)
 {
-    static const char *const decode[] = {
+    const char *const decode[] = {
         "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1",
-        "-f", "aac", "-i", "@in", "-ac", "2", "-ar", "48000",
+        "-f", d->ac3 ? "ac3" : "aac", "-i", "@in", "-ac", "2", "-ar", "48000",
         "-f", "s16le", "@out", NULL,
     };
     gsize length = 0;
 
-    *buffer = sa_host_tool(decode, stream, &length);
-    if (!*buffer || length < units * SA_AACD_UNIT * 4) {
+    *buffer = sa_host_tool(decode, d->history, &length);
+    if (!*buffer || length < units * d->unit * 4) {
         return NULL;
     }
-    return (uint8_t *)*buffer + length - units * SA_AACD_UNIT * 4;
+    return (uint8_t *)*buffer + length - units * d->unit * 4;
 }
 
 /*
@@ -244,15 +258,16 @@ static void sa_aacd_decode(SaAacDec *d, uint32_t units)
             break;
         }
         if (size) {
-            uint32_t frame = size + 7, at = d->history->len;
+            uint32_t head = d->ac3 ? 0 : 7;     /* ADTS header for AAC */
+            uint32_t frame = size + head, at = d->history->len;
             uint8_t header[7] = {
                 0xff, 0xf1, 0x4c, 0x80 | frame >> 11, frame >> 3,
                 (frame & 7) << 5 | 0x1f, 0xfc,
             };
 
-            g_byte_array_append(d->history, header, sizeof(header));
+            g_byte_array_append(d->history, header, head);
             g_byte_array_set_size(d->history, at + frame);
-            sa_aac_read_pcm(es, es_read, d->history->data + at + 7, size);
+            sa_aac_read_pcm(es, es_read, d->history->data + at + head, size);
             es_read = (es_read + size) % es->size;
             d->last[0] = d->last[1];
             d->last[1] = frame;
@@ -266,13 +281,13 @@ static void sa_aacd_decode(SaAacDec *d, uint32_t units)
     if (!taken) {
         return;
     }
-    uint8_t *pcm = sa_aacd_host_decode(d->history, taken, &buffer);
+    uint8_t *pcm = sa_aacd_host_decode(d, taken, &buffer);
     if (!pcm) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-sa3: aac host decode failed\n");
-        buffer = g_malloc0(taken * SA_AACD_UNIT * 4);
+        buffer = g_malloc0(taken * d->unit * 4);
         pcm = (uint8_t *)buffer;
     }
-    g_byte_array_append(d->held, pcm, taken * SA_AACD_UNIT * 4);
+    g_byte_array_append(d->held, pcm, taken * d->unit * 4);
     kept = MIN(d->last[0] + d->last[1], d->history->len);
     g_byte_array_remove_range(d->history, 0, d->history->len - kept);
 }
@@ -296,22 +311,48 @@ static void sa_aacd_publish(SaAacDec *d, uint32_t frames)
     }
 }
 
+/* Command 0x73: drop decoded samples.  The stream may arrive later. */
+static void sa_aacd_drop(SaAacDec *d)
+{
+    while (d->drop) {
+        if (!d->held->len && !d->ended) {
+            sa_aacd_decode(d, SA_AACD_BATCH);
+        }
+        uint32_t frames = MIN(d->drop, d->held->len / 4);
+
+        if (!frames) {
+            break;
+        }
+        g_byte_array_remove_range(d->held, 0, frames * 4);
+        d->drop -= frames;
+    }
+    if ((!d->drop || d->ended) && sa_aacd_reply(d, 0x74, 0)) {
+        d->dropping = false;
+        d->drop = 0;
+    }
+}
+
 /* Produce samples up to the next target and answer it there. */
 static void sa_aacd_produce(SaAacDec *d)
 {
     uint32_t target = 0, opcode = 0, limit;
+    uint32_t lead = d->silent && !d->consumed ? SA_AACD_LEAD_MUTED :
+                    SA_AACD_LEAD;
     bool *request = NULL;
 
     if (!d->playing || !sa_aacd_consume(d)) {
         return;
     }
+    if (d->silent && d->dropping) {
+        sa_aacd_drop(d);
+    }
     if (d->cut) {
         request = &d->cut;
         target = d->cut_at;
         opcode = 0x70;
-    } else if (d->silent && d->resume) {
+    } else if (d->silent && d->resume && !d->dropping) {
         request = &d->resume;
-        target = d->resume_at;
+        target = MAX(d->resume_at, d->progress);
         opcode = 0x72;
     } else if (d->stop) {
         request = &d->stop;
@@ -323,7 +364,7 @@ static void sa_aacd_produce(SaAacDec *d)
         return;
     }
 
-    limit = d->consumed + MIN(SA_AACD_LEAD, d->rings.pcm.size / 4 - 1);
+    limit = d->consumed + MIN(lead, d->rings.pcm.size / 4 - 1);
     if (request) {
         limit = MIN(limit, target);
     }
@@ -346,7 +387,7 @@ static void sa_aacd_produce(SaAacDec *d)
     }
 }
 
-/* Doorbell C: one service pass.  Returns false if D701 is not running. */
+/* Doorbell C: one service pass.  Returns false if no decoder is running. */
 static bool sa_aacd_service(CxdSaState *s)
 {
     SaAacDec *d = &s->aacdec;
@@ -373,23 +414,26 @@ static void sa_aacd_reset(CxdSaState *s)
 }
 
 /*
- * The D701 install arms factors A and C (0x80 each) and leaves the second
- * word of mailbox C zero.  Recognise the program by its image header; factor
- * C then reports the core ready.
+ * The D701 and D601 installs arm factors A and C (0x80 each) and leaves the
+ * second word of mailbox C zero.  Recognise the program by its image header;
+ * factor C then reports the core ready.
  */
 static bool sa_aacd_boot(CxdSaState *s)
 {
-    uint32_t program = R(0x150), workspace = R(0x210);
+    uint32_t program = R(0x150), workspace = R(0x210), id;
 
     sa_aacd_reset(s);
+    id = program && program <= 0x1fffffd0 ? sa_rd32(zj_pa(program) + 4) : 0;
     if (!s->aac_decode || s->index != 3 || R(SA_PROG) != 0x80000000 ||
         s->mask[0] != 0x80 || s->mask[2] != 0x80 || !program ||
         program > 0x1fffffd0 || R(0x214) || (workspace & 31) ||
         !sa_aac_ddr_range(workspace, 0x440) ||
         sa_rd32(zj_pa(program)) != UINT32_MAX ||
-        sa_rd32(zj_pa(program) + 4) != 0x00d700ff) {
+        (id != 0x00d700ff && id != 0x00d600ff)) {
         return false;
     }
+    s->aacdec.ac3 = id == 0x00d600ff;
+    s->aacdec.unit = s->aacdec.ac3 ? SA_AACD_UNIT_AC3 : SA_AACD_UNIT;
     s->aacdec.workspace = workspace;
     s->aacdec.history = g_byte_array_new();
     s->aacdec.held = g_byte_array_new();

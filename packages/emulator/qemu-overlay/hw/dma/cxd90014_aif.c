@@ -1474,7 +1474,10 @@ static void aif_mark_spica_output(AifState *s)
  * AIF group's channel 3 stores it as the layer surface.  Registers used:
  * PCP +0x44 size, +0x50 bytes per row and rows, +0x110 luma, +0x118 chroma,
  * +0x158/+0x160 luma window.  The source is 4:2:0 with separate fields, each
- * half of a 1920x1088 allocation (the SA0 decoder's layout).
+ * half of a 1920x1088 allocation (the SA0 decoder's layout).  For 60i the
+ * firmware moves each field on its own: 540 lines from the address of that
+ * field.  No register was found that tells a field from a frame, so the
+ * model goes by the line count: the camera records no 540-line frames [H].
  */
 static void aif_movie_move(AifState *s)
 {
@@ -1486,6 +1489,7 @@ static void aif_movie_move(AifState *s)
     uint32_t chroma = aif_bus_rd(pcp + 0x118);
     uint32_t pitch = ROUND_UP(width, 16);
     uint32_t end = aif_bus_rd(pcp + 0x160);
+    unsigned fields = lines == 540 ? 1 : 2;
     uint8_t row[1920] = { 0 }, uv[1920], out[1920];
 
     if (!s->movie_layer || s->base != 0xf3800000 ||
@@ -1501,7 +1505,7 @@ static void aif_movie_move(AifState *s)
     if (!width || !lines || lines > 1088 || bytes > sizeof(row) ||
         bytes < width || bytes % CXD_YCC_PIXELS || pitch > sizeof(row) ||
         luma < 0x100000 || luma < aif_bus_rd(pcp + 0x158) ||
-        end > 0x20000000 || end <= luma || end - luma < 2 * field ||
+        end > 0x20000000 || end <= luma || end - luma < fields * field ||
         chroma < 0x100000 || chroma > 0x20000000 - field ||
         to < 0x80100000 || to > 0xa0000000 - lines * bytes) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-aif: movie layer %ux%u row %u "
@@ -1512,8 +1516,8 @@ static void aif_movie_move(AifState *s)
 
     bool ycc = aif_ycc_output(s, writer, bytes);
     for (uint32_t y = 0; y < lines; y++) {
-        uint64_t from = 0x80000000ull + luma + (y & 1) * field +
-                        (y / 2) * pitch;
+        uint64_t from = 0x80000000ull + luma + (y % fields) * field +
+                        (y / fields) * pitch;
 
         cpu_physical_memory_read(from, row, width);
         if (ycc) {
@@ -1521,8 +1525,8 @@ static void aif_movie_move(AifState *s)
 
             memset(uv, 128, sizeof(uv));
             cpu_physical_memory_read(0x80000000ull + chroma +
-                                     (cy & 1) * (field / 2) +
-                                     (cy / 2) * pitch, uv, width);
+                                     (cy % fields) * (field / 2) +
+                                     (cy / fields) * pitch, uv, width);
             for (uint32_t x = 0; x < bytes; x += CXD_YCC_PIXELS) {
                 uint8_t px[2 * CXD_YCC_PIXELS];
 

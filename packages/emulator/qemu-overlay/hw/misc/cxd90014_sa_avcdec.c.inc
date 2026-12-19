@@ -14,16 +14,21 @@
  *   +0x5C end flag, +0x60 read index (last consumed).
  * Record (0x120 bytes): +0x00 type (1 = picture), +0x04 luma, +0x08 chroma,
  *   +0x0C bytes per luma field, +0x28 subslot, +0x2B picture slot,
- *   +0x40 ticket, +0x50 stream descriptor.
- * Stream descriptor: +0x00/+0x04 size in macroblocks, +0x1F bit cursor,
- *   +0x28 byte cursor, +0x2C/+0x30 elementary stream ring.  The ring holds
- *   NAL units with a 4-byte big-endian length, parameter sets first.
+ *   +0x40 ticket, +0x4C picture control (+0x18 = 1: field picture),
+ *   +0x50 stream descriptor.  A bottom field has an odd subslot.
+ * Stream descriptor: +0x00/+0x04 size in macroblocks (of the field, if the
+ *   picture is one), +0x1F bit cursor,
+ *   +0x28 byte cursor, +0x2C/+0x30 elementary stream ring.  For MP4 the
+ *   ring holds NAL units with a 4-byte big-endian length, parameter sets
+ *   first.  For AVCHD it holds the stream as it is in the file, with start
+ *   codes and parameter sets in every access unit with an IDR picture.
  */
 #define SA_AVCD_RING_HEADER 0x64
 #define SA_AVCD_MAX_WIDTH   1920
 #define SA_AVCD_MAX_HEIGHT  1088
 #define SA_AVCD_FIELD_LUMA  (SA_AVCD_MAX_WIDTH * SA_AVCD_MAX_HEIGHT / 2)
 #define SA_AVCD_NAL_MAX     0x100000
+#define SA_AVCD_BEFORE      0x10000 /* search for parameter sets [H] */
 #define SA_AVCD_LOOKAHEAD   30      /* pictures decoded ahead [H] */
 #define SA_AVCD_POLL_MS     2
 
@@ -101,18 +106,49 @@ static uint32_t sa_avcd_es_add(const SaAvcDec *d, uint32_t at, uint32_t n)
     return (at + n) % d->es_size;
 }
 
-/* Size of the NAL unit whose length word is at ring offset @at, or 0. */
-static uint32_t sa_avcd_nal_size(const SaAvcDec *d, uint32_t at,
-                                 uint8_t head[2])
+/*
+ * The NAL unit at ring offset @at, which is at its length word or at the
+ * zeros of its start code.  In a stream with start codes a NAL unit ends at
+ * two zero bytes followed by 0 or 1; emulation prevention keeps these out of
+ * the NAL unit itself.
+ */
+static bool sa_avcd_nal(const SaAvcDec *d, uint32_t at, SaAvcNal *nal)
 {
-    uint8_t b[6];
-    uint32_t size;
+    uint8_t b[256];
+
+    if (!d->annexb) {
+        sa_avcd_es_read(d, at, b, 6);
+        nal->start = sa_avcd_es_add(d, at, 4);
+        nal->size = ldl_be_p(b);
+        nal->next = sa_avcd_es_add(d, nal->start, nal->size % d->es_size);
+        memcpy(nal->head, b + 4, 2);
+        return nal->size >= 2 && nal->size <= SA_AVCD_NAL_MAX &&
+               nal->size <= d->es_size / 2 && !(b[4] & 0x80);
+    }
+
+    uint32_t zeros = 0;
 
     sa_avcd_es_read(d, at, b, sizeof(b));
-    size = ldl_be_p(b);
-    memcpy(head, b + 4, 2);
-    return size < 2 || size > SA_AVCD_NAL_MAX || size > d->es_size / 2 ||
-           (b[4] & 0x80) ? 0 : size;
+    while (zeros < sizeof(b) - 3 && !b[zeros]) {
+        zeros++;
+    }
+    if (zeros < 2 || b[zeros] != 1 || (b[zeros + 1] & 0x80)) {
+        return false;
+    }
+    nal->start = sa_avcd_es_add(d, at, zeros + 1);
+    memcpy(nal->head, b + zeros + 1, 2);
+    for (uint32_t done = 0; done < MIN(SA_AVCD_NAL_MAX, d->es_size / 2);
+         done += sizeof(b) - 2) {
+        sa_avcd_es_read(d, sa_avcd_es_add(d, nal->start, done), b, sizeof(b));
+        for (unsigned i = 0; i < sizeof(b) - 2; i++) {
+            if (!b[i] && !b[i + 1] && b[i + 2] <= 1) {
+                nal->size = done + i;
+                nal->next = sa_avcd_es_add(d, nal->start, nal->size);
+                return nal->size >= 2;
+            }
+        }
+    }
+    return false;
 }
 
 static void sa_avcd_append_nal(const SaAvcDec *d, uint32_t at, uint32_t size,
@@ -126,82 +162,114 @@ static void sa_avcd_append_nal(const SaAvcDec *d, uint32_t at, uint32_t size,
     sa_avcd_es_read(d, at, stream->data + length + sizeof(start_code), size);
 }
 
-/* Parameter sets lead the ring.  Keep them: the stream overwrites them. */
-static bool sa_avcd_parameters(SaAvcDec *d)
+/*
+ * Keep the parameter sets: in a ring with length words they lead the ring and
+ * the stream overwrites them.  With start codes they are in the access unit
+ * of the IDR picture at @slice, in front of it.
+ */
+static bool sa_avcd_parameters(SaAvcDec *d, uint32_t slice)
 {
-    uint32_t at = 0;
+    g_autoptr(GByteArray) sps = g_byte_array_new();
+    g_autoptr(GByteArray) pps = g_byte_array_new();
+    uint32_t at = 0, walked = 0;
 
-    if (d->parameters) {
+    if (d->parameters && !d->annexb) {
         return true;
     }
-    g_autoptr(GByteArray) stream = g_byte_array_new();
+    if (d->annexb) {
+        uint8_t b[4];
 
-    for (unsigned type = 7; type <= 8; type++) {
-        uint8_t head[2];
-        uint32_t size = sa_avcd_nal_size(d, at, head);
-
-        if (!size || size > 0x400 || (head[0] & 31) != type) {
-            return false;
+        /* Step back to the access unit delimiter or the first SPS. */
+        for (uint32_t back = 4; back < SA_AVCD_BEFORE; back++) {
+            at = sa_avcd_es_add(d, slice, d->es_size - back);
+            sa_avcd_es_read(d, at, b, 4);
+            if (!b[0] && !b[1] && b[2] == 1 && (b[3] & 31) == 7) {
+                break;
+            }
         }
-        sa_avcd_append_nal(d, at + 4, size, stream);
-        at += size + 4;
     }
-    d->parameters = g_steal_pointer(&stream);
+    for (unsigned n = 0; n < 16 && walked < SA_AVCD_BEFORE; n++) {
+        SaAvcNal nal;
+
+        if (!sa_avcd_nal(d, at, &nal)) {
+            break;
+        }
+        unsigned type = nal.head[0] & 31;
+
+        if (type == 1 || type == 5) {
+            break;
+        }
+        if ((type == 7 || type == 8) && nal.size <= 0x400) {
+            GByteArray *set = type == 7 ? sps : pps;
+
+            g_byte_array_set_size(set, 0);
+            sa_avcd_append_nal(d, nal.start, nal.size, set);
+        }
+        walked += (nal.next + d->es_size - at) % d->es_size;
+        at = nal.next;
+    }
+    if (!sps->len || !pps->len) {
+        return false;
+    }
+    g_byte_array_append(sps, pps->data, pps->len);
+    g_clear_pointer(&d->parameters, g_byte_array_unref);
+    d->parameters = g_steal_pointer(&sps);
     return true;
 }
 
 /*
  * Collect pictures from ring offset @at into the group of pictures.  Stops
- * at the next IDR, at data that is not a NAL chain, or after the picture
- * whose slice header holds @anchor plus @ahead further ones.  Returns the
- * index of the anchor's picture, or -1.
+ * at the next IDR (length words only: a 60i stream can have an IDR in every
+ * frame), at data that is not a NAL chain, or after the picture whose slice
+ * header holds @anchor plus @ahead further ones.  Returns the index of the
+ * anchor's picture, or -1.
  */
 static int sa_avcd_collect(SaAvcDec *d, uint32_t at, uint32_t anchor,
                            unsigned ahead)
 {
     int target = -1;
     uint32_t walked = 0;
+    SaAvcNal nal;
 
-    while (walked < d->es_size / 2) {
-        uint8_t head[2];
-        uint32_t size = sa_avcd_nal_size(d, at, head);
-        unsigned type = head[0] & 31;
+    while (walked < d->es_size / 2 && sa_avcd_nal(d, at, &nal)) {
+        unsigned type = nal.head[0] & 31;
 
-        if (!size) {
-            break;
-        }
         if (type == 5 || type == 1) {
-            bool first = head[1] & 0x80;        /* first_mb_in_slice = 0 */
-            uint32_t nal = sa_avcd_es_add(d, at, 4);
+            bool first = nal.head[1] & 0x80;    /* first_mb_in_slice = 0 */
 
             if (first && type == 5 && d->count) {
-                if (target >= 0) {
+                if (target < 0) {
+                    d->count = 0;
+                } else if (!d->annexb) {
                     break;
                 }
-                d->count = 0;
             }
             if (first) {
                 if (d->count == SA_AVCD_GOP_MAX ||
-                    (target >= 0 && d->count > target + ahead)) {
+                    (target >= 0 && d->count > target + ahead &&
+                     !(d->paired && (d->count & 1)))) {
                     break;
                 }
-                d->pictures[d->count++] = (SaAvcPicture) { .head = nal };
+                d->pictures[d->count++] = (SaAvcPicture) {
+                    .head = nal.start,
+                };
             }
             if (d->count) {
                 SaAvcPicture *picture = &d->pictures[d->count - 1];
 
-                picture->next = sa_avcd_es_add(d, nal, size);
-                picture->size = (picture->next + d->es_size - picture->head) %
+                picture->next = nal.next;
+                picture->size = (nal.next + d->es_size - picture->head) %
                                 d->es_size;
-                if (first && (anchor + d->es_size - nal) % d->es_size <= 16) {
+                if (first &&
+                    (anchor + d->es_size - nal.start) % d->es_size <= 16) {
                     target = d->count - 1;
                 }
             }
         } else if (type < 6 || type > 12) {
             break;
         }
-        at = sa_avcd_es_add(d, at, size + 4);
-        walked += size + 4;
+        walked += (nal.next + d->es_size - at) % d->es_size;
+        at = nal.next;
     }
     return target;
 }
@@ -235,24 +303,22 @@ static bool sa_avcd_decode_group(SaAvcDec *d, unsigned count)
 
     for (unsigned i = 0; i < count; i++) {
         SaAvcPicture *picture = &d->pictures[i];
-        uint32_t at = sa_avcd_es_add(d, picture->head, d->es_size - 4);
+        uint32_t at = sa_avcd_es_add(d, picture->head,
+                                     d->es_size - (d->annexb ? 3 : 4));
+        SaAvcNal nal;
 
         positions[i] = stream->len;
         if (!i) {
             g_byte_array_append(stream, d->parameters->data,
                                 d->parameters->len);
         }
-        for (uint32_t done = 0; done < picture->size;) {
-            uint8_t head[2];
-            uint32_t size = sa_avcd_nal_size(d, at, head);
-
-            if (!size) {
+        do {
+            if (!sa_avcd_nal(d, at, &nal)) {
                 return false;
             }
-            sa_avcd_append_nal(d, sa_avcd_es_add(d, at, 4), size, stream);
-            at = sa_avcd_es_add(d, at, size + 4);
-            done += size + 4;
-        }
+            sa_avcd_append_nal(d, nal.start, nal.size, stream);
+            at = nal.next;
+        } while (at != picture->next);
         picture->hash = sa_avcd_hash(d, picture);
         picture->frame = -1;
     }
@@ -322,6 +388,7 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
 
     /* Follow the chain from the last submitted picture. */
     unsigned kept = d->submitted;
+    bool annexb = d->annexb;
     g_autofree SaAvcPicture *saved = g_memdup2(d->pictures,
                                                sizeof(d->pictures));
     d->count = kept;
@@ -329,21 +396,29 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
     target = kept ? sa_avcd_collect(d, d->pictures[kept - 1].next, anchor,
                                     SA_AVCD_LOOKAHEAD) : -1;
     /* First picture, or a jump: it must be an IDR near the cursor. */
-    for (unsigned back = 4; back <= 20 && target < 0; back++) {
-        uint32_t at = sa_avcd_es_add(d, anchor, d->es_size - back);
-        uint8_t head[2];
+    for (unsigned try = 0; try < 34 && target < 0; try++) {
+        uint32_t at = sa_avcd_es_add(d, anchor, d->es_size - 3 - try / 2);
+        SaAvcNal nal;
 
-        if (sa_avcd_nal_size(d, at, head) && (head[0] & 31) == 5 &&
-            (head[1] & 0x80)) {
+        d->annexb = try & 1;
+        if (sa_avcd_nal(d, at, &nal) && (nal.head[0] & 31) == 5 &&
+            (nal.head[1] & 0x80) && sa_avcd_parameters(d, nal.start)) {
             d->count = 0;
             target = sa_avcd_collect(d, at, anchor, SA_AVCD_LOOKAHEAD);
         }
     }
     /* The stream after the target may not be written yet. */
-    if (target < 0 || (!sa_avcd_decode_group(d, d->count) &&
-                       !sa_avcd_decode_group(d, target + 1))) {
+    unsigned least = d->paired ? (target | 1) + 1 : target + 1;
+
+    if (d->paired) {
+        d->count &= ~1u;
+    }
+    if (target < 0 || least > d->count ||
+        (!sa_avcd_decode_group(d, d->count) &&
+         !sa_avcd_decode_group(d, least))) {
         memcpy(d->pictures, saved, sizeof(d->pictures));
         d->count = d->submitted = kept;     /* try again at the next pass */
+        d->annexb = annexb;
         return NULL;
     }
     d->submitted = target + 1;
@@ -352,26 +427,33 @@ static const SaAvcPicture *sa_avcd_find(SaAvcDec *d, uint32_t anchor)
 
 /*
  * Surfaces: separate even and odd fields, each half of the picture's
- * allocation, 4:2:0 with interleaved Cb/Cr, pitch = coded width.
+ * allocation, 4:2:0 with interleaved Cb/Cr, pitch = coded width.  A field
+ * picture fills only its own half.
  */
 static void sa_avcd_write_planes(const SaAvcQueued *q)
 {
     const uint8_t *record = q->record;
     uint32_t field_luma = ldl_le_p(record + 0x0c);
-    uint64_t luma = zj_pa(ldl_le_p(record + 4)) + record[0x28] * field_luma;
-    uint64_t chroma = zj_pa(ldl_le_p(record + 8)) +
-                      record[0x28] * (field_luma / 2);
+    uint32_t frame = record[0x28] & ~1u;
+    uint64_t luma = zj_pa(ldl_le_p(record + 4)) + frame * field_luma;
+    uint64_t chroma = zj_pa(ldl_le_p(record + 8)) + frame * (field_luma / 2);
     const uint8_t *y = g_bytes_get_data(q->pixels, NULL);
     const uint8_t *cb = y + q->width * q->height;
     const uint8_t *cr = cb + q->width * q->height / 4;
     uint8_t line[SA_AVCD_MAX_WIDTH];
 
     for (unsigned row = 0; row < q->height; row++) {
+        if (!(q->rows & (1 << (row & 1)))) {
+            continue;
+        }
         cpu_physical_memory_write(luma + (row & 1) * field_luma +
                                   (row / 2) * q->width,
                                   y + row * q->width, q->width);
     }
     for (unsigned row = 0; row < q->height / 2; row++) {
+        if (!(q->rows & (1 << (row & 1)))) {
+            continue;
+        }
         for (unsigned x = 0; x < q->width / 2; x++) {
             line[2 * x] = cb[row * (q->width / 2) + x];
             line[2 * x + 1] = cr[row * (q->width / 2) + x];
@@ -394,7 +476,7 @@ static void sa_avcd_drop(SaAvcDec *d)
 static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
 {
     uint32_t capacity = sa_avcd_word(submit + 0x54);
-    uint32_t next, source, meta;
+    uint32_t next, source, meta, control, subslots;
     uint8_t es[0x34];
     SaAvcQueued *q = &d->queue[(d->head + d->queued) % SA_AVCD_QUEUE];
 
@@ -411,17 +493,22 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
     }
     cpu_physical_memory_read(zj_pa(source), q->record, SA_AVCD_RECORD);
     meta = ldl_le_p(q->record + 0x50);
+    control = ldl_le_p(q->record + 0x4c);
+    subslots = (q->record[0x28] | 1) + 1;
     if (lduw_le_p(q->record) != 1 || q->record[0x2b] >= 16 ||
         ldl_le_p(q->record + 0x0c) != SA_AVCD_FIELD_LUMA ||
         !sa_avcd_bus_range(ldl_le_p(q->record + 4),
-                           (q->record[0x28] + 2) * SA_AVCD_FIELD_LUMA) ||
+                           subslots * SA_AVCD_FIELD_LUMA) ||
         !sa_avcd_bus_range(ldl_le_p(q->record + 8),
-                           (q->record[0x28] + 2) * SA_AVCD_FIELD_LUMA / 2) ||
+                           subslots * SA_AVCD_FIELD_LUMA / 2) ||
+        !sa_avcd_bus_range(control, 0x1c) ||
         !sa_avcd_bus_range(meta, sizeof(es))) {
         goto refused;
     }
     cpu_physical_memory_read(zj_pa(meta), es, sizeof(es));
-    uint32_t width = ldl_le_p(es) * 16, height = ldl_le_p(es + 4) * 16;
+    bool field = sa_avcd_word(control + 0x18) == 1;
+    uint32_t width = ldl_le_p(es) * 16;
+    uint32_t height = ldl_le_p(es + 4) * (field ? 32 : 16);
     uint32_t cursor = ldl_le_p(es + 0x28);
     uint32_t base = ldl_le_p(es + 0x2c), size = ldl_le_p(es + 0x30);
 
@@ -432,15 +519,16 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
         goto refused;
     }
     if (base != d->es_base || size != d->es_size || width != d->width ||
-        height != d->height) {
+        height != d->height || field != d->paired) {
         g_clear_pointer(&d->parameters, g_byte_array_unref);
         d->count = d->decoded = d->submitted = 0;
         d->es_base = base;
         d->es_size = size;
         d->width = width;
         d->height = height;
+        d->paired = field;
     }
-    const SaAvcPicture *picture = !sa_avcd_parameters(d) ? NULL :
+    const SaAvcPicture *picture =
         sa_avcd_find(d, (cursor - base + (es[0x1f] >> 3)) % size);
     if (!picture) {
         goto refused;
@@ -450,6 +538,7 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
                                        (gsize)picture->frame * bytes, bytes);
     q->width = width;
     q->height = height;
+    q->rows = !field ? 3 : q->record[0x28] & 1 ? 2 : 1;
     d->queued++;
     zj_wr32(zj_pa(submit) + 0x60, next);
     d->refused = 0;
