@@ -335,3 +335,12 @@ wizard replay changed the RTC with Adelaide (+570 minutes) and DST (+60
 minutes). Both `0x01070140` and `0x0090000D` cleared in the committed SD
 overlay, with one NAND hash across guard-up, suspend and quit.
 [Guarded replay](<../boot/0029. card-cfw-final-acceptance-emulator.md#initialize-wizard-probe>)
+
+A stock S101 Initialize replay on `567fceb` used the native factor-12
+cold restart with a valid RTC. The initial confirmation matched the
+guarded prompt frame. The date editor used the current 2026 date and
+ModelClock was already in state 3. A synthetic lost-RTC boot instead
+starts in state 4 and uses the factory date. On genuine stock Initialize,
+Finish took commands 5 and 2 in the same order as the guarded wizard.
+Adelaide and DST On produced the same Backup values and cleared both
+reset flags.
