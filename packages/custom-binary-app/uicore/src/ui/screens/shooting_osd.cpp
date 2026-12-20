@@ -1044,12 +1044,16 @@ private:
             if (now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, mark, rgb(255, 162, 0));
             rx -= w + dp(12);
         } else if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
-            if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf); else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
+            const bool lastMinute = movie && s.movieRemainSec < 60;
+            if (lastMinute) snprintf(buf, sizeof buf, "0 min");
+            else if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf);
+            else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
             int w = g.textWidth(GF_OSD_24, buf);
             const bool noShots = !movie && s.shotsRemaining == 0;
-            const bool blink = noShots || (movie && s.movieRemainSec < 60);
-            if (!blink || now / 625 % 2 == 0)
-                g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, noShots ? rgb(221, 102, 0) : kWhite);
+            // Stock leaves the last-minute label white until recording begins.
+            const bool warn = noShots || (lastMinute && s.movieState == MOVIE_REC);
+            if (!warn || now / 625 % 2 == 0)
+                g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, warn ? rgb(221, 102, 0) : kWhite);
             rx -= w + dp(12);
         }
         if (movie) {

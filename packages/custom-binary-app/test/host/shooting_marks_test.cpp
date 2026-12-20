@@ -194,13 +194,33 @@ int main() {
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:00"), 48, "1:00", white, true);
 
-    camera.state.movieRemainSec = 59;
+    const char *lastMinute = "0 min";
+    const Color amber = rgb(221, 102, 0);
+    const int movieX = right - gfx.textWidth(GF_OSD_24, lastMinute);
+    const char *elapsed = "REC 0:12";
+    const Color recRed = rgb(255, 48, 48);
+    const int elapsedX = movieX - 20 - gfx.textWidth(GF_OSD_24, elapsed);
+    const long blinkBoundary[] = {624, 625, 1249, 1250};
+    const MovieState states[] = {MOVIE_STANDBY, MOVIE_STARTING, MOVIE_REC};
+    for (MovieState state : states) {
+        camera.state.movieState = state;
+        camera.state.movieSec = 12;
+        camera.state.movieRemainSec = state == MOVIE_REC ? 0 : 59;
+        assert(app.model().refresh());
+        for (long t : blinkBoundary) {
+            clock.ms = t;
+            screen->draw(canvas, app);
+            const bool recording = state == MOVIE_REC;
+            checkLabel(canvas, gfx, GF_OSD_24, movieX, 48, lastMinute,
+                       recording ? amber : white, !recording || t / 625 % 2 == 0);
+            if (recording)
+                checkLabel(canvas, gfx, GF_OSD_24, elapsedX, 48, elapsed, recRed, true);
+        }
+    }
+    camera.state.movieRemainSec = 61;
+    clock.ms = 1875;
     assert(app.model().refresh());
-    const int movieX = right - gfx.textWidth(GF_OSD_24, "0:59");
     screen->draw(canvas, app);
-    checkLabel(canvas, gfx, GF_OSD_24, movieX, 48, "0:59", white, false);
-    clock.ms = 2500;
-    screen->draw(canvas, app);
-    checkLabel(canvas, gfx, GF_OSD_24, movieX, 48, "0:59", white, true);
+    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:01"), 48, "1:01", white, true);
     delete screen;
 }
