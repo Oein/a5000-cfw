@@ -7420,3 +7420,39 @@ activation, suspend and quit. All 12 original media entries were
 byte-identical, both FATs and both guard headers validated, and
 the overlay flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-native-hdmi-moving/`.
+
+#### 7.49.152 — Native Sweep Panorama scroll from the replacement Gallery
+
+The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b`
+loaded the exact Card CFW Gallery build `bad12c5c60d3…`
+through tracked `--ui` staging. QEMU `567fceb` ran the
+previously repaired and pre-enrolled FAT32 Card CFW fixture
+as a disposable clone. Both packed store extents and both
+guard headers validated before boot, so the existing
+database and media were available at guard activation.
+
+Physical PLAY opened the custom Gallery. Right and two
+OK presses opened file information for ordinary
+`_DSC6487.JPG`. That 640 × 480 RGB frame matched the
+Card CFW control pixel for pixel. Reopening the Gallery
+and selecting `_DSC6488.JPG` gave the custom Scroll hint.
+The next physical OK opened native SINGLEPB at WIDE
+100-6488, item 3/3. The file was the camera-generated
+Wide/Right panorama with SHA-256 `3875dadd42b9…`.
+
+A further physical OK started native Scroll. Sixteen
+captures with 0.62-second waits included twelve color
+views. Matching the overlapping image region above the
+playback OSD found 317 pixels of cumulative rightward
+travel across eleven consecutive advances. MENU returned
+to the exact pre-scroll native preview, and PLAY returned
+to the shooting controls.
+
+The guard remained UP with its original nonce, zero
+departures, clean dirty markers and a watcher heartbeat.
+Physical lever OFF reached native suspension. NAND
+matched the pre-boot hash at guard activation, suspend
+and quit. All five media payloads were byte-identical,
+both FAT32 copies and both guard headers validated, and
+the overlay flush marker was clear. Evidence is in
+`state/recovery/goal-rung2-native-panorama-playback/`.
