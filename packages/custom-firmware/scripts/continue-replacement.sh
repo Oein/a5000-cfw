@@ -1,10 +1,16 @@
 #!/bin/sh
-# Continue only the known pre-enrolled emulator FAT32 fixture.
+# Continue only the known emulator FAT32 fixture.
 set -eu
 
 cd /android/a5k
 disk=/dev/mmca
 card=/android/mnt/sdcard
+ui_digest=${1-}
+test "$#" -le 1
+case "$ui_digest" in *[!0123456789abcdef]*) exit 1 ;; esac
+if [ -n "$ui_digest" ]; then
+    test "${#ui_digest}" = 32
+fi
 mount_setting() {
     busybox mount -t vfat -o rw,sync,dirsync,noatime /dev/nflasha2 /setting
 }
@@ -38,7 +44,10 @@ test -n "$(pidof engine_host)" && test -z "$(pidof im.elf)$(pidof a5kstore)" || 
 busybox grep -q 'native SD ready' /tmp/eh.early.log
 if busybox grep -q 'returned; appFw' /tmp/eh.early.log; then exit 1; fi
 test ! -e early-sd.ready && test ! -e /proc/a5k_emunand || exit 1
-test -f ui.so && test -f /setting/Backup.bin || exit 1
+test -f /setting/Backup.bin
+if [ -z "$ui_digest" ]; then
+    test -f ui.so
+fi
 busybox grep -q '^/dev/nflasha2 /setting vfat ' /proc/mounts
 test -b "$disk"
 set -- $(busybox ls -l "$disk")
@@ -56,15 +65,51 @@ for spec in EMUNAND.BIN:16512:1179712 SETTING.IMG:1196224:26632; do
     done
 done
 ./a5kstore vhdr "$disk" 16512 emu 1179712
-./a5kstore vhdr "$disk" 1196224 lovl 12800 26624
-busybox dd if="$disk" of=lovl-header bs=512 skip=1196224 count=1 2>/dev/null
-marker=$(busybox dd if=lovl-header bs=1 skip=32 count=8 2>/dev/null)
-test "$marker" != A5KFLUSH
+if [ -n "$ui_digest" ]; then
+    # The enrollment profile leaves FuFsys uninitialized until nonce release.
+    if busybox grep -q 'CALL InfraFuFsys_Init' /tmp/eh.early.log ||
+       busybox grep -q ' /android/mnt/sdcard ' /proc/mounts ||
+       busybox grep -q '^/dev/mmca1 ' /proc/mounts; then
+        exit 1
+    fi
+    test -b /dev/mmca1
+    set -- $(busybox ls -l /dev/mmca1)
+    test "$5" = '250,' && test "$6" = 11 || exit 1
+    busybox dd if=/dev/zero of=blank-overlay-header bs=512 count=8 2>/dev/null
+    ./a5kstore vimg "$disk" 1196224 blank-overlay-header 8
+else
+    ./a5kstore vhdr "$disk" 1196224 lovl 12800 26624
+    busybox dd if="$disk" of=lovl-header bs=512 skip=1196224 count=1 2>/dev/null
+    marker=$(busybox dd if=lovl-header bs=1 skip=32 count=8 2>/dev/null)
+    test "$marker" != A5KFLUSH
+fi
 ./a5kstore patch emunand.ko 16512 1196224 12800 26624
 
 busybox cp /setting/Backup.bin bkphys.bin
-busybox sync
-busybox umount /setting
+if [ -n "$ui_digest" ]; then
+    mkdir /android/enrollment-card
+    overlay=/android/enrollment-card/A5K/SETTING.IMG
+    busybox mount -t vfat -o rw,sync,dirsync,noatime /dev/mmca1 /android/enrollment-card
+    trap 'busybox umount /android/enrollment-card' EXIT
+    busybox cp /android/enrollment-card/A5K/A5KUI.SO ui.so
+    set -- $(busybox md5sum ui.so)
+    test "$1" = "$ui_digest"
+    busybox sync
+    busybox umount /setting
+    trap 'busybox umount /android/enrollment-card; mount_setting' EXIT
+    ./a5kstore fput "$overlay" 4096 /dev/nflasha2 13631488
+    busybox sync
+    echo 3 > /proc/sys/vm/drop_caches
+    ./a5kstore vimg "$disk" 1196232 /dev/nflasha2 26624
+    ./a5kstore lovl "$overlay" 1196224 0 12800 26624
+    ./a5kstore vhdr "$disk" 1196224 lovl 12800 26624
+    busybox sync
+    busybox umount /android/enrollment-card
+    trap - EXIT
+else
+    busybox sync
+    busybox umount /setting
+fi
 if ! busybox insmod /android/a5k/emunand.ko; then
     mount_setting
     exit 1

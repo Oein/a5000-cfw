@@ -58,7 +58,7 @@ def require_local_qemu(port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True, help="localhost QEMU UART2 shell port")
-    parser.add_argument("--host-binary", type=Path, default=FIRMWARE / "build/engine_host-replacement")
+    parser.add_argument("--host-binary", type=Path)
     parser.add_argument("--store", type=Path, required=True, help="guest ARM a5kstore")
     parser.add_argument("--guard", type=Path, required=True, help="unpatched guest SD guard")
     parser.add_argument("--reload", type=Path, required=True, help="guest Backup reload module")
@@ -66,7 +66,14 @@ def main():
     parser.add_argument("--launch", action="store_true", help="start native preparation and wait for the SD gate")
     parser.add_argument("--continue-guard", action="store_true",
                         help="start UI and watcher on the verified pre-enrolled emulator fixture")
+    parser.add_argument("--enroll", action="store_true",
+                        help="enroll the verified blank emulator fixture during guarded startup")
     args = parser.parse_args()
+    if args.enroll and not args.continue_guard:
+        parser.error("--enroll requires --continue-guard")
+    if args.host_binary is None:
+        target = "engine_host-replacement-enroll" if args.enroll else "engine_host-replacement"
+        args.host_binary = FIRMWARE / "build" / target
     if args.continue_guard:
         if not (args.launch and args.ui):
             parser.error("--continue-guard requires --launch and --ui")
@@ -77,10 +84,11 @@ def main():
                 (args.guard, "/android/a5k/emunand.ko"),
                 (args.reload, "/android/a5k/bkreload.ko"),
                 (FIRMWARE / "scripts/prepare-replacement.sh", "/tmp/prepare-replacement.sh")]
-    if args.ui:
+    if args.ui and not args.enroll:
         payloads.append((args.ui, "/android/a5k/ui.so"))
     if args.continue_guard:
         payloads.append((FIRMWARE / "scripts/continue-replacement.sh", "/tmp/continue-replacement.sh"))
+    enroll_arg = f" {hashlib.md5(args.ui.read_bytes()).hexdigest()}" if args.enroll else ""
     staged = [(source.read_bytes(), destination) for source, destination in payloads]
     guest = Session("127.0.0.1", args.port, False)
     try:
@@ -106,7 +114,8 @@ def main():
                              'test -n "$(pidof engine_host)" && test -z "$(pidof im.elf)"', timeout=40)
             print(output.decode(errors="replace"), end="", flush=True)
             if args.continue_guard:
-                output = command(guest, "sh /tmp/continue-replacement.sh", timeout=120)
+                output = command(guest, f"sh /tmp/continue-replacement.sh{enroll_arg}",
+                                 timeout=160 if args.enroll else 120)
                 print(output.decode(errors="replace"), end="", flush=True)
     finally:
         guest.close()

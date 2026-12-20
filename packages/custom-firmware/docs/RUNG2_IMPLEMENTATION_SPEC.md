@@ -6475,3 +6475,42 @@ quit. The enrollment build also cross-compiled and matched the
 separately built candidate. This runtime trial used the
 pre-enrolled build. Evidence is in
 `state/recovery/goal-rung2-native-late-ui/`.
+
+#### 7.49.133 Explicit first enrollment from the emulator startup helper (2026-12-20)
+
+Build with `make replacement-enroll` in the existing ARM cross
+image. On a disposable Sony QEMU guest using the fresh FAT32 layout
+from §7.49.124, add `--enroll` to the §7.49.129 command. This option
+selects the enrollment host by default. Supply `--ui` with the exact
+local artifact included as `A5K/A5KUI.SO` on the fixture. In this mode
+the helper copies that file from the temporary card mount and verifies
+its digest before startup, avoiding a second transfer over UART.
+The pre-enrolled command remains available without `--enroll`.
+
+Before mounting the FAT32 partition writable, the helper checks that
+FuFsys has not initialized, validates the drive and extent identities
+and compares all eight reserved header sectors byte for byte with an
+all-zero tmpfs file. It then uses the existing `fput` and raw
+`vimg` paths to populate and verify all 26,624 settings data sectors.
+Only after a successful comparison does it commit and validate the
+logical overlay header. The temporary card mount is removed before
+the strict guard is installed. The existing Backup, nonce, ownership
+and UI checks then continue. The helper does not format the card.
+
+A fresh M-mode QEMU run with ARM host
+`526e593c28c604c4f2a8991434af38f2` and continuation script
+`bee12ddbf443ea3c6795315a6eafe352` returned exact comparisons for
+both the eight blank header sectors and all 26,624 settings data
+sectors. It started the standard watcher in a clean UP session with
+no away/return and started the custom UI with the SD assets. At quit
+the original NAND hash still matched, both guard headers validated,
+the two FAT32 copies agreed and the overlay flush marker was clear.
+A related cold run using digest-based blank-header comparison before
+the exact comparison change also opened the custom menu with the
+physical MENU key.
+
+Replaying the exact command on that already-enrolled clone failed
+with `vimg=differ first_sector=0`, while the original settings mount
+remained present and the guard and nonce marker were absent. That
+rejection left both NAND and SD hashes unchanged. Evidence is under
+`state/recovery/goal-rung2-continue-replacement-enroll{,-exact,-refusal}/`.
