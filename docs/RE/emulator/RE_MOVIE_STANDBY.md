@@ -750,10 +750,33 @@ first `0x790` bytes of the 2880-byte row when combined with earlier
 strips. In the same snapshot, VPH's active Movie descriptor at
 `0x9DA00000` used `0x5C0`-byte rows and final row `0x437`.
 
+#### DMA request count and restart
+
+A warm physical replay produced 15 Movie RC starts. Every start
+programmed `0x2C` at RC `0xF3880044` via `0x43AB93E2` and called
+the list starter `0x43917798` for global DMA channel 8 via
+`0x43AB9776`. The starts selected the first and second ring heads
+eight and seven times, respectively. The Movie RC stop path
+`0x43ABA242` called `0x43AB977C` 15 times. If the DMA enable bit
+is set, that helper sets pause bit 18, zeroes the next pointer,
+clears pause and clears enable. The stock replay also entered
+the RC AIF IRQ 40 handler `0x438CB804` between list starts.
+
+The item builder `0x438D9E0C` adds `(transfer_words + 3) >> 2`
+to the request count. The measured first-strip count `0x2C`
+equals `1 + 31 + 2 + 2 + 1 + 7` for the six initial records.
+Both native frame lists supply `0x0C` for each following strip
+(`2 + 2 + 1 + 7`) and `0x2C` for the next frame. The count at
+`0xF3880044` therefore describes four-word transfer groups,
+with each item rounded up separately. The next link still
+points into the ring when output 2 finishes the last strip.
+
 A larger iteration cap would process later frames from the same
-cyclic list. Modeling native progress needs the RC request and
-frame boundary, followed by the SPICA and APL data transformations.
-The byte order of Movie RC's IIB payload and the SPICA operation
-remain open. The read-only allocator, submission, DMA and panel
-artifacts are in `packages/emulator/state/recovery/goal-movie-iib-lease/`
-and `packages/emulator/state/recovery/goal-movie-iib-rc/`.
+cyclic list. The RC can load the next strip in response to its
+hardware request. Its timing relative to strip production and
+the final AIF status needs verification before changing completion
+behavior. The byte order of Movie RC's IIB payload and the SPICA
+operation also remain open. The read-only allocator, submission,
+DMA and panel artifacts are in
+`packages/emulator/state/recovery/goal-movie-iib-lease/` and
+`packages/emulator/state/recovery/goal-movie-iib-rc/`.
