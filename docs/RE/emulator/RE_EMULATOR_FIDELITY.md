@@ -1056,13 +1056,23 @@ the 0.80–1.02 acceptance band.
 The harness verified the native ten-second APO setting before
 waiting for suspend. Its late sample at +339 still showed
 lens BL state `05`, with sequencer target `0000` and
-actual `0c00` at module `0x0c`. The stock guest later reached
-factor-8 warm power-off. The board log recorded
-`sus_error=0`, DDR retained, and the HOT vector
-`0x800523cc` when HMP woke the machine at +460. The guest
-uptime went backward at +465. The board subsequently logged
-cold off data (factor 0). Guest continuity failed and the
-cause of the uptime change remains unresolved.
+actual `0c00` at module `0x0c`. The first factor-8 off
+request was acknowledged, then the CXD4115 watchdog expired
+before suspension. The board logged a SoC reset and ran the
+cold stage-1 loader and stage-2 kernel again. A second
+factor-8 request reached native suspend with `sus_error=0`
+and retained DDR. HMP woke that guest through the HOT vector
+`0x800523cc` at +460. The board log has no later watchdog
+expiry or loader/kernel boot sequence.
+
+At +465 the harness compared the post-HOT uptime against
+the baseline read before the APO menu sequence. That
+comparison spans the confirmed pre-suspend watchdog reboot.
+It fails continuity of the original guest and leaves
+continuity of the second guest across HOT unmeasured. The
+remaining diagnostic is what made the watchdog expire
+between the first power-off acknowledgment and native
+suspend.
 
 The native five-minute APO setting was restored. The
 ordinary SD insert/eject checks and final shell probe

@@ -33,7 +33,7 @@ The [stock ScalarBoot sender trace](emulator/RE_SD_MEDIA_SERVICE.md#12-stock-sen
 identifies the Android command and native worker path upstream of the interrupted-recording recovery view.
 
 The [stock readiness replay](emulator/RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
-verified the panel and MENU gates, then recorded a board HOT entry followed by a guest uptime discontinuity.
+verified the panel and MENU gates and identified a watchdog reset before the first APO could suspend.
 
 The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emulator.md>) tracks the
 stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)

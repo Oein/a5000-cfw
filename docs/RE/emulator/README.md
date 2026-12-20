@@ -35,7 +35,7 @@ saved a pair and suspended on both APL routes.
 | [RE_ENGINE_START.md](RE_ENGINE_START.md) | Lens stays attached: caps 02/03/04, 05/06 sync replies, IRQ 126 edge, power-off 0A/16; sub-micro CAIF release handshake modelled (payload room rule, burst ordering; the 1-in-3 "stall" was a guest oops), IDT frame-end IRQ, develop passes complete; SPICA + SA0 JPEG HLE → full press writes DSC0xxxx.JPG/.ARW; gdb misses CPU2/3 breakpoints |
 
 The [stock readiness replay](RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
-verified both MENU transitions and recorded guest uptime going backward after the board entered HOT.
+verified both MENU transitions and traced the original guest's continuity failure to a watchdog reset before the first APO could suspend.
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |
