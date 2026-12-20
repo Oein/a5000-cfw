@@ -6422,6 +6422,23 @@ ROOT is sufficient to advance native power handling in §7.49.128
 and the separate database notification still needs investigation.
 Evidence is in `state/recovery/goal-rung2-native-root-view/`.
 
+The §7.49.132 enrollment build (ARM MD5
+`526e593c28c604c4f2a8991434af38f2`) repeated the full sequence in
+one session on a newly provisioned blank card. The host verified
+the all-zero reserved overlay header, copied the physical settings
+into the reserved card file, and `vimg` compared all 26,624
+sectors before the header was enrolled. The guarded custom UI
+entered shooting, and physical S98 confirmation created the
+ordinary media database. The first shutter sequence saved three
+RAW+JPEG pairs. The same card returned with the original nonce
+and watcher verified (`away=1 back=1 vtok=1 vok=1`). The second
+shutter sequence saved two further pairs. Offline FFmpeg and
+LibRaw validation passed all five, and the first three pairs
+were byte-identical to the snapshots from before ejection.
+The physical NAND hash matched both pre-boot and guard-up,
+and both FAT copies, headers and the clean flush marker passed.
+Evidence is in `state/recovery/goal-rung2-native-enroll-capture/`.
+
 #### 7.49.132 — Start the custom UI from the running launcher loop
 
 The earlier replacement build could reach FuFsys, release its
