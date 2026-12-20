@@ -340,3 +340,39 @@ the "microphone off" mark during them. The guarded NAND was the same before and 
 The patch for 6.8 and 6.9 is `movie-second-rec.patch` in `packages/emulator/state/recovery/emu-track/movmode/`, against 57dd575. The SD
 part changes an upstream QEMU file, so it is an edit of `patches/qemu-v10.1.0-sony-a5000.patch`. QEMU must be set up again after it.
 The limit of section 6.5 holds here as well: the encoder model writes a test picture, not the live view.
+
+### 6.10 S31 Auto Slow Shutter under controlled stock metering
+
+A disposable stock trial used the 8928368 candidate emulator (SHA-256
+prefix `d5c3b1c3`) with electronic-kit lens and live OPD metering. Physical
+keys selected Movie Program Auto. The panel showed Movie P with ISO 250,
+and Backup read `0x010708BF = 13` and `0x01070314 = 01`. The test changed
+the OPD QOM property `x-live-metering` without changing the scene layout.
+
+| S31 and phase | OPD level | First grid cell words | Stock shutter display |
+| --- | --- | --- | --- |
+| On, bright standby control | 80 | 768, 13360, 14839 | 1/50 s at F3.5 |
+| On, dark standby and advancing REC | 1 | 768, 630, 700 | 1/30 s at F3.5 |
+| Off, dark standby and advancing REC | 1 | 768, 630, 700 | 1/30 s at F3.5 |
+
+The factory On value `0x01070A5D = 01` became `00` after confirming Off in
+the stock menu. Both dark recordings showed the recording counter
+advancing. The display renders the shutter from `@M00B` info selector
+53, fields `0x1B8/0x1B9`, via `viewUnified2+0x2243E8`. The P2S
+packet snapshots lacked complete timing fields, leaving the display
+as the measured shutter observable. The separate native apply path
+identified statically is the movie model request with parameter
+`0x250`, followed by ObjCamera command `0x767C` at
+`libObj+0x51B234`.
+
+The bright control established that the stock display responded to a
+metering change. At the tested dark level the stock display showed the
+same shutter for On and Off. Downstream S31 parity remains open because
+this fixture did not yield a distinguishing stock control. The guarded
+comparison was skipped. Sony describes the setting as a low-light
+recording option in Movie Program Auto and excludes Movie shutter
+priority and manual exposure.
+[Sony ILCE-5000 Help Guide](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000226601.html)
+
+Local panel, OPD and Backup evidence is in `goal-s31-exposure/` under
+emulator recovery.
