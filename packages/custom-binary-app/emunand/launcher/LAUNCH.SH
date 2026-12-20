@@ -314,7 +314,9 @@ u=$(usbmode)        # Keep restored MTP or PC Remote during the card session.
 case "$u" in
 03|04) ;;
 *)
-    if $BK w 0107001F 03 >/dev/null 2>&1 && [ "$(usbmode)" = 03 ]; then log "USB Connection was '$u' in the card's settings: set to MTP for this session (card copy only)"
+    # Stock bk.elf can return 255 after applying the write. Verify the resulting mode.
+    $BK w 0107001F 03 >/dev/null 2>&1
+    if [ "$(usbmode)" = 03 ]; then log "USB Connection was '$u' in the card's settings: set to MTP for this session (card copy only)"
     else loud "Reloaded USB mode is unsafe or unverified and could not be set to MTP. Disconnect USB and power-cycle"; fi
     ;;
 esac
