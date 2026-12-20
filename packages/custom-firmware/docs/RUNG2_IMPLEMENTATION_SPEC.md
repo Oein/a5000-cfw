@@ -7459,6 +7459,34 @@ both FAT32 copies and both guard headers validated, and
 the overlay flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-native-panorama-playback/`.
 
+#### 7.49.153 — Observe replacement staging completion over a noisy UART
+
+In the pre-enrolled FAT32 replay, UART acknowledgment timed out while
+uploading the Gallery DSO. Only the staged tmpfs files had changed.
+NAND and SD hashes matched the original disposable inputs after quit.
+A later timeout occurred while a detached continuation was already
+running. After reconnect, the guest's atomic completion receipt was
+`0`, with the native watcher started, the guard UP, USB and Format idle,
+and the custom UI running. The repaired host poll read the same receipt
+and log without another continuation. The native SD gate readback also
+confirmed the expected `engine_host` process with `im.elf` absent.
+
+The staging client now retries read-only readiness and receipt polls.
+It recovers a lost append acknowledgment by reading the staged file
+length. An unchanged length permits a retry. The exact next length
+confirms that the append reached the guest. Any other length stops
+staging. Payload promotion still requires the original digest check.
+The guard continuation writes its shell exit status atomically after
+completing its existing checks. Host fault tests covered an absent,
+applied and partial append, real positive and negative status values,
+and a duplicate invocation after receipt.
+
+On the disposable pre-enrolled card, mechanical OFF suspended and
+dropped DDR. NAND matched the pre-boot hash at suspend and quit. Both
+FAT copies and guard headers were valid, the overlay flush marker was
+clear, and all 12 original media entries matched. Evidence is in
+`state/recovery/goal-rung2-stage-transport/`.
+
 #### 7.49.154 — Current replacement enrollment, capture and guarded reentry
 
 The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
