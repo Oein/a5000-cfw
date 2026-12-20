@@ -4573,13 +4573,10 @@ emulator implementation work for native live-view scanout.
 #### 7.49.85 Eager binding and ModelConfig boundary on 8928368 (2026-12-20)
 
 Disposable sole-owner boots used the §7.49.84 emulator and
-`engine_host_media` binary. With the host's ordinary lazy bindings,
-`openView("view/STLREC")` completed and ViewStlRec actions ran. A read-only
-guest probe found a nonzero EventManager with a callback in libObj. The
-ModelConfig, scenario-controller and ViewManager UtilityManager slots
-all read zero. This snapshot establishes a live EventManager alongside
-the absent model context. ModelConfig's UtilityManager dependency still
-needs a lifecycle and registration proof.
+`engine_host_media` binary. With ordinary lazy binding,
+`openView("view/STLREC")` completed and ViewStlRec actions ran. The exact
+AppConfig, ModelConfig, UtilityManager and scenario-controller reads are
+recorded below.
 
 | Loader inputs | Earliest observed failure |
 | --- | --- |
@@ -4598,7 +4595,43 @@ that estimate to 39. The scan covers exports in the unpacked vendor library
 directory. It cannot model providers from the executable or the full
 runtime link map.
 
+A fresh dry-run loaded libInfraFsys and libObj in the same initial link
+map as the previous providers. That passed the libUsbControl cycle and
+advanced to an undefined `avi_sdk_RunInconsistencyXavcRegister` import
+from libmpr. The loader again exited with status 127.
+
 The eager variants stopped at loader dependencies before ModelConfig could
 run. Further eager preloading needs the stock loader's global library
 scope as well as the order in which the model services initialize.
 The local emulator evidence is in `state/recovery/goal-rung2-bind-now/`.
+
+
+#### 7.49.86 Corrected singleton RVAs expose the initialized sole-owner model context (2026-12-20)
+
+Native Thumb disassembly gives `initializeModelConfig` at ELF RVA
+`0x302261` (Thumb bit included). The old direct-call experiment used
+`0x312261`. The `getModelConfig` instruction reads the pointer at
+`libObj + 0xeed0c0`, and `getConfig` reads `libObj + 0xeed5fc`.
+The old `0xf100c0` literal therefore measured another address.
+The scenario-controller and view-utility slots are `0xeed56c` and
+`0xeedddc`. The exported EventManager slot remains `0xf13b1c`.
+These ELF RVAs supersede the corresponding singleton and initialization
+addresses in §7.49.54–67.
+
+A read-only guest probe on the lazy-bound 8928368 sole-owner host found
+ModelConfig equal to AppConfig+8. The AppConfig+0x10, ModelConfig+4,
+scenario+4 and view-utility pointers all agreed. The shared object had
+the UtilityManager vtable at libObj+0xe4a840, and its +4 field selected
+the distinct EventManager in the exported slot. AppConfig+0xc and the
+UtilityManager's +8 and +0xc also held populated pointers. The
+scenario-controller had +8 = 0, +0x10 = 0x0a, and zero pending-list
+pointers at +0x6c and +0x70. The process table continued to show
+`engine_host` alone. The probe recovered this state without calling
+constructors or modifying the guest process.
+
+On this fixture the model context is already initialized. The next
+native checkpoint is the transition from scenario state 0x0a to object
+staging and realization. The historical constructor crash sequence
+used a mismatched entry address and does not establish a failure of
+the exported initializer. The settled scenario probe and monitor
+readbacks are in `state/recovery/goal-rung2-bind-now/`.
