@@ -515,3 +515,29 @@ completed with mask 0x3. The panel and RC output samples were zero. Physical
 controls returned the guarded camera to still P, restored RC channel 3
 and the matching VPH DRAM alias, and brought back the bars. See
 [replacement §7.49.147](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749147--movie-p-panel-source-parity).
+
+A second stock probe included CamCore descriptors and a three-second trace
+during advancing REC. CamCore group `0xF3002000` channel 4 (start control
+`0x803`) wrote the same IIB slot 0 that RC group `0xF3881000` channel 0
+read (start control `0x2803`). Both programmed IIB address `0x60000000`
+and the same descriptor geometry. The still P control used 0xD80 bytes
+by 516 rows. Movie used 0xE28 bytes by 1018 rows. RC local channel 1
+used the 0x600-byte output width throughout those Movie samples.
+
+SPICA's two IIB readers used slots 1 and 2, separate from the CamCore
+slot 0. The trace showed 33 local channel 2 starts at `0x10A9A980`,
+all with a contiguous 0x157C0-byte descriptor and zero stride/count
+fields. VPH channel 51 sampled `0x9D400000`. All 715 MDMA copies
+in that window went to RC MMIO registers. No traced AIF or MDMA
+destination in that window overlapped the VPH surface.
+
+[Earlier native REC traces](../movie/0003.%20record-dataflow-and-playback-paths.md#native-spica-job-production-after-movie-starts)
+found other SPICA jobs that targeted the same pool of type-0x295
+surfaces used by the panel. Even where the addresses match, the
+observed SPICA transfer spans 88,000 bytes and the VPH descriptor
+covers 1,589,760 bytes. The overlap establishes a shared allocation
+for those jobs. It leaves the full Movie plane writer and data layout
+unresolved. A known-scene device trace would need to correlate the
+same frame's RC output, SPICA job and full VPH buffer around their
+completion and handoff. The QEMU capture retained here provides those
+descriptor addresses and dimensions for comparison.
