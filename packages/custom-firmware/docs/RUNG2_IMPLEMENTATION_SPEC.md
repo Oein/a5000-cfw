@@ -5983,6 +5983,43 @@ flush marker was clear. This execution did not exercise native
 power-off or suspend. Evidence is in
 `state/recovery/goal-rung2-native-sd-movie/`.
 
+#### 7.49.122 Native media and camera inactive and active phases under the SD guard (2026-12-20)
+
+The scratch ARM host `de2a872933aa3bf295862cdb22a3d0d2` ran on
+pinned QEMU 8928368 with a disposable bare NAND and a copy of the
+enrolled SD card. The strict guard and Backup reload ran before
+startup of MediaPwrMgr, CameraBackground and appFw. Native
+STLREC displayed model scene bars and the shooting OSD. The
+card ownership watcher was active before the phase test.
+
+The scratch worker called `InfraMediaPwrMgr_inact(4)` then
+`CameraBackground_inact()`. Both calls returned 0. The native
+launcher queue `0x94016a` received `0x940122` from MediaPwrMgr
+(`0xf8`) and CameraBackground (`0x102`), in that order. The
+worker then called `CameraBackground_act()` followed by
+`InfraMediaPwrMgr_act(4)`. Both calls returned 0 and the queue
+received `0x940123` from CameraBackground then MediaPwrMgr.
+The worker sequence skipped the Android participant and ran
+locally in the replacement launcher. Its only completions
+came from the two native participants. The kernel lifecycle
+queue was never registered and the VM stayed running.
+
+The scene bars remained visible in snapshots through both
+phases. After activation, the physical MENU key opened the
+native tiles and a second press returned to the shooting OSD.
+Six successive channel-51 checks then showed the same buffer
+address `0x8ce00000`. A full-shutter check left the DCIM listing
+unchanged across the 48-second polling window. Scene producer
+and shooting reactivation remain unverified. The stock launcher
+also runs its resume callbacks before issuing this active phase
+(§7.49.119).
+
+The guard and ownership checker remained UP with no dirty rows
+or overlay sectors. On QEMU quit, the NAND matched its guard-up
+SHA-256, both 1023-sector FAT32 copies matched and the overlay
+flush marker was clear. The scratch host, phase logs and
+display samples are in `state/recovery/goal-rung2-power/ninth/`.
+
 #### 7.49.123 Building and starting the verified replacement profile (2026-12-20)
 
 From the repository root, build the emulator replacement host with the
