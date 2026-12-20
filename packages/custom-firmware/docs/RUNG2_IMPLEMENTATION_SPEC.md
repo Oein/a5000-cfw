@@ -7345,3 +7345,33 @@ this trace.
 Local artifacts are under `state/recovery/` in
 `goal-rung2-movie-salvage-route-{stock,guarded}/` and
 `goal-rung2-root-motion-{stock,guarded,natural,stock-provider,stock-uipc}/`.
+
+#### 7.49.150 — Self-portrait capture in the native replacement
+
+The combined ARM build `e3fb2ee1d6834e8221156f90b03cd72b` used
+the default FAT32 path of the tracked staging helper after the
+exFAT opt-in change. A pre-enrolled card and the QEMU electronic
+kit lens began in P, MF and RAW+JPEG. The guard and watcher
+attached before native shooting. The seeded Self-Portrait/Timer
+setting read `010709E0 = 01`.
+
+Physical hinge input drove P5.2 from high to low. The display
+handed over from the custom shooting HUD to the native standby
+indicator for the three-second timer. A physical shutter input
+showed the native countdown and saved one JPEG/ARW pair. After
+returning the panel upright, physical keys in the custom
+settings selected Off and the property read `00`. Flipping it
+again drove the same hinge pin low while the custom HUD stayed
+visible. The same shutter input with the existing continuous
+drive saved three pairs without a visible countdown. The last
+two files of each type appeared after the first live inventory.
+The three direct JPEG Exif times were successive seconds.
+
+All four new JPEGs decoded at 5456 × 3632 and all four ARWs
+unpacked at 5504 × 3656. Before physical lever OFF the native
+watcher and guard remained active, the session nonce was
+unchanged and the dirty counters were zero. QEMU reached native
+suspension. NAND matched its pre-boot hash at guard activation,
+suspend, and quit. All 12 original media files matched and both
+guard headers, both FAT copies and the flush marker passed.
+Artifacts are in `state/recovery/goal-rung2-native-selfie/`.
