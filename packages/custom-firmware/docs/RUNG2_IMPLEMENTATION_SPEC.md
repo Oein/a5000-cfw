@@ -7185,7 +7185,7 @@ and the overlay flush marker was clear.
 The passive traces do not identify the producer of the
 Movie panel plane. The RC and VPH buffers differ in both
 address and geometry. See
-[Movie standby §6.12](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#612-the-native-movie-p-panel-buffer)
+[Movie standby §6.13](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#613-the-native-movie-p-panel-buffer)
 for the sampled descriptors and trace evidence. Local
 artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
 and `state/recovery/goal-rung2-native-movie-route-guard/`.
