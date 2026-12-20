@@ -24,6 +24,8 @@ The [pinned stock MP4 trace](<0001. video-playback.md#8-pinned-stock-mp4-playbac
 
 The [stock-recorded MP4 gallery replay](<0001. video-playback.md#816-stock-recorded-mp4-first-sample-admission>) identified an earlier issue in the recorder output: the empty video sync-sample table causes first-sample rejection despite decodable IDR access units.
 
+The [JPEG and ARW orientation comparison](<0002. raw-gallery-thumbnail.md#9-jpeg-and-arw-thumbnail-orientation>) verifies which embedded rasters retain their stored pixels when native Rotate updates the orientation tags.
+
 The [lone-ARW magnification check](<0002. raw-gallery-thumbnail.md#8-lone-arw-native-magnification-in-the-emulator>) matched the chosen native position and reproduced a green zoom image with a cold stock boot on the same media. Both single views displayed the embedded preview.
 
 The [replacement Gallery zoom replay](<0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>) verified selected-file handoff, native Tele and Wide zoom, horizontal and vertical pans, and MENU return to the same still.
