@@ -93,8 +93,8 @@
 <text x="912" y="795" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
 <text x="28" y="825" fill="#e6edf3" font-size="12.5">Card CFW  —  emuNAND + custom UI from the SD card</text>
 <rect x="458" y="814" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="814" width="376" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">94%</text>
+<rect x="458" y="814" width="380" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">95%</text>
 <rect x="40" y="838" width="351" height="18" rx="9" fill="#3fb950" fill-opacity="0.10" stroke="#3fb950" stroke-width="1"/>
 <text x="48" y="850.6" fill="#3fb950" font-size="10.5">boot/0016-17  SD-backed NAND write guard  ·  emulator PASS</text>
 <rect x="399" y="838" width="397" height="18" rx="9" fill="#3fb950" fill-opacity="0.28" stroke="#3fb950" stroke-width="1"/>
@@ -114,7 +114,7 @@
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
-<text x="181" y="987" fill="#e6edf3" font-size="12">MTP JPEG and MP4 match SD · PC Remote capture · AVCHD playback · native MP4 volume setting</text>
+<text x="181" y="987" fill="#e6edf3" font-size="12">MTP JPEG/MP4 · PC Remote capture · AVCHD playback · MP4 volume and audio recording</text>
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · capture metadata and selected REC folder verified through cold boot</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
