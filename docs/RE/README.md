@@ -41,6 +41,9 @@ verified the panel and MENU gates and identified a watchdog reset before the fir
 The [SD tab trace](emulator/RE_STORAGE_USB.md#22-card-detect-and-write-protect-system-controller-0x10-pa-0xf2915010)
 maps the active-high write-protect pin to the stock SD driver's refusal of writes and erases.
 
+The [Graphic exposure checks](<display/0016. stock-shooting-marks-inventory.md#13-graphic-exposure-scale-ranges>)
+verify the aligned exposure tracks and the display behavior when lens bounds are unavailable.
+
 The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emulator.md>) tracks the
 stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)
 measures the stock exposure response to synthetic statistics. The [RTC report](emulator/RE_RTC.md#10-reapplying-the-cards-area-offset-and-summer-time-after-backup-reload)
