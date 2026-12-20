@@ -6164,7 +6164,12 @@ the overlay flush marker was clear.
 A separate stock physical OFF/ON trace established the app
 operations around the launcher phases. The AppFw PowerMgr
 wrapper at libObj `+0x3197d8` owns app queue `0x920168`. Its
-callback at `+0x31964c` received OFF `0x920143`. The trace
+ModelRoot initializer at `+0x56430c` runs that wrapper.
+The earlier bare replacement trace `sixth/combined.trace`
+reached `+0x3194b8` from `+0x31980f` with readiness
+`0x92016e` for `0x920168`, which the wrapper sends
+after successful queue registration. In stock, the callback
+at `+0x31964c` received OFF `0x920143`. The trace
 then showed camera EE stop `0x3007`, ModelRoot's topology
 suspend at `+0x565a98` and AppConfig suspend at `+0x5659f0`,
 followed by launcher CameraBackground inactivation and
