@@ -7,6 +7,8 @@ Confidence notation: `observed` (observed on the device) · `derived` (staticall
 
 The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
 verifies native zoom and return to the selected earlier still.
+The [replacement orientation replay](<playback/0002. raw-gallery-thumbnail.md#replacement-gallery-replay>)
+matched Card CFW preview pixels for both JPEG and ARW.
 
 The [stock HOT physical-row trace](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
 maps NAND demand before final SD disk registration.

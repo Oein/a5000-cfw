@@ -7750,3 +7750,46 @@ matched guard activation, suspend, and quit. All twelve original
 media files, both FAT mirrors, the two store headers, and the
 clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-panorama-capture/`.
+
+#### 7.49.163 — JPEG and ARW orientation in the replacement Gallery
+
+QEMU `8928368` used the combined host `e3fb2ee1d6834e8221156f90b03cd72b`
+and an isolated ARM UI build from `385be82`, which includes the
+orientation and RTC changes. The UI SHA-256 was
+`233b625d3ff4a7b3c1123900218f9d4f6f809bb9197d3fd147877d94d7d12e84`.
+Tracked staging succeeded on a pre-enrolled FAT32 card seeded with the
+two native landscape and portrait JPEG/ARW pairs. Two byte-identical
+copies of the original ARWs in a second DCF folder exposed RAW-only
+items while preserving the original pairs for native playback.
+
+An independent TIFF and JPEG parser found Orientation 1 and 8 in the
+parent IFDs. The JPEG MPF and the ARW IFD0 ScreenNail each retained a
+1920 × 1080 raster with no embedded Orientation. Both file types
+carried the same 160 × 120 thumbnail bytes. Physical PLAY, OK and
+Right showed the four Gallery entries and opened the four information
+panels. The rotated viewport was bright at the top and dark at the
+bottom, with black side bands. The landscape viewport was dark on the
+left and bright on the right. For both orientations the 640 × 400
+panel region from each replacement detail matched the corresponding
+Card CFW screenshot byte for byte. The RAW and JPEG grid thumbnails
+also matched in both orientations outside the active selection border.
+
+Physical Tele on the ordinary `100-6486` still opened native
+Enlarge (function mode 22). The handoff independently matched
+the requested native position `1/1`. Further Tele increased the
+checker spacing from 48 × 32 to 74 × 49 pixels, Right and Down
+moved the corresponding edges at that scale, and Wide reduced
+the spacing to 51 × 33 pixels. This follows the retained stock
+zoom trace in §7.49.155. MENU returned to native single still
+playback for `100-6486` and PLAY returned to shooting. The host driver resumed from the
+verified Enlarge screen after its first log assertion expected
+a different spelling of the function-mode field.
+
+The same guard nonce was present before physical OFF with the
+watcher active, both dirty counts zero, and USB and Format idle.
+OFF reached native suspend and logged the NOHOT DDR drop.
+The NAND digest matched at guard startup, suspend and quit.
+All six still payloads and four AVF_INFO payloads matched their
+preboot paths, sizes and SHA-256 digests. Both FAT mirrors, both
+guard headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-orientation/`.
