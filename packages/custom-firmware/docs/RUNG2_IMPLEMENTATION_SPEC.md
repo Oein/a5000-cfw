@@ -6751,3 +6751,38 @@ binary (MD5 `c19c629af6dd30d545e0b5cb4d5afca9`). The normal,
 enrollment-only and shutdown-only outputs were byte-identical to
 the previously verified builds. Evidence is in
 `state/recovery/goal-rung2-power/twenty-first/`.
+
+#### 7.49.139 — Settings saved while the SD card is away
+
+The tracked `make replacement` profile (ARM MD5
+`94a4bf816de78b2079c2245518f939b9`) started on a disposable
+copy of the §7.49.121 card with its saved 3:2 aspect ratio.
+Physical custom MENU keys opened Aspect Ratio and highlighted
+16:9. The card was ejected before confirmation. In `AWAY`,
+the user confirmed 16:9 and the native Backup command accepted
+the save. Live Backup property `01070012` read `02` and the
+guard reported 3,053 dirty logical overlay sectors. Reading the
+ejected card on the host still gave `01` and showed no changes
+to any Backup property.
+
+The same card's verified return reached `UP sub=flush`, then
+clean `UP` with `vtok=1 vok=1`. The stored aspect was then
+`02` and was the only Backup property changed across that
+cycle. Physical shutter input produced three 5456×3064 JPEGs and
+matching 5504×3656 ARWs. The cycle was repeated in the other
+direction. The ejected card retained `02`. After verification
+with `vtok=2 vok=2`, it held `01`. That later save also changed
+three unrelated live Backup properties, retained without
+filtering in `backup-diff.log`.
+
+A cold boot of the resulting card copy read physical `02`
+from `/setting` before guard activation and the saved `01`
+after the guarded native Backup reload. The native shooting OSD
+showed `3:2`, and the live and stored values remained `01`
+through quit. The cold control ran the same host without a
+custom UI module. The first and cold runs both preserved
+pre-boot and guard-up NAND hashes, the 12 original media files,
+the FAT copies and clean guard headers. All three new pairs
+decoded and remained byte-identical across the cold boot.
+Evidence is in `state/recovery/goal-rung2-native-away-settings/`
+and `state/recovery/goal-rung2-native-away-settings-cold/`.
