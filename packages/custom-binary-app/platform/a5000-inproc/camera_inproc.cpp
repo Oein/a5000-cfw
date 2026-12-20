@@ -102,6 +102,7 @@ enum {
     SEL_SHUTTER  = 53,   // 0x1B8 num / 0x1B9 den, 0x27F valid (PATH A) WrapperShutterSpeed
     SEL_METERED  = 47,   // 0x19D 0 = valid, 1 = no value; 0x19F value; 0x1A0 2 = half steps (PATH A) ACT_IconExposureCompensation
     SEL_AELOCK   = 66,   // 0x1E2 metering state, 1 or 3 = not locked (PATH A, stock AEL icon)
+    SEL_PSHIFT   = 87,   // 0x1B2 1 = program shift on, 0 = off (PATH A)
     SEL_ISO      = 72,   // 0x1F4 cur / 0x1F5 autoMin / 0x1F6 autoMax (PATH A) WrapperIso
 };
 // model/STILL_REC READ selectors ("@M00F" in the stock widgets).
@@ -851,6 +852,8 @@ public:
             setV(out, SET_EV, 15 - evRaw);
         else setV(out, SET_EV, 0);
         readMetered(out, gotMode ? modeD : -1);
+        int shifted = 0;
+        out->programShift = gotMode && modeD == 1 && eng_->readModelParam("model/CAMERA", SEL_PSHIFT, 0x1B2, &shifted) && shifted == 1;
 
         // --- AE lock: the value the stock AEL icon reads. Measured: 1 free, 0 locked (focus/0004 s10.4)
         int ael = 1;

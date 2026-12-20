@@ -68,6 +68,7 @@ struct CameraState {
     int  flashMark;                    // FlashMark
     int  meteredMark;                  // MeteredMark
     int  meteredTenths;                // signed EV x 10 for METERED_VALUE / METERED_OVER
+    bool programShift;                 // P: the pair is shifted, shown as P*
     int  focusState;                   // FocusState
     AfFrame afFrames[AF_FRAMES_MAX];
     int  afFrameN;                     // -1 = the platform does not report AF frames
@@ -116,7 +117,7 @@ struct CameraState {
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
-        capturing = false; meteredMark = METERED_NONE; meteredTenths = 0;
+        capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;

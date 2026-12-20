@@ -536,7 +536,7 @@ public:
             drawBars(c, g, s, now);
             if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && modal_ == MOD_NONE &&
                 shootKeymap().func(SK_CENTER) == SF_MODE_PICKER)
-                g.text(c, GF_UI_24, 345, 279, "촬영 모드 전환", kWhite);
+                g.text(c, GF_UI_24, 345, 262, "촬영 모드 전환", kWhite);
         }
         if (s.modeMark == MODE_MARK_PANORAMA && s.panoDir >= 0) drawPanoramaGuide(c, g, s);
         if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
@@ -617,6 +617,12 @@ private:
         histogramVisible_ = false;
     }
 
+    // Stock: one decimal below F10 ("F5.0"), none from there on.
+    static void fmtAperture(int x100, char *out, int n) {
+        if (x100 >= 1000) snprintf(out, n, "F%d", x100 / 100);
+        else snprintf(out, n, "F%d.%d", x100 / 100, x100 % 100 / 10);
+    }
+
     static int exposureScale(double value, double low, double high) {
         if (value <= low) return 0;
         if (value >= high) return 1000;
@@ -634,7 +640,7 @@ private:
         if (s.apertureX100 > 0) {
             char label[24];
             const double aperture = s.apertureX100 / 100.0;
-            snprintf(label, sizeof label, "F%.1f", aperture);
+            fmtAperture(s.apertureX100, label, sizeof label);
             drawBar(c, g, 326, GF_OSD_21, "F1.4", "F22",
                     exposureScale(aperture, 1.4, 22), label);
         }
@@ -891,6 +897,7 @@ private:
             if (s.modeMark == MODE_MARK_MOVIE) g.text(c, GF_OSD_21, x + 49, 48, modeText(mv), kWhite);   // the movie's own P / A / S / M
         } else if (g.hasIcons() && mi >= 0) {
             g.icon(c, mi, x, 10);
+            if (s.programShift) g.text(c, GF_OSD_26, x + 43, 40, "*", kWhite);
         } else {                                    // boxed text fallback (Track A: 16sp bold, 2dp white box)
             const char *t = modeText(mv);
             int w = g.textWidth(GF_OSD_26, t) + dp(12);
@@ -1229,9 +1236,7 @@ private:
         char ss[24], ap[16], ev[16], iso[16];
         fmtShutter(s, ss, sizeof ss);
         if (s.apertureX100 > 0) {
-            int a = s.apertureX100;
-            if (a % 100 == 0) snprintf(ap, sizeof ap, "F%d", a / 100);
-            else snprintf(ap, sizeof ap, "F%d.%d", a / 100, (a % 100) / 10);
+            fmtAperture(s.apertureX100, ap, sizeof ap);
         } else ap[0] = 0;
         int evv = 0; bool hasEv = s.get(SET_EV, &evv);
         if (hasEv) fmtEv(evv, ev, sizeof ev); else ev[0] = 0;
