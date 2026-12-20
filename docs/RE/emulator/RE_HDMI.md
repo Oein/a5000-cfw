@@ -445,42 +445,70 @@ Unsolicited virtual-TV messages remain outside this implementation.
   resizer at VPH+0x6500 is not decoded (OSD is full-frame nearest-neighbour).
 
 
-## 7. CTRL FOR HDMI acceptance boundary (S87)
+## 7. CTRL FOR HDMI (S87)
 
-The stock and CFW setting comparison verified group 137 and the four-byte
-Backup property `0x01070046`: On stores `01 00 00 00`, and Off stores
-`00 00 00 00`. The boot-cached setting also has a guarded cold-restore
-check. See menu/0012 and menu/0014 §4.1. Those runs cover selection and
-persistence. The linked-display runs in §6 cover HPD and CEC discovery
-with the virtual TV. Existing evidence has no paired CEC traffic trace
-for S87 On and Off.
+Sony's ILCE-5000 Help Guide specifies On as the default. On accepts the
+TV's remote control through an HDMI connection to a BRAVIA Sync-compatible
+TV. Off disables remote control. [Sony CTRL FOR HDMI Help Guide](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000226674.html)
+
+Stock and CFW use group 137 and the four-byte Backup property
+`0x01070046`: On stores `01 00 00 00` and Off stores `00 00 00 00`.
+See menu/0012 and menu/0014 §4.1 for setting and guarded cold restore.
 
 The native `libObj.so` CEC model initializes its power state from
 `0x01070046` (`0x403EF8`). Its setting handler (`0x404118`) passes
 number parameter `0x102` through `setPower` (`0x2DAC98`), and the
 completion handler (`0x404178`) writes the resulting power value back
-to Backup. The native CEC controller's `setPower` path calls ioctl
+to Backup. The CEC controller's `setPower` path calls ioctl
 `0xC0044302` (`0x6F1710`).
 
-In `packages/emulator/qemu-overlay/hw/misc/cxd90014_cec.c`, the only
-callers of `cec_tv_send` are the six query-reply branches of
-`cec_tv_receive`. That receive function is reached when the guest
-transmits to the connected virtual TV or broadcasts. There is no
-host input for TV-origin Active Source, User Control Pressed, or
-User Control Released messages. The board's HDMI property only
-changes connection state. RX count is read-only and the status register
-is write-one-to-clear, so a normal MMIO write cannot supply an RX-ready
-frame to the guest.
+### Virtual TV Right test
 
-The existing model can support an On/Off controller comparison with
-HPD held constant. Read interrupt-enable at `0xF3C10184` and collect
-the `cxd90014_cec_tx` and `cxd90014_cec_rx` traces after the physical
-menu selection. The current device model drops its pending RX queue
-when the RX-enable bit clears. This measures CEC power and traffic
-changes. A TV-control acceptance test additionally needs a fixture
-that queues a harmless directional User Control Pressed and Released
-pair from TV logical address 0 to the allocated camera address. The
-stock driver's `cec_valid_key_table` includes the directional codes.
-The useful oracle is one playback-selection move with S87 On and
-the selection remaining at its original item with S87 Off. No peer-key
-delivery was measured in this pass.
+Boot with `-M hdmi=on` and optionally trace `cxd90014_cec_*`. Attach a
+card with two playable stills and open stock playback. At the QEMU
+monitor, request one TV Right press and release:
+
+```text
+qom-set /machine/cec x-test-tv-right true
+```
+
+The property is a one-shot test trigger. It adds no traffic at boot.
+The virtual TV sends a User Control Pressed frame (`44 04`) from logical
+address 0 to the camera's allocated logical address, then a User Control
+Released frame (`45`) after 250 ms of virtual time. Both frames use the
+CEC receive queue. With the cable connected, the camera needs an
+allocated address and an enabled RX interrupt. The stock driver's
+`cec_valid_key_table` includes Right (`04`).
+
+On the 8928368-derived QEMU with this sole test-fixture change (binary
+SHA-256 prefix `c7f967c56a6d`), stock S87 On allocated address 4 and
+set interrupt-enable to `0xF`. The trace showed RX header `04` and
+opcodes `44`, `45`; playback moved from 2/2 to 1/2 on the panel and
+the emulated HDMI output. Selecting Off wrote four zero Backup bytes,
+returned the controller to unregistered address 15 and interrupt-enable
+`0`, and kept HDMI connected. Physical Left restored 2/2. A second
+virtual-TV attempt was unaddressable and preserved both output frames.
+
+The guarded CFW (`a5kinproc.so` SHA-256 prefix `f80e8e81a447`) used
+the same media and connected HDMI. With the CFW UI active, closing the
+menu and reversing the panel with S49 enabled gave native shooting
+control to stock. PLAY entered native playback. With S87 On, the same
+TV Right pair moved 2/2 to 1/2 and both outputs matched the stock
+screens byte for byte. Selecting Off in the CFW Power/Connection
+menu wrote four zero Backup bytes, returned CEC to unregistered
+address 15 and disabled RX interrupts. Physical Left restored 2/2.
+The virtual-TV attempt left that frame byte-identical on both outputs.
+
+With HDMI present from boot, the first launcher reached guard UP and
+completed resync. Its 60-second UI wait expired while the existing UI
+worker was still in its OSD startup wait. The unmodified worker
+reported `uicore UI running` at guest uptime 03:33.752 without a second
+injection, and the CFW menu then accepted input.
+
+The guard-up, lever suspend and post-quit NAND SHA-256 matched
+(`397f3e2c8a37` prefix). Both card FAT copies agreed. All reachable
+chains had valid termination and no cross-links, and all six seeded
+media payloads retained their hashes and sizes.
+
+This covers the Right key in native playback. Evidence is in
+`packages/emulator/state/recovery/goal-s87-cec-key/`.

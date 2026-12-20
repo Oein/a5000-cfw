@@ -35,6 +35,7 @@
 #include "hw/qdev-properties.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qom/object.h"
 #include "trace.h"
@@ -76,6 +77,8 @@ struct CxdCecState {
     bool tv;
     CecFrame rxq[RXQ];
     unsigned rxq_n;
+    QEMUTimer *test_release;
+    int test_dest;
 };
 
 #define R(o) (s->regs[(o) / 4])
@@ -119,6 +122,54 @@ static void cec_tv_send(CxdCecState *s, uint8_t dest, const uint8_t *op,
     /* the reply follows the request on the bus (~ start + bytes) */
     timer_mod(s->rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               (5 + 24 * f->len) * SCALE_MS);
+}
+
+/* Test only: send one TV remote Right press and its delayed release. */
+static void cec_test_release(void *opaque)
+{
+    CxdCecState *s = opaque;
+    static const uint8_t release[] = { 0x45 };
+
+    if (s->connected && s->tv && (R(INT_EN) & ST_RX) &&
+        (R(OWN_LA) & 15) == s->test_dest) {
+        cec_tv_send(s, s->test_dest, release, sizeof(release));
+    }
+}
+
+static bool cec_test_right_get(Object *obj, Error **errp)
+{
+    return false;
+}
+
+static void cec_test_right_set(Object *obj, bool value, Error **errp)
+{
+    CxdCecState *s = CXD_CEC(obj);
+    static const uint8_t press[] = { 0x44, 0x04 };
+    unsigned dest = R(OWN_LA) & 15;
+
+    if (!value) {
+        return;
+    }
+    if (!s->connected || !s->tv || !dest || dest == 15) {
+        info_report("cec-test: TV right ignored: connected=%d tv=%d camera LA=%u",
+                    s->connected, s->tv, dest);
+        return;
+    }
+    if (!(R(INT_EN) & ST_RX)) {
+        info_report("cec-test: TV right dropped: camera RX disabled, LA=%u", dest);
+        return;
+    }
+    if (s->rxq_n == RXQ || (s->test_release && timer_pending(s->test_release))) {
+        info_report("cec-test: TV right ignored: receive queue busy");
+        return;
+    }
+    if (!s->test_release) {
+        s->test_release = timer_new_ns(QEMU_CLOCK_VIRTUAL, cec_test_release, s);
+    }
+    s->test_dest = dest;
+    cec_tv_send(s, dest, press, sizeof(press));
+    timer_mod(s->test_release, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 250 * SCALE_MS);
+    info_report("cec-test: TV right press/release queued for camera LA=%u", dest);
 }
 
 /* The virtual TV's answers to the requests a playback device makes. */
@@ -289,6 +340,9 @@ static void cec_reset(DeviceState *dev)
     memset(s->regs, 0, sizeof(s->regs));
     timer_del(s->tx_timer);
     timer_del(s->rx_timer);
+    if (s->test_release) {
+        timer_del(s->test_release);
+    }
     s->rxq_n = 0;
 }
 
@@ -299,6 +353,8 @@ static void cec_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mr);
     s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cec_tx_timer, s);
     s->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cec_rx_timer, s);
+    object_property_add_bool(obj, "x-test-tv-right", cec_test_right_get,
+                             cec_test_right_set);
     object_property_add_bool(obj, "connected", cec_get_connected,
                              cec_set_connected);
     object_property_set_description(obj, "connected",

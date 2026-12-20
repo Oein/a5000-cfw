@@ -9,6 +9,7 @@ The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emula
 stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)
 measures the stock exposure response to synthetic statistics. The [RTC report](emulator/RE_RTC.md#10-reapplying-the-cards-area-offset-and-summer-time-after-backup-reload)
 identifies the stock write path for refreshing the live zone after a card Backup reload.
+The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback.
 
 ## Categories
 

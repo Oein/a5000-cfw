@@ -134,6 +134,9 @@ hot-pluggable at run time.
 - The firmware reads a built-in generic 1920×1080p60 EDID over the TX's DDC master; `-M hdmi-edid=FILE`
   (128 or 256 bytes) supplies a real monitor's EDID instead. The EDID carries a CEC physical address so
   the camera's CEC allocates a logical address and the virtual TV answers the basic queries.
+- For an opt-in native playback check, run `qom-set /machine/cec x-test-tv-right true` in the monitor.
+  The virtual TV sends one Right press and release when the camera has an allocated CEC address and
+  RX enabled. [S87 test and results](../../docs/RE/emulator/RE_HDMI.md#virtual-tv-right-test)
 
 ### Guest shell (Track B)
 A root shell inside the running guest, next to the stock UI (`../../docs/RE/emulator/RE_GUEST_SHELL.md`). `A5K_SHELL=<port>` sets the machine
