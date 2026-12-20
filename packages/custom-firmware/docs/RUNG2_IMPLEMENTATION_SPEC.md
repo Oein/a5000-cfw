@@ -7665,3 +7665,42 @@ flush marker was clear. This covers the AWAY admission check
 on an already armed mechanical owner. Recovery after the
 rejected lever operation was outside the test. Evidence is in
 `state/recovery/goal-rung2-lever-away-refusal/`.
+
+#### 7.49.162 — Native Sweep Panorama capture from the replacement menu
+
+The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b`
+and Gallery UI `bad12c5c60d3…` used the tracked
+pre-enrolled FAT32 staging command on QEMU `567fceb`.
+The command returned success through the native SD gate,
+watcher, and UI startup. The test used the existing RGB
+Wide/Left stock scene and the same −42-pixel sweep profile.
+The seeded SD image held twelve ordinary media files.
+
+Physical keys selected Panorama in the custom shooting grid.
+The native camera view reached function mode 12 and the mode
+dial property read `010708BF = 0F`. The custom size and direction
+menus selected Wide and Left, verified by `0107010C = 01` and
+`0107010A = 00`. Half and full shutter inputs advanced the live
+sweep indicator over the RGB scene. Native completion drained
+the media queue and saved one panorama, `101MSDCF/_DSC6492.JPG`.
+The JPEG occupied 5,242,880 bytes and decoded strictly at
+12416 × 1856, with EXIF orientation 1. Its entire decoded raster
+matched the earlier stock Wide/Left capture byte for byte.
+
+The replacement trace was enabled during the sweep and recorded
+eight 42-pixel displacement completions and the native SA0
+`0x1A` output at 12416 × 1856. An independent search against the
+original RGB scene found 54 frame pairs at phase zero and a
+mean absolute RGB error of 0.816. The next phase scored 9.557.
+The same 3,515-sample fit used for the 54-pair stock trace
+reproduced its RGB mean absolute error of 0.803. The replacement
+trace covers the final part of the sweep rather than its entire
+frame count.
+
+The card stayed in a clean UP session with the same nonce and
+idle USB and Format states. Physical lever OFF reached native
+suspend and logged the NOHOT DDR drop. The preboot NAND digest
+matched guard activation, suspend, and quit. All twelve original
+media files, both FAT mirrors, the two store headers, and the
+clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-panorama-capture/`.
