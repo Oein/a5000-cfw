@@ -5058,3 +5058,44 @@ captured panel contained 23,168 non-black pixels. Stock reached
 native suspend. The remaining difference is upstream of SDHCI
 commands and needs the native mount request or its producer.
 Evidence is under `state/recovery/goal-rung2-mount-first/`.
+
+#### 7.49.99 Stock ObjMediaCore owns the first SD mount request (2026-12-20)
+
+Read-only probes on disposable clones used emulator `8928368` and the
+same seeded SD as §§7.49.95–98. The stock application sent to native
+`MWF::EventWrapper` destination `0x00b08170`. The
+`InfraMediaMount::CallbackPoint` receipt carried command `0x00021000`,
+media key `0x1000`, body type 1, and a 16-byte zero body.
+The callback delivered internal message `0x80001003` to
+`InfraMediaMountThread::ParseMessage`, which dispatched operation
+`0x1000` through the indirect call at `libInfraMediaMount+0x5f46`.
+The callee entered `Mount` and opened `/dev/mmca`. The same stock
+sender later sent a separate request with NAND media key `0x3001`.
+
+The SD request originated at `libObj+0x83c8be` in
+`ObjMediaCore::StartMediaMount` (`+0x83c7c8`). Stock reached it
+from `ProcFromInsertMedia` (`+0x840664`), using the call at
+`+0x8406f0`, with state-machine selector 2. The sender took the
+branch that requires the instance byte at `+0x22d` to be set.
+Tracing the same instance showed that
+`MWF::ObjIf::InitLib` called `ObjMedia_Init` and
+`MWF::ObjIf::CreateObject(const char*, MWF::ObjMsg*, MWF::ErrCd*)`
+called `ObjMedia_Create` with the real graph message and an error
+output pointer. The factory allocated the object, passed the message to
+the native constructor, returned the instance and cleared the error.
+Stock used that returned instance for the SD insert handler.
+
+Two mount-first sole-owner clones ran guest-verified host MD5
+`e218e9811c9af9a3e0cdec10b8b202ef`, with scratch files on verified
+guest tmpfs. The graph probe resolved libObj and the media libraries.
+Native detect registration succeeded, STLREC opened and its
+configuration aliases matched. The trace saw no corresponding ModelMedia
+startup method, ObjMedia factory initialization or creation,
+`ProcFromInsertMedia`, mount queue send, or mount callback.
+The board's SD-present status and the prior MMC classification remain
+evidence for the detection side. The first confirmed downstream
+difference is the missing configured object and normal insert route.
+NAND and SD matched their before-run hashes after both sole-owner
+clones quit. Retained trace families are `stock-mount-origin-{queue,
+parent,factory}` and `sole-mount-origin-{queue,factory}` under
+`state/recovery/goal-rung2-bind-now/`.
