@@ -4901,3 +4901,38 @@ The NAND SHA-256 was `ae17d6a7c418…` before boot, during the settled
 run and after QEMU quit. The disposable SD was byte-identical to its
 input after quit. Evidence is in
 `state/recovery/goal-rung2-media-sd/`.
+
+#### 7.49.94 Native InfraFsys initialization does not register the seeded SD (2026-12-20)
+
+A fresh sole-owner control used the same QEMU and initial NAND/SD
+inputs as §7.49.93, with the one added stock call
+`InfraFsys_Init` after `mcmn_init` and before the detect and mount
+initializers. The staged host's MD5 was
+`d03c7ec999431b5b1e7cd04ab82fb782`. The guest verified tmpfs over
+`/tmp` before deployment.
+
+The host logged the call and reached the native readiness gate and
+`openView=0`. Read-only inspection of libInfraFsys in the running
+process returned `0x00000001` at `g_fsysStatus` and `0x07c48f88`
+at the singleton slot. Both fields were zero in §7.49.93.
+At 93 guest seconds the card still had no block partition, a
+read-only open of `/dev/mmca` returned ENXIO, and the vendor MMC
+driver's use count was zero. The controller present-state register
+still read `0x0c010000`. The process had no FuFsys or libfuse map
+and the Android SD mount path was absent. All six scenario samples
+remained at state `0xA` with an empty pending vector. Ch53 stayed
+zero and both captured frames were black.
+
+Initializing the filesystem provider on this path leaves the
+native media-registration gap from §7.49.93. This run did not
+trace native notification registration, replay or card check.
+The stock detect and mount initializers already call their
+constructors, which call `StartThreads` at constructor entries
+libInfraMediaDetect `+0x7e44` and libInfraMediaMount `+0x462c`.
+The tested host also called both explicit starts. A subsequent
+native-order comparison should measure the registration and card
+check with one start per initializer.
+
+The NAND SHA-256 `ae17d6a7c418…` matched before boot, during the
+settled run and after exit. The disposable SD matched its input
+byte-for-byte. Evidence is in `state/recovery/goal-rung2-media-fsys/`.
