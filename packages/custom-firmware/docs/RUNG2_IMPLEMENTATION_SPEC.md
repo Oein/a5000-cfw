@@ -7315,10 +7315,22 @@ identify a sender for the observed completion. The earlier userspace
 probe at `libosal_uipc+0x2b18` landed inside `get_bsem`. The archived
 library matches the live stock library (MD5
 `166cae663b51de3d2e5ca85a68391898`) and exports `osal_snd_msg` at
-Thumb entry `0x421d` (instruction address `0x421c`). The outstanding dependency is the native startup
-service that supplies this message. A read-only trace at the resource
-queue producer, correlated with the recipient callback during stock
-boot, could identify which native startup owner the replacement lacks.
+Thumb entry `0x421d` (instruction address `0x421c`).
+
+A subsequent stock replay below the userspace wrapper correlated
+the actual observer read with the event constructor 87 microseconds
+later by host clock. The filtered probes recorded no matching send
+at im.elf's corrected OSAL entry, the kernel UIPC send entry or
+the UIPC send ioctl for queue `0x044d`. The kernel send probe also
+checked broker queue `0x0411` for resource `0x88044d` in the state
+message. The native observer accepted the genuine byte while those
+filtered send traces stayed empty. `ABT_handle2mem` itself returns its
+pointer argument unchanged. The observer argument falls in im.elf's
+shared `/dev/uipc` mapping. That mapping locates the data and does
+not identify the writer. The upstream observer dispatch and its
+native startup owner remain unresolved. The replay made no calls
+into the native boot or recovery controller. Its stock SD hash
+matched the input after quit. See `state/recovery/goal-rung2-root-motion-kernel-uipc/`.
 
 After quit the paired guarded NAND SHA-256 still matched
 `ae17d6a7c4184214b1c854c02822a9dd3bb13825d9dbec28aaf0cb5958f63b1c`.
