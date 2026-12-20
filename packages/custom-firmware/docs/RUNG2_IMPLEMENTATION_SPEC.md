@@ -6219,3 +6219,35 @@ headers validated. The shooting overlay stayed visible on
 return. The fresh enrollment fixture did not produce a new
 capture after reinsert, so post-return capture remains open.
 The evidence is in `state/recovery/goal-rung2-native-card-owner/`.
+
+#### 7.49.127 Emulator payload staging and native SD gate (2026-12-20)
+
+The host-side staging entry serves the bare disposable QEMU guest
+on the localhost UART2 shell. Supply the exact guest ARM tooling
+and the unpatched guard. The host defaults to the output of
+`make replacement`.
+
+```sh
+python3 packages/custom-firmware/scripts/stage-replacement.py \
+    --port "$A5K_SHELL" --store "$ARM_STORE" --guard "$ARM_GUARD" \
+    --reload "$ARM_RELOAD" --launch
+```
+
+Use `--host-binary` for the separate first-enrollment profile and
+`--ui` to stage the existing custom UI. Without `--launch`, the entry
+only stages files. It checks for a bare owner, verifies tmpfs at
+both write roots, and publishes each payload only after a guest
+MD5 match. With `--launch`, it loads the guest's native modules,
+parks LIRO and starts the host. The entry returns at the native SD
+gate. Continue with the appropriate guard and nonce procedure in
+§7.49.123 or §7.49.124. The staging entry does not install the guard,
+enroll the card, or release appFw.
+
+A fresh pinned QEMU run staged the current replacement ARM host
+`bff45070ef7618a9e88aaeac59d80f72` and the three ARM preparation
+payloads with exact guest hashes. It reached `native SD ready`
+and enumerated `mmca10p1`, with no guard or nonce marker present.
+A repeat staging invocation failed immediately while the first
+replacement owner was alive. The optional UI transfer was not
+used in this check. NAND and SD hashes matched through quit.
+Evidence is in `state/recovery/goal-rung2-stage-replacement/`.
