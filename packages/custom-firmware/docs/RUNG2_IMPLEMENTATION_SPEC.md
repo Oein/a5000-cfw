@@ -5567,3 +5567,38 @@ Both guard headers remained valid. QEMU logged the physical lever
 OFF, while the host stayed running and no native suspend was observed.
 Evidence is in `state/recovery/goal-rung2-native-early-sd/` and
 `state/recovery/goal-rung2-native-sd-guard/`.
+
+#### 7.49.116 Physical power-off reaches native ViewManager without starting shutdown (2026-12-20)
+
+A disposable stock control and the §7.49.110 combined replacement
+(ARM MD5 `cd5ea958a67c439bad85ebbe1ed47119`) ran on the same
+8928368 QEMU, with the same seeded SD image, P mode, kit lens and
+panel timing. The stock NAND reference was the `sweep-motion-model`
+snapshot and the replacement reference was the bare sole-owner
+image. Both mounted the SD through FuFsys. Replacement staging
+used verified tmpfs for `/tmp` and `/android`. This comparison did
+not attach a NAND guard.
+
+The monitor accepted the physical lever OFF in both arms. In stock,
+ModelRoot `+0x56527c` called `+0x319b14` and `+0x3194b8` with
+UPM ADD_OFF_FACTOR `0x920141` and words `7,26,31`. The kernel
+UPM active handler and `add_off_factor` received the same command.
+The sub-micro subsequently received factor 7 with warm-off wake
+mask `81 81 81`, and stock reached native suspended state. A
+second stock boot reproduced ModelRoot selector 11 at
+`+0x56617c`, the off request, CameraBackground inactivation
+and UPM dispatch of `0x920144` during the shutdown sequence.
+
+Repeat OFF on the replacement reached the kernel input driver
+with key `2`, value `1`. InfraInput and InputService produced
+event `0x15010012`; the same event pointer was submitted to
+EventManager and reached ViewManager at `+0x70c6b8`. The
+replacement did not run the traced ModelRoot off action or submit
+ADD_OFF_FACTOR, and the monitor stayed running. This places the
+first observed gap after ordinary input delivery and before the
+native shutdown request. The stock trace does not establish which
+route turns the lever transition into ModelRoot selector 11.
+
+Both SD hashes matched after quit. Both disposable NAND hashes
+changed. Logs, probe lists, monitor results and hash comparisons
+are under `state/recovery/goal-rung2-power/`.
