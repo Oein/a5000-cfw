@@ -417,3 +417,48 @@ suspend and quit. The warm hash was
 and the cold hash was
 `d0551b8a1eed2861672e8fc57ca724ed8b94ae3fc97436d6f491c3a532f75027`.
 Local evidence is in `goal-s92-area-setting/` under emulator recovery.
+
+## 14. S91 Summer Time and Date Format in the native editor
+
+This test used disposable stock and guarded fixtures on QEMU `8928368`,
+with matching input media and an RTC base of 2026-12-20 14:25 UTC.
+The current release payloads had SHA-256 prefixes `75a5900c` (UI) and
+`8f72be8f` (resync). Both sides used Tokyo/Seoul, Standard Folder Name,
+P and RAW+JPEG.
+
+Native S91 Summer Time changed from Off to On. The measured Backup
+property delta was `0x00900000 = 0000 → 3C00`. The active area stayed
+`1C02` (+540 minutes). The kernel clock record held +540 minutes
+with +60 minutes summer time after the change. The controlled UTC
+date stayed December 20 while the clock moved from local 23:25 on
+December 20 to local 00:26 on December 21.
+
+The separate S91 Date Format picker changed the measured Backup
+property `0x01070040 = 00 → 03`. Opening the native Date/Time editor
+showed the date fields in Day-Month-Year order (`21-12-2026)).
+The default editor had Year-Month-Day order (`2026-12-20`).
+The Date/Time value editor was closed with Menu on each visit.
+
+The date-field pixels matched stock and guarded CFW in both editor
+formats. The complete cold S91 settings and date editor screenshots
+were also identical across both runs. The same guarded card booted
+with `enroll=0`. Resync returned 0 from the native zone setter and
+read back +540/+60. The cold native editor used the saved `03` format.
+
+| Capture | Stock JPEG Exif DateTimeOriginal | Guarded JPEG Exif DateTimeOriginal |
+|---|---|---|
+| Summer Time Off | 2026-12-20 23:25:18–20 | 2026-12-20 23:25:38 |
+| Summer Time On | 2026-12-21 00:26:46 | 2026-12-21 00:26:17 |
+| Same card after cold boot | 2026-12-21 00:25:45 | 2026-12-21 00:25:51–52 |
+
+Both sides saved seven JPEG/ARW pairs across these observations. The
+capture count per shutter hold varied between two and three. Original
+and warm media retained their hashes after cold capture, and each
+card's FAT32 copies matched. Both guarded off cycles audited a clean
+overlay with `00900001=1C02`, `00900000=3C00` and `01070040=03`.
+Guard-up, lever suspend and quit matched the warm NAND SHA-256
+`011d7692f97f0559e4b70fd140572e6014708cdf87e3c3abf8d98fe58a073844`
+and the cold NAND SHA-256
+`2c3f63fa61b79997db2a28ce7d4623e6a43c0148c4d430950e9be286851d598f`
+within their respective sessions. Local evidence is in
+`goal-s91-subchoices/` under emulator recovery.
