@@ -653,9 +653,9 @@ const OptBytes kMapHdmiRes[]  = { { 0, { 0x00 } }, { 1, { 0x05 } }, { 2, { 0x03 
 const OptBytes kMapHdmiCtl[]  = { { 0, { 0x01 } }, { 1, { 0x00 } } };                      // 0x01070046 (4 B)
 // Language: the group raw value is the stock language code (1 English, 2 French, 3 Spanish, 8 Portuguese,
 // 6 Chinese Traditional, 19 Arabic, 18 Korean, ...), not the row index of our list; the store byte is
-// a different code again. Measured pairs (m1 by option, sw2 for English):
+// a different code again. Measured pairs (menu/0014, including the Thai cold replay):
 const OptBytes kMapLanguage[] = { { 1, { 0x00 } }, { 2, { 0x02 } }, { 3, { 0x04 } }, { 8, { 0x06 } },
-                                  { 6, { 0x08 } }, { 19, { 0x09 } }, { 18, { 0x0A } } };   // 0x01070076
+                                  { 6, { 0x08 } }, { 19, { 0x09 } }, { 18, { 0x0A } }, { 21, { 0x0D } } }; // 0x01070076
 // Airplane Mode (boot/0029 s2): not a 0x107 property. libInfraAirplaneMode.so keeps it in Backup id
 // 0x014D0000 (1 byte, 01 = On): infra_airplane_mode_init reads it once at boot, infra_airplane_mode_sus
 // writes it only at the power-off (suspend). The reloaded store therefore holds the card value written by
