@@ -975,6 +975,31 @@ passed. The tested binary is
 `build-linux-acc/qemu-system-arm.ab6a319` (MD5
 `9683de7968befc214499b2f0b275e1ab`).
 
+#### Boot readiness under concurrent regression load
+
+A stock `893ee48` run used a clean NAND clone, the indexed
+`rotate-stock.img` clone and deterministic SMP with no USB
+host. The shell replied at 114 host seconds while all
+640 × 480 boot and MENU samples remained black. At a later
+monitor checkpoint, HMP reported a running VM with ch53
+pointing to `0x8f758000` and zero panel video control and ch51
+pointer (`0xf3440140`, `0xf3441220`). The scripted MENU
+sequence left Backup `01070030` at five minutes. It reached
+no APO or HOT wake.
+
+The virtual SD switch and block insert/eject checks passed.
+After the shot-counter wait expired at 682 host seconds,
+the physical shutter path saved a new JPEG at 703 seconds.
+The final offline check found two new complete JPEG/ARW
+pairs and verified both FAT32 copies and all four seed files.
+Both new JPEGs decoded at 5456 × 3064 and both ARWs unpacked
+at 5504 × 3656. Scripts that start menu input as soon as the
+shell responds can miss native readiness under load. A
+concurrent edit interrupted the running harness at its final
+check, so the terminal exit code cannot score the full suite.
+Captures and monitor samples are under
+`emulator-re-wake-untraced/` in local recovery.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
