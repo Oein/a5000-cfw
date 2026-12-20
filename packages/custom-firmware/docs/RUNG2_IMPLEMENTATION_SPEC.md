@@ -6348,3 +6348,16 @@ to quit. Both FAT copies, both guard headers and the empty overlay
 flush marker passed. Automatic prompt parity remains open.
 Evidence is in `state/recovery/goal-rung2-fresh-stock/` and
 `state/recovery/goal-rung2-native-fresh-db/`.
+
+A separate first-enrollment candidate opened the genuine native
+`view/ROOT` before ROOT_POWER_SW and STLREC (ARM MD5
+`a57ae0b788a8512293a992b045408465`). ROOT returned zero and the
+shooting view and custom UI ran, with zero available shots and
+no automatic database confirmation. Ejecting and reinserting
+the same card after ROOT was active produced a normal verified
+guard return (`away=2 back=2 vtok=2 vok=2`). The scene still
+showed zero shots and the card still contained only A5K. The
+NAND hash, FAT mirrors and clean flush marker passed. Opening
+ROOT is sufficient to advance native power handling in §7.49.128
+and the separate database notification still needs investigation.
+Evidence is in `state/recovery/goal-rung2-native-root-view/`.
