@@ -5352,3 +5352,35 @@ NAND. The source NAND hash remained `ae17d6a7c418…`. This boot has
 not yet been demonstrated with the emuNAND guard attached.
 Evidence is in `state/recovery/goal-rung2-native-mpr-db/` and
 `state/recovery/goal-rung2-native-mpr-db-kiki/`.
+
+#### 7.49.108 Native SD filesystem and RAM-guarded sole-owner startup (2026-12-20)
+
+The optional `MEDIA_FUSE_TEST` arm adds the stock
+`InfraFuFsys_Init` after media and salvage startup, before appFw.
+This follows the ordering of entries 92 and 99 in the native IMDB
+table. The ARM MD5 for the compared build was
+`b2ff658165e7dbc592ca0feeff343acc`.
+
+The first run loaded both the bridge and libfuse and detected
+`mmca10p1`. The bare Linux fixture had an empty `/android`, so
+the bridge had no mountpoint. Creating it after the initializer's
+wait had already elapsed left it unmounted. A matched fresh run
+created `/android/mnt/sdcard` inside a verified tmpfs before
+launch. The bridge then mounted `fuse.FuFsys` and returned the
+seeded `AVF_INFO`, `DCIM/100MSDCF`, `MP_ROOT` and `PRIVATE`
+directories. Read requests reached the SD controller. The two
+shell file-hash probes timed out, so this run establishes the
+mount and directory path. The OSD remained present. The SD image
+hash matched after quit and the disposable NAND changed.
+
+A separate fresh run loaded the existing strict, non-removable RAM
+shadow (ARM MD5 `2085c768878b37b2e6c73099656a4edf`) before
+starting the same host. It matched all 16 expected NAND leaves.
+The native OSD had 3,585 non-black pixels, Linux registered
+`mmca10p1`, and the host remained running at guest second 124 with
+im.elf absent. The guard reported one shadowed page and zero
+overflow. NAND and SD hashes matched from guard-up through QEMU
+quit. This RAM-guard check used the fixture without the FUSE
+mountpoint. SD-backed emuNAND was not activated in these
+replacement tests. Local evidence is in
+`state/recovery/goal-rung2-native-{fuse,fuse-ready,ram-guard}/`.

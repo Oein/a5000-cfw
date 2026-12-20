@@ -507,6 +507,9 @@ static int run_engine(int go) {
                 { "/usr/lib/libObj.so",              "InfraDatabase_Init" },
 #endif
                 { "/usr/lib/libObj.so",              "InfraSalvageStatus_Init" },
+#ifdef MEDIA_FUSE_TEST
+                { "/usr/lib/libInfraFuFsys.so",       "InfraFuFsys_Init" },
+#endif
 #endif
                 { 0, 0 }
             };
