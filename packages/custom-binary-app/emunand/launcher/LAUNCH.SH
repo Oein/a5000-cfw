@@ -157,6 +157,7 @@ usbmode() {
     case "$v" in *data:*,*) ;; *) return 1 ;; esac
     v=${v##*data:}
     v=${v%%,*}
+    case "$v" in *[![:space:]0-9]*) return 1 ;; esac
     set -- $v
     [ $# -eq 1 ] || return 1
     printf '%s\n' "$1"
