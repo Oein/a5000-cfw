@@ -477,7 +477,7 @@ with `01070144=00000000`. Guarded NAND SHA-256
 and QEMU quit. Artifacts are under
 `gallery-focus-integration/part2c-s33-wind/` in emulator recovery.
 
-### 6.12 The native Movie P panel buffer
+### 6.13 The native Movie P panel buffer
 
 A passive QEMU comparison kept the §6.11 recording options, kit lens, and
 `cxd90014-aif.lv-source=bars`. Physical controls selected Movie Program Auto
