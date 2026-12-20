@@ -43,10 +43,10 @@
 <rect x="458" y="358" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="358" width="312" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="369" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">78%</text>
-<text x="28" y="399" fill="#e6edf3" font-size="12.5">Memory  ·  DMM allocator</text>
+<text x="28" y="399" fill="#e6edf3" font-size="12.5">Memory  ·  DMM dispatch and 20 configured extents verified</text>
 <rect x="458" y="388" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="388" width="260" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="399" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">65%</text>
+<rect x="458" y="388" width="272" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="399" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">68%</text>
 <text x="28" y="429" fill="#e6edf3" font-size="12.5">Connectivity  ·  network  ·  Wi-Fi</text>
 <rect x="458" y="418" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="418" width="340" height="14" rx="7" fill="#3fb950"/>
