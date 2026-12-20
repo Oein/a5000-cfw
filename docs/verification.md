@@ -4,6 +4,9 @@ The [Card CFW acceptance report](RE/boot/0029.%20card-cfw-final-acceptance-emula
 and [replacement CFW implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md)
 contain the individual test results. The [RE index](RE/README.md) links reports by subsystem.
 
+For the shooting display and how to enable its detailed view, see
+[All Info and the DISP cycle](RE/display/0016.%20stock-shooting-marks-inventory.md#12-all-info-layout).
+
 The [progress chart](assets/re-progress.svg) gives qualitative estimates. An RE
 item reaches 100% after its causal chain is traced end to end and its behaviour
 is verified. The [depth ledger](RE/subsystems/0006.%20re-depth-ledger-and-d2a-program.md)
