@@ -37,8 +37,8 @@
 <text x="912" y="309" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">93%</text>
 <text x="28" y="339" fill="#e6edf3" font-size="12.5">Boot  ·  persistence  ·  recovery invariant</text>
 <rect x="458" y="328" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="328" width="300" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
+<rect x="458" y="328" width="308" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">77%</text>
 <text x="28" y="369" fill="#e6edf3" font-size="12.5">Display  ·  compositing (Rigel/VDF)  ·  OSD</text>
 <rect x="458" y="358" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="358" width="312" height="14" rx="7" fill="#56d364"/>
@@ -61,10 +61,10 @@
 <rect x="458" y="526" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="526" width="360" height="14" rx="7" fill="#3fb950"/>
 <text x="912" y="537" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
-<text x="28" y="567" fill="#e6edf3" font-size="12.5">Input  ·  ADC ladder  ·  GPIO  ·  lens (E-mount HLE)</text>
+<text x="28" y="567" fill="#e6edf3" font-size="12.5">Input  ·  ADC ladder and orientation  ·  GPIO  ·  lens</text>
 <rect x="458" y="556" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="556" width="340" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="567" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
+<rect x="458" y="556" width="356" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="567" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">89%</text>
 <text x="28" y="597" fill="#e6edf3" font-size="12.5">Live-view pipeline  ·  CamCore / AIF / VDF</text>
 <rect x="458" y="586" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="586" width="300" height="14" rx="7" fill="#56d364"/>
@@ -123,7 +123,7 @@
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
 <text x="181" y="1071" fill="#e6edf3" font-size="12">FAT32/exFAT guard · native enrollment and cold reentry · HDMI MP4 and CEC · selected-file zoom</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · input/0005 · movie/0003 · focus/0004 · subsystems/0012 · replacement spec</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · input/0005 · sensor/0001 · movie/0003 · focus/0004 · replacement spec</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>
