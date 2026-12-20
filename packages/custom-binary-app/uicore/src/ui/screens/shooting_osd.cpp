@@ -676,41 +676,73 @@ private:
         g.text(c, valueFont, valueLeft + (align > 0 ? align : 0), base, value, kWhite);
     }
 
-    static bool hasDetailMarks(const CameraState &s) {
-        return s.autoFramed || s.focusMagnifier || s.imageDatabaseError;
+    enum { INFO_ROWS = 7, DETAIL_PANELS = 2 };
+
+    static void fitDetailValue(const Gfx &g, int font, char *value, int width) {
+        if (g.textWidth(font, value) <= width) return;
+        const size_t size = strlen(value);
+        size_t len = size > 3 ? size - 2 : 0;
+        while (len) {
+            do { --len; } while (len && (static_cast<unsigned char>(value[len]) & 0xc0) == 0x80);
+            memcpy(value + len, "...", 4);
+            if (g.textWidth(font, value) <= width) return;
+        }
+        value[0] = 0;
     }
 
-    // The settings the stock's all-info display shows besides the two rows every display has. Text = the menu row's
-    // own value, read once a second while this display is up.
+    // All Info keeps the centre open for the live image and AF frame. The two
+    // panels keep labels, values and baselines aligned even when fields are absent.
     void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s, App &app, long now) {
-        enum { LEFT = 6, N = 12 };
-        static const struct { const char *key, *name; } kInfo[N] = {
-            { "focus-area", 0 }, { "metering", 0 }, { "face-detect", "얼굴" }, { "lock-on-af", "Lock-on" }, { "flash-mode", 0 }, { "flash-comp", "플래시" },
-            { "white-balance", 0 }, { "dro-hdr", "DRO" }, { "creative-style", "스타일" }, { "picture-effect", "효과" },
-            { "movie-format", 0 }, { "movie-rec", 0 },
+        enum { PANEL_WIDE = 212, TOP = 155, HEIGHT = 203, INSET = 10, ROW_H = 24, FONT = GF_UI_19 };
+        static const struct { const char *key, *label; } fields[DETAIL_PANELS][INFO_ROWS] = {
+            {{ "focus-area", "초점 영역" }, { "face-detect", "얼굴 감지" }, { "lock-on-af", "Lock-on AF" },
+             { "pre-af", "사전 AF" }, { "af-illuminator", "AF 보조광" }, { "flash-mode", "플래시" },
+             { "flash-comp", "플래시 보정" }},
+            {{ "metering", "측광" }, { "white-balance", "WB" }, { "dro-hdr", "DRO/HDR" },
+             { "creative-style", "스타일" }, { "picture-effect", "효과" }, { "movie-format", "영상 형식" },
+             { "movie-rec", "영상 화질" }},
         };
+        static const char *const titles[DETAIL_PANELS] = { "초점 / 플래시", "이미지 / 영상" };
         if (now - infoAt_ >= 1000) {
             infoAt_ = now;
-            for (int i = 0; i < N; i++) {
-                const int item = menuItemIndex(kInfo[i].key), o = app.model().readOption(item);
-                info_[i] = o >= 0 && o < kMenuItems[item].nOpts ? kMenuItems[item].opts[o].label : 0;
+            for (int p = 0; p < DETAIL_PANELS; ++p) {
+                for (int i = 0; i < INFO_ROWS; ++i) {
+                    const int item = menuItemIndex(fields[p][i].key);
+                    const int option = app.model().readOption(item);
+                    info_[p][i] = item >= 0 && option >= 0 && option < kMenuItems[item].nOpts
+                        ? kMenuItems[item].opts[option].label : 0;
+                }
             }
         }
-        char t[96];
-        const int left = s.smile.sensitivity >= 0 ? 72 : 20;
-        for (int i = 0; i < N; i++) {
-            if (!info_[i] || (i >= 10 && s.movieState != MOVIE_IDLE)) continue;
-            const bool right = i >= LEFT, off = !strcmp(info_[i], "끔");
-            const bool named = kInfo[i].name && (off || strcmp(kInfo[i].key, "dro-hdr"));   // "DRO 끔", but "D-R 최적화: 자동"
-            if (i == LEFT) {
-                char ab[16] = {}, gm[16] = {};
-                if (s.whiteBalanceAB != 0) snprintf(ab, sizeof ab, " AB%+d", s.whiteBalanceAB);
-                if (s.whiteBalanceGM != 0) snprintf(gm, sizeof gm, " GM%+d", s.whiteBalanceGM);
-                if (s.whiteBalanceKelvin > 0) snprintf(t, sizeof t, "%dK%s%s", s.whiteBalanceKelvin, ab, gm);
-                else snprintf(t, sizeof t, "%s%s%s", info_[i], ab, gm);
-            } else snprintf(t, sizeof t, "%s%s%s", named ? kInfo[i].name : "", named ? " " : "", info_[i]);
-            const int y = (hasDetailMarks(s) ? 174 : 150) + i % LEFT * 28;
-            g.text(c, GF_UI_20, right ? PANEL_W - dp(10) - g.textWidth(GF_UI_20, t) : left, y, t, kWhite);
+
+        for (int p = 0; p < DETAIL_PANELS; ++p) {
+            const int x = p == 0 ? (s.smile.sensitivity >= 0 ? 64 : 16) : PANEL_W - PANEL_WIDE - 16;
+            const int right = x + PANEL_WIDE - INSET;
+            c.fillRect(x, TOP, PANEL_WIDE, HEIGHT, rgba(13, 18, 24, 202));
+            c.fillRect(x, TOP, PANEL_WIDE, 29, rgba(13, 18, 24, 235));
+            g.text(c, FONT, x + INSET, TOP + 20, titles[p], kWhite, false);
+            c.fillRect(x + INSET, TOP + 29, PANEL_WIDE - INSET * 2, 1, rgba(255, 255, 255, 52));
+            for (int i = 0; i < INFO_ROWS; ++i) {
+                char value[100] = {};
+                const char *option = info_[p][i];
+                if (p == 1 && i == 1 && (option || s.whiteBalanceKelvin > 0)) {
+                    char ab[16] = {}, gm[16] = {};
+                    if (s.whiteBalanceAB) snprintf(ab, sizeof ab, " AB%+d", s.whiteBalanceAB);
+                    if (s.whiteBalanceGM) snprintf(gm, sizeof gm, " GM%+d", s.whiteBalanceGM);
+                    if (s.whiteBalanceKelvin > 0)
+                        snprintf(value, sizeof value, "%dK%s%s", s.whiteBalanceKelvin, ab, gm);
+                    else snprintf(value, sizeof value, "%s%s%s", option, ab, gm);
+                } else if (option && !(p == 1 && i >= 5 && s.movieState != MOVIE_IDLE)) {
+                    snprintf(value, sizeof value, "%s", option);
+                }
+                if (!value[0]) continue;
+                const char *label = fields[p][i].label;
+                const int y = TOP + 49 + i * ROW_H;
+                const int room = right - x - INSET - g.textWidth(FONT, label) - 8;
+                fitDetailValue(g, FONT, value, room);
+                g.text(c, FONT, x + INSET, y, label, rgb(190, 201, 214), false);
+                g.text(c, FONT, right - g.textWidth(FONT, value), y, value, kWhite, false);
+            }
         }
     }
 
@@ -1565,7 +1597,7 @@ private:
     int    disp_;
     long   histogramAt_;
     long   infoAt_;                     // all-info display: last read of the menu values
-    const char *info_[12];
+    const char *info_[DETAIL_PANELS][INFO_ROWS];
     bool   histogramVisible_;
     long   exposureGuideUntil_;
     unsigned histogram_[LUMA_HISTOGRAM_BINS];

@@ -28,6 +28,7 @@ public:
     int readInfo(int *, int *, int) { return 0; }
     bool readState(CameraState *out) { *out = state; return true; }
     int readSettingOption(int) { return 0; }
+    void readSmile(SmileMeter *out) { *out = state.smile; }
 };
 
 void checkLabel(const Canvas &actual, const Gfx &gfx, int font, int x, int baseline,
@@ -91,14 +92,39 @@ int main() {
     screen->onAction(ACT_DELETE, 1, app);
     screen->draw(canvas, app);
     const char *wb = "4000K AB+2 GM-3";
-    const int wbX = PANEL_W - 17 - gfx.textWidth(GF_UI_20, wb);
-    checkLabel(canvas, gfx, GF_UI_20, wbX, 174, wb, rgb(255, 255, 255), true);
+    const int wbX = PANEL_W - 26 - gfx.textWidth(GF_UI_19, wb);
+    const int wbBaseline = 228;
+    auto checkDetail = [&](const char *value, int x) {
+        Canvas expected;
+        expected.clear(rgba(0, 0, 0, 0));
+        gfx.text(expected, GF_UI_19, x, wbBaseline, value, rgb(255, 255, 255), false);
+        int pixels = 0;
+        for (int i = 0; i < PANEL_W * PANEL_H * 4; i += 4) {
+            if (expected.pixels()[i + 3] != 255) continue;
+            assert(!std::memcmp(canvas.pixels() + i, expected.pixels() + i, 4));
+            ++pixels;
+        }
+        assert(pixels > 0);
+    };
+    checkDetail(wb, wbX);
+    auto alphaAt = [&](int x, int y) { return canvas.pixels()[(y * PANEL_W + x) * 4 + 3]; };
+    assert(alphaAt(18, 157) >= 235);
+    assert(alphaAt(320, 157) == 0);
+    assert(alphaAt(PANEL_W - 17, 157) >= 235);
+
+    camera.state.smile.sensitivity = 1;
+    app.model().refreshAfFrames();
+    screen->draw(canvas, app);
+    assert(alphaAt(18, 157) == 0);
+    assert(alphaAt(66, 157) >= 235);
+    camera.state.smile.sensitivity = -1;
+    app.model().refreshAfFrames();
 
     camera.state.whiteBalanceAB = camera.state.whiteBalanceGM = 0;
     assert(app.model().refresh());
     screen->draw(canvas, app);
-    const int wbCentered = PANEL_W - 17 - gfx.textWidth(GF_UI_20, "4000K");
-    checkLabel(canvas, gfx, GF_UI_20, wbCentered, 174, "4000K", rgb(255, 255, 255), true);
+    const int wbCentered = PANEL_W - 26 - gfx.textWidth(GF_UI_19, "4000K");
+    checkDetail("4000K", wbCentered);
     camera.state.has[SET_EXPOSURE_MODE] = true;
     camera.state.v[SET_EXPOSURE_MODE] = 16;
     assert(app.model().refresh());
@@ -116,6 +142,18 @@ int main() {
     screen->onAction(ACT_NAV_DOWN, 1, app);
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_21, 51, 399, "Av", rgb(255,255,255), true);
+    delete screen;
+
+    camera.state.monitorDisplayMask = (1u << DISP_COUNT) - 1;
+    assert(app.model().refresh());
+    screen = createShootingScreen();
+    for (int i = 0; i < DISP_COUNT; ++i) {
+        screen->draw(canvas, app);
+        assert((alphaAt(18, 157) >= 235) == (i == DISP_ALL_INFO));
+        screen->onAction(ACT_DELETE, 1, app);
+    }
+    screen->draw(canvas, app);
+    assert(alphaAt(18, 157) == 0);
     delete screen;
 
     camera.state = CameraState();
