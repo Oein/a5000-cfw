@@ -7602,3 +7602,36 @@ boot established the full handoff. The guarded bare host does not
 run the Android sender. The observation does not establish a safe
 replacement boot-completion owner or validate a recovery action.
 See [SD media service §12](../../../docs/RE/emulator/RE_SD_MEDIA_SERVICE.md#12-stock-sender-for-the-scalarboot-completion).
+
+#### 7.49.159 — Still S and Movie A/S in one replacement session
+
+The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
+Gallery UI `bad12c5c60d3…` ran in QEMU `8928368` on a disposable
+copy of the twelve-media pre-enrolled FAT32 fixture from
+§7.49.121. The tracked staging command at `467bb3b` returned
+success through the native SD gate, watcher and UI startup without
+reconnecting. Physical keys opened the custom shooting-mode grid
+and selected still S, Movie A and Movie S in sequence. The native
+camera view readbacks reached function modes 5, 15 and 16,
+respectively. The same replacement process owned all three modes.
+
+Still S showed 1/640 on the panel. Physical shutter saved two
+RAW+JPEG pairs. Both 5456 × 3632 JPEGs recorded Exif
+ExposureProgram 4 and ExposureTime 1/640, and both 5504 × 3656
+ARWs unpacked successfully. The MOVIE key started and finalized
+`MAH06494.MP4` in Movie A and `MAH06495.MP4` in Movie S, with
+one THM each. Strict MP4 decode returned 285 and 75 H.264 frames
+at 1440 × 1080, and 445 and 117 AAC frames, respectively.
+The Movie OSD and recorder transitions were visible; Movie
+live-view pixels remain outside this verification. A host
+screendump file became visible after its first decode attempt
+during Movie A. A later screenshot showed REC at 0:05, after
+which a single physical MOVIE press closed that recording.
+
+The guard retained its original nonce and clean monitored state
+as the physical lever reached native suspend and the board
+dropped DDR through NOHOT. NAND matched its preboot SHA-256 at
+guard-up, suspend and quit. All twelve seed media files were
+byte-identical. Both FAT mirrors and both headers validated and
+the flush marker was clear. Evidence is in
+`state/recovery/goal-rung2-shutter-modes/`.
