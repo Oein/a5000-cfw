@@ -5032,3 +5032,29 @@ worker and rescanned until all three media libraries were present.
 The compared traces are in local recovery
 `goal-rung2-bind-now/` as `stock-notify-mount.trace` and
 `sole-native-notify-rescan.trace`.
+
+#### 7.49.98 Stock MediaMount initialization order alone leaves the SD idle (2026-12-20)
+
+The MEDIA_STACK host now initializes InfraMediaMount before
+InfraMediaDetect, matching the stock stage-i order. The test changed
+only the order of those native initializers from §7.49.96. It used
+a new copy of the same seeded SD and the sole-owner NAND, a verified
+tmpfs for staging, and the 8928368 emulator. The guest verified host
+MD5 `e218e9811c9af9a3e0cdec10b8b202ef`.
+
+The owner reached STLREC and reported matching native configuration
+aliases. All six scenario snapshots had substate 0, state 0x0a and
+an empty pending vector. Linux reported ENXIO when opening
+`/dev/mmca`. The trace recorded zero SDHCI command submissions
+through QEMU quit, despite the board reporting the inserted card at
+`0xf2915010`. ch53 remained zero and the 640×480 capture was black.
+The sole-owner NAND and SD hashes matched their inputs after quit.
+
+A separate stock clone with the same seeded card and SDHCI trace
+configuration showed normal card setup commands beginning with
+CMD52, CMD0 and CMD8, and 169 observed SDHCI command submissions.
+Its native FuFsys mount was present, ch53 was configured and the
+captured panel contained 23,168 non-black pixels. Stock reached
+native suspend. The remaining difference is upstream of SDHCI
+commands and needs the native mount request or its producer.
+Evidence is under `state/recovery/goal-rung2-mount-first/`.

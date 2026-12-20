@@ -464,8 +464,8 @@ static int run_engine(int go) {
             static const struct { const char *lib; const char *sym; } med[] = {
                 { "/usr/lib/libInfraMediaCommon.so", "mcmn_init" },
                 { "/usr/lib/libInfraFsys.so",        "InfraFsys_Init" },
-                { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init" },
                 { "/usr/lib/libInfraMediaMount.so",  "InfraMediaMount_Init" },
+                { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init" },
                 { 0, 0 }
             };
             int mi;
