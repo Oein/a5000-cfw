@@ -6859,6 +6859,48 @@ decoded and remained byte-identical across the cold boot.
 Evidence is in `state/recovery/goal-rung2-native-away-settings/`
 and `state/recovery/goal-rung2-native-away-settings-cold/`.
 
+#### 7.49.140 — Interrupted MP4 recording and native card return
+
+The replacement-shutdown host `afea84ea14b4f4a85a2f8e431b824306`
+used a disposable clone of the enrolled §7.49.121 card and the
+same MP4 recorder model as `movie/0003`'s stock/guarded control.
+The QEMU binary was `225ab747…`, in Manual mode with the kit lens
+and the existing YC, AVC, MP4-spans and SA3 AAC fixture options.
+Physical MOVIE entered REC, and the guard reported clean UP.
+Fourteen native AVC input probes had fired when eject was sent.
+The LCD showed `REC 0:00` before the eject and `CARD AWAY` after
+the native recorder left REC. The sample source was the emulator
+model. A read-only walk of the ejected backing image found only
+the preexisting MP4 and THM, without a new or truncated movie
+directory entry. This observation is limited to the short REC window.
+
+The same card returned under the same nonce and owner and watcher
+PIDs, with `away=1 back=1 vtok=1 vok=1` and clean UP. The native
+screen nevertheless asked to format the card. Cancel exposed the
+invalid-card message, which stayed through ordinary half-shutter,
+MOVIE and MENU. There was no new AVC work and the image-database
+menu was inaccessible. A second same-card eject/insert incremented
+`vtok` and `vok` to 2 and returned to clean UP, but repeated the
+Format prompt. No Format command was accepted. The A5K files were
+readable through FuFsys. Before any attempted media recovery and
+again after quit, the twelve prior files were byte-identical, the
+FAT copies agreed and the overlay flush marker was clear. NAND
+matched its pre-boot hash through quit.
+
+The stock twin ran the same movie fixture and SD seed, with sixteen
+native AVC inputs before eject. Its outside-guest ejected-card
+walk likewise showed no new interrupted movie entry. On the same
+card's return, stock instead offered Recover Data and then its
+separate confirmation. Both confirmations were accepted on the
+disposable stock card. It returned to shooting and still listed
+only the old MP4/THM. A fresh recording then saved
+`MAH06493.MP4` (63,439 bytes) and a THM. Strict decode yielded 45
+1440 × 1080 H.264 frames and 70 AAC frames. All twelve existing
+media files still matched, the FAT mirrors agreed and the overlay
+flush marker remained clear. This distinguishes the replacement
+hot-return behavior from the stock data-recovery path in the
+matched early-eject probes.
+
 #### 7.49.141 — Re-enter guarded CFW after stock cold wake
 
 The §7.49.137 combined ARM build
