@@ -24,7 +24,10 @@ Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/pla
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)
 void    nfcService(App &app);       // per-frame: a phone tap opens the one-touch screen from anywhere
-Screen *createMenuScreen();         // M2 cascade main menu (src/ui/screens/menu_cascade.cpp)     // M1 shooting OSD (src/ui/screens/shooting_osd.cpp)
+// M2 cascade main menu (src/ui/screens/menu_cascade.cpp). atShootMode: open on the "Shoot Mode" row.
+Screen *createMenuScreen(bool atShootMode = false);
+struct CameraState;
+const char *shootModeLabel(const CameraState &s);   // name of the present mode, 0 if not read yet (shooting_osd.cpp)
 Screen *createKeyConfigScreen();    // Custom Key settings (src/ui/screens/key_config.cpp)
 
 } // namespace uicore

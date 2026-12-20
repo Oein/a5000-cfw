@@ -37,6 +37,9 @@ public:
     bool saveScreenshot(const char *path);
     void pushScreen(Screen *s);
     void popScreen() { popPending_ = true; }     // deferred: applied after the current dispatch
+    // The menu row "Shoot Mode": the menu closes and the shooting screen opens its mode grid.
+    void openModeGrid() { modeGrid_ = true; popPending_ = true; }
+    bool takeModeGrid() { bool r = modeGrid_; modeGrid_ = false; return r; }
 
     Canvas       &canvas() { return *canvas_; }
     CameraControl *camera() { return plat_.camera; }
@@ -87,6 +90,7 @@ private:
     int       infoN_;
 
     bool      popPending_;
+    bool      modeGrid_;
     bool      stop_;
     unsigned  frame_;
     long      lastDrawMs_, lastPresentMs_;   // split of the last render (slow-iteration log, input/0004)

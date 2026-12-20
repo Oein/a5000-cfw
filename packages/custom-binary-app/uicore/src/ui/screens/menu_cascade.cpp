@@ -270,7 +270,7 @@ void prettyOf(const char *raw, char *out, int n) {
 
 class MenuScreen : public Screen {
 public:
-    MenuScreen() : focus_(0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
+    explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
@@ -279,7 +279,10 @@ public:
         }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
         prepGen_ = 0; rowMode_ = -1; app_ = 0; memset(fresh_, 0, sizeof fresh_);
+        for (int g = 0; atShootMode && g < nGroups(0); g++)
+            for (int i = 0; i < nItems(0, g); i++) if (isShootMode(itemIdx(0, g, i))) { group_ = g; item_ = i; }
     }
+    static bool isShootMode(int idx) { return !strcmp(kMenuItems[idx].key, "shoot-mode"); }
     const char *title() const { return "MENU"; }
     Context context() const { return CTX_MENU; }
 
@@ -343,7 +346,11 @@ public:
     void valueText(int idx, char *out, int n) const {
         ensure(idx);
         const MenuItem &it = kMenuItems[idx];
-        if (it.type == MT_ACTION) { snprintf(out, n, "\xe2\x96\xb6"); return; }   // stock screen hand-off
+        if (it.type == MT_ACTION) {
+            const char *mode = isShootMode(idx) && app_ ? shootModeLabel(app_->model().state()) : 0;
+            snprintf(out, n, "%s", mode ? mode : "\xe2\x96\xb6");   // else: stock screen hand-off
+            return;
+        }
         if (it.type == MT_INFO) { snprintf(out, n, "%s", it.def[0] ? it.def : "--"); return; }
         if (it.type == MT_TODO) { snprintf(out, n, "\xe2\x80\x94"); return; }
         if (it.type == MT_EXP) {
@@ -436,6 +443,7 @@ public:
         int idx = curItem();
         const MenuItem &it = kMenuItems[idx];
         if (disabled(idx)) return;
+        if (isShootMode(idx)) { app.openModeGrid(); return; }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
         if (!openable(idx)) return;
         folderScope_ = false;
@@ -969,6 +977,6 @@ private:
 
 } // namespace
 
-Screen *createMenuScreen() { return new MenuScreen(); }
+Screen *createMenuScreen(bool atShootMode) { return new MenuScreen(atShootMode); }
 
 } // namespace uicore

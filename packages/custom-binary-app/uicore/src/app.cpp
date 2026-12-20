@@ -9,7 +9,7 @@ namespace uicore {
 
 App::App()
     : canvas_(0), nScreens_(0), count_(0), infoN_(0),
-      popPending_(false), stop_(false), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
+      popPending_(false), modeGrid_(false), stop_(false), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
 
 App::~App() {
     for (int i = 0; i < nScreens_; i++) delete screens_[i];
@@ -72,6 +72,7 @@ void App::dispatch(Action a, int value, int raw) {
     int sc0 = nScreens_;
     if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
         while (nScreens_ > 1) delete screens_[--nScreens_];
+        modeGrid_ = false;
     } else if (a != ACT_NONE && nScreens_ > 0) {
         screens_[nScreens_ - 1]->onAction(a, value, *this);
     }

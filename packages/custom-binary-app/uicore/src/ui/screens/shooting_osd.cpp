@@ -254,7 +254,7 @@ class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), histogramVisible_(false), exposureGuideUntil_(0),
-                       qbOpen_(false), qbSel_(0), modal_(MOD_NONE), modalSel_(0),
+                       qbOpen_(false), qbSel_(0), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
     Context context() const { return CTX_SHOOTING; }
@@ -283,11 +283,12 @@ public:
     void onAction(Action a, int value, App &app) {
         CameraModel &m = app.model();
         long now = app.nowMs();
+        takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         if (a == ACT_SHUTTER_HALF)  { m.halfShutter(value != 0); return; }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
         if (value == 0) return;                      // act on key down / repeat only
-        if (modal_ != MOD_NONE) { modalAction(a, m); return; }  // mode / drive picker grabs keys
+        if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
         if (qbOpen_) { quickBarAction(a, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
             case ACT_MOVIE_REC: m.toggleMovie(); break;
@@ -377,8 +378,17 @@ public:
     static int indexOf(const int *ord, int n, int v) { for (int i = 0; i < n; i++) if (ord[i] == v) return i; return 0; }
     bool bracketSel() const { return kDriveOrder[dSel_] == 2; }    // bracket forbids self-timer (Track A)
 
+    // The menu row "Shoot Mode" closes the menu and opens the grid here. A cancel goes back to that row, as in stock.
+    void takeModeGrid(App &app) {
+        if (!app.takeModeGrid()) return;
+        qbOpen_ = false;
+        openModal(MOD_MODE, app.model());
+        gridFromMenu_ = true;
+    }
+
     void openModal(int kind, CameraModel &m) {
         modal_ = kind;
+        gridFromMenu_ = false;
         const CameraState &st = m.state();
         if (kind == MOD_MODE) {
             modalSel_ = indexOf(kModeOrder, kModeOrderN, currentPick(st));
@@ -391,12 +401,13 @@ public:
         }
     }
 
-    void modalAction(Action a, CameraModel &m) {
-        if (modal_ == MOD_MODE) { modeGridAction(a, m); return; }
+    void modalAction(Action a, App &app, CameraModel &m) {
+        if (modal_ == MOD_MODE) { modeGridAction(a, app, m); return; }
         driveAction(a, m);
     }
 
     // the kModeOrder value of the camera's present mode
+    friend const char *shootModeLabel(const CameraState &s);
     static int currentPick(const CameraState &s) {
         int cur = 0; s.get(SET_EXPOSURE_MODE, &cur);
         if (s.modeMark == MODE_MARK_PANORAMA) return MODE_PICK_PANORAMA;
@@ -405,7 +416,7 @@ public:
     }
 
     // OptionPicker grid: dial/LEFT/RIGHT step sequentially, UP/DOWN move one grid row (same column).
-    void modeGridAction(Action a, CameraModel &m) {
+    void modeGridAction(Action a, App &app, CameraModel &m) {
         int n = kModeOrderN;
         switch (a) {
             case ACT_NAV_LEFT: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW:
@@ -427,7 +438,10 @@ public:
                 if (!m.setSetting(SET_EXPOSURE_MODE, v)) stockItem(m, "shoot-mode");
                 modal_ = MOD_NONE; break;
             }
-            case ACT_MENU: case ACT_BACK: modal_ = MOD_NONE; break;
+            case ACT_MENU: case ACT_BACK:
+                modal_ = MOD_NONE;
+                if (gridFromMenu_) app.pushScreen(createMenuScreen(true));
+                break;
             default: break;
         }
     }
@@ -499,6 +513,7 @@ public:
         const Gfx &g = app.gfx();
         const CameraState &s = app.model().state();
         long now = app.nowMs();
+        takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         c.clear(rgba(0, 0, 0, 0));                  // live view shows through
 
@@ -1360,6 +1375,7 @@ private:
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
+    bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu
     int    modalSel_;   // mode grid: selected index into kModeOrder
     int    dSel_, tSel_, dCol_;   // drive picker: drive row, timer row, active column (0=drive,1=timer)
 };
@@ -1367,5 +1383,10 @@ private:
 } // namespace
 
 Screen *createShootingScreen() { return new ShootingScreen(); }
+
+const char *shootModeLabel(const CameraState &s) {
+    int v = 0;
+    return s.get(SET_EXPOSURE_MODE, &v) ? modeLabelKo(ShootingScreen::currentPick(s)) : 0;
+}
 
 } // namespace uicore
