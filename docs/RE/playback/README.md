@@ -1,6 +1,6 @@
 # docs/RE/playback
 
-Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 7 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
+Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 8 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
 
 | No. | Title | One-line summary |
 |---|---|---|
@@ -11,6 +11,7 @@ Reverse engineering of the stock handling paths for playback (movie playback) an
 | 0005 | [avchd-playback-start](<0005. avchd-playback-start.md>) | Why AVCHD playback failed to start: the start code search unit at `0xF3490200` was missing, and the firmware refuses MBAFF. With both solved, a clip of field pictures plays to its end with AC-3 sound (`-M movie-play=on`). |
 | 0006 | [trick-play-field-bit](<0006. trick-play-field-bit.md>) | Why fast forward ended in System Error: the display start is aligned to a field bit of SYSV that the emulator held at 0. With the bit toggling, fast forward, rewind, slow play and steps work |
 | 0007 | [recorded-mp4-playback](<0007. recorded-mp4-playback.md>) | Why an MP4 recorded in the emulator stopped after 7 pictures: the recorder model called every picture an IDR (no `stss`) and gave exactly 30 fps. It now uses the firmware's own headers; recorded clips play to the end with fast forward |
+| 0008 | [avchd-thumbnail-in-the-av-index](<0008. avchd-thumbnail-in-the-av-index.md>) | Read-only rule from `STREAM/nnnnn.MTS` to its JPEG in `AVIN0001.INT`: mark number in the playlist = position in the index list, then a slot of `0x3000` bytes. Checked on cards with up to 9 clips, after deletion and rebuild, and on the stock screen. MP4 does not use the file. Open: more than one playlist |
 | — | [movie/0003 §2](../movie/<0003. record-dataflow-and-playback-paths.md>) | **D3** two-path split: Path A on-camera gallery = `ObjPlayerMprAcsr::PlayMovie/PlayStillSingle`→libmpr/AviMMgr→ch51 (intra-im.elf, no SDCom); Path B = SDCom Player factory `Decode/Display/Record/DetectFace` (still-only, category 5). **Movie playback: zero SDCom surface** (precise negative) |
 
 ## Key conclusions (summary)
