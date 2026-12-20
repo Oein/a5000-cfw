@@ -7310,9 +7310,12 @@ held back three early host opens (ROOT, ROOT_POWER_SW, STLREC), serviced
 the existing launcher queue, and waited up to 35 guest seconds. The
 same ScalarBoot observer registered. It received no completion callback,
 function mode stayed 0, and native SD handoff did not complete. That
-build could not reach REC. Probes of stock's exported `ABT_set_state`
-and im.elf's mapped `osal_snd_msg` did not identify a sender for the
-observed completion. The outstanding dependency is the native startup
+build could not reach REC. The stock `ABT_set_state` probe did not
+identify a sender for the observed completion. The earlier userspace
+probe at `libosal_uipc+0x2b18` landed inside `get_bsem`. The archived
+library matches the live stock library (MD5
+`166cae663b51de3d2e5ca85a68391898`) and exports `osal_snd_msg` at
+Thumb entry `0x421d` (instruction address `0x421c`). The outstanding dependency is the native startup
 service that supplies this message. A read-only trace at the resource
 queue producer, correlated with the recipient callback during stock
 boot, could identify which native startup owner the replacement lacks.
