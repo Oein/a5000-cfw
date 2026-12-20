@@ -717,7 +717,7 @@ public:
         // Zoom: kind and magnification, and the bar position. With a power zoom lens the stock bar has an optical and an
         // electronic half (0x403 = 0); otherwise the whole bar is electronic zoom.
         int kind = 0, mag = 0, elec = 0, opt = 0, lens = 0;
-        if (eng_->readModelParam("@M00B", 7, 0x2E2, &kind) && kind >= 1 && kind <= 3 && eng_->readModelParam("@M00B", 7, 0x401, &mag) && mag >= 100) {
+        if (readZoomKind(&kind) && kind >= 1 && kind <= 3 && eng_->readModelParam("@M00B", 7, 0x401, &mag) && mag >= 100) {
             out->zoomKind = kind;
             out->zoomMag10 = mag < 110 ? 11 : mag / 10;
         }
@@ -726,6 +726,8 @@ public:
             (!power || (eng_->readModelParam("@M00B", 7, 0x10F, &opt) && opt >= 0 && opt <= 31)))
             out->zoomPermille = power ? opt * 500 / 31 + elec * 500 / 15 : elec * 1000 / 15;
     }
+    bool readZoomKind(int *kind) { return eng_->readModelParam("@M00B", 7, 0x2E2, kind); }
+
     static int sceneOf(int who, int what, int how, int proc) {
         static const unsigned char kAlone[8] = { 0, 0, SCENE_BACKLIGHT, SCENE_LANDSCAPE, SCENE_NIGHT, SCENE_LOW_LIGHT, SCENE_MACRO, SCENE_SPOTLIGHT };
         if (what < 1 || what > 7) return SCENE_NONE;
@@ -793,7 +795,12 @@ public:
         }
         af_.state = state;
         if (state == 1) eng_->readModelParam("@M00F", 6, 0x107, &af_.mask);       // the mask can follow the state
-        if (shown) afN_ = afFrames(af_, afOut_, uicore::AF_FRAMES_MAX - 2);
+        // At Digital Zoom the stock shooting view still supplies the dashed AF perimeter
+        // through the native overlay. Its Center model value must not add our small box.
+        int zoomKind = 0;
+        const bool nativeDigitalFrame = shown && af_.area == 2 &&
+                                        readZoomKind(&zoomKind) && zoomKind == 3 && eng_->viewIsNative();
+        if (shown && !nativeDigitalFrame) afN_ = afFrames(af_, afOut_, uicore::AF_FRAMES_MAX - 2);
         afN_ += afMark(af_, shown, now, afOut_ + afN_, uicore::AF_FRAMES_MAX - afN_);
         return afCopy(out, max);
     }
