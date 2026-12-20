@@ -1309,11 +1309,16 @@ static bool zj_scene_block(ZjOut *o, const ZjHdr *h, const ZjScene *scene,
  * With pa = 0 nothing is written (estimate).
  */
 static size_t zj_encode(CxdSaState *s, const ZjHdr *h, uint64_t pa,
-                        size_t cap, const ZjScene *panorama)
+                        size_t cap, const ZjScene *panorama,
+                        unsigned coefficient_limit, bool *buffer_full)
 {
     unsigned hmax = 1, vmax = 1;
     ZjOut o = { .pa = pa, .cap = cap };
     int pred[3] = { 0, 0, 0 };
+
+    if (buffer_full) {
+        *buffer_full = false;
+    }
 
     for (unsigned c = 0; c < h->ncomp; c++) {
         hmax = MAX(hmax, h->hs[c]);
@@ -1323,7 +1328,8 @@ static size_t zj_encode(CxdSaState *s, const ZjHdr *h, uint64_t pa,
     unsigned my = DIV_ROUND_UP(h->h, 8 * vmax);
     unsigned q0 = h->q[h->tq[0]][0] ? h->q[h->tq[0]][0] : 1;
     ZjScene scene = { .width = h->w, .height = h->h,
-                      .grid_width = 5504, .grid_height = 3656 };
+                      .grid_width = 5504, .grid_height = 3656,
+                      .coefficient_limit = coefficient_limit };
     bool pipeline = !panorama && s && s->jpeg_pipeline &&
         cxd_aif_pipeline_still(s->pipeline_aif, &scene.source);
     if (pipeline) {
@@ -1385,6 +1391,9 @@ static size_t zj_encode(CxdSaState *s, const ZjHdr *h, uint64_t pa,
     zj_byte(&o, 0xFF);
     zj_byte(&o, 0xD9);
     zj_flush(&o);
+    if (buffer_full) {
+        *buffer_full = o.full;
+    }
     return o.full ? 0 : o.n;
 }
 
@@ -1469,8 +1478,21 @@ static void zj_jpeg(CxdSaState *s, uint64_t cb, unsigned type)
         found = h.w && h.h;
     }
     if (found) {
+        size_t scan_cap = cap > o ? cap - o : 0;
+        bool buffer_full;
         n = zj_encode(s, &h, type == 0x19 ? 0 : opa + o,
-                      cap > o ? cap - o : 0, NULL);
+                      scan_cap, NULL, 0, &buffer_full);
+        /*
+         * The stock thumbnail buffer is smaller than some scene scans.
+         * Keep the same tables and color while dropping higher coefficients.
+         * Restrict the retry to the 160x120 still thumbnail.
+         */
+        if (type == 0x16 && h.w == 160 && h.h == 120 && s->jpeg_scene) {
+            for (unsigned limit = 32; !n && buffer_full && limit; limit /= 2) {
+                n = zj_encode(s, &h, opa + o, scan_cap, NULL, limit,
+                              &buffer_full);
+            }
+        }
     }
     trace_cxd_sa_jpeg(s->index, type, h.w, h.h, (uint32_t)(opa + o),
                       (uint32_t)n, rpt);
@@ -1486,7 +1508,7 @@ static void zj_estimate(CxdSaState *s, uint64_t cb)
 
     zj_command_hdr(cb, &h);
     if (h.w && h.w <= UINT16_MAX && h.h) {
-        n = zj_encode(NULL, &h, 0, SIZE_MAX, NULL);
+        n = zj_encode(NULL, &h, 0, SIZE_MAX, NULL, 0, NULL);
     }
     trace_cxd_sa_jpeg(s->index, 0x1B, h.w, h.h, 0, (uint32_t)n, rpt);
     zj_report(rpt, n, n);
@@ -1529,7 +1551,7 @@ static void zj_sort(CxdSaState *s, uint64_t cb)
                 unsigned limit = 64;
                 do {
                     panorama.coefficient_limit = limit;
-                    n = zj_encode(s, &h, zj_pa(out), cap, &panorama);
+                    n = zj_encode(s, &h, zj_pa(out), cap, &panorama, 0, NULL);
                     if (n || !vertical_pano || limit == 1) {
                         break;
                     }
@@ -1545,7 +1567,7 @@ static void zj_sort(CxdSaState *s, uint64_t cb)
                 }
             }
         } else {
-            n = zj_encode(s, &h, zj_pa(out), cap, NULL);
+            n = zj_encode(s, &h, zj_pa(out), cap, NULL, 0, NULL);
         }
     }
     trace_cxd_sa_jpeg(s->index, 0x1A, h.w, h.h, (uint32_t)zj_pa(out),

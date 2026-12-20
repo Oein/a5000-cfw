@@ -1320,3 +1320,30 @@ The two JPEG dimensions match the camera's measured 16:9 size list.
 The CFW gallery went from 21 to 24 entries. Both FAT copies matched, the
 original media kept the same bytes, and the base NAND SHA-256 was identical
 at guard-up, lever suspend and quit.
+
+## 9. RGB scene thumbnail capacity in Fine S
+
+With the opt-in RGB scene source on `8928368`, stock Fine S reached
+the 2736×1536 strips and encoded its 1920×1080 preview. The 160×120
+thumbnail returned status `0x80` and zero scan bytes. The stock JPEG
+task stopped before the main image sort and saved no file.
+
+The stock command supplied a capacity of `0x4800` with output offset
+`0x4D`, leaving 18,355 bytes for the scan. A host replay parsed the
+same thumbnail header and encoded the scene to 20,311 bytes with open
+capacity. The bounded replay returned zero. Limiting the scan to the
+first 32 coefficients per block reduced it to 14,738 bytes with the
+same stock header and color sampling.
+
+The QEMU encoder now retries an overflowing scene-enabled thumbnail
+with progressively fewer high-frequency coefficients. It reports the
+size of the successful scan and keeps the original path for thumbnails
+that fit. A fresh stock capture with the same fixture wrote a 14,738-byte
+thumbnail, completed the native main-image sort and saved a JPEG that
+FFmpeg decoded at 2736×1536. Evidence is under
+`gallery-focus-integration/picture-effect/` in local emulator recovery.
+
+Stock Effect Off and High Contrast Mono both saved on this candidate.
+Their compressed scan and decoded RGB bytes matched. The opt-in
+`jpeg-scene` source supplies RGB directly to the HLE encoder, so this
+fixture leaves the rendered Picture Effect response open.
