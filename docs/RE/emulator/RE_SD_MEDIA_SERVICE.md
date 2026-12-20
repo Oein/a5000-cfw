@@ -240,16 +240,56 @@ So the missing EE-stop completion exists without SD as well. Any feature that ha
 
 ---------------------------------------------------------------------------------------------------------------------
 
-## 6. The "ERROR" media icon and why AUTOREPAIR opens (open)
-* AUTOREPAIR is opened by `DefRootView::ActionOpenRepair` (`viewUnified2 sub_160108`, vtable 0x413CC8), which only
-  calls `openView("view/AUTOREPAIR")`. Its trigger is the root event 0x13067054 (RE_ENGINE_TICK §11.3).
-* M_MEDIA exposes `PARAMID_IS_NEED_REPAIR` ("[M_MEDIA] testGetIsNeedRepair"). The mount-side fields
-  `needRepairContent`, `needRepairAvi` and `inhNeedRepairAVCHD` (libObj strings) are what set it **[?] not traced**.
-* A blank, PC- or `mksd.py`-formatted card has no Sony image database (`AVF_INFO`, `PRIVATE/…`). "Need repair → build
-  the database" is plausibly the real camera's behaviour for such a card **[?]**. The one-frame "ERROR" icon is then
-  the media state shown before the repair finishes **[?]**.
-* Next step if this matters: probe `[M_MEDIA]` / ObjMedia param 0x… sets. Alternatively, put a card image taken from a
-  real a5000 into the emulator: if it does not trigger AUTOREPAIR, the database check is confirmed.
+## 6. Native AUTOREPAIR dispatch and fresh-card confirmation
+
+`DefRootView::ActionOpenRepair` (`viewUnified2+0x160108`) is the native view owner. Its helper at
+`viewUnified2+0x1600e0` gates the call to `openView("view/AUTOREPAIR", 1)` with these model reads.
+
+| Model | Selector | Output parameter | Condition for opening |
+|---|---:|---:|---|
+| `model/MEDIA` | `0x47` | BoolParam `0x47` (`PARAMID_IS_NEED_REPAIR`) | True |
+| `model/MEDIA` | `0x46` | BoolParam `0x46` (`PARAMID_IS_NEED_SALVAGE_OR_RESTORE`) | False |
+| `model/ROOT` | `5` | IntParam `0x103` (also used by `CheckerNeedSalvage`) | Value other than 1 |
+
+An absent parameter yields false in each native helper. For the third row, the helper compares the
+decoded value to 1 before returning a Boolean, so an absent value does not assert the salvage check.
+The ModelMedia getter (`libObj+0x4d5050`, virtual slot `+0x48`) delegates both selectors to
+`libObj+0x309e54`. Selector `0x47` derives its result from the per-media database status and flags,
+via virtual slots `+0xf0` through `+0xfc`. Selector `0x46` derives its result via slots `+0xe8`
+and `+0xec`.
+
+The root receives `0x13067054` (RE_ENGINE_TICK §11.3). A stock boot with a disposable FAT32 card
+containing `A5K/` and no Sony image database constructed this update three times through the generic
+libObj model-to-view event translator (`libObj+0x393f9e`). One occurrence immediately followed
+`0x1200a001`. The stock view reached the native database creation question and the `@M05E` repair
+model was instantiated. The question was left unanswered. The card image was byte-identical to its
+source after shutdown. A translated event by itself does not show whether the fresh-card predicate held.
+
+On a guarded replacement boot from the same card, a read-only probe on the ordinary launcher
+worker used the native model getter and typed values after the shooting view opened. It repeatedly
+read repair `1`, salvage or restore `0`, and ROOT parameter `0x103` equal to `2`. The native
+shooting screen displayed the database error icon. The database creation question never appeared
+and the card root still contained only `A5K/`. The guard and watcher were active with idle USB
+and Format and matching opener counts. The physical NAND hash matched the pre-boot image.
+This establishes that replacement startup reaches the native database condition. Automatic root
+action delivery is still unverified.
+
+A scratch launcher opened the ordinary native modal once after reading the positive predicate.
+Its prompt frame was byte-identical to stock and the mounted card still lacked `AVF_INFO`, `PRIVATE`,
+and `DCIM`. The emulated physical OK then created the four `AVF_INFO` files and `PRIVATE`, displayed
+native completion, and returned to shooting with 127 available shots after the second OK. One
+physical half/full shutter sequence saved two RAW+JPEG pairs. The JPEGs decoded at 5456×3064 and
+LibRaw unpacked both 5504×3656 ARWs. The physical NAND hash, both FAT copies, both guard headers,
+and the clear overlay marker passed after shutdown.
+
+A separate first-enrollment scratch build used the exported typed `ParamList::get` with type `5`
+for the Boolean byte and type `1` for the 32-bit integer. The ordinary launcher worker again read
+`1, 0, 2` and requested the modal once. The normal custom UI started, the native confirmation
+frame still matched stock, and the ordinary database paths remained absent before physical OK.
+The same two physical confirmations created the database and returned to shooting. One half/full
+shutter sequence saved two more RAW+JPEG pairs. The file dimensions and JPEG luma digests
+matched the first scratch run. The full media audit and physical NAND hash passed.
+Evidence is in `state/recovery/goal-rung2-auto-repair-trigger/`.
 
 ---------------------------------------------------------------------------------------------------------------------
 
