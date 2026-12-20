@@ -125,6 +125,9 @@ public:
     // smaller aperture / higher value). EV / ISO are done by the model via setSetting.
     // Returns true if the command was accepted.
     virtual bool exposureStep(int /*axis*/, int /*steps*/) { return false; }
+    // 0: wait until the last step has applied before the next one. Else: the least time in ms between two
+    // requests. The camera takes a count in one request, and steps that come in between are added up.
+    virtual int stepGapMs() const { return 0; }
     virtual bool autofocus(bool /*on*/) { return false; }   // half press / release
     virtual bool shutterDown() { return false; }            // full press (direct shutter)
     virtual bool shutterUp()   { return false; }            // full release

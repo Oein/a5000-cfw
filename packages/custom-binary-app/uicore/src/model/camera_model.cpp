@@ -28,6 +28,7 @@ const long kIdleReadMs = 2000;
 const long kFastReadMs = 250;
 const long kMovieReadMs = 500;                 // the recorded time counts seconds
 const long kApplyTimeoutMs = 3500;     // a shift applies in ~2 s
+const long kQueuedReadMs = 1000;       // queued steps: keep reading this long after the last one
 const long kConnectRetryMs = 2000;
 }
 
@@ -106,7 +107,8 @@ void CameraModel::step(Axis axis, int dir) {
 }
 
 void CameraModel::sendPending(long now) {
-    if (inFlight_ >= 0) return;                         // wait for the previous shift to apply
+    const int gap = cam_->stepGapMs();
+    if (gap ? now - sentMs_ < gap : inFlight_ >= 0) return;   // too close to the last request, or it has not applied yet
     for (int ax = AXIS_SHUTTER; ax <= AXIS_PROGRAM; ax++) {
         if (ax == AXIS_EV || ax == AXIS_ISO || pend_[ax] == 0) continue;
         int steps = pend_[ax];
@@ -118,7 +120,7 @@ void CameraModel::sendPending(long now) {
         logf("model: shift axis=%d steps=%d -> %s", ax, steps, ok ? "sent" : "FAILED");
         if (!ok) { inFlight_ = -1; continue; }
         pollUntil_ = now + kApplyTimeoutMs;
-        nextRead_ = now + kFastReadMs;
+        if (nextRead_ > now + kFastReadMs) nextRead_ = now + kFastReadMs;   // a fast wheel must not push the read away
         return;
     }
 }
@@ -291,12 +293,13 @@ void CameraModel::tick() {
     }
     if (inFlight_ >= 0) {
         // Applied when the shifted value changed, else give up after the timeout.
-        if (signature() != sigBefore_ || now > pollUntil_) {
+        const bool more = cam_->stepGapMs() && now - sentMs_ < kQueuedReadMs;   // a later step may still land
+        if ((signature() != sigBefore_ && !more) || now > pollUntil_) {
             logf("model: shift axis=%d %s after %ldms", inFlight_, signature() != sigBefore_ ? "applied" : "timeout", now - sentMs_);
             inFlight_ = -1;
         }
     }
-    if (inFlight_ < 0) sendPending(now);
+    sendPending(now);
 
     // Focus indicator fades 1.5 s after release / 3 s while held without a result.
     if (st_.focusState != FOCUS_IDLE) {

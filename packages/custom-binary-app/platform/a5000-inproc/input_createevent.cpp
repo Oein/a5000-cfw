@@ -67,6 +67,10 @@ enum { OFF_createEvent = 0x37F854, OFF_Event_ctor = 0x7042D4 };
 enum { OFF_InfraDialRecv  = 0x710370,    // InfraDial::eventReceiveCallback (Thumb)
        OFF_osal_free_msg  = 0x0E12D4,    // j_osal_free_msg veneer (BX pc -> ARM plt); Thumb-callable
        DIAL_FREE_MSG_ID   = 18547370 };  // 0x11B02AA dial queue id, freed in the epilogue
+// InputService::reloadTimer_MSS_UI (Thumb): restarts the stock idle timers (auto power-off and the
+// idle-seconds event). The stock calls it for every user operation, after createEvent. A key of ours
+// still gets it there; a wheel step does not, because our hook takes it before InputService sees it.
+enum { OFF_reloadIdleTimers = 0x380020, RELOAD_PROLOGUE = 0xB5B0 };
 
 // --- SPSC ring: producer = my_createEvent (engine thread), consumer = poll() -----
 volatile unsigned g_ring[512];
@@ -664,7 +668,16 @@ private:
             g_dial_ccw_seen++; n++;
             logf("input: engine-dial CCW -> raw=%d", ISV_DIAL_CCW);
         }
+        if (n > 0) reloadIdleTimers();
         return n;
+    }
+
+    // Runs on the worker: the call waits for a semaphore and sends to the power task.
+    void reloadIdleTimers() {
+        if (!eng_ || !eng_->ok()) return;
+        const unsigned long fn = eng_->libObj() + OFF_reloadIdleTimers;
+        if (*(volatile unsigned short *)fn != RELOAD_PROLOGUE) return;
+        ((void (*)(void *))(fn | 1UL))(0);
     }
 
     int drainEvent0(InputEvent *out, int max) {

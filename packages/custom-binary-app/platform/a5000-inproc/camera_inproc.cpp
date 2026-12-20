@@ -1337,33 +1337,29 @@ public:
     // Whitelist-gated, read-back-checked group write for the self-tests (same path as the menu).
     int checkedGroup(int group, int raw) { return groupSetChecked(group, raw); }
 
+    // The engine keeps only the last step between two exposure passes and drops a repeat of a request that
+    // still runs, so steps go out as one request with a count, not as several of +-1 (shooting/0006).
+    int stepGapMs() const { return 120; }
+
     // Use the stock enqueue path for relative still-exposure adjustments.
     bool exposureStep(int axis, int steps) {
         if (!eng_ || !eng_->ok() || steps == 0) return false;
-        unsigned long cmd;
-        unsigned int pid;
+        const int n = steps > 16 ? 16 : steps < -16 ? -16 : steps;
+        int r = 0;
         switch (axis) {
-            case AXIS_SHUTTER:  cmd = 0x2C; pid = 0x1A8; break;
-            case AXIS_APERTURE: cmd = 0x2D; pid = 0x1A7; break;
-            case AXIS_PROGRAM:  cmd = 0x3B; pid = 0x18D; break;
+            case AXIS_SHUTTER:  r = eng_->modelSet1("@M00B", 0x2C, 0x1A8, n); break;
+            case AXIS_APERTURE: r = eng_->modelSet1("@M00B", 0x2D, 0x1A7, n); break;
+            case AXIS_PROGRAM: {
+                // Native still-P helper builds both PrmNumbers (signed step and timeout).
+                typedef void (*program_shift_fn)(int timeout, int step);
+                const unsigned long entry = eng_->vu() + 0x18A53D;
+                if (!eng_->inVu(entry)) return false;
+                ((program_shift_fn)entry)(0, n);
+                break;
+            }
             default: return false;
         }
-        const int dir = steps > 0 ? 1 : -1;
-        const int n = steps < -16 || steps > 16 ? 16 : steps * dir;
-        int r = 0;
-        const char *model = axis == AXIS_PROGRAM ? "@M00F" : "@M00B";
-        if (axis == AXIS_PROGRAM) {
-            // Native still-P helper builds both PrmNumbers (signed step and timeout).
-            typedef void (*program_shift_fn)(int timeout, int step);
-            const unsigned long entry = eng_->vu() + 0x18A53D;
-            if (!eng_->inVu(entry)) return false;
-            program_shift_fn shift = (program_shift_fn)entry;
-            for (int i = 0; i < n; i++) shift(0, dir);
-        } else {
-            for (int i = 0; i < n && r >= 0; i++) r = eng_->modelSet1(model, cmd, pid, dir);
-        }
-        logf("cam: exposureStep axis=%d steps=%d -> %s cmd0x%lx {0x%x=%d} x%d ret=%d",
-             axis, steps, model, cmd, pid, dir, n, r);
+        logf("cam: exposureStep axis=%d steps=%d ret=%d", axis, n, r);
         return r >= 0;
     }
 
