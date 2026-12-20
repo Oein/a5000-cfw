@@ -387,6 +387,44 @@ Logs, captured WAVs and paired screen evidence are in recovery
 `goal-s81-audio-signals/`.
 
 ---------------------------------------------------------------------------------------------------
+### 4.5 Guarded native MP4 volume and PCM
+
+The paired S80 replay used the same six-second synthetic H.264/AAC
+`MAH06488.MP4` (`b9f0d4fe…`) as the channel-1 positive control.
+QEMU `225ab747…` ran with `movie-play=on`, the color path and
+the 48 kHz stereo channel-1 WAV backend. The guarded side used
+the ARM release from `1f82aeb` (UI `75a5900c…`, resync
+`8f72be8f…`), launcher `a2e6b4a` and typed guard `0bf0f92`.
+The stock side opened the native MP4 folder. The guarded side
+selected the same file in the CFW gallery and entered the
+native player through the normal playback hand-off.
+
+Both players showed advancing decoded color video and time
+and reached the natural end. From the paused native clip view,
+Down opened Volume Settings. Two Right presses and Confirm
+set the displayed volume from 0 to 2. The opening, adjusted
+and returned screens matched byte for byte. The full Backup
+comparison found only `0x0107004A 01 → 03`, without exclusions.
+
+Both sides played the same clip before and after the change.
+A source-aligned four-second PCM interval beginning at source
+frame 4,096 matched byte for byte in all four measurements.
+It contained 192,000 stereo frames at 48 kHz, with RMS
+2,044.19357, peak 3,001 and SHA-256 `ce26ce2a…`. Each
+sample differed by at most one S16 unit from the independent
+FFmpeg AAC reference. The complete WAVs contain 598,976 and
+600,576 frames, so the comparison uses the aligned interval. The channel-1 tap copies guest DMA samples
+directly to the WAV backend. These measurements establish that
+the volume change leaves the PCM at that tap identical. The
+physical post-DMA speaker gain remains open.
+
+Both sessions reached lever suspend. The guarded NAND hash
+matched at guard-up, suspend and quit. The stock and guarded
+FAT32 copies matched, and all six media files, including the MP4
+and its thumbnail, matched the staged inputs. The clean guarded
+overlay retained the Volume Settings byte `03`. Evidence is
+under `gallery-focus-integration/part2c-s80-volume/` in emulator recovery.
+
 ## 5. Open questions
 1. Which additional playback profiles select ch1 or ch2? The stock MP4 route
    exercises ch1 and the capture model uses ch0 with a compatible ch1 mirror.
