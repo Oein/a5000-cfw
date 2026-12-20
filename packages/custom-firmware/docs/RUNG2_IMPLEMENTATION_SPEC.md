@@ -5609,6 +5609,40 @@ OFF, while the host stayed running and no native suspend was observed.
 Evidence is in `state/recovery/goal-rung2-native-early-sd/` and
 `state/recovery/goal-rung2-native-sd-guard/`.
 
+#### 7.49.115 Custom UI and SD-backed emuNAND in the same replacement boot (2026-12-20)
+
+The opt-in `SD_GUARD_STARTUP_TEST` profile retains the native SD
+reference from §7.49.114 before appFw. It waits up to 120 seconds
+for the guard preparation process to publish the current session
+nonce in `/android/a5k/early-sd.ready`. The host proceeds only
+while the kernel reports the same nonce, a clean UP substate,
+and idle USB and Format requests. The preparer publishes this
+marker after the settings overlay is mounted and native Backup
+reload completes.
+
+The tested ARM host MD5 was `5abb9eea4d7e64a5aa41d1965c5066e4`,
+with `SD_GUARD_STARTUP_TEST` and `REPLACEMENT_UI_TEST` added to
+the §7.49.110 flags. The custom UI MD5 was
+`932f80e3a9b70d9934cd1607abce36f2`. With the SD guard active,
+a deliberately stale nonce left appFw waiting. Publishing the
+matching nonce then opened STLREC and started the custom UI in
+the same replacement process. It found three indexed stills on
+the FuFsys card and loaded fonts and icons from `A5K/assets`.
+A physical MENU press opened the original Korean custom menu.
+
+A physical image-size selection exercised the guard in the UI.
+The UI reached readable model status, but its aspect getter
+returned -1 and the image-size setter rejected the operation.
+Native Backup property `0x01070015` stayed at `00`. That test
+therefore does not establish replacement settings persistence.
+
+The ownership checker was alive, the guard reported UP with 40
+writes and no dirty rows, and physical NAND matched its guard-up
+SHA-256 through quit. The two outer FAT copies matched, both
+enrollment headers remained valid, and the settings overlay's
+flush marker was clear. No stock im.elf or USB client was present.
+Local evidence is in `state/recovery/goal-rung2-native-sd-ui/`.
+
 #### 7.49.116 Physical power-off reaches native ViewManager without starting shutdown (2026-12-20)
 
 A disposable stock control and the §7.49.110 combined replacement

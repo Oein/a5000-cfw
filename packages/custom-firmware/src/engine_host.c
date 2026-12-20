@@ -364,6 +364,47 @@ static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn free
 }
 #endif
 
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT)
+/* Keep the native root-device reference alive across the normal ModelMedia mount. */
+static int wait_for_sd_guard(void) {
+    typedef int (*media_open_fn)(const char *, int, void **);
+    media_open_fn open_media = (media_open_fn)resolve_sym(
+        "/usr/lib/libInfraMediaCommon.so", "mcmn_drv_open");
+    void *card = NULL;
+    int i, result = open_media ? open_media("/dev/mmca", 0, &card) : -1;
+    if (result || !card) {
+        fprintf(stderr, "  [sd-guard] native SD open failed (%d)\n", result);
+        return 0;
+    }
+    fprintf(stderr, "  [sd-guard] native SD ready; waiting for the guard and settings reload\n");
+    for (i = 0; i < 600; i++) {
+        char nonce[32], token[32], status[512];
+        FILE *file = fopen("/android/a5k/early-sd.ready", "r");
+        if (file) {
+            int valid = fgets(nonce, sizeof nonce, file) &&
+                        strspn(nonce, "0123456789abcdef") == 16 &&
+                        nonce[16] == '\n' && nonce[17] == '\0';
+            fclose(file);
+            if (valid) {
+                snprintf(token, sizeof token, " nonce=%.16s ", nonce);
+                file = fopen("/proc/a5k_emunand", "r");
+                if (file) {
+                    int ready = fgets(status, sizeof status, file) &&
+                                !strncmp(status, "state=UP sub=- ", 15) &&
+                                strstr(status, token) && strstr(status, " usb=idle ") &&
+                                strstr(status, " format=idle ");
+                    fclose(file);
+                    if (ready) return 1;
+                }
+            }
+        }
+        usleep(200000);
+    }
+    fprintf(stderr, "  [sd-guard] preparation timed out before appFw startup\n");
+    return 0;
+}
+#endif
+
 static int run_engine(int go) {
     int i;
     int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
@@ -540,6 +581,9 @@ static int run_engine(int go) {
             int rc = camera_background_init();
             fprintf(stderr, "  [camera] CameraBackground_init returned %d\n", rc);
         }
+#endif
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT)
+        if (!wait_for_sd_guard()) return 1;
 #endif
 #ifdef APPFW_INIT
         {   /* step 9-appFw (SPEC §7.28/§7.29): the viewManagerIf singleton (libObj DAT_00efddd8/dde0) is
