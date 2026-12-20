@@ -36,6 +36,8 @@
 - [0029. Card CFW final acceptance in the emulator](<0029. card-cfw-final-acceptance-emulator.md>) records
   the pinned QEMU regressions and guarded cycle. The slot-A candidate passed a release CFW smoke trial
   with selected AVCHD playback, a single-drive still and cold retention. The full stock-menu check remains open.
+  The [typed-guard release replay](<0029. card-cfw-final-acceptance-emulator.md#integrated-still-gallery-and-cold-settings-reload>)
+  retained Single drive and the captured pair across a cold launch, with native Enlarge at the chosen still.
   Latest physical checks cover S02–S08, S88 PC Remote and the S93 Format drain.
   The release S101 wizard opens automatically from the guarded reset overlay and commits the chosen clock.
 
