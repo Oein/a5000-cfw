@@ -397,8 +397,9 @@ latches AIF state at vsync.
 ---------------------------------------------------------------------------------------------------
 ## 6. Implementation notes (emulator, branch `hdmi`)
 
-The §4.2 plan is implemented as three models plus the §4.1 CEC fix (which stays — it is what keeps
-the churn down with the cable unplugged).
+Three models implement the HDMI output and CEC query-reply paths described
+in §4.2. The §4.1 CEC fix keeps the churn down with the cable unplugged.
+Unsolicited virtual-TV messages remain outside this implementation.
 
 * **`hw/display/cxd90014_hdmi.c`** (`cxd90014-hdmi`, 0xF2A24000/0x4000). 8-bit-on-32-bit register
   file, RAM-backed, unknown offsets logged `LOG_UNIMP`. Property `hpd` (bool, run-time settable),
@@ -442,3 +443,44 @@ the churn down with the cable unplugged).
 * **Open:** bit0-stable semantics (now modelled as always-ready) and the sub-micro HDMIState queue
   0x28017D path (doc §5 q3) are not needed for the TX register poll to detect the cable; the line
   resizer at VPH+0x6500 is not decoded (OSD is full-frame nearest-neighbour).
+
+
+## 7. CTRL FOR HDMI acceptance boundary (S87)
+
+The stock and CFW setting comparison verified group 137 and the four-byte
+Backup property `0x01070046`: On stores `01 00 00 00`, and Off stores
+`00 00 00 00`. The boot-cached setting also has a guarded cold-restore
+check. See menu/0012 and menu/0014 §4.1. Those runs cover selection and
+persistence. The linked-display runs in §6 cover HPD and CEC discovery
+with the virtual TV. Existing evidence has no paired CEC traffic trace
+for S87 On and Off.
+
+The native `libObj.so` CEC model initializes its power state from
+`0x01070046` (`0x403EF8`). Its setting handler (`0x404118`) passes
+number parameter `0x102` through `setPower` (`0x2DAC98`), and the
+completion handler (`0x404178`) writes the resulting power value back
+to Backup. The native CEC controller's `setPower` path calls ioctl
+`0xC0044302` (`0x6F1710`).
+
+In `packages/emulator/qemu-overlay/hw/misc/cxd90014_cec.c`, the only
+callers of `cec_tv_send` are the six query-reply branches of
+`cec_tv_receive`. That receive function is reached when the guest
+transmits to the connected virtual TV or broadcasts. There is no
+host input for TV-origin Active Source, User Control Pressed, or
+User Control Released messages. The board's HDMI property only
+changes connection state. RX count is read-only and the status register
+is write-one-to-clear, so a normal MMIO write cannot supply an RX-ready
+frame to the guest.
+
+The existing model can support an On/Off controller comparison with
+HPD held constant. Read interrupt-enable at `0xF3C10184` and collect
+the `cxd90014_cec_tx` and `cxd90014_cec_rx` traces after the physical
+menu selection. The current device model drops its pending RX queue
+when the RX-enable bit clears. This measures CEC power and traffic
+changes. A TV-control acceptance test additionally needs a fixture
+that queues a harmless directional User Control Pressed and Released
+pair from TV logical address 0 to the allocated camera address. The
+stock driver's `cec_valid_key_table` includes the directional codes.
+The useful oracle is one playback-selection move with S87 On and
+the selection remaining at its original item with S87 Off. No peer-key
+delivery was measured in this pass.
