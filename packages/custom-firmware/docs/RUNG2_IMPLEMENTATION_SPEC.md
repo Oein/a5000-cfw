@@ -6369,6 +6369,18 @@ fixture, the FAT copies agreed and the flush marker was clear.
 Evidence is in
 `state/recovery/goal-rung2-continue-replacement-verified/`.
 
+The same tracked staging and continuation commands completed on a
+fresh default-mode clone after §7.49.131's late-UI update. The rebuilt
+ARM host matched `94a4bf816de78b2079c2245518f939b9`; the early guard
+and UI payloads were unchanged. The CLI returned success with a
+regular watcher, clean UP, no away/return, matching opener counts
+and idle USB and Format. UI startup used the SD asset directory.
+Physical MENU changed the custom screen stack from one to two.
+The guard stayed UP through quit. NAND SHA-256 matched pre-boot,
+all twelve prior media files matched, both FAT copies agreed, both
+guard headers validated and the flush marker was clear. Evidence is
+in `state/recovery/goal-rung2-continue-replacement-late/`.
+
 #### 7.49.130 — First capture on an enrolled card without an image database
 
 A pair of disposable copies started from the §7.49.124 card with
