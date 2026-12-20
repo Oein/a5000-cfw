@@ -72,8 +72,8 @@ def require_local_qemu(port):
         raise ShellError("expected the Sony QEMU UART with USB disconnected")
 
 
-def wait_for_native_sd(guest):
-    deadline = time.monotonic() + 110
+def wait_for_native_sd(guest, timeout=110):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             output, rc = guest.cmd('test -n "$(pidof engine_host)" && '
@@ -84,7 +84,7 @@ def wait_for_native_sd(guest):
         if rc == 0:
             return output.decode(errors="replace")
         time.sleep(2)
-    raise ShellError("native SD gate did not become ready; see /tmp/eh.early.log")
+    raise ShellError(f"native SD gate did not become ready after {timeout} s; see /tmp/eh.early.log")
 
 
 def wait_for_continuation(guest, timeout):
@@ -141,7 +141,11 @@ def main():
                         help="enroll the verified blank emulator fixture during guarded startup")
     parser.add_argument("--exfat-fixture", action="store_true",
                         help="continue the verified pre-enrolled emulator exFAT fixture")
+    parser.add_argument("--wait-seconds", type=int,
+                        help="host wait per startup phase for slow QEMU runs")
     args = parser.parse_args()
+    if args.wait_seconds is not None and (not args.launch or args.wait_seconds < 1):
+        parser.error("--wait-seconds requires --launch and a positive duration")
     if args.enroll and not args.continue_guard:
         parser.error("--enroll requires --continue-guard")
     if args.exfat_fixture and (args.enroll or not args.continue_guard):
@@ -184,9 +188,10 @@ def main():
         if args.launch:
             ui = "A5K_REPLACEMENT_UI=/android/a5k/ui.so " if args.ui else ""
             command(guest, f"{ui}sh /tmp/prepare-replacement.sh", timeout=45)
-            print(wait_for_native_sd(guest), end="", flush=True)
+            print(wait_for_native_sd(guest, args.wait_seconds or 110), end="", flush=True)
             if args.continue_guard:
-                print(continue_guard(guest, continue_args, 210 if args.enroll else 150),
+                timeout = args.wait_seconds or (210 if args.enroll else 150)
+                print(continue_guard(guest, continue_args, timeout),
                       end="", flush=True)
     finally:
         guest.close()
