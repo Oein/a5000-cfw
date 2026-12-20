@@ -7152,6 +7152,22 @@ pre-enrolled path. They leave replacement enrollment and other
 exFAT layouts open. Local evidence is in
 `state/recovery/goal-rung2-replacement-exfat/`.
 
+The tracked emulator launcher selects this exact profile with
+`stage-replacement.py --launch --continue-guard --exfat-fixture`.
+Supply a rebuilt ARM `a5kstore` with `--store` and an existing UI
+payload with `--ui`. The option uses the same local Sony QEMU
+and disconnected-USB admission as the FAT32 path. The launcher
+rejects combining it with `--enroll`.
+
+At the native SD gate, the launcher checks both contiguous extents.
+The ARM tool then validates the fixed MBR partition, exFAT BPB and
+store header to obtain the prior on-card nonce. The strict reader
+checks both exFAT boot regions, the allocated entry sets, the
+headers and clear flush marker, and the durable Backup USB byte
+before any setting unmount or guard install. After startup and
+watcher verification it repeats the strict read using the fresh
+live nonce and requires the same USB byte.
+
 #### 7.49.147 — Movie P panel source parity
 
 Stock and guarded replacement on QEMU
@@ -7189,3 +7205,40 @@ address and geometry. See
 for the sampled descriptors and trace evidence. Local
 artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
 and `state/recovery/goal-rung2-native-movie-route-guard/`.
+
+#### 7.49.148 — Native HDMI remote control in the replacement
+
+The replacement in §7.49.145 enumerated `/dev/cec` and brought up
+the HDMI line without a userspace owner for CEC. On the same
+pre-enrolled FAT32 fixture and virtual-TV replay binary as the
+stock S87 control, its CEC receive mask was zero. The virtual TV
+could not address the camera, and the native gallery frame
+stayed byte-identical after the Right attempt.
+
+Stock IMDB rows 76 and 77 initialize HDMI and then CEC. The
+replacement's two opt-in NOHOT profiles now resolve and invoke
+the native `CEC_init` exported by `libObj.so` after successful
+HDMI initialization. Their existing reverse-order power
+lifecycle calls `CEC_sus` before `HDMI_sus`. The combined ARM
+build is `e3fb2ee1d6834e8221156f90b03cd72b`. Both other ARM
+targets reproduced their existing binaries.
+
+With CTRL FOR HDMI On (`01070046 = 01 00 00 00`), the camera
+allocated logical address 4 and enabled the receive mask
+`0x0f`. The virtual TV sent its ordinary Right press/release
+(`44 04`, `45`) to address 4. The external native gallery
+moved from item 6/6 to 1/6. Physical keys in the native Setup
+menu selected Off, wrote four zero bytes, and released the
+address to 15 with receive interrupts disabled. HDMI stayed
+connected. The TV attempt left the gallery's frame byte-identical.
+The custom Setup menu restored On and the address and receive
+mask returned. The USB mode read back as MTP (`03`).
+
+From that connected state physical lever OFF reached the
+native kernel suspend and NOHOT DDR drop. NAND matched its
+pre-boot hash at guard activation, suspend, and quit. The guard
+kept the same nonce and clean ownership state. Both headers,
+both FATs and the flush marker validated, and all 12 original
+media files matched. The test covers the virtual-TV Right
+command and native CEC setting transitions. Artifacts are in
+`state/recovery/goal-rung2-native-cec{,-owner}/`.

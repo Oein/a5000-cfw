@@ -512,3 +512,14 @@ media payloads retained their hashes and sizes.
 
 This covers the Right key in native playback. Evidence is in
 `packages/emulator/state/recovery/goal-s87-cec-key/`.
+
+## 8. CEC in the guarded replacement
+
+The replacement HDMI-only control had no userspace CEC owner.
+Starting the stock IMDB CEC module after HDMI gave the
+replacement the same logical address and receive mask as §7.
+The native gallery advanced under the same TV Right stimulus.
+Physical Off and On selections disabled and restored reception,
+and lever OFF from the re-enabled state preserved NAND and the SD
+store. The [replacement replay](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749148--native-hdmi-remote-control-in-the-replacement)
+records the tested build, setting, power lifecycle and media audit.

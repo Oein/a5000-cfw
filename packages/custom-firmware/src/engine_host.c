@@ -726,6 +726,13 @@ static int run_engine(int go) {
         int hdmi_result = hdmi_init ? hdmi_init() : -1;
         fprintf(stderr, "[shutdown] HDMI_init=%d\n", hdmi_result);
         if (hdmi_result != 1) return 1;
+        init_fn cec_init = (init_fn)resolve_sym("/usr/lib/libObj.so", "CEC_init");
+        if (!cec_init) {
+            fprintf(stderr, "[shutdown] CEC_init unresolved\n");
+            return 1;
+        }
+        cec_init();
+        fprintf(stderr, "[shutdown] CEC_init returned\n");
 #endif
 #ifdef MEDIA_POWER_MANAGER_STARTUP
         {

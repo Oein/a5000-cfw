@@ -59,6 +59,7 @@ static const struct participant participants[] = {
     { OBJ, "InfraEyeFiControl_Suspend", 1 },
     { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Suspend", 1 },
     { "/usr/lib/libInfraHdmi.so", "HDMI_sus", 1 },
+    { OBJ, "CEC_sus", 1 },
 };
 
 enum { PARTICIPANT_COUNT = sizeof participants / sizeof participants[0] };
