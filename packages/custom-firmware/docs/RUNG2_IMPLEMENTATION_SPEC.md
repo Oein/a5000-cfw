@@ -5760,3 +5760,28 @@ still capture, and custom gallery playback on the combined
 replacement profile. The scene and capture source were QEMU
 fixtures. Physical lever suspend remained outside this profile.
 Evidence is in `state/recovery/goal-rung2-native-sd-{scene,cold}/`.
+
+#### 7.49.120 Stock control for replacement still-capture output (2026-12-20)
+
+A disposable stock 8928368 control used the P-mode fixture, E-kit
+lens, timing and `lv-source=bars` options from §7.49.118. Physical
+stock menu input changed the shooting aspect from 16:9 to 3:2.
+The shooting display confirmed P, 20M and RAW+JPEG. Physical shutter
+input produced two complete ARW/JPEG pairs and an additional JPEG
+without a matched ARW in the final filesystem. All four media files
+already on the stock seed were byte-identical after the run.
+
+The three new stock JPEGs and the two replacement JPEGs from
+§7.49.118 each strictly decoded to the same 5456 × 3632 RGB24
+buffer (SHA-256 prefix `9e4955b34086`). The four ARWs had matching
+5504 × 3656 image-strip geometry and TIFF compression tag 32767.
+The 20,122,624 encoded image-strip bytes in each had SHA-256
+prefix `e900c28084de`. The individual container hashes differed.
+This establishes matching synthetic image payloads for the
+compared outputs under this emulator profile. The ARW check
+compares the encoded strips. Capture counts, real sensor output
+and optical fidelity remain outside this comparison.
+
+The extracted stock files, per-container hashes, decoded JPEG
+samples and ARW strip inspection are in
+`state/recovery/goal-rung2-stock-capture-control/`.
