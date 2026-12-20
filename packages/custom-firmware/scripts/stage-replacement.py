@@ -5,6 +5,8 @@ import argparse
 import gzip
 import hashlib
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 FIRMWARE = Path(__file__).resolve().parents[1]
@@ -34,6 +36,25 @@ def stage(guest, payload, destination):
     print(f"{digest}  {destination}", flush=True)
 
 
+def require_local_qemu(port):
+    listeners = subprocess.check_output(
+        ["ss", "-H", "-ltnp", f"sport = :{port}"], text=True
+    ).splitlines()
+    if len(listeners) != 1 or f" 127.0.0.1:{port} " not in listeners[0]:
+        raise ShellError("expected exactly one local QEMU UART listener")
+    match = re.search(r"pid=(\d+)", listeners[0])
+    if not match:
+        raise ShellError("cannot verify the local QEMU process")
+    process = Path("/proc") / match[1]
+    argv = (process / "cmdline").read_bytes().split(b"\0")
+    machine = b"sony-a5000,shell-socket=127.0.0.1:" + str(port).encode()
+    usb_prefixes = (b"usb-socket=", b"cxd90014-usbhdc.chardev=", b"usb-host")
+    if (not (process / "exe").resolve().name.startswith("qemu-system-arm")
+            or not any(arg == machine or arg.startswith(machine + b",") for arg in argv)
+            or any(option in arg for arg in argv for option in usb_prefixes)):
+        raise ShellError("expected the Sony QEMU UART with USB disconnected")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True, help="localhost QEMU UART2 shell port")
@@ -43,7 +64,13 @@ def main():
     parser.add_argument("--reload", type=Path, required=True, help="guest Backup reload module")
     parser.add_argument("--ui", type=Path, help="optional guest custom UI")
     parser.add_argument("--launch", action="store_true", help="start native preparation and wait for the SD gate")
+    parser.add_argument("--continue-guard", action="store_true",
+                        help="start UI and watcher on the verified pre-enrolled emulator fixture")
     args = parser.parse_args()
+    if args.continue_guard:
+        if not (args.launch and args.ui):
+            parser.error("--continue-guard requires --launch and --ui")
+        require_local_qemu(args.port)
 
     payloads = [(args.host_binary, "/tmp/engine_host"),
                 (args.store, "/android/a5k/a5kstore"),
@@ -52,6 +79,8 @@ def main():
                 (FIRMWARE / "scripts/prepare-replacement.sh", "/tmp/prepare-replacement.sh")]
     if args.ui:
         payloads.append((args.ui, "/android/a5k/ui.so"))
+    if args.continue_guard:
+        payloads.append((FIRMWARE / "scripts/continue-replacement.sh", "/tmp/continue-replacement.sh"))
     staged = [(source.read_bytes(), destination) for source, destination in payloads]
     guest = Session("127.0.0.1", args.port, False)
     try:
@@ -75,7 +104,10 @@ def main():
                              "n=$((n+1)); busybox sleep 1; done; "
                              "busybox grep 'native SD ready' /tmp/eh.early.log && "
                              'test -n "$(pidof engine_host)" && test -z "$(pidof im.elf)"', timeout=40)
-            print(output.decode(errors="replace"), end="")
+            print(output.decode(errors="replace"), end="", flush=True)
+            if args.continue_guard:
+                output = command(guest, "sh /tmp/continue-replacement.sh", timeout=120)
+                print(output.decode(errors="replace"), end="", flush=True)
     finally:
         guest.close()
 
@@ -83,5 +115,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ShellError) as error:
+    except (OSError, ShellError, subprocess.CalledProcessError) as error:
         sys.exit(f"replacement staging: {error}")

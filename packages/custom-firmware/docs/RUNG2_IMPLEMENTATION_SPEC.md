@@ -6321,6 +6321,54 @@ The launcher receiver and ROOT startup experiment remain
 in scratch. Logs and paired stock traces are under
 `state/recovery/goal-rung2-power/{eleventh,twelfth,thirteenth}/`.
 
+#### 7.49.129 One-command startup on the pre-enrolled replacement fixture (2026-12-20)
+
+Use the §7.49.127 staging helper on a bare, disposable Sony QEMU
+guest. Add `--ui "$ARM_UI" --continue-guard` to the command with
+`--launch`. The guarded option requires a locally identifiable Sony
+QEMU UART listener and rejects configured USB socket or USB host
+passthrough. The stage-only and native-gate options keep their
+existing behavior.
+
+The continuation is scoped to the §7.49.123 pre-enrolled FAT32
+layout. It requires the expected device and extents, valid store and
+overlay headers, a clear flush marker, the strict guard's startup
+messages and the Backup reload's baseline proof. It checks the
+restored MTP or PC Remote setting before publishing the current
+nonce. After native FuFsys mounts, the helper requires the early
+startup SD handle to be released and both A5K files to be readable
+through FuFsys before starting the standard ownership checker. It
+checks the heartbeat, nonce and opener counts independently of the
+custom UI. The helper reports success once the UI also starts. It
+performs no formatting or enrollment.
+
+An early run stopped before publishing the nonce because the
+guest lacked `printf`. Its corrected tail reached the regular
+watcher and custom menu. In another run native FuFsys mounted but
+the shooting-view deadline expired before the native UI loader
+started. In an M-mode run, starting the watcher at the mount event
+alone triggered `ENODEV` on the A5K directory and guarded hold. The
+native close and file checks later succeeded, the watcher verified
+the existing files, and the custom UI reported native mode 6. These
+runs preserved twelve media files and the physical NAND image,
+validated the FAT mirrors and left the flush marker clear.
+
+Recovered and negative traces are under
+`state/recovery/goal-rung2-continue-replacement{,-final,-manual}/`.
+
+The final exact helper (MD5 `d0767d73d25c982e083f9c5cdcd7332d`)
+was replayed on a fresh M-mode clone with host
+`bff45070ef7618a9e88aaeac59d80f72`. The watcher came up at the
+same nonce with `away=0 back=0`, `opn=3 base=3` and idle USB and
+Format. The host still reported that the native shooting view had
+missed its deadline, so the command returned an explicit UI failure
+while the guard and watcher remained active. No new custom UI
+success is claimed for that exact cold replay. Final NAND SHA-256
+matched the pre-boot image, all twelve media files matched the
+fixture, the FAT copies agreed and the flush marker was clear.
+Evidence is in
+`state/recovery/goal-rung2-continue-replacement-verified/`.
+
 #### 7.49.130 — First capture on an enrolled card without an image database
 
 A pair of disposable copies started from the §7.49.124 card with
