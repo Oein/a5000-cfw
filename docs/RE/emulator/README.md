@@ -81,7 +81,7 @@ saved a pair and suspended on both APL routes.
 | [RE_WHEEL_ZOOM_DATE.md](RE_WHEEL_ZOOM_DATE.md) | Control-wheel rotation, zoom T/W mapping, blank Date/Time row |
 | [RE_RTC.md](RE_RTC.md) | RTC and the stock zone-only write path (§10). The guarded Initialize wizard commits its clock through the native ModelClock force-settled state (§11). |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
-| [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount lens communication; §13 detach after 8.6 s decoded (per-V block 05/06 VD-stamp check, 239 V limit; superseded, see RE_ENGINE_START) |
+| [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount command and timing model. Section 17 verifies the optional class-2 transport, S54 menu parity and guarded cold recall on the integrated candidate. |
 | [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep and S80 playback volume: static + dynamic RE |
 | [RE_NFC.md](RE_NFC.md) | NFC ("One-touch"): chip, firmware path, emulator model spec |
 

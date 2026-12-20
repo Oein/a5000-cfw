@@ -1392,3 +1392,36 @@ queued and answered afterwards with its own `LENS_CS` pulse. The order is [H]; n
 **Result.** In two traced series with the change, 8 requests fell inside the answer and none led to a detach: all stills were saved (31 of 31 in the first series) [O].
 The final build `qemu.st2` then passed the stock regression with suspend and wake, and saved 40 of 40 stills in P and 17 of 17 in the Night
 Portrait and Anti Motion Blur series (`RE_SCENE_MODE_STILLS.md` section 5) [O]. A power-off notice (block 16) inside the answer was not seen.
+
+## 17. Class-2 transport fixture for AF Micro Adjustment
+
+The adapter fixture from QEMU `c908b1b` was ported to the integrated
+`567fceb` source in candidate `8928368` (executable SHA-256
+`d5c3b1c30a85e09eb6cbfccd34e181d587c96c47435fb646ba0f299b16515344`).
+Booted with the electronic kit lens model, class 2 and drive mode 1,
+it advertises the adapter capability, answers mode confirmation block
+`0x2B`, and honors the field `0x46` bit in the body bitmap. The modeled
+block 06 then grows from 48 to 93 framed bytes. Both guests consumed
+the longer reply. The added 45 bytes are zero-filled for transport
+testing. The fixture establishes stock menu availability and setting
+behavior. Actual AF performance with phase data remains open.
+See [boot/0029](<../boot/0029. card-cfw-final-acceptance-emulator.md>)
+for the original negotiation evidence.
+
+The other class and drive-mode combinations use the existing reply path.
+The host block comparison exercised all 15 profiles outside the fixture and eight
+AF, stabilization and aperture/focal option combinations. All 7,440
+candidate blocks matched the previous serialization. The isolated
+ARM softmmu build completed.
+
+On the candidate, paired physical keys in stock and guarded CFW (UI
+SHA-256 prefix `a0e32a2c4f22`) matched three whole-Backup changes:
+Enable `00 → 01`, lens ID `FFFFFFFF → 00000000`, and amount
+`00 → 01`. Entry, Enable, +1, reopen, two Clear dialogs and the cleared
+screen were byte-identical. Both sides cleared all 30 IDs and amounts.
+The re-registered +1 survived a cold stock boot. Guarded cold boot
+initially read the base `00 / FFFFFFFF / 00`; a launcher with enrollment
+disabled restored `01 / 00000000 / 01` from the same card. Both guarded
+runs matched NAND at guard-up, suspend and quit. Both FAT32 copies
+matched on each card. Private fixture and evidence are in
+`state/recovery/goal-s54-adapter/`.

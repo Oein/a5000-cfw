@@ -135,6 +135,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
 #define LENS_B05_LEN        97
 #define LENS_CS_LEAD_NS     (300 * SCALE_US)
 #define LENS_B06_LEN        40
+#define LENS_PHASE_FIELD_LEN 45
 
 enum { LENS_OFF, LENS_HS, LENS_UART };
 
@@ -176,6 +177,8 @@ struct LensState {
     bool stabilization_support;
     uint8_t power_class;        /* property: block 7 [1] bits1:0 */
     uint8_t drive_mode;         /* property: block 9 [1] bits1:0 */
+    bool adapter_mode_confirmed;
+    bool phase_field_requested;
     uint16_t aperture;          /* property: desired F-number x100 (0 = off) */
     uint16_t focal_length;      /* property: desired focal length mm (0 = off) */
     bool poff_notice;           /* block 16 shutdown reply still on the wire */
@@ -424,6 +427,8 @@ static void lens_in(void *opaque, int n, int level)
             lens_set_state(s, LENS_HS);
         } else if (!level) {
             lens_set_state(s, LENS_OFF);
+            s->adapter_mode_confirmed = false;
+            s->phase_field_requested = false;
             s->iris_av = 0;
             s->reply_len = 0;
             s->reply_start = 0;
@@ -783,10 +788,21 @@ static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
     }
 }
 
+/* Synthetic class-2 fixture for the AF Micro Adjustment menu (boot/0029). */
+static bool lens_adapter_fixture(const LensState *s)
+{
+    return s->power_class == 2 && s->drive_mode == 1;
+}
+
 static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
 {
     size_t len = id == 0x05 ? LENS_B05_LEN : id == 0x06 ? LENS_B06_LEN :
                  lens_blk[id][1];
+
+    if (id == 0x06 && s->phase_field_requested) {
+        /* Field 0x46 is zero-filled. Only its transport is modeled. */
+        len += LENS_PHASE_FIELD_LEN;
+    }
 
     memset(o, 0, len);
     o[0] = id;
@@ -807,9 +823,16 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
                 o[1 + (focus[i] - 1) / 8] |= 1 << ((focus[i] - 1) % 8);
             }
         }
+        if (lens_adapter_fixture(s)) {
+            /* The fixture supports the adapter mode confirmation. */
+            o[1 + (0x2b - 1) / 8] |= 1 << ((0x2b - 1) % 8);
+        }
         break;
     case 0x07:
         o[1] = s->power_class;  /* lensInfo[34] bits1:0 (436B7E5C) */
+        if (lens_adapter_fixture(s)) {
+            stw_le_p(o + 3, 0x0108);
+        }
         break;
     case 0x08:
         /* lensInfo +0x50 feeds Lens Information uc_AS_Support. */
@@ -824,6 +847,11 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             o[0x15] = 0x35;
             o[0x16] = 0x56;
         }
+        if (lens_adapter_fixture(s)) {
+            o[0x0a] = 1;
+            o[0x56] = 0x41;
+            o[0xc2] = 1;
+        }
         break;
     case 0x09:
         o[1] = s->drive_mode;   /* class 2 only: 1 -> mode 5, 2 -> 2 */
@@ -831,6 +859,10 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
     case 0x05:
         if (s->aperture && s->focal_length) {
             lens_fill_05(s, o);
+        }
+        if (s->adapter_mode_confirmed) {
+            /* Field 6 byte 1 reports the negotiated mode. */
+            o[1 + 58 + 1] = 1;
         }
         break;
     case 0x06:
@@ -1125,7 +1157,15 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
             break;
         }
         trace_a5k_lens_block(id, a, bl);
-        if (id == 0x0a && bl == a && o + bl + 3 <= LENS_MAXF) {
+        if (id == 0x2b && lens_adapter_fixture(s) &&
+            bl == a && o + bl + 3 <= LENS_MAXF) {
+            r[o++] = id;
+            r[o++] = 1;
+            s->adapter_mode_confirmed = (b[pos + 1] & 3) == 1;
+        } else if (id == 0x0a && bl == a && o + bl + 3 <= LENS_MAXF) {
+            if (lens_adapter_fixture(s) && b[pos + 1]) {
+                s->phase_field_requested = (b[pos + 9] & 0x40) != 0;
+            }
             /*
              * Block 0A (the body's field bitmap for the periodic blocks
              * 05/06) is echoed back unchanged: LexOptical bus captures of
@@ -1181,6 +1221,8 @@ static void lens_reset(DeviceState *dev)
     memset(s->in, 0, sizeof(s->in));
     memset(s->echo, 0, sizeof(s->echo));
     s->state = LENS_OFF;
+    s->adapter_mode_confirmed = false;
+    s->phase_field_requested = false;
     s->h2_seen = false;
     s->poff_notice = s->released = false;
     s->reply_len = 0;
