@@ -1506,9 +1506,10 @@ multi-frame capture path also uses unfilled 128-byte tiles
 The HDR replay subsequently reached SPICA completion and two SA0
 JPEG sorts. SPICA does not model processed pixels, and the default
 JPEG sort regenerates a synthetic image. These boundaries explain
-why the current data cannot verify successful blending. The native
-meaning of failure code 2 remains unknown. Evidence is under
-`gallery-focus-integration/part2c-s20-hdr-sensor/` in emulator recovery.
+why the current data cannot verify successful blending. The HDR
+classifier and the MakerNote result mapping are described below.
+Evidence is under `gallery-focus-integration/part2c-s20-hdr-sensor/`
+in emulator recovery.
 
 ### CamCore prepass descriptor comparison
 
@@ -1558,6 +1559,76 @@ and repeat exposure. Those samples would distinguish a byte copy
 from repacking or a filter and could be checked against the known
 ARW2 representation. Evidence is under `gallery-focus-integration/part2c-s20-hdr-geometry/`
 in emulator recovery.
+
+### Native HDR classifier and MakerNote result
+
+The stock `av-cam.bin` function at `0x43871450` evaluates the
+statistics block passed in `r2`. It records an eight-bit diagnostic
+mask in the record returned by `0x438184F4`, at offset `+5`. Pass 1
+stores its decision for the later pass. If either pass produces
+decision 2, the paired response is `[2, 2]`. This decision can follow
+a nonzero word at statistics `+0x04` (mask `0x02`), a value at `+0x30`
+below the lower threshold (`0x04`), a nonnegative signed word at
+`+0x6C` or `+0x9C` (`0x10`), or a value transformed from `+0x68` or
+`+0x98` exceeding its threshold (`0x20`). The first two conditions
+short-circuit the later comparisons. Bits `0x08`, `0x40` and `0x80`
+can indicate a less severe decision 3.
+
+The callback at `0x438514C4` calls `0x438512DC` and reads the first
+response word after the call succeeds. The instructions at
+`0x43851592`–`0x438515A6` store HDR state 0 for response 1, state 2
+for response 3, and state 1 for other responses, including response 2.
+The native MakerNote writer at `0x4384C048` loads that state from
+`[[capture+0x4960]+0x1BCC]`. Its branch at `0x4384C0CA` preserves
+state 2 as role 2. State 0 becomes role 1, and state 1 becomes role
+3. The writer also uses role 3 after logging a missing HDR context
+or an unrecognized state. The call at `0x4384C104` writes the role
+into entry 1 of Sony tag `0x200A`. A separate call writes the signed
+strength into entry 0.
+
+ExifTool displays role 3 as `HDR image (fail 2)`. The file field alone
+cannot distinguish the inputs to the native decision or establish an
+error in the CamCore `0x200` pass. The classifier mask and the paired
+response expose those inputs separately from the JPEG encoder.
+
+In a stock-only replay on `225ab747…`, the kit lens and the existing
+PGM RAW fixture were used at 1/640 in S, Fine S. The physical Auto HDR
+2.0 EV selection read `05` from Backup items `01070105` and `01070773`.
+One full press dispatched CA shutter codes `1955`, `1A55` and `1855`.
+Passive instruction probes recorded both classifier calls on CPU2.
+
+| Pass | Statistics VA | Statistics `+0x30` | Decision | Mask | Response |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `0x90A99800` | 0 | 2 | `0x04` | `[0, 0]` |
+| 2 | `0x90A99800` | 0 | 2 | `0x04` | `[2, 2]` |
+
+Both passes also read zero at `+0x04`, `+0x24`, `+0x68`, `+0x6C`,
+`+0x98`, `+0x9C` and `+0x104`. The unsigned comparison at `0x4387160A`
+took the lower-threshold branch before the signed comparisons. The
+second capture callback had transport return 0 and payload result 2.
+The role-0 write was observed at `0x4384C104`. The offline result
+JPEG supplied the independent observation of role 3.
+
+The two files, `_DSC6488.JPG` and `_DSC6489.JPG`, decoded at
+2736 × 1536 with the same raster. ExifTool read `0 0` from tag
+`0x200A` in the original and `18 3` in the HDR result. Both carried
+HDR 2 EV at tag `0x022C`. A physical lever-off reached factor 7
+suspend with `sus_error=0`. The NAND hash agreed across suspend
+and quit, both FAT32 tables matched, and all four seeded files
+were byte-identical. The passive probe and card audit are under
+`goal-s20-hdr-classifier/` in emulator recovery.
+
+The statistics producer can be traced upstream through the native
+SA start request. `0x43954244` resolves descriptor ID `+0x12` of
+its request via `0x43AD65C8` and supplies the resulting buffer to
+`0x43AD67D8`. `0x43AD6648` translates this buffer into word
+`+0x10` of SA command `0x41`, which the SA manager programs into
+host-to-SA mailbox A word 0. `0x4381A314` resolves the same
+descriptor ID for the CPU classifier. The observed zeros specify
+what the classifier received. The replay did not capture the SA
+program entry or the corresponding mailbox and buffer transition,
+so attribution to a particular engine program still needs that
+correlation. [SA command format](RE_SA_DSP.md#22-message-layouts-observed-in-r1-le-words)
 
 ## 11. Orientation ADC stimulus
 
