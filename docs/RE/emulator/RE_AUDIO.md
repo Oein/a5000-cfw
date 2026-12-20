@@ -651,6 +651,26 @@ methods take unsupported branches. The library therefore supplies
 command timing and a logical sound name. It supplies neither frame
 counts nor a timed PCM stream for use as a PIN playback reference.
 
+A stock QEMU replay opened the offline Application List through
+physical menu keys and exercised the same SDCom request with a
+temporary client in the guest's `/android` tmpfs. The single type-3
+parameter contained the stock string `BEEP_ID_FORCUSLOCK`.
+The reply ID matched `0x0060` with status zero. Passive
+instrumentation followed the factory, string lookup and event
+issuer. The issuer received mapped ID 5 and the native APP packet
+used slot 4 at offset `+0x12`. The AVBBC dispatcher submitted
+the same FocusLock PIN span as the physical AF-S test
+(`0x8fe55800..0x8fe56680`, extent `0x7300`).
+
+A read-only snapshot matched the native 3,712-byte FocusLock
+resource byte for byte. The software completion returned zero
+60.4 host milliseconds after the hardware programming function
+was entered. This gives a named software fixture for the
+same packed resource. The measured interval is callback
+latency and still supplies no hardware sample cadence.
+The replay and digest are under
+`state/recovery/firmware-re-android-sound/`.
+
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
 1. Which additional playback profiles select ch1 or ch2? The stock MP4 route
