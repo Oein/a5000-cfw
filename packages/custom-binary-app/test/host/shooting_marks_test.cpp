@@ -20,6 +20,7 @@ public:
 class TestCamera : public CameraControl {
 public:
     CameraState state;
+    bool optionsReadable = true;
 
     bool connect() { return true; }
     void disconnect() {}
@@ -27,7 +28,7 @@ public:
     bool dryrun() const { return false; }
     int readInfo(int *, int *, int) { return 0; }
     bool readState(CameraState *out) { *out = state; return true; }
-    int readSettingOption(int) { return 0; }
+    int readSettingOption(int) { return optionsReadable ? 0 : -1; }
     void readSmile(SmileMeter *out) { *out = state.smile; }
 };
 
@@ -154,6 +155,17 @@ int main() {
     }
     screen->draw(canvas, app);
     assert(alphaAt(18, 157) == 0);
+    camera.optionsReadable = false;
+    screen->onAction(ACT_DELETE, 1, app);
+    screen->draw(canvas, app);
+    assert(alphaAt(18, 157) == 0);
+    assert(alphaAt(PANEL_W - 17, 157) == 235);  // measured WB keeps the right panel visible
+    assert(alphaAt(PANEL_W - 17, 220) == 0);   // the single row does not leave an empty block
+    camera.state.whiteBalanceKelvin = 0;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    assert(alphaAt(PANEL_W - 17, 157) == 0);
+    camera.optionsReadable = true;
     delete screen;
 
     camera.state = CameraState();

@@ -693,7 +693,7 @@ private:
     // All Info keeps the centre open for the live image and AF frame. The two
     // panels keep labels, values and baselines aligned even when fields are absent.
     void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s, App &app, long now) {
-        enum { PANEL_WIDE = 212, TOP = 155, HEIGHT = 203, INSET = 10, ROW_H = 24, FONT = GF_UI_19 };
+        enum { PANEL_WIDE = 212, TOP = 155, HEADER_H = 29, INSET = 10, ROW_H = 24, FONT = GF_UI_19 };
         static const struct { const char *key, *label; } fields[DETAIL_PANELS][INFO_ROWS] = {
             {{ "focus-area", "초점 영역" }, { "face-detect", "얼굴 감지" }, { "lock-on-af", "Lock-on AF" },
              { "pre-af", "사전 AF" }, { "af-illuminator", "AF 보조광" }, { "flash-mode", "플래시" },
@@ -716,14 +716,10 @@ private:
         }
 
         for (int p = 0; p < DETAIL_PANELS; ++p) {
-            const int x = p == 0 ? (s.smile.sensitivity >= 0 ? 64 : 16) : PANEL_W - PANEL_WIDE - 16;
-            const int right = x + PANEL_WIDE - INSET;
-            c.fillRect(x, TOP, PANEL_WIDE, HEIGHT, rgba(13, 18, 24, 202));
-            c.fillRect(x, TOP, PANEL_WIDE, 29, rgba(13, 18, 24, 235));
-            g.text(c, FONT, x + INSET, TOP + 20, titles[p], kWhite, false);
-            c.fillRect(x + INSET, TOP + 29, PANEL_WIDE - INSET * 2, 1, rgba(255, 255, 255, 52));
+            char values[INFO_ROWS][100] = {};
+            int rows = 0;
             for (int i = 0; i < INFO_ROWS; ++i) {
-                char value[100] = {};
+                char (&value)[100] = values[i];
                 const char *option = info_[p][i];
                 if (p == 1 && i == 1 && (option || s.whiteBalanceKelvin > 0)) {
                     char ab[16] = {}, gm[16] = {};
@@ -735,13 +731,26 @@ private:
                 } else if (option && !(p == 1 && i >= 5 && s.movieState != MOVIE_IDLE)) {
                     snprintf(value, sizeof value, "%s", option);
                 }
+                if (value[0]) ++rows;
+            }
+            if (!rows) continue;
+
+            const int x = p == 0 ? (s.smile.sensitivity >= 0 ? 64 : 16) : PANEL_W - PANEL_WIDE - 16;
+            const int right = x + PANEL_WIDE - INSET;
+            c.fillRect(x, TOP + HEADER_H, PANEL_WIDE, rows * ROW_H + 6, rgba(13, 18, 24, 202));
+            c.fillRect(x, TOP, PANEL_WIDE, HEADER_H, rgba(13, 18, 24, 235));
+            g.text(c, FONT, x + INSET, TOP + 20, titles[p], kWhite, false);
+            c.fillRect(x + INSET, TOP + HEADER_H, PANEL_WIDE - INSET * 2, 1, rgba(255, 255, 255, 52));
+            int y = TOP + 49;
+            for (int i = 0; i < INFO_ROWS; ++i) {
+                char *value = values[i];
                 if (!value[0]) continue;
                 const char *label = fields[p][i].label;
-                const int y = TOP + 49 + i * ROW_H;
                 const int room = right - x - INSET - g.textWidth(FONT, label) - 8;
                 fitDetailValue(g, FONT, value, room);
                 g.text(c, FONT, x + INSET, y, label, rgb(190, 201, 214), false);
                 g.text(c, FONT, right - g.textWidth(FONT, value), y, value, kWhite, false);
+                y += ROW_H;
             }
         }
     }
