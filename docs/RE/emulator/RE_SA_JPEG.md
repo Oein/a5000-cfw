@@ -1364,6 +1364,46 @@ its own scan pixels. A rendering test must first identify a capture
 plane with a measured Off versus High Contrast Mono difference
 before JPEG, with a color reference in the Off capture.
 
+### S22 upstream transport in a stock replay
+
+A second stock session on the same `225ab747…` binary captured
+Fine S, 16:9, Single drive under both Effect Off and High
+Contrast Mono. Physical menu input selected Mono and its
+Backup selector `0x010706F1` read `07`, versus `00` for Off.
+This time tracing included the native requests before SA0.
+Each shutter release generated one SPICA path-B start and 59
+path-A starts at `0xF3810000`. The companion AIF group
+`0xF3811000` had the same 119-start sequence after normalizing
+ordinary memory addresses and retaining the `0x60000000` IIB
+selector. Both included 55 repeats of ch1 with control
+`0x20803` and size `0x24000`, paired with ch0 at control
+`0x10803` and size `0x30000`.
+
+All 59 path-A starts logged the same tuple for offsets
+`+0x24`, `+0x100`, and `+0x38` (`0x300`, `0x3`, `0`).
+The first path-B start logged `+0x24=0` in the cold Off
+capture and `0x300` in the later Mono capture. The latter is
+also the last value observed across Off's path-A starts.
+This order leaves carryover as a candidate explanation, so
+the difference does not identify an effect control. The SA0
+JPEG operation types, dimensions and scan sizes matched in
+both capture windows.
+
+The lever reached native suspend before quit. The offline
+FAT32 mirrors agreed and all four seeded media files matched
+their source bytes. Both new JPEGs decoded strictly at
+2736 × 1536. Their entire decoded RGB frames matched, and
+the Sony MakerNote field `0x200E` read 0 for Off and 13 for
+Mono. The original scene supplied to the encoder remained
+fixed across the pair.
+
+These sampled transport fields leave the selection-to-pixel
+path unresolved. A receiver trace should correlate the native
+effect control with the configuration consumed by a processed
+image producer, then sample that producer's output before
+JPEG on the two selections. Trace and card audits are under
+`state/recovery/goal-s22-upstream-effects/`.
+
 The patched binary (`225ab747…`) also completed the stock default-scene
 regression with zero failures in 345 seconds. The run covered a HOT
 wake, MTP, SD removal and reinsertion, two JPEG/ARW pairs and playback.
