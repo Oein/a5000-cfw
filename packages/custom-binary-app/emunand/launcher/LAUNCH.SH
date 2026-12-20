@@ -103,7 +103,7 @@ case ",$PARTS," in *,emunand,*) DO_EMU=1 ;; *) DO_EMU=0 ;; esac
 case ",$PARTS," in *,ui,*) DO_UI=1 ;; *) DO_UI=0 ;; esac
 case ",$PARTS," in *,usbx,*) DO_USBX=1 ;; *) DO_USBX=0 ;; esac
 USBX=n/a                      # USB channel outcome (part 1c), for the result line
-BK=/usr/bin/bk.elf            # stock Backup tool: USB Connection = 0x0107001F (01 Auto, 02 Mass Storage, 03 MTP)
+BK=/usr/bin/bk.elf            # stock Backup tool: 01 Auto, 02 Mass Storage, 03 MTP, 04 PC Remote
 UIWAIT=${A5K_UI_WAIT:-180}  # Include the worker's 150-second panel OSD wait.
 RSWAIT=${A5K_RESYNC_WAIT:-15}
 RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
@@ -153,14 +153,14 @@ kv() {      # parse "k=v k=v ..." from a5kstore into fs/lba/sectors/contiguous (
 }
 want_md5() { while read m n; do [ "$n" = "$1" ] && { echo $m; return 0; }; done < "$DIR/MD5SUMS"; return 1; }
 usbmode() {
-    v=$($BK r 0107001F 2>/dev/null) || return 1
-    case "$v" in *data:*,*) ;; *) return 1 ;; esac
-    v=${v##*data:}
-    v=${v%%,*}
-    case "$v" in *[![:space:]0-9]*) return 1 ;; esac
-    set -- $v
-    [ $# -eq 1 ] || return 1
-    echo "$1"                  # Stock ash has echo but no printf.
+    # Firmware 1.10 returns 255 even after printing a successful read.
+    v=$($BK r 0107001F 2>/dev/null); status=$?
+    case "$status" in 0|255) ;; *) return 1 ;; esac
+    header='id:0107001f size:1 data:
+'
+    case "$v" in "$header"[0-9][0-9],) ;; *) return 1 ;; esac
+    v=${v#"$header"}
+    echo "${v%,}"
 }
 
 # ---- 0. single instance ------------------------------------------------------------------
