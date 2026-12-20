@@ -5450,3 +5450,53 @@ NAND and SD bytes matched the guard-up hashes after quit. The guard
 reported one shadowed page and zero overflow. The card-backed NAND
 overlay remains a separate startup integration item. Evidence is in
 `state/recovery/goal-rung2-native-combined/`.
+
+#### 7.49.111 Native scene start is missing after the renderer and OSD come up (2026-12-20)
+
+The stock and sole-owner 8928368 traces each reached 24 object-graph
+staging calls and 28 object-manager ticks, with one creation each
+for Renderer, Display, Camera and StillRecorder. Each ran six
+renderer GetPin sends and two renderer RequestConnect sends. Native
+OSD receive and nonzero ch53 were present on both.
+
+The test used QEMU's synthetic `lv-source=bars` input at resize
+completion. Stock visibly displayed the bars. The sole-owner Lanc
+build (ARM MD5 `6e569efff652ec35ca4a90238d208179`) had a black
+shooting background. A fresh repeat matched the stock QEMU machine,
+lens, clock and display options. The stock ch51 descriptor read
+`8cf34000 00000400 00000080 00000203`. All four sole-owner words
+were zero, with the native OSD still visible and the scenario at
+`0x10`.
+
+The matched-option engine trace on both sides ran VD_Pre and
+created Image records at `0x437e3910`. The stock current descriptor
+at engine VA `0x43d84b5c` selected staged EE Thumb entry
+`0x43546e41`. The sole owner selected `0x43a72453`. Only stock
+reached the EE stage-1 checkpoint, YC state 2, VDF YC receive and
+the ch51 descriptor writer. Stock path-selector readback showed
+path 2 and request `0x3003`; the mode sequencer was at step index
+42 of 43 and module 1 target and actual were `0x0102`. The sole
+owner had zero path, request, and active step index, and module 1
+was `0x0100`.
+
+Stock PLAY followed by a physical half-press back to shooting
+exercised the normal host chain. libObj `pvt_ActionSetInit`
+(`+0x5c4364`) called `pvt_ExeEEStartForSetInit` (`+0x5a24a0`),
+then `pvt_subExeEEStart` and `pvt_ExeEEStartCmd`. The ObjCamera
+`SeqEEStart` stage at `+0x985348` and OSAL sender were observed.
+The sender at libObj `+0x8942b4` called `osal_snd_msg` with queue
+`0x30001` and record words `0x30030000, 0x80000189`. The same
+run-local handle appeared in av-cam's type-2 CamMain dispatch at
+`0x4375ab80`, which entered `0x43a5bcea`, native
+`CAM_SyncRequest_Wrapper` and selector `0x437d8560` with request
+`0x3003`. The sole-owner trace lacked the send and engine command.
+The Lanc-only sole-owner fixture did not show the stock playback
+frame after PLAY, so the stock transition identifies the normal
+sender and the settled comparison establishes the missing cold EE
+state.
+
+All boots used disposable media. The sole-owner launch deployed
+from verified guest tmpfs. The stock and matched-option sole-owner
+SD clone hashes matched after quit. Their disposable NAND hashes
+changed. FUSE and the RAM guard were off in this comparison. Local captures and probe lists are in
+`state/recovery/goal-rung2-scene-plane/`.
