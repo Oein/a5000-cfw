@@ -68,9 +68,13 @@ def main():
                         help="start UI and watcher on the verified pre-enrolled emulator fixture")
     parser.add_argument("--enroll", action="store_true",
                         help="enroll the verified blank emulator fixture during guarded startup")
+    parser.add_argument("--exfat-fixture", action="store_true",
+                        help="continue the verified pre-enrolled emulator exFAT fixture")
     args = parser.parse_args()
     if args.enroll and not args.continue_guard:
         parser.error("--enroll requires --continue-guard")
+    if args.exfat_fixture and (args.enroll or not args.continue_guard):
+        parser.error("--exfat-fixture requires --continue-guard and forbids --enroll")
     if args.host_binary is None:
         target = "engine_host-replacement-enroll" if args.enroll else "engine_host-replacement"
         args.host_binary = FIRMWARE / "build" / target
@@ -88,7 +92,9 @@ def main():
         payloads.append((args.ui, "/android/a5k/ui.so"))
     if args.continue_guard:
         payloads.append((FIRMWARE / "scripts/continue-replacement.sh", "/tmp/continue-replacement.sh"))
-    enroll_arg = f" {hashlib.md5(args.ui.read_bytes()).hexdigest()}" if args.enroll else ""
+    continue_args = f" {hashlib.md5(args.ui.read_bytes()).hexdigest()}" if args.enroll else ""
+    if args.exfat_fixture:
+        continue_args = " --exfat-fixture"
     staged = [(source.read_bytes(), destination) for source, destination in payloads]
     guest = Session("127.0.0.1", args.port, False)
     try:
@@ -114,7 +120,7 @@ def main():
                              'test -n "$(pidof engine_host)" && test -z "$(pidof im.elf)"', timeout=40)
             print(output.decode(errors="replace"), end="", flush=True)
             if args.continue_guard:
-                output = command(guest, f"sh /tmp/continue-replacement.sh{enroll_arg}",
+                output = command(guest, f"sh /tmp/continue-replacement.sh{continue_args}",
                                  timeout=160 if args.enroll else 120)
                 print(output.decode(errors="replace"), end="", flush=True)
     finally:

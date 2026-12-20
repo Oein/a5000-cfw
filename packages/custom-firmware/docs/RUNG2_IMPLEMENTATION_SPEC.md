@@ -7168,6 +7168,25 @@ before any setting unmount or guard install. After startup and
 watcher verification it repeats the strict read using the fresh
 live nonce and requires the same USB byte.
 
+A tracked-command QEMU run passed the pre-enrolled exFAT profile
+with the rebuilt ARM tool. Its preflight and live strict reads
+returned MTP `03`. FuFsys, the watcher and uicore were active, with
+matching opener counts and idle USB and Format after the read.
+Physical lever OFF reached suspend. The preboot, guard-up,
+suspend and quit NAND hashes matched. Post-quit strict readback
+returned the same nonce and mode and the extracted exFAT passed
+read-only fsck.
+
+A paired copy differed by one byte in its primary boot region.
+The guest reached the native SD gate and the expected store header.
+The strict reader refused startup over the boot checksum. The
+physical settings mount and both raw guard headers remained
+unchanged. No guard, settings copy or release nonce was installed,
+and NAND matched the preboot hash after quit. The existing FAT32
+resolver and both FAT32 header checks still passed on the retained
+FAT32 control. The launcher changes apply to the exact pre-enrolled
+emulator fixture.
+
 #### 7.49.147 — Movie P panel source parity
 
 Stock and guarded replacement on QEMU

@@ -860,6 +860,32 @@ static int usb_headers(uint32_t store, uint32_t store_sectors, uint32_t image, c
            le32(h + 20) == USB_SETTINGS_SECTORS && !le64(h + 32);
 }
 
+/* Geometry of the pre-enrolled replacement SDXC emulator fixture. */
+static int cmd_exfat_fixture_nonce(const char *disk)
+{
+    uint8_t sector[512];
+    static const uint8_t unused_partitions[48];
+    int valid;
+    fd = open(disk, O_RDONLY | O_DIRECT);
+    if (fd < 0) { perror(disk); return 1; }
+    direct = 1;
+    valid = !rd(0, sector, sizeof sector) && le16(sector + 510) == 0xaa55 &&
+            sector[450] == 7 && le32(sector + 454) == 32768 &&
+            le32(sector + 458) == 134184960 &&
+            !memcmp(sector + 462, unused_partitions, sizeof unused_partitions) &&
+            !rd(32768ULL * 512, sector, sizeof sector) &&
+            !memcmp(sector + 3, "EXFAT   ", 8) && le64(sector + 64) == 32768 &&
+            le64(sector + 72) == 134184960 &&
+            sector[108] == 9 && sector[109] == 8 && sector[110] == 1 &&
+            !rd(43008ULL * 512, sector, sizeof sector) &&
+            !memcmp(sector, "A5KEMUNAND01", 12) && le32(sector + 12) == 43008 &&
+            le32(sector + 16) == 1179904 && le64(sector + 32);
+    close(fd);
+    if (!valid) { fprintf(stderr, "unexpected exFAT fixture geometry or store header\n"); return 1; }
+    printf("%08x%08x\n", le32(sector + 32), le32(sector + 36));
+    return 0;
+}
+
 static int cmd_usb_backup(char **args)
 {
     uint32_t pos[4], i, length;
@@ -1108,6 +1134,7 @@ static int cmd_watch(const char *disk, uint64_t E, uint64_t ES, uint64_t L, uint
 
 int main(int c, char **v)
 {
+    if (c == 3 && !strcmp(v[1], "exfat-fixture-nonce")) return cmd_exfat_fixture_nonce(v[2]);
     if (c == 8 && !strcmp(v[1], "usb-backup")) return cmd_usb_backup(v + 2);
     if ((c == 7 || c == 8) && !strcmp(v[1], "watch"))
         return cmd_watch(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0), strtoull(v[5], 0, 0), strtoull(v[6], 0, 0), c == 8 ? v[7] : "/android/mnt/sdcard");
@@ -1131,6 +1158,6 @@ int main(int c, char **v)
         return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 1, (uint32_t)strtoul(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
     if (c == 7 && !strcmp(v[1], "lovl"))
         return cmd_lovl(v[2], (uint32_t)strtoul(v[3], 0, 0), strtoull(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | dump-direct <dev> <lba> <nbytes> | usb-backup <disk> <nonce> <store-lba> <store-sectors> <image-lba> <image-sectors> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
+    fprintf(stderr, "usage: a5kstore exfat-fixture-nonce <disk> | find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | dump-direct <dev> <lba> <nbytes> | usb-backup <disk> <nonce> <store-lba> <store-sectors> <image-lba> <image-sectors> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
     return 64;
 }

@@ -1,12 +1,26 @@
 #!/bin/sh
-# Continue only the known emulator FAT32 fixture.
+# Continue only the known emulator fixtures.
 set -eu
 
 cd /android/a5k
 disk=/dev/mmca
 card=/android/mnt/sdcard
-ui_digest=${1-}
 test "$#" -le 1
+fs=fat32
+store_lba=16512
+store_sectors=1179712
+overlay_lba=1196224
+overlay_sectors=26632
+case "${1-}" in
+    --exfat-fixture)
+        fs=exfat
+        store_lba=43008
+        store_sectors=1179904
+        overlay_lba=1222912
+        shift
+        ;;
+esac
+ui_digest=${1-}
 case "$ui_digest" in *[!0123456789abcdef]*) exit 1 ;; esac
 if [ -n "$ui_digest" ]; then
     test "${#ui_digest}" = 32
@@ -35,6 +49,15 @@ guard_state() {
     test "${#nonce}" = 16 && test -n "$base" && test "$opn" = "$base"
 }
 
+strict_usb_mode() {
+    result=$(./a5kstore usb-backup "$disk" "$1" "$store_lba" "$store_sectors" "$overlay_lba" "$overlay_sectors") || return 1
+    case "$result" in
+        "usb_mode=03 nonce=$1"|"usb_mode=04 nonce=$1") ;;
+        *) return 1 ;;
+    esac
+    echo "$result"
+}
+
 for path in /tmp /android; do
     busybox grep "^[^ ]* $path " /proc/mounts | busybox tail -1 |
         busybox grep -q "^tmpfs $path tmpfs "
@@ -53,18 +76,18 @@ test -b "$disk"
 set -- $(busybox ls -l "$disk")
 test "$5" = '250,' && test "$6" = 10 || exit 1
 
-for spec in EMUNAND.BIN:16512:1179712 SETTING.IMG:1196224:26632; do
+for spec in "EMUNAND.BIN:$store_lba:$store_sectors" "SETTING.IMG:$overlay_lba:$overlay_sectors"; do
     name=${spec%%:*}
     pair=${spec#*:}
     fields=$(./a5kstore resolve "$disk" "A5K/$name")
-    for required in fs=fat32 lba="${pair%:*}" sectors="${pair#*:}" contiguous=1 extents=1; do
+    for required in fs="$fs" lba="${pair%:*}" sectors="${pair#*:}" contiguous=1 extents=1; do
         case " $fields " in
             *" $required "*) ;;
             *) echo "unexpected extent for $name" >&2; exit 1 ;;
         esac
     done
 done
-./a5kstore vhdr "$disk" 16512 emu 1179712
+./a5kstore vhdr "$disk" "$store_lba" emu "$store_sectors"
 if [ -n "$ui_digest" ]; then
     # The enrollment profile leaves FuFsys uninitialized until nonce release.
     if busybox grep -q 'CALL InfraFuFsys_Init' /tmp/eh.early.log ||
@@ -77,13 +100,19 @@ if [ -n "$ui_digest" ]; then
     test "$5" = '250,' && test "$6" = 11 || exit 1
     busybox dd if=/dev/zero of=blank-overlay-header bs=512 count=8 2>/dev/null
     ./a5kstore vimg "$disk" 1196224 blank-overlay-header 8
+elif [ "$fs" = exfat ]; then
+    prior_nonce=$(./a5kstore exfat-fixture-nonce "$disk")
+    prior_usb=$(strict_usb_mode "$prior_nonce")
+    expected_usb=${prior_usb#usb_mode=}
+    expected_usb=${expected_usb% nonce=*}
+    echo "exFAT fixture preflight: usb_mode=$expected_usb"
 else
-    ./a5kstore vhdr "$disk" 1196224 lovl 12800 26624
-    busybox dd if="$disk" of=lovl-header bs=512 skip=1196224 count=1 2>/dev/null
+    ./a5kstore vhdr "$disk" "$overlay_lba" lovl 12800 26624
+    busybox dd if="$disk" of=lovl-header bs=512 skip="$overlay_lba" count=1 2>/dev/null
     marker=$(busybox dd if=lovl-header bs=1 skip=32 count=8 2>/dev/null)
     test "$marker" != A5KFLUSH
 fi
-./a5kstore patch emunand.ko 16512 1196224 12800 26624
+./a5kstore patch emunand.ko "$store_lba" "$overlay_lba" 12800 26624
 
 busybox cp /setting/Backup.bin bkphys.bin
 if [ -n "$ui_digest" ]; then
@@ -119,6 +148,9 @@ for marker in 'SDSTORE ready' 'LOVL on' 'NOHOT armed' 'SHADOW active, 18 leaves 
 done
 guard_state
 guard_nonce=$nonce
+if [ "$fs" = exfat ]; then
+    test "$guard_nonce" != "$prior_nonce"
+fi
 mount_setting
 if busybox dmesg | busybox grep -q 'a5k_bkreload: reloaded from file'; then exit 1; fi
 busybox insmod /android/a5k/bkreload.ko 2>/dev/null || :
@@ -129,6 +161,9 @@ case "$status" in 0|255) ;; *) exit 1 ;; esac
 header='id:0107001f size:1 data:
 '
 case "$usb" in "$header"03,|"$header"04,) ;; *) exit 1 ;; esac
+if [ "$fs" = exfat ]; then
+    test "$usb" = "$header$expected_usb,"
+fi
 guard_state
 test "$nonce" = "$guard_nonce"
 if busybox grep -q 'returned; appFw' /tmp/eh.early.log; then exit 1; fi
@@ -146,11 +181,22 @@ while ! busybox grep -q "^[^ ]* $card fuse.FuFsys " /proc/mounts ||
 done
 guard_state
 test "$nonce" = "$guard_nonce"
-./a5kstore watch "$disk" 16512 1179712 1196224 26632 "$card"
+./a5kstore watch "$disk" "$store_lba" "$store_sectors" "$overlay_lba" "$overlay_sectors" "$card"
 busybox sleep 3
 guard_state
 test "$nonce" = "$guard_nonce" && test -n "$(pidof a5kstore)" || exit 1
 case "$watch" in ''|*[!0123456789]*) exit 1 ;; esac
+if [ "$fs" = exfat ]; then
+    live_usb=$(
+        echo probe > /proc/a5k_emunand || exit 1
+        trap 'echo probe end > /proc/a5k_emunand' EXIT
+        strict_usb_mode "$guard_nonce"
+    )
+    test "$live_usb" = "usb_mode=$expected_usb nonce=$guard_nonce"
+    guard_state
+    test "$nonce" = "$guard_nonce"
+    echo "exFAT fixture guarded read: $live_usb"
+fi
 echo "$line"
 n=0
 until busybox grep -q 'uicore UI running' ui.log 2>/dev/null; do
