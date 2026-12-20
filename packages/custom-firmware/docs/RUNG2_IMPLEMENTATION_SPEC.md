@@ -6092,3 +6092,45 @@ preparation, deployment, guard and observation commands in
 `prepare.sh`, `stage-hex.py`, `guard.py` and `observe.py`.
 The independent build check reused the already verified runtime
 artifact by binary comparison.
+
+#### 7.49.124 First enrollment before replacement FuFsys startup (2026-12-20)
+
+`make replacement-enroll` adds `SD_GUARD_ENROLL_TEST` to the
+§7.49.123 profile. It defers the native FuFsys initializer until
+after the guard and Backup reload handshake. That leaves one
+filesystem owner during first enrollment. The pre-enrolled
+`make replacement` artifact is still byte-identical to §7.49.121.
+
+Both tests used a disposable FAT32 card prepared by the existing
+`mkcard.py`. The preparer verified the contiguous store and
+settings extents, the physical store header and a zeroed 4 KiB
+settings header. The host had opened the SD device but had not
+started FuFsys or appFw. The preparer mounted `/dev/mmca1` on
+an empty directory in tmpfs, saved the original Backup baseline,
+unmounted `/setting`, and followed the launcher enrollment ABI:
+
+- `a5kstore fput` copied 13,631,488 bytes from `/dev/nflasha2`
+  into the existing `A5K/SETTING.IMG` at byte 4096.
+- `a5kstore vimg` compared all 26,624 sectors against the raw
+  card data and returned identical. `a5kstore lovl` committed and
+  `vhdr` verified the settings header.
+- The temporary Linux card mount was removed before the guard
+  was installed. The preparer mounted the overlay as `/setting`,
+  performed the native Backup reload and published the current
+  guard nonce. The replacement then started FuFsys and appFw.
+
+The native-only control (ARM MD5 `2394043c50c0c0b96c821178799839d6`)
+mounted FuFsys, started the ownership checker and displayed the
+native shooting scene. The full `replacement-enroll` build
+(MD5 `26dfdaf37202d69b191466d90f4db52e`) copied the verified
+custom UI to tmpfs through that temporary Linux mount. It
+loaded the card's fonts and icons after FuFsys came up, displayed
+the scene and opened the localized custom menu with a physical
+MENU press. No stock im.elf ran in either test.
+
+The guard started with the original NAND hash in both cases and
+that hash matched after quit. The full-profile guard was UP with
+no dirty rows or overlay sectors. Both SD headers were valid, the
+outer FAT32 copies agreed and the settings flush marker was clear.
+Evidence is in `state/recovery/goal-rung2-native-enroll/` and
+`state/recovery/goal-rung2-native-enroll-ui/`.

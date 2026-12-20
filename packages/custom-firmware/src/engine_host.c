@@ -51,6 +51,10 @@
 #include <stdint.h>
 #include <time.h>
 
+#if defined(SD_GUARD_ENROLL_TEST) && (!defined(MEDIA_STACK) || !defined(MEDIA_SALVAGE_TEST) || !defined(MEDIA_FUSE_TEST) || !defined(SD_GUARD_STARTUP_TEST) || !defined(APPFW_INIT))
+#error "SD_GUARD_ENROLL_TEST needs the guarded media and appFw startup profile"
+#endif
+
 /* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
  * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
  * (blx 0x8ea8 @0x9ba2) and — via the global dword_15410 — osal_rcv_msg_tmo (blx 0x8f80 @0x9eaa);
@@ -569,7 +573,7 @@ static int run_engine(int go) {
                 { "/usr/lib/libObj.so",              "InfraDatabase_Init" },
 #endif
                 { "/usr/lib/libObj.so",              "InfraSalvageStatus_Init" },
-#ifdef MEDIA_FUSE_TEST
+#if defined(MEDIA_FUSE_TEST) && !defined(SD_GUARD_ENROLL_TEST)
                 { "/usr/lib/libInfraFuFsys.so",       "InfraFuFsys_Init" },
 #endif
 #endif
@@ -612,6 +616,14 @@ static int run_engine(int go) {
 #endif
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && !defined(MEDIA_POWER_MANAGER_STARTUP)
         if (!wait_for_sd_guard()) return 1;
+#endif
+#ifdef SD_GUARD_ENROLL_TEST
+        {   /* The preparer mounts the partition directly during initial enrollment. */
+            init_fn f = (init_fn)resolve_sym("/usr/lib/libInfraFuFsys.so", "InfraFuFsys_Init");
+            if (!f) return 1;
+            fprintf(stderr, "  [media] CALL InfraFuFsys_Init after SD enrollment\n");
+            f();
+        }
 #endif
 #ifdef APPFW_INIT
         {   /* step 9-appFw (SPEC §7.28/§7.29): the viewManagerIf singleton (libObj DAT_00efddd8/dde0) is

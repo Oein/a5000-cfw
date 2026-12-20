@@ -7,9 +7,11 @@ REPLACEMENT_FLAGS = -DLAUNCHER_TRACE -DOSAL_ENGINE_THREAD -DSELF_GATE \
 	-DROOT_POWER_VIEW_TEST -DMEDIA_POWER_MANAGER_STARTUP \
 	-DREPLACEMENT_UI_TEST -DSTLREC_TEST='"view/STLREC"'
 
-.PHONY: replacement
+.PHONY: replacement replacement-enroll
 replacement: build/engine_host-replacement
+replacement-enroll: build/engine_host-replacement-enroll
 
-build/engine_host-replacement: src/engine_host.c Makefile
+build/engine_host-replacement-enroll: REPLACEMENT_FLAGS += -DSD_GUARD_ENROLL_TEST
+build/engine_host-replacement build/engine_host-replacement-enroll: src/engine_host.c Makefile
 	mkdir -p $(@D)
 	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt
