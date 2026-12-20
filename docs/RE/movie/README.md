@@ -12,7 +12,7 @@ A stock cold replay using physical Movie input finalized an eight-second MP4 wit
 | # | Title | Contents |
 |---|---|---|
 | [0001](0001.%20movie-record.md) | Movie recording pipeline | start/stop state machine, container/codec (AVCHD/MP4, H.264 profile, fps/bitrate), engine encoder (InfMovieEncoder) + SA DSP + mux/write, audio (mic/level/wind noise) |
-| [0002](0002.%20steadyshot-and-zoom.md) | SteadyShot & Zoom | still (lens OSS) vs movie (OSS + electronic) SteadyShot, optical/ClearImage (super-resolution)/digital zoom, magnification stepping, zoom live view plane |
+| [0002](0002.%20steadyshot-and-zoom.md) | SteadyShot & Zoom | still (lens OSS) vs movie (OSS + electronic) SteadyShot, optical/ClearImage (super-resolution)/digital zoom, magnification stepping, zoom live view plane, and guarded S46 Fine JPEG cap and caution verification |
 | [0003](<0003. record-dataflow-and-playback-paths.md>) | **D3** Record dataflow + playback paths | SDCom→processor→`SystemEventIssuerMovie::issueEvent(cat 22)`→`s_postEventFunc`→`ModelMovieRec`; hook registrant = ScalarView ctor (libObj:719249); 0x3002 gated on 0x3000 preconditions; two playback paths (view/MprIf vs SDCom still-only); **movie playback has zero SDCom surface** |
 | [0004](<0004. avchd-segment-end-and-clip-listing.md>) | AVCHD segment end and clip listing | Why the emulator's AVCHD file ended after one picture, and what stock needs to list a clip |
 | [0005](<0005. avchd-encoder-request-and-field-pictures.md>) | AVCHD encoder request and field pictures | What the firmware asks SA0 for (PAFF, 15-frame GOP, B fields, CABAC), the access unit the model builds, and the checks of a recorded clip |
