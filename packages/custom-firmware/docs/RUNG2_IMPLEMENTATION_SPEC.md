@@ -5196,3 +5196,38 @@ does not implement on-demand loading. This identifies an unresolved
 ordinary library request without establishing a relationship to the
 ModelMedia startup gate. Captures are in
 `state/recovery/goal-rung2-launcher-member/`.
+
+#### 7.49.103 The readiness packet is an InfraSalvageStatus completion (2026-12-20)
+
+Stock and mount-first sole-owner registered the same ModelConfig sync
+callback using `osal_reg_sync_msg_queue_cb(0x870136, libObj+0xeed114,
+libObj+0x31aff9, 0)`. Both registrations returned 0. Only stock invoked
+the callback. The stock query builder at `libObj+0x31ac70`, called by
+the ModelRoot path at `+0x56503e`, sent a 20-byte type-1 command
+`0x1003` to `0x00ae8114`, with reply key `0x870136`. The send
+returned 0.
+
+The stock `InfraSalvageSta` Linux worker called
+`MWF::EventWrapper::Send` from `libObj+0x6ff81a` about 4.4 ms after
+the observed request. This branch labels the packet
+`MSGID_GET_SALVAGE_DETAIL_INFO_CMP`. Linux OSAL sent command `0x1004`
+to the registered `0x870136` destination and returned 0. The callback
+received that same packet and passed its word at `+0x14`, value 0, to
+the stock writer from §7.49.101.
+
+Stock initialized MediaMount and MediaDetect, then called
+`InfraMprCtrl_Init` and `InfraSalvageStatus_Init` from the launcher.
+`MprCtrl::Init` called the EventSwitcher constructor at
+`libmprctrl+0x119a0` and published the pointer at `+0x119ac`.
+The stock Salvage worker constructor passed that identical pointer to
+`EventSwitcher::AddInstance` from `libObj+0x700a6c` before
+`InfraSalvageStatus_Init` returned and published its own worker.
+The Salvage getter at `libObj+0x6c87e0` dereferences the
+`MprCtrl::mp_eventSwitcher` relocation, establishing the shared
+singleton dependency. The unmodified mount-first sole-owner completed
+STLREC with native configuration aliases and an ABT worker. Its
+65-thread census and trace showed no Salvage worker or completion.
+The sole NAND and SD files matched their before-run hashes after quit.
+Retained evidence is in the `*-mount-origin-ready-*`,
+`stock-mount-origin-salvage-init` and `stock-mount-origin-mprctrl-init`
+trace families under `state/recovery/goal-rung2-bind-now/`.
