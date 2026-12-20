@@ -1368,3 +1368,63 @@ The patched binary (`225ab747…`) also completed the stock default-scene
 regression with zero failures in 345 seconds. The run covered a HOT
 wake, MTP, SD removal and reinsertion, two JPEG/ARW pairs and playback.
 The log is under `goal-scene-thumbnail-stock-regression/`.
+
+## 10. Auto HDR exposure and RAW transport
+
+The paired S20 trial in boot/0029 dispatched shutter codes `19E4`,
+`1AE4` and `18E4` in CA category 3 command 1 at payload offset
+`+0x02`. Between each command and its IIF frame end, both sides
+recorded identical visible P2S payload prefixes and identical SGC
+exposure/readout intervals of 4,997 and 194,660 µs. The P2S trace
+shows the first 16 bytes of each transfer. The board stores the CA
+command but drives the exposure-end notification after a fixed
+`10 * SCALE_MS` from the exposure-start transition.
+
+A stock-only follow-up on `225ab747…` booted in native shutter-priority
+mode with the existing grayscale PGM RAW source and unchanged default
+JPEG encoding. The physical wheel changed the displayed speed from
+1/640 to 1/800, confirmed by both JPEG and ARW Exif. The command code
+moved from `1955` to `19AA` (+0x55, consistent with a third stop).
+The AIF DMA completed for both settings. The two 20,122,624-byte ARW
+sensor strips had equal SHA-256 (`9332891f…`), with 10,614,416 nonzero
+bytes each. `aif_raw_still_frame()` builds its samples from the scene
+file at fixed scale and has no input from the CA shutter or sensor
+exposure control. This is the first confirmed loss of exposure
+variation when the optional RAW producer is enabled.
+
+The same stock session then switched to Fine S and selected Auto
+HDR 2.0 EV physically. One shutter requested CA codes `19AA`,
+`1AAA` and `18AA`. Full guest DRAM reads from the three capture
+destinations `0x92000000`, `0x99800000` and `0x93400000` after
+capture had the same RAW hash as the manual control. The stock side
+reached lever suspend and the FAT32 copies agreed. Both JPEGs
+decoded at 2736 × 1536, with the original and `HDR image (fail 2)`
+MakerNote roles and the same decoded raster hash as the prior pair.
+
+The HDR trace pinpoints an additional gap before encoding. After
+the first RAW DMA and before the second readout, firmware programmed
+CamCore AIF group `0xF3102000` channel 0 to read physical
+`0x92000000` and channel 4 to write `0x94800000`. Both channels
+had control `0x3` and width `0x1580` bytes. The model raised
+completion for mask `0x11`. Its AIF completion handler has no
+pixel producer for this memory-to-memory CamCore job. Firmware then
+programmed readback from `0x94800000`, including three CCNR strips
+that the model delivered to the grayscale atlas at bus `0x17000000`.
+This is distinct from the sensor AIF DMA that supplied the three
+capture buffers. The intermediate addresses are reused by later
+jobs, so after-capture memory establishes the captured source
+payloads but cannot identify what that prepass generated on hardware.
+
+Matching row widths identify neither the CamCore operation nor
+its output sample format. A faithful producer needs the full
+channel geometry (including stride and row count), the CamCore
+mode and processing registers for the job, and a matching input
+and output plane or independently verified transform. The nearby
+multi-frame capture path also uses unfilled 128-byte tiles
+([RE_SCENE_MODE_STILLS §2](RE_SCENE_MODE_STILLS.md#2-what-the-firmware-does)).
+The HDR replay subsequently reached SPICA completion and two SA0
+JPEG sorts. SPICA does not model processed pixels, and the default
+JPEG sort regenerates a synthetic image. These boundaries explain
+why the current data cannot verify successful blending. The native
+meaning of failure code 2 remains unknown. Evidence is under
+`gallery-focus-integration/part2c-s20-hdr-sensor/` in emulator recovery.

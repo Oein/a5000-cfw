@@ -45,7 +45,7 @@ saved a pair and suspended on both APL routes.
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
 | [RE_INTERMITTENT_FAULTS.md](RE_INTERMITTENT_FAULTS.md) | Power-off stall, lost shutter and panorama strip retries. The VFX classification fix restores Wide/Up save and suspend on stock and guarded CFW. |
 | [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP manager protocol, Apollo motion and JPEG completion. Opt-in scene models saved native panoramas on stock and guarded CFW. |
-| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0, including doorbell commands, encode/strip/sort/decode buffers, SPICA interrupts and the HLE encoder/decoder. §8 verifies guarded CFW RAW-only and 16:9 Fine M/S captures. §9 restores scene-backed Fine S capture by fitting the thumbnail into the stock buffer. It also locates the remaining S22 rendering gap at the unmodeled processed-image stream. |
+| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0, including doorbell commands, encode/strip/sort/decode buffers, SPICA interrupts and the HLE encoder/decoder. §8 verifies guarded CFW RAW-only and 16:9 Fine M/S captures. §9 restores scene-backed Fine S capture by fitting the thumbnail into the stock buffer. It also locates the remaining S22 rendering gap at the unmodeled processed-image stream. §10 measures identical RAW input across exposure settings and an unmodeled CamCore intermediate on the native HDR path. |
 
 ## Sensor, live view, capture and playback
 | Report | One-line status |
