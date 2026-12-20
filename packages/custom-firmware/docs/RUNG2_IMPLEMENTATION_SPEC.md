@@ -5534,6 +5534,47 @@ produced the native six-tile menu with the same `88cda8aaedf8…`
 frame hash as §7.49.109. The NAND and SD images matched their
 guard-up hashes through quit.
 
+#### 7.49.113 Native CameraBackground completes EE startup and restores scene scanout (2026-12-20)
+
+A fresh stock/sole-owner cold pair used QEMU 8928368 with the same
+machine, lens and timing options. Both ModelStillRec instances
+dispatched native action `0x8b` through `+0x5ac01c` to `SetInit`
+(`+0x5aa5c4`) and `pvt_ActionSetInit`. Both issued the native
+EE command and reached ObjCamera `SeqEEStart` (`+0x985348`).
+The sole-owner build with Lanc and FUSE still had zero ch51
+readback. Its sequence guard returned zero and it sent the
+native CameraBackground request `{16, 33}` to `0x0102021f`.
+No handler reply or mode-start request followed.
+
+Stock enters `BackgroundCmd::SndEnd` at `+0x84946c` and waits
+on the allocated reply queue at `+0x8494f0` with timeout `-1`.
+A positive stock trace observed CameraBackground handling the
+request at `+0x17a760`, replying at `+0x17a25c`, and returning
+zero to `SeqEEStart`. Stock then sent the engine mode request
+`0x3003`. The i2 IMDB row 99 initializes that service via
+`CameraBackground_init` (`+0x17a738`).
+
+The optional `CAMERA_BACKGROUND_STARTUP` step calls the native
+initializer before appFw. The no-option build matched the
+previous combined ARM image `cd5ea958a67c439bad85ebbe1ed47119`
+byte for byte. ARM MD5 `7996e5b4ce98c54adaf1e3f0ea7367ff` logged
+initializer result 0. The native worker handled and replied to
+event 33, releasing the same SeqEEStart wait. The native send
+returned 0, av-cam selected mode `0x3003`, YC reached state 2
+and ch51 produced `8cf34000 00000400 00000080 00000203` with
+native ch53 OSD present.
+
+The synthetic QEMU resize input `lv-source=bars` appeared as a
+continuous scene behind the shooting OSD. Physical MENU opened
+the native six-category menu. A second press returned to the
+synthetic scene and OSD. The sampled direct PLAY press did not
+establish a playback-to-shooting round trip. This demonstrates
+native scene scanout with an emulator test input and sole
+ownership. The run used disposable NAND/SD and verified guest
+tmpfs. The SD hash matched after quit and the disposable NAND
+hash changed. Local evidence is in
+`state/recovery/goal-rung2-setinit/`.
+
 #### 7.49.114 SD-backed emuNAND starts before the replacement appFw (2026-12-20)
 
 A staged sole-owner experiment retained a native

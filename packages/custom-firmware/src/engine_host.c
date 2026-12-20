@@ -529,6 +529,18 @@ static int run_engine(int go) {
             }
         }
 #endif
+#ifdef CAMERA_BACKGROUND_STARTUP
+        {
+            int (*camera_background_init)(void) = (int (*)(void))resolve_sym(
+                "/usr/lib/libObj.so", "CameraBackground_init");
+            if (!camera_background_init) {
+                fprintf(stderr, "  [camera] CameraBackground_init unresolved\n");
+                return 1;
+            }
+            int rc = camera_background_init();
+            fprintf(stderr, "  [camera] CameraBackground_init returned %d\n", rc);
+        }
+#endif
 #ifdef APPFW_INIT
         {   /* step 9-appFw (SPEC §7.28/§7.29): the viewManagerIf singleton (libObj DAT_00efddd8/dde0) is
              * registered ONLY by the appFw startup path, which stock im.elf drives via
