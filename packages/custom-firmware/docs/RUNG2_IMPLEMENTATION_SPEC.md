@@ -5321,3 +5321,34 @@ The observed registration success therefore does not establish
 availability of the database reply. The paired evidence is retained in
 `*-objcntmgr-db` under `state/recovery/goal-rung2-bind-now/`.
 The sole-owner NAND and SD hashes matched after quit.
+
+#### 7.49.107 The sole owner renders the native shooting OSD (2026-12-20)
+
+With `MEDIA_STACK`, `MEDIA_SALVAGE_TEST`, and `PREAPPFW_INIT`,
+the host now calls InfraDatabase after InfraMprCtrl. The old
+`MEDIA_STACK` arm remains byte-identical when the salvage option is
+off. The reorder alone (ARM MD5 `12a58040ca8ca72c709f92fabfcc8852`)
+restored the database's `0x1001` reply, the native CaptureID table
+mapping and the normal-temperature store. The process then exited
+on the unresolved `kikilog_set_notify_cb` symbol. An MMC IRQ oops
+followed process exit in that run.
+
+The salvage arm now loads the stock `libInfraKikiLogGenerator.so`
+exporter. The exact ARM build `5e65a67e370e7e9474e3cf5db9e16fbd`
+again mapped the table and handled the temperature event. The sole
+owner was still running at guest second 101 with no stock im.elf.
+The scenario moved from `0x0a` to `0x10`, Linux listed the SD
+partition `mmca10p1`, and ch53 used source `0x8f758000` with
+`0x500` pitch. Four 640 × 480 HMP captures were byte-identical
+with 3,867 non-black pixels. The pixels were the native shooting
+OSD. The scene background was black, no FuFsys mount was observed,
+and the sampled physical MENU and S1 actions produced no visible
+change.
+
+Both runs deployed files to verified tmpfs on disposable QEMU media.
+Both SD images and the reorder-only NAND image retained their
+before-run hashes. The successful OSD run changed its disposable
+NAND. The source NAND hash remained `ae17d6a7c418…`. This boot has
+not yet been demonstrated with the emuNAND guard attached.
+Evidence is in `state/recovery/goal-rung2-native-mpr-db/` and
+`state/recovery/goal-rung2-native-mpr-db-kiki/`.

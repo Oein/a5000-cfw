@@ -111,6 +111,10 @@ static const lib_dep_t kDeps[] = {
     { "/usr/lib/libInfraMediaCommon.so", 1 },
     { "/usr/lib/libInfraMediaDetect.so", 1 },
     { "/usr/lib/libInfraMediaMount.so",  1 },
+#ifdef MEDIA_SALVAGE_TEST
+    /* Native startup binds libObj's kikilog_set_notify_cb. */
+    { "/usr/lib/libInfraKikiLogGenerator.so", 1 },
+#endif
 #endif
     { 0, 0 }
 };
@@ -473,7 +477,10 @@ static int run_engine(int go) {
              * attribute 0xA resolves. Order follows the i1 sequence. void ABI. */
             static const char *pre[] = { "InfraAvbbc_Init", "Selector_init",
                                          "InfraMediaConfig_Init", "InfraEyeFiControl_Init",
-                                         "InfraStillPool_Init", "InfraDatabase_Init",
+                                         "InfraStillPool_Init",
+#if !defined(MEDIA_STACK) || !defined(MEDIA_SALVAGE_TEST)
+                                         "InfraDatabase_Init",
+#endif
                                          "CameraStillDate_init", "InfraAdjMedia_Init", 0 };
             int k;
             for (k = 0; pre[k]; k++) {
@@ -495,6 +502,10 @@ static int run_engine(int go) {
                 { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init" },
 #ifdef MEDIA_SALVAGE_TEST
                 { "/usr/lib/libmprctrl.so",          "InfraMprCtrl_Init" },
+#ifdef PREAPPFW_INIT
+                /* The database's Mpr wrapper needs the native event switcher. */
+                { "/usr/lib/libObj.so",              "InfraDatabase_Init" },
+#endif
                 { "/usr/lib/libObj.so",              "InfraSalvageStatus_Init" },
 #endif
                 { 0, 0 }
