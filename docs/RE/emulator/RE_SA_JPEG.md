@@ -1531,6 +1531,51 @@ classifier and the MakerNote result mapping are described below.
 Evidence is under `gallery-focus-integration/part2c-s20-hdr-sensor/`
 in emulator recovery.
 
+### Relative exposure for the synthetic RAW source
+
+The optional machine setting `raw-exposure-reference=0x1955` applies
+shutter integration to the synthetic PGM or PPM Bayer input enabled
+with `-global cxd90014-aif.raw-source=PATH`. The setting defaults to
+zero, which retains the fixed scene scale. For measured non-flash CA
+command-1 records, shutter code at payload offset `+2` is a
+little-endian value with `0x100` per exposure stop. Values outside
+the observed interval `0x1855` to `0x1ae4` retain the fixed scale.
+The model binds the shutter code at exposure end, consumes it at the
+matching RAW DMA start and holds it through completion. It scales the
+scene signal above black level 128 and clips the packed sample at 2047.
+The synthetic fixture uses the existing shutter and sensor event timings.
+
+In stock Auto HDR 2.0 EV, both the fixed control and the opt-in replay
+used native CA codes `0x1955`, `0x1a55` and `0x1855` and wrote
+20,122,624 bytes per frame through IIF AIF channel 3. The opt-in
+trace paired each code with its own start and completion at
+`0x92000000`, `0x99800000` and `0x93400000`. An ARW2 decoder
+read eight PGM bands at three retained rows of each destination on
+both Bayer parities. The control returned 992 for input level 144
+at all three exposures. With reference `0x1955`, the same band
+returned 992, 560 and 1856, corresponding to 1, 0.5 and 2 times
+the signal above black. The black band was 128 in all three frames.
+The second and third control buffers matched across their full
+length. The first destination was partly reused during subsequent
+HDR work, so the comparison uses retained samples there.
+
+Both native sessions reached factor-7 suspension with DDR retained.
+Two 2736 × 1536 JPEGs per card decoded strictly, with four seeded
+media files and matching FAT copies. Each session still produced an
+uncorrected JPEG and a result tagged `HDR image (fail 2)`. All four
+had the same decoded raster. The input correction reaches the RAW
+acquisition boundary. The separate classifier trace below records
+the statistics present when stock rejects the HDR result.
+
+The fixed control used inner `5b4f153` (QEMU SHA-256 `af00938a…`).
+The exact native opt-in build was inner `552061e` (QEMU SHA-256
+`06063654…`). The published overlay includes the existing panorama
+classification fix in inner `574d554` (combined binary SHA-256
+`892cc0ad…`). The combined build passed its property smoke and
+arithmetic tests. The native HDR trial used the default disabled CCNR
+path, outside the separate panorama predicate. Local captures,
+plane audits and trace logs are under `goal-s20-raw-exposure-model/`.
+
 ### CamCore prepass descriptor comparison
 
 On the same pinned build, the stock RAW+JPEG Single-drive control

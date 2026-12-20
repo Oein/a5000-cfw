@@ -22,6 +22,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "trace.h"
 #include "qemu/units.h"
 #include "qemu/timer.h"
@@ -42,6 +43,7 @@
 #include "hw/cpu/a9mpcore.h"
 #include "hw/misc/unimp.h"
 #include "hw/arm/boot.h"
+#include "hw/dma/cxd90014_aif.h"
 #include "hw/sd/sdhci.h"
 #include "hw/misc/cxd90014_adc.h"
 #include "hw/misc/cxd90014_jog.h"
@@ -161,6 +163,9 @@ struct A5KMachineState {
     bool ca_readout;                /* exposure ended, read-out not sent */
     bool ca_req_pending;            /* S2REQ seen during a read-out */
     uint8_t ca_setting[22];         /* last CaptureSettingNotfy */
+    uint16_t ca_raw_tv;             /* Tv for the current CA exposure */
+    uint16_t raw_exposure_reference;
+    DeviceState *still_aif;
     int adc_key[4];                 /* qcode holding each ADC key ladder */
     bool key_shift;                 /* host Shift held (zoom speed) */
     bool key_shutter_s;             /* host S held */
@@ -1136,6 +1141,15 @@ static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
                             int len)
 {
     if (cmd == 1) {
+        s->ca_raw_tv = 0;
+        if (s->raw_exposure_reference && len == sizeof(s->ca_setting) &&
+            d[1] == 0x02) {
+            uint16_t tv = lduw_le_p(d + 2);
+
+            if (tv >= CXD_AIF_RAW_TV_MIN && tv <= CXD_AIF_RAW_TV_MAX) {
+                s->ca_raw_tv = tv;
+            }
+        }
         if (s->flash_prefire && len > 1 && (d[1] & 0x14)) {
             s->flash_drained = s->flash_recharge;   /* fires this frame */
         }
@@ -1180,6 +1194,10 @@ static void a5k_ca_exp_cb(void *opaque)
                   10 * SCALE_MS);
         break;
     case 2:     /* shutter closed */
+        if (s->raw_exposure_reference && s->still_aif) {
+            cxd_aif_raw_exposure_end(s->still_aif, s->ca_raw_tv);
+            s->ca_raw_tv = 0;
+        }
         s->ca_readout = true;
         a5k_ca_post(s, 3, 0, 10, SCALE_US);
         break;
@@ -1213,6 +1231,7 @@ static void a5k_ca_request(A5KMachineState *s)
      */
     int slot = s->ca_qn;
 
+    s->ca_raw_tv = 0;
     a5k_ca_post(s, 0, 0, a5k_ca_room(15), SCALE_MS);
     if (s->flash_prefire && s->ca_qn > slot) {
         s->ca_q[slot].data[1] = 0x40 | (s->flash_up && !a5k_flash_busy(s));
@@ -2197,6 +2216,7 @@ static void a5k_boot_reset(void *opaque)
     s->key_shutter_s = false;
     s->key_shutter_shift_s = false;
     s->key_shutter_space = false;
+    s->ca_raw_tv = 0;
 
     /*
      * The SS boot runs in two steps, like the bootloader's own work: first
@@ -2958,10 +2978,12 @@ static void a5k_init(MachineState *ms)
                                              OBJECT(ccnr_rc), &error_fatal);
                 }
             }
-            sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
             if (base == 0xF3002000) {
-                still_aif = aif[i];
+                still_aif = s->still_aif = aif[i];
+                qdev_prop_set_uint16(still_aif, "raw-exposure-reference",
+                                     s->raw_exposure_reference);
             }
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 0, base);
             if (s->ccnr_gray && aif[i] == ccnr_spica) {
                 sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, 0xF3850500);
@@ -3610,6 +3632,36 @@ static void a5k_sd_write_us(Object *o, Visitor *v, const char *name,
     visit_type_uint32(v, name, &A5K_MACHINE(o)->sd_write_us, errp);
 }
 
+static void a5k_get_raw_exposure_reference(Object *o, Visitor *v,
+                                           const char *name, void *opaque,
+                                           Error **errp)
+{
+    visit_type_uint16(v, name, &A5K_MACHINE(o)->raw_exposure_reference, errp);
+}
+
+static void a5k_set_raw_exposure_reference(Object *o, Visitor *v,
+                                           const char *name, void *opaque,
+                                           Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+    uint16_t value;
+
+    if (s->still_aif) {
+        error_setg(errp, "%s must be set before machine initialization",
+                   name);
+        return;
+    }
+    if (!visit_type_uint16(v, name, &value, errp)) {
+        return;
+    }
+    if (value && (value < CXD_AIF_RAW_TV_MIN || value > CXD_AIF_RAW_TV_MAX)) {
+        error_setg(errp, "%s must be zero or between 0x%x and 0x%x", name,
+                   CXD_AIF_RAW_TV_MIN, CXD_AIF_RAW_TV_MAX);
+        return;
+    }
+    s->raw_exposure_reference = value;
+}
+
 static bool a5k_get_ccnr_gray(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->ccnr_gray;
@@ -3943,6 +3995,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
         "a5000 has no mode-dial hardware; this pre-sets the soft dial in the "
         "RAM Backup copy via the loader (docs/RE/emulator/RE_MODE_DIAL.md).  Default "
         "unset = stock (whatever Backup holds)");
+    object_class_property_add(oc, "raw-exposure-reference", "uint16",
+                              a5k_get_raw_exposure_reference,
+                              a5k_set_raw_exposure_reference, NULL, NULL);
+    object_class_property_set_description(oc, "raw-exposure-reference",
+        "Synthetic PGM/PPM still RAW reference Tv code (default 0, disabled)");
     object_class_property_add_str(oc, "nand", a5k_get_nand, a5k_set_nand);
     object_class_property_set_description(oc, "nand",
         "Raw NAND backing file (created erased if missing)");

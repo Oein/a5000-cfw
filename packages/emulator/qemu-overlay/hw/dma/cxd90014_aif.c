@@ -59,6 +59,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <math.h>
 #include "qemu/bswap.h"
 #include "qemu/cutils.h"
 #include "hw/dma/cxd90014_aif.h"
@@ -81,6 +82,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(AifState, CXD_AIF)
 #define AIF_MAXCH 8
 #define CH(k)     (0x200 + 0x80 * (k))
 #define AIF_SIZE  CH(AIF_MAXCH)
+#define AIF_RAW_CH 3
+#define AIF_RAW_WIDTH 5504
+#define AIF_RAW_HEIGHT 3656
 
 #define AIF_LD_WORDS 30
 /* Up to one descriptor per pair of items in a 65-item MDMA chain. */
@@ -105,6 +109,9 @@ struct AifState {
     char *lv_source;
     char *sweep_source;
     char *raw_source;                /* still scene: 8-bit PGM or sensor RGB PPM */
+    uint16_t raw_exposure_reference;
+    uint16_t raw_pending_tv;         /* CA exposure end, waiting for IIF */
+    uint16_t raw_active_tv;          /* IIF frame in progress */
     bool ccnr_rc_crop;
     bool ccnr_atlas_gray;
     bool ccnr_iib_identity;
@@ -848,23 +855,54 @@ static void aif_pack_arw2(uint8_t *packet, const uint16_t samples[16])
     }
 }
 
+void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code)
+{
+    AifState *s = CXD_AIF(dev);
+
+    s->raw_pending_tv = code;
+}
+
+static bool aif_raw_still_layout(AifState *s)
+{
+    const unsigned ch = CH(AIF_RAW_CH);
+    const uint64_t dst = R(ch + 0x20);
+    const size_t size = AIF_RAW_WIDTH * AIF_RAW_HEIGHT;
+
+    return s->base == 0xf3002000 && s->raw_source && s->lv_img &&
+        R(ch) == 3 && R(ch + 0x24) == AIF_RAW_WIDTH && !R(ch + 0x28) &&
+        R(ch + 0x2c) == AIF_RAW_HEIGHT - 1 &&
+        !R(ch + 0x30) && !R(ch + 0x34) && !R(ch + 0x38) && !R(ch + 0x3c) &&
+        !R(ch + 0x40) && !R(ch + 0x44) &&
+        dst >= 0x80000000 && dst + size <= 0xa0000000;
+}
+
+static void aif_raw_sample_table(uint16_t table[256], uint16_t reference,
+                                 uint16_t tv)
+{
+    /* The PGM/PPM fixture models signal above the fixed black pedestal. */
+    const double gain = reference && tv ? exp2((reference - tv) / 256.0)
+                                        : 1.0;
+
+    for (unsigned i = 0; i < 256; i++) {
+        double sample = 128 + (6 * i * gain + 0.5);
+
+        table[i] = (uint16_t)MIN(sample, 2047.0);
+    }
+}
+
 static void aif_raw_still_frame(AifState *s)
 {
-    enum { channel = 3, width = 5504, height = 3656 };
-    const unsigned ch = CH(channel);
-    const uint64_t dst = R(ch + 0x20);
+    const unsigned width = AIF_RAW_WIDTH, height = AIF_RAW_HEIGHT;
     const size_t size = width * height;
+    const uint64_t dst = R(CH(AIF_RAW_CH) + 0x20);
+    uint16_t samples_by_value[256];
 
-    if (s->base != 0xf3002000 || !s->raw_source || !s->lv_img ||
-        !(s->busy & (1u << channel)) || R(ch) != 3 ||
-        R(ch + 0x24) != width || R(ch + 0x28) ||
-        R(ch + 0x2c) != height - 1 ||
-        R(ch + 0x30) || R(ch + 0x34) || R(ch + 0x38) || R(ch + 0x3c) ||
-        R(ch + 0x40) || R(ch + 0x44) ||
-        dst < 0x80000000 || dst + size > 0xa0000000) {
+    if (!(s->busy & (1u << AIF_RAW_CH)) || !aif_raw_still_layout(s)) {
         return;
     }
 
+    aif_raw_sample_table(samples_by_value, s->raw_exposure_reference,
+                         s->raw_active_tv);
     g_autofree uint8_t *image = g_malloc0(size);
     const unsigned components = s->scene_components;
     for (unsigned y = 0; y < height; y++) {
@@ -878,7 +916,8 @@ static void aif_raw_still_frame(AifState *s)
                 uint16_t samples[16];
                 for (unsigned i = 0; i < 16; i++) {
                     const unsigned sx = (x + 2 * i + parity) * s->lv_w / width;
-                    samples[i] = 128 + 6 * source[components * sx + color];
+                    samples[i] = samples_by_value[source[components * sx +
+                                                         color]];
                 }
                 aif_pack_arw2(row + x + 16 * parity, samples);
             }
@@ -886,6 +925,12 @@ static void aif_raw_still_frame(AifState *s)
     }
     MemTxResult rc = address_space_write(&address_space_memory, dst,
                                          MEMTXATTRS_UNSPECIFIED, image, size);
+    if (s->raw_exposure_reference) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "cxd90014-aif: synthetic RAW done 0x%08" PRIx64
+                      " Tv 0x%04x reference 0x%04x\n",
+                      dst, s->raw_active_tv, s->raw_exposure_reference);
+    }
     qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: still scene DMA to 0x%08" PRIx64
                   " size %zu returned %d\n", dst, size, rc);
 }
@@ -1571,6 +1616,9 @@ static void aif_complete(AifState *s)
         aif_movie_move(s);
     }
     aif_raw_still_frame(s);
+    if (s->busy & (1u << AIF_RAW_CH)) {
+        s->raw_active_tv = 0;
+    }
     aif_ccnr_rc_crop(s);
     if (s->lv_mode != LV_NONE && s->lv_ch >= 0 && s->lv_ch < s->nch &&
         (s->busy & (1u << s->lv_ch))) {
@@ -1713,6 +1761,16 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             }
             s->busy |= 1u << k;
             R(off + 4) |= 0x80000000u;
+            if (k == AIF_RAW_CH && s->raw_exposure_reference &&
+                aif_raw_still_layout(s)) {
+                s->raw_active_tv = s->raw_pending_tv;
+                s->raw_pending_tv = 0;
+                qemu_log_mask(LOG_GUEST_ERROR,
+                              "cxd90014-aif: synthetic RAW start 0x%08x"
+                              " Tv 0x%04x reference 0x%04x\n",
+                              R(off + 0x20), s->raw_active_tv,
+                              s->raw_exposure_reference);
+            }
             /* Capture matching RC and CamCore descriptors while both are
              * armed. CamCore can retire before the RC completion timer. */
             aif_ccnr_gray_atlas(s);
@@ -1727,6 +1785,9 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             /* stopped by the driver (43896614) */
             s->busy &= ~(1u << k);
             R(off + 4) &= ~0x80000000u;
+            if (k == AIF_RAW_CH) {
+                s->raw_active_tv = 0;
+            }
         }
         return;
     }
@@ -1753,6 +1814,8 @@ static void aif_reset(DeviceState *dev)
     memset(s->r, 0, sizeof(s->r));
     memset(s->review_buffers, 0, sizeof(s->review_buffers));
     s->busy = 0;
+    s->raw_pending_tv = 0;
+    s->raw_active_tv = 0;
     s->rot_wait = 0;
     s->ccnr_wait = s->apl_start = s->apl_status = s->apl_mask = 0;
     s->apl_pending = false;
@@ -1967,6 +2030,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
+    DEFINE_PROP_UINT16("raw-exposure-reference", AifState,
+                       raw_exposure_reference, 0),
     DEFINE_PROP_BOOL("movie-layer", AifState, movie_layer, false), /* board */
     DEFINE_PROP_BOOL("yc-codec", AifState, yc_codec, false), /* board */
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */

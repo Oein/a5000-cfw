@@ -8,6 +8,13 @@ typedef struct CxdAifScene {
     unsigned width, height, components;
 } CxdAifScene;
 
+/* Observed nonflash Sony Tv codes in the S20 still and HDR traces. */
+#define CXD_AIF_RAW_TV_MIN 0x1855
+#define CXD_AIF_RAW_TV_MAX 0x1ae4
+
+/* Set the CA Tv code for the next synthetic still RAW frame, or clear it. */
+void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code);
+
 /* Borrow the still-scene pixels configured on the AIF device. */
 bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene);
 /* The last still that the development pipeline fed to the encoder. */
