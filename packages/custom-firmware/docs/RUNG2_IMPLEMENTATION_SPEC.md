@@ -7261,3 +7261,72 @@ both FATs and the flush marker validated, and all 12 original
 media files matched. The test covers the virtual-TV Right
 command and native CEC setting transitions. Artifacts are in
 `state/recovery/goal-rung2-native-cec{,-owner}/`.
+
+#### 7.49.149 — Native interrupted Movie recovery after SD reinsertion
+
+Stock and the F20 guarded replacement host
+(`afea84ea14b4f4a85a2f8e431b824306`) booted from separate disposable copies
+of the same pre-enrolled FAT32 card. Physical REC started a native MP4
+recording with the same QEMU recorder fixture and kit lens. The encoder
+advanced to 16 AVC samples on stock and 14 on the replacement before SD
+ejection. The same card was reinserted in each trial. Stock offered to
+recover the interrupted write in `view/SALVAGERESTORE` (ID `0x69`). The
+replacement opened `view/FORMAT` (ID `0x36`), then the guard independently
+verified the returning card's extents. Neither dialog was confirmed in
+this comparison.
+
+The native MEDIA model read `0,0,0` before ejection and `0,1,0` after
+ejection and reinsertion on both profiles (recovering `0x45`, salvage
+needed `0x46`, repair needed `0x47`). ROOT selector 5, parameter `0x103`,
+read `2` on both. This is the interrupted-write case. The fresh-card
+AutoRepair condition in §7.49.135 needs repair flag `0x47`.
+
+Passive call traces captured genuine ModelMedia event `0x1200a001`
+in the native DefRootView (ID `0x67`) on both profiles. Stock was in
+controller state 2 before REC and dispatched `ActionOpenSalvage`
+(`viewUnified2+0x1604cc`) from that event. The replacement was already
+in state 1 before REC and did not dispatch that action. A separate
+native Caution event `0x11014001` called `ActionOpenCaution`
+(`viewUnified2+0x15da80`), selected caution `0x94c`, and opened Format
+before the return verification completed. The paired trace shows
+normal ModelMedia event delivery and a controller-state difference
+that precedes the choice of modal. It does not establish a priority
+ordering between two queued dialogs, since only stock dispatched
+the salvage action.
+
+Cold boot traces reached native ScalarBoot (ID `0x6b`) and initialized
+DefRootView to state 1 on both profiles. Both dispatched the same two
+ModelBoot events `0x12001001`. In stock, ScalarBoot's observer for
+resource `0x88044d` read an actual byte `06` from a `/dev/uipc` buffer
+and emitted `0x1306b001`. Stock then opened native SNAP_SHOT_BOOT
+(ID `0x7e`). The second ModelBoot dispatch advanced DefRootView to
+state 2. The Backup byte at `0x01070a4d` was `00` in stock and the
+guarded diagnostic. The native completion path uses that byte to choose
+SNAP_SHOT_BOOT for `00` or ROOT for `01`.
+
+The guarded runtime closed ScalarBoot before observing its callback.
+A disposable diagnostic build (`a6f19206a0e749075a1b416246d62858`)
+held back three early host opens (ROOT, ROOT_POWER_SW, STLREC), serviced
+the existing launcher queue, and waited up to 35 guest seconds. The
+same ScalarBoot observer registered. It received no completion callback,
+function mode stayed 0, and native SD handoff did not complete. That
+build could not reach REC. Probes of stock's exported `ABT_set_state`
+and im.elf's mapped `osal_snd_msg` did not identify a sender for the
+observed completion. The outstanding dependency is the native startup
+service that supplies this message. A read-only trace at the resource
+queue producer, correlated with the recipient callback during stock
+boot, could identify which native startup owner the replacement lacks.
+
+After quit the paired guarded NAND SHA-256 still matched
+`ae17d6a7c4184214b1c854c02822a9dd3bb13825d9dbec28aaf0cb5958f63b1c`.
+All 18 ordinary SD files and their original FAT entries matched, both
+FAT copies agreed, and the guard overlay marker was clear. The whole
+guarded card hash changed. No new media file appeared. The paired stock
+card hash matched the input, and the disposable stock NAND hash changed
+during unguarded operation. The wait diagnostic also preserved its NAND.
+No event was injected and neither format nor recovery was performed in
+this trace.
+
+Local artifacts are under `state/recovery/` in
+`goal-rung2-movie-salvage-route-{stock,guarded}/` and
+`goal-rung2-root-motion-{stock,guarded,natural,stock-provider,stock-uipc}/`.
