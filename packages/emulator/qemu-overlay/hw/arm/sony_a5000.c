@@ -2908,6 +2908,12 @@ static void a5k_init(MachineState *ms)
                 if (base == 0xF3800000 || aif[i] == ccnr_thumb ||
                     aif[i] == ccnr_thumb_alt) {
                     qdev_prop_set_bit(aif[i], "ccnr-iib-identity", true);
+                }
+                if (base == 0xF3800000) {
+                    /*
+                     * Only for a group after the SPICA one: a link to a
+                     * device that is not realized yet is stored as NULL.
+                     */
                     object_property_set_link(OBJECT(aif[i]), "ccnr-receiver",
                                              OBJECT(ccnr_spica), &error_fatal);
                 }
@@ -3948,7 +3954,8 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "ccnr-gray", a5k_get_ccnr_gray,
                                    a5k_set_ccnr_gray);
     object_class_property_set_description(oc, "ccnr-gray",
-        "Enable grayscale CCNR still development at boot (default off)");
+        "CCNR develop path of single-drive stills, luma only (default on); "
+        "off = a single-drive still never finishes");
     object_class_property_add_bool(oc, "hdmi", a5k_get_hdmi, a5k_set_hdmi);
     object_class_property_set_description(oc, "hdmi",
         "HDMI cable plugged into a virtual 1080p TV (default off = no "
@@ -3983,6 +3990,7 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
 static void a5k_instance_init(Object *o)
 {
     A5K_MACHINE(o)->sd_write_us = 10000;
+    A5K_MACHINE(o)->ccnr_gray = true;
     A5K_MACHINE(o)->warm_resume = true;     /* stock: HOT resume */
 }
 

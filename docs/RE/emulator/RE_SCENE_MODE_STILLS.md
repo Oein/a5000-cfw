@@ -3,9 +3,9 @@
 Date: 2026-12-20. Stock firmware 1.10, QEMU `sony-a5000`, deterministic mode (`A5K_DET=1`), kit lens, no camera.
 Marks: **[O]** observed, **[D]** derived from the firmware's register values or from model code, **[I]** inferred, **[H]** guess in the model.
 
-> **Status: not merged.** The work was stopped before its last checks. The patch applies to `c072f42`, but it is not in the overlay. Two
-> things must be settled first: one regression run ended with two failed checks, and one of 40 stills in the long series was not saved
-> (section 5). Numbers come from the builds `s3` and `s4` as named.
+> **Status: merged on 2026-12-20**, on by default. The three open points that held it back are settled in section 6. Two of them were real
+> faults in the model, and both are fixed. "Final build" below is the tree with this change (`qemu.st2`, sha256 `e9ad987a…`). Build `s4` is the
+> patch as it was before the review.
 
 ## 0. Answer
 
@@ -20,7 +20,7 @@ The cause is the **single drive**, not the scene, the 30 s shutter speed or the 
 4. The two multi-frame scenes (Hand-held Twilight, Anti Motion Blur) use a frame of another size and address, which the model refused. [O]
 
 Portrait always uses single drive, so it always hit this. P hits it as soon as the drive is set to Single. Sports uses continuous
-drive and worked. After the change one still is saved in all 15 modes tried (section 4).
+drive and worked. After the change stills are saved in all 15 modes tried (section 4).
 
 ## 1. Separating the suspects
 
@@ -70,7 +70,8 @@ and the RC writes them as 128-byte tiles. [O] The tiles are not filled by the mo
 
 ## 3. The change
 
-Patch: `packages/emulator/state/recovery/emu-track/scene-stills.patch` (`cxd90014_aif.c`, `sony_a5000.c`; about 240 lines shorter than before).
+Files: `hw/dma/cxd90014_aif.c` and `hw/arm/sony_a5000.c` in the QEMU overlay, about 240 lines shorter than before. The lens fix of section 6.1
+is in `hw/misc/cxd90014_lens.c`.
 
 - **The path is on by default.** `-M ccnr-gray=off` brings the old behaviour back. A scene file is no longer needed: the frame is made from
   whatever the RAW buffer holds. Without a scene that is blank, and the JPEG is the usual synthetic test picture.
@@ -79,6 +80,8 @@ Patch: `packages/emulator/state/recovery/emu-track/scene-stills.patch` (`cxd9001
 - **Geometry from the registers.** The frame address and pitch, the resize steps and the preview address are read from the programmed jobs.
 - **All parts of a strip end together**, 50 µs after the last part was armed [H]. Before, each group ended on its own 2 ms timer, with a
   special case for the strip at x = 5336.
+- **Any part may come last.** The strip starts when the last of its parts is armed: RC copy, VFX, its readers or the APL itself. In `s4` the two
+  resize units did not trigger the check (section 6.1).
 - **Continuous drive is left alone.** Its first strip has the size of an APL strip. The model tells them apart by the RC stream that feeds the same slot.
 
 Still guesses, as before: the completion bit (bit 0 of `0xF3850610`), neutral chroma, no filtering in APL and VFX, centred crops. [H]
@@ -108,7 +111,8 @@ ARW with LibRaw including its two embedded previews. All decoded without an erro
 | Night Portrait | single (scene) | 3 | 3 | 2.2–2.3 s | JPEG + ARW |
 | Anti Motion Blur | multi-frame | 5 | 5 | 5.5–6.6 s | 1 JPEG |
 
-Counts are for build `s3`, the final model at that time. A later build `s4` was checked with P, Portrait, both multi-frame scenes and P continuous: all saved.
+Counts are for build `s3`. The lost still is explained in section 6.1. `s4` saved every ordinary still in all 15 modes. The final build was tried in 14 of them (not Sunset: the
+mode selection missed it) and saved all, section 5.
 
 Failures on the way [O]:
 
@@ -125,25 +129,69 @@ Failures on the way [O]:
 |---|---|
 | P continuous, unpatched against patched | Same JPEG pixels, same RAW data, same two previews, same time (2.7 s). Four files each [O] |
 | P single against P continuous | Same pixels [O] |
-| Framing capture with the face detector (`RE` imaging/0017, menu item S28) | `s3`, 4 releases with the detector: each saved two JPEGs, and none of the waits expired [O] |
-| RAW only and other picture sizes | `s4`: RAW only, Fine only, 3:2 and a small size all saved and decoded [O] |
-| Stock regression (`a5k_regress.sh -n 1 -c`) | `s4`, one run: boot, keys, wake, USB, SD, capture and playback passed. **Two checks failed:** the power-save time could not be read from Backup (238 s), and the shell was dead at the end (568 s). Not analysed. It is open whether the patch is the cause [O] |
-| Repeated stills in one session | `s3`, P single: 25 of 25 in one session. In another session 13 of 14: number 14 was not on the card after 60 s of guest time. Not analysed [O] |
+| Framing capture with the face detector (`RE` imaging/0017, menu item S28) | `s3`, 4 releases with the detector: each saved two JPEGs, and none of the waits expired [O]. Not repeated on the final build |
+| RAW only and other picture sizes | `s4`: RAW only, Fine only, 3:2 and a small size all saved and decoded [O]. Not repeated on the final build |
+| Stock regression (`a5k_regress.sh -n 1 -c`) | Final build, one run: 0 failed checks, 331 s, host load 5 to 10. `mg12` and `s4` the same day: 0 failed checks, 328 and 325 s [O] |
+| Repeated stills | Final build: P single 40 of 40 saved, 80 files decoded. One still in each of 14 modes, all saved, 42 files decoded. Night Portrait and Anti Motion Blur in turn, 17 of 17 saved (stopped after 8 of 15 planned rounds), 28 files decoded. No decode error and no strip time-out in any of them [O] |
 
-## 6. Not tested, and open points
+## 6. The three open points
 
-- Sweep Panorama and Movie stills were out of scope.
-- The scene was blank or synthetic. Portrait with a detected face, and the soft skin step it may start, was not run.
-- The flash was not raised in Night Portrait or the auto modes.
-- The combined picture of the multi-frame scenes is not computed. The saved JPEG is the model's test picture, so only "one valid file is saved"
-  is shown, not the combining.
+### 6.1 Lost stills: two faults
+
+**A strip that nobody started (in the patch, fixed).** The parts of a strip are armed by two guest tasks. Nearly always the APL start comes last. Sometimes
+the resize unit comes last, and then the strip never started, although every part was ready [O]:
+
+| | Normal | Failing shot |
+|---|---|---|
+| Order | VFX, resize unit, APL | VFX, APL, resize unit |
+| Result | Strip runs 50 µs later | Nothing for 100 ms, then "still strip never came" |
+| Seen | 1,276 strips in that run | 1 |
+
+The board code links each group to the SPICA group, which runs the strips. QEMU stores a link to a device that is not realized yet as NULL, without
+an error, and the resize units are set up before SPICA. So their arming did not trigger the check. Now SPICA sets it.
+
+A test without a guest arms one strip in all 24 orders through `qtest`. `s4` lost the strip in 6 of 24, always with the resize unit last. The final
+build ran it in 24 of 24. [O]
+
+In a multi-frame scene the firmware repeated the pass after about 20 s and saved late (24 s instead of 6 s). [O]
+
+**An exposure that the engine cancelled (older fault in the lens model, fixed).** A release that met the lens's periodic answer broke the lens link, and the
+engine dropped the picture. See `RE_LENS_EMOUNT.md` section 16. In five series on the patched builds, about one Anti Motion Blur still in four after a Night Portrait still was lost. The engine log shows this cause for
+two of them [O]; for the others it is [I].
+
+**Still 14 of the old series.** Its strips never started, and later the panel showed the "check the lens" dialog. That fits the lens fault and not the strip
+fault. The engine log of that run was not kept, so this is [I].
+
+### 6.2 Two failed checks in one regression run
+
+Host load, not the patch. In that run the load went from 3.2 to 20.8 and every step was slow. Builds without the patch had failed the same two checks before. With a
+load of 3 to 10, `mg12`, `s4` and the final build passed all checks (section 5). A run with artificial load was prepared but not done, so the link to the load
+is [I].
+
+### 6.3 White block in the live view
+
+Not the patch. The block is the test picture `centre.pgm`, which the arguments of the stock walk load with `lv-source`. With that argument both `mg12` and `s4` show
+it, without it neither does. [O]
+
+### 6.4 Not tested
+
+- Sweep Panorama and Movie stills.
+- A real scene on the final build. The stills above are the blank or synthetic test picture. Portrait with a detected face, and the soft skin step it may
+  start, was not run.
+- The flash.
+- The combined picture of the multi-frame scenes is not computed, so only "one valid file is saved" is shown.
 - The real exposure time is not modelled. A 30" still ends as fast as a short one.
-- The time of a real strip and the real completion bit are unknown.
-- The lost still and the two failed regression checks of section 5.
-- A white block was seen in the live view of `s4` that older captures do not have. Whether the unpatched build shows it too was not checked.
+- The time of a real strip and the real completion bit are unknown. The real camera was not used.
 
 ## 7. Repeat it
 
-Scripts and logs are in `packages/emulator/state/recovery/emu-track/scnstill/` (not in git): `up.sh` boots the fixture on ports 58020/58021,
-`st.py` sends keys and takes a still (`shot=NAME`), `modes.sh` lists the keys for all modes, `job.sh` runs them and decodes the files, `ev/*.log`
-holds the results. A key press of 350 ms is sometimes missed in the dial, so check the mode icon in the screenshot before counting a run.
+Scripts and logs are in `packages/emulator/state/recovery/emu-track/still2/` (not in git), older ones in `scnstill/`.
+
+| Script | Use |
+|---|---|
+| `battery.sh QEMU TAG` | regression, 40 stills in P single, 15 modes, 15 rounds Night Portrait + Anti Motion Blur; decodes every file |
+| `striporder.py QEMU` | one strip in all 24 arming orders, without a guest (`K` = kernel image) |
+| `late2.sh QEMU LOG` | the Anti Motion Blur series with the AIF and lens trace |
+| `order.py QLOG` | counts the arming orders and the lens overlaps in such a trace |
+
+`nav.py` selects a mode by comparing the dial picture with a reference. A fixed number of key presses sometimes missed.

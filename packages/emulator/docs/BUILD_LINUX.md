@@ -290,10 +290,10 @@ and both ARWs unpacked independently.
 
 ### Grayscale timer stills
 
-With the current a5000 overlay, pass `-M ccnr-gray=on` and
+With the current a5000 overlay, pass
 `-global cxd90014-aif.raw-source=/path/to/scene.pgm` to
-`run.sh`. The option is off by default and is applied at
-machine creation. Select Landscape and the two-second drive
+`run.sh`. The still path itself (`-M ccnr-gray`) is on by default
+and is applied at machine creation; without a scene the frame is blank. Select Landscape and the two-second drive
 timer in the camera menus, then half-press and fully press
 the shutter. The grayscale model follows the observed
 CamCore/RC and APL/VFX descriptor pairs. The stock camera

@@ -1366,3 +1366,29 @@ Timer probes recorded the distance between the events at every lever-off, on a b
 The stall did not reproduce on the old build in these runs, so they do not prove that it is gone. They show that the old
 build left about 90 us for the guest tasks between the two users of channel 10, and the fixed build leaves about 290 us.
 The logs are in `emu-track/po-*` in recovery.
+
+## 16. 2026-12-20: a release that met the 05/06 answer detached the lens
+
+Marks: [O] observed, [D] derived from code, [H] guess in the model.
+
+**Symptom.** Now and then a still was not saved although the shutter worked. The engine had cancelled the exposure:
+`[BL]HEADER_NG` (sometimes after `[BL]FOOTER_NG`) → `[BL]DETACH RETRY count:1` →
+`Exp Cancel! Lens State Error!(1->0)` → `EndRawSequence. CAP_EXP_CANCEL` [O, log probe at `0x43894784`].
+
+**Cause: the lens model.** Every V the body sends Info2 (block 04), and the lens answers with two frames, 05 and 06. They take
+about 3.3 ms after Info2 [O]. At a release the body also sends blocks 0A and 0B, at any point of the V. A request that came inside those
+3.3 ms replaced the answer that was still on the line. The body then found only the rest of 05 in its buffer. [O]
+
+| Time | Line |
+|---|---|
+| 254,616,661 µs | Info2 (block 04), the answer 05 starts 0.9 ms later |
+| 254,619,323 µs | request 0A, 2.7 ms after Info2 |
+| 254,619.3 ms | 05 is lost, `[BL]HEADER_NG`, state 05 code 03 |
+| 254,623.5 ms | the body starts to switch the lens off |
+
+**Change** (`hw/misc/cxd90014_lens.c`). The line is full duplex, so the answer goes on. A body frame that comes while the lens still sends is
+queued and answered afterwards with its own `LENS_CS` pulse. The order is [H]; no capture has this case.
+
+**Result.** In two traced series with the change, 8 requests fell inside the answer and none led to a detach: all stills were saved (31 of 31 in the first series) [O].
+The final build `qemu.st2` then passed the stock regression with suspend and wake, and saved 40 of 40 stills in P and 17 of 17 in the Night
+Portrait and Anti Motion Blur series (`RE_SCENE_MODE_STILLS.md` section 5) [O]. A power-off notice (block 16) inside the answer was not seen.

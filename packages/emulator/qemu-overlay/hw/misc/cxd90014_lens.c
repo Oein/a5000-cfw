@@ -55,7 +55,8 @@
  * line rate; never while P5.4 is high (P5.4 acts as the body's "request
  * to send" [hypothesis]).  The bytes that have arrived are copied into
  * the ring at the body's reads of the RX channel's +0x04 (lens_rx_pull).
- * A new body frame replaces a reply that was never taken.
+ * A new body frame replaces a reply that was never taken.  A body frame that
+ * comes while the lens still sends is answered after that (lens_late_cb).
  *
  * Open: periodic type-1 traffic (blocks 5/6, focus/zoom/aperture state),
  * the content of blocks 7/8/0A, the 1.5 Mbaud switch.
@@ -128,6 +129,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(LensState, A5K_LENS)
 #define LENS_POFF_TURN_NS   (549 * (int64_t)SCALE_MS)
 #define LENS_RX_BURST       8               /* UART1 IFLS RX 1/2 = 8 B */
 #define LENS_MAXF           1024
+#define LENS_LATE           4
+#define LENS_STALE_NS       (5 * SCALE_MS)  /* reply not taken [H] */
 /* blocks 05 / 06 incl. id, stock field bitmap (lens_sync) */
 #define LENS_B05_LEN        97
 #define LENS_CS_LEAD_NS     (300 * SCALE_US)
@@ -160,6 +163,15 @@ struct LensState {
     uint8_t next[LENS_MAXF];    /* second sync frame (block 06), queued */
     size_t next_len;
     QEMUTimer *next_t;
+    struct {
+        uint8_t data[LENS_MAXF];
+        size_t len;
+        bool poff;
+    } late[LENS_LATE];          /* answers that wait for the line */
+    int late_n;
+    QEMUTimer *late_t;
+    bool overlap;               /* this body frame came while we were sending */
+    int64_t p54_fall;
     uint32_t sync_frames;
     bool stabilization_support;
     uint8_t power_class;        /* property: block 7 [1] bits1:0 */
@@ -391,6 +403,8 @@ static int64_t lens_turn_ns(LensState *s)
     return s->poff_notice ? LENS_POFF_TURN_NS : LENS_TURN_NS;
 }
 
+static bool lens_sending(const LensState *s, int64_t now);
+
 static void lens_in(void *opaque, int n, int level)
 {
     LensState *s = opaque;
@@ -418,6 +432,9 @@ static void lens_in(void *opaque, int n, int level)
             timer_del(s->p05_t);
             s->next_len = 0;
             timer_del(s->next_t);
+            s->late_n = 0;
+            timer_del(s->late_t);
+            s->overlap = false;
             if (s->echo[0]) {
                 s->echo[0] = 0;
                 qemu_set_irq(s->out[0], 0);
@@ -432,11 +449,14 @@ static void lens_in(void *opaque, int n, int level)
                 qemu_set_irq(s->out[1], 0);
             }
         }
+    } else if (n == 0 && level) {
+        s->overlap = s->state == LENS_UART && lens_sending(s, now);
     } else if (n == 0 && old && !level) {
+        s->p54_fall = now;
         /* P5.4 falls: end of handshake step 2, or end of a body frame */
         if (s->state == LENS_HS && s->h2_seen) {
             lens_set_state(s, LENS_UART);
-        } else if (s->state == LENS_UART && s->reply_len) {
+        } else if (s->state == LENS_UART && s->reply_len && !s->overlap) {
             s->reply_start = now + lens_turn_ns(s);
             /* last stop bit, then the UART's own 32-bit timeout follows */
             timer_mod(s->tail_t, s->reply_start +
@@ -449,7 +469,7 @@ static void lens_in(void *opaque, int n, int level)
             }
         }
     }
-    if (n == 0) {
+    if (n == 0 && !(s->state == LENS_UART && s->overlap)) {
         int64_t at = now + LENS_ECHO_NS;
 
         if (s->state == LENS_UART) {
@@ -860,6 +880,19 @@ static void lens_set_reply(LensState *s, size_t o)
     timer_del(s->tail_t);
 }
 
+/* A frame with its own LENS_CS pulse, not tied to a body frame. */
+static void lens_send_own(LensState *s, const uint8_t *d, size_t len,
+                          int64_t now)
+{
+    memcpy(s->reply, d, len);
+    lens_set_reply(s, len);
+    s->reply_start = now + LENS_CS_LEAD_NS;
+    timer_mod(s->tail_t, s->reply_start + (int64_t)len * LENS_NS_PER_BYTE);
+    lens_p05_push(s, now, 1);
+    lens_p05_push(s, s->reply_start + (int64_t)(len + 4) * LENS_NS_PER_BYTE,
+                  0);
+}
+
 /*
  * Second frame of a sync answer (block 06): the lens drops LENS_CS after
  * the 05 frame, waits ~10 us, raises it again and sends 06 LENS_CS_LEAD_NS
@@ -884,15 +917,73 @@ static void lens_next_cb(void *opaque)
         timer_mod(s->next_t, now + 20 * SCALE_US);
         return;
     }
-    memcpy(s->reply, s->next, s->next_len);
-    lens_set_reply(s, s->next_len);
+    lens_send_own(s, s->next, s->next_len, now);
     s->next_len = 0;
-    s->reply_start = now + LENS_CS_LEAD_NS;
-    timer_mod(s->tail_t, s->reply_start +
-              (int64_t)s->reply_len * LENS_NS_PER_BYTE);
-    lens_p05_push(s, now, 1);
-    lens_p05_push(s, s->reply_start +
-                  (int64_t)(s->reply_len + 4) * LENS_NS_PER_BYTE, 0);
+}
+
+static bool lens_sending(const LensState *s, int64_t now)
+{
+    return s->next_len || s->late_n ||
+        (s->reply_len && s->reply_start &&
+         now < s->reply_start + (int64_t)s->reply_len * LENS_NS_PER_BYTE +
+               LENS_STALE_NS);
+}
+
+/*
+ * Answer to a body frame that came while the lens was still sending.  The
+ * body sends block 0A and 0B at every release, at any point of the V, so it
+ * can meet the 05 / 06 pair.  The line is full duplex: the pair goes on, and
+ * the answer follows with its own LENS_CS pulse [H: the order].  Dropping the
+ * pair left the body with the last byte of 05 ("[BL]HEADER_NG"), and the body
+ * then cut the lens supply and cancelled the exposure
+ * (docs/RE/emulator/RE_LENS_EMOUNT.md section 16).
+ */
+static void lens_late_cb(void *opaque)
+{
+    LensState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), at;
+
+    if (s->state != LENS_UART) {
+        s->late_n = 0;
+    }
+    if (!s->late_n) {
+        return;
+    }
+    if (s->reply_len && s->reply_start && now > s->reply_start +
+        (int64_t)s->reply_len * LENS_NS_PER_BYTE + LENS_STALE_NS) {
+        s->reply_len = 0;       /* never taken: as for a new body frame */
+        s->reply_start = 0;
+        s->next_len = 0;
+    }
+    at = s->p54_fall + (s->late[0].poff ? LENS_POFF_TURN_NS : LENS_TURN_NS);
+    if (s->reply_len || s->next_len || s->p05_n || s->in[0] || now < at) {
+        timer_mod(s->late_t, MAX(at, now + 20 * SCALE_US));
+        return;
+    }
+    if (s->late[0].poff) {
+        s->poff_notice = true;
+    }
+    lens_send_own(s, s->late[0].data, s->late[0].len, now);
+    s->late_n--;
+    memmove(&s->late[0], &s->late[1], s->late_n * sizeof(s->late[0]));
+    if (s->late_n) {
+        timer_mod(s->late_t, now + SCALE_MS);
+    }
+}
+
+static void lens_late_put(LensState *s, const uint8_t *d, size_t len,
+                          bool poff)
+{
+    if (s->late_n == LENS_LATE) {
+        qemu_log_mask(LOG_GUEST_ERROR, "a5k-lens: too many answers wait\n");
+        return;
+    }
+    memcpy(s->late[s->late_n].data, d, len);
+    s->late[s->late_n].len = len;
+    s->late[s->late_n].poff = poff;
+    s->late_n++;
+    timer_mod(s->late_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              20 * SCALE_US);
 }
 
 /*
@@ -911,7 +1002,8 @@ static void lens_next_cb(void *opaque)
  */
 static void lens_sync(LensState *s, const uint8_t *b, size_t n)
 {
-    uint8_t *r = s->reply;
+    uint8_t first_frame[LENS_MAXF];
+    uint8_t *r = s->overlap ? first_frame : s->reply;
     size_t o;
 
     if (b[5] == 0x03 && n >= 29 && s->aperture && s->focal_length) {
@@ -950,17 +1042,29 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
                       qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
     }
     o = 5 + lens_put_block(s, r + 5, 0x05);
-    lens_set_reply(s, lens_frame(r, o, 1, b[4] + 1));
+    o = lens_frame(r, o, 1, b[4] + 1);
+    if (s->overlap) {
+        lens_late_put(s, r, o, false);
+        r = first_frame;
+    } else {
+        lens_set_reply(s, o);
+        r = s->next;
+    }
     o = 5;
     if (s->ack_wait) {
         s->ack_wait--;
     } else if (s->ack_id && (s->ack_id != 0x1d || !s->focus_rate)) {
-        s->next[o++] = s->ack_id;
-        s->next[o++] = 0x00;
+        r[o++] = s->ack_id;
+        r[o++] = 0x00;
         s->ack_id = 0;
     }
-    o += lens_put_block(s, s->next + o, 0x06);
-    s->next_len = lens_frame(s->next, o, 1, b[4] + 1);
+    o += lens_put_block(s, r + o, 0x06);
+    o = lens_frame(r, o, 1, b[4] + 1);
+    if (s->overlap) {
+        lens_late_put(s, r, o, false);
+    } else {
+        s->next_len = o;
+    }
     s->sync_frames++;
 }
 
@@ -970,7 +1074,9 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
     LensState *s = opaque;
     size_t n, pos, o = 5;
     uint16_t sum = 0;
-    uint8_t *r = s->reply;
+    uint8_t late[LENS_MAXF];
+    uint8_t *r = s->overlap ? late : s->reply;
+    bool poff = false;
 
     if (s->state != LENS_UART) {
         qemu_log_mask(LOG_GUEST_ERROR, "a5k-lens: %zu bytes while not in "
@@ -1032,7 +1138,7 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
         } else if (bl && o + bl + 3 <= LENS_MAXF) {
             if (id == 0x16 && (b[pos + 1] == 0x01 || b[pos + 1] == 0x03)) {
                 /* Stock uses 03 for C05 and 01 for the other off route. */
-                s->poff_notice = true;
+                poff = true;
             }
             o += lens_put_block(s, r + o, id);
         } else if (!bl) {
@@ -1044,7 +1150,13 @@ static void lens_rx_frame(void *opaque, const uint8_t *b, size_t len)
     if (o == 5) {
         return;
     }
-    lens_set_reply(s, lens_frame(r, o, 2, b[4]));
+    o = lens_frame(r, o, 2, b[4]);
+    if (s->overlap) {
+        lens_late_put(s, r, o, poff);
+        return;
+    }
+    s->poff_notice |= poff;
+    lens_set_reply(s, o);
     /*
      * Sent from LENS_TURN_NS after P5.4 falls (lens_in): P5.4 is the
      * body's "request to send" [hypothesis]; the body holds it for its TX
@@ -1079,6 +1191,10 @@ static void lens_reset(DeviceState *dev)
     s->p05_n = 0;
     timer_del(s->next_t);
     s->next_len = 0;
+    timer_del(s->late_t);
+    s->late_n = 0;
+    s->overlap = false;
+    s->p54_fall = 0;
     lens_focus_stop(s);         /* the focus group itself stays where it is */
     s->drive_ended = false;
     s->ack_id = 0;
@@ -1100,6 +1216,7 @@ static void lens_init(Object *obj)
     s->tail_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_tail_cb, s);
     s->p05_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_p05_cb, s);
     s->next_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_next_cb, s);
+    s->late_t = timer_new_ns(QEMU_CLOCK_VIRTUAL, lens_late_cb, s);
 }
 
 static const Property lens_props[] = {
