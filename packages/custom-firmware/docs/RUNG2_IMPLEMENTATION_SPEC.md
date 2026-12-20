@@ -7487,6 +7487,20 @@ FAT copies and guard headers were valid, the overlay flush marker was
 clear, and all 12 original media entries matched. Evidence is in
 `state/recovery/goal-rung2-stage-transport/`.
 
+The exFAT continuation also returned a successful receipt on the exact
+pre-enrolled layout with the shutdown profile. Its strict reader
+confirmed MTP `03` with the live nonce. Native lever suspension
+preserved the NAND hash, the post-quit strict reader found the same
+nonce and USB mode, and read-only fsck found a clean filesystem.
+A second cloned exFAT card with a damaged primary boot checksum
+returned receipt `1` at the strict preflight. The guest kept the
+original `/setting` mount, created no guard or release marker, and
+preserved the NAND hash after quit. A first replay using the combined
+enrollment/shutdown binary timed out at the native SD gate, before
+continuation, and did not establish this admission. The successful
+control used the shutdown profile from §7.49.146. Artifacts are in
+`state/recovery/goal-rung2-stage-exfat/`.
+
 #### 7.49.154 — Current replacement enrollment, capture and guarded reentry
 
 The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
