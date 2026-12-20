@@ -23,6 +23,9 @@ The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-
 verifies both SDCom requests at the native level parser in stock application mode.
 The [stock power-save trace](<boot/0030. stock-power-save-timer-and-shutter-activity.md>)
 maps the timer and records physical shutter-half hold and release around factor-8 suspend.
+The [Movie APL report](<movie/0007. native-apl-setup-and-completion.md>)
+maps native submission and address registers, the compressed YC
+writer and panel reader, and the separate interrupt path.
 The [HDMI AF-S replay](<focus/0004. af-c-focus-areas-dmf-and-ae-lock.md#135-af-s-focus-marks-on-hdmi>)
 matched stock and guarded lock masks on both external HDMI and LCD.
 

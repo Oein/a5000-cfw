@@ -21,6 +21,7 @@ The [Movie DMA direction check](../emulator/RE_MOVIE_STANDBY.md#614-movie-spica-
 | [0004](<0004. avchd-segment-end-and-clip-listing.md>) | AVCHD segment end and clip listing | Why the emulator's AVCHD file ended after one picture, and what stock needs to list a clip |
 | [0005](<0005. avchd-encoder-request-and-field-pictures.md>) | AVCHD encoder request and field pictures | What the firmware asks SA0 for (PAFF, 15-frame GOP, B fields, CABAC), the access unit the model builds, and the checks of a recorded clip |
 | [0006](<0006. recording-state-and-times-on-the-panel.md>) | Recording state and times on the panel | Model `@M0D4`: state, elapsed time, remaining time. Our shooting screen shows them. MOVIE closes every screen |
+| [0007](<0007. native-apl-setup-and-completion.md>) | Native APL setup and completion | Movie P input selector, output-ring record, address registers, compressed YC writer and VPH reader, and separate IRQ path |
 
 ## One-Line Conclusions (per-feature control id + mechanism + route-b)
 | Feature | control | Engine mechanism | route-b |
