@@ -1344,6 +1344,17 @@ FFmpeg decoded at 2736×1536. Evidence is under
 `gallery-focus-integration/picture-effect/` in local emulator recovery.
 
 Stock Effect Off and High Contrast Mono both saved on this candidate.
-Their compressed scan and decoded RGB bytes matched. The opt-in
+The guarded release also selected High Contrast Mono through S22 and
+saved a Fine S JPEG on the same scene. Both High Contrast Mono JPEGs
+carry MakerNote `0x200E = 13`, while the stock Off JPEG carries zero.
+All three compressed scans and decoded RGB frames match. The opt-in
 `jpeg-scene` source supplies RGB directly to the HLE encoder, so this
-fixture leaves the rendered Picture Effect response open.
+fixture leaves the rendered Picture Effect response open. The guarded
+JPEG and its embedded thumbnail decoded successfully. Its original
+media, FAT mirrors and guarded NAND hash matched through suspension
+and quit.
+
+The patched binary (`225ab747…`) also completed the stock default-scene
+regression with zero failures in 345 seconds. The run covered a HOT
+wake, MTP, SD removal and reinsertion, two JPEG/ARW pairs and playback.
+The log is under `goal-scene-thumbnail-stock-regression/`.
