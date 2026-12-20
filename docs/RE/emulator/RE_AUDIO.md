@@ -600,6 +600,11 @@ predicts 3,596 values for FocusLock, 620 for KA, 1,674 for SHA and
 saturation, reset state between jobs, channel layout or sample rate.
 Local resource analysis and comparisons are in
 `state/recovery/firmware-native-sound-format/`.
+From the repository root,
+`python3 packages/emulator/tools/inspect-system-sound.py /path/to/avsystemsound`
+checks the 32-byte records and reproduces the SHA alignment and
+correlation as JSON. The diagnostic reads extracted resources and
+reports numerical comparisons without generating audio.
 
 ### 4.9 Stock self-timer requests share the PIN output
 
@@ -629,6 +634,22 @@ timing. Both scenarios reached one native CA capture-start and then
 a separate KASHA PIN request. The shell did not reconnect for the
 2-second test's final file query.
 Logs and checks are in `state/recovery/fw-re-selftimer-audio/`.
+
+### 4.10 Android system-sound API boundary
+
+The stock Android media client takes URLs with the optional
+`SCALAR_A://` prefix and dispatches names starting with `BEEP_ID_`
+to `SystemSoundPlayer` in `libdiadem_mediaplayer.so`. Its start method
+at `+0x4AFC` sends one string parameter with ID 0 in SDCom request
+`0x0060`. ScalarDaemon chooses `CommandProcessorBeepPlayStart` at
+`libScalarDaemon.so+0x109B00`, looks up the string in `gBeepMap`,
+issues the native beep request, then completes the SDCom job.
+
+The Android client notifies the listener immediately after a
+successful send. Its duration, current-position and audio-sink
+methods take unsupported branches. The library therefore supplies
+command timing and a logical sound name. It supplies neither frame
+counts nor a timed PCM stream for use as a PIN playback reference.
 
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
