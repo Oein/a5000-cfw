@@ -27,10 +27,10 @@
 <rect x="458" y="238" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="238" width="360" height="14" rx="7" fill="#3fb950"/>
 <text x="912" y="249" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">90%</text>
-<text x="28" y="279" fill="#e6edf3" font-size="12.5">Input  ·  dial  ·  ABT keymap</text>
+<text x="28" y="279" fill="#e6edf3" font-size="12.5">Input  ·  native key and jog dispatch  ·  ABT keymap</text>
 <rect x="458" y="268" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="268" width="320" height="14" rx="7" fill="#3fb950"/>
-<text x="912" y="279" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">80%</text>
+<rect x="458" y="268" width="344" height="14" rx="7" fill="#3fb950"/>
+<text x="912" y="279" fill="#3fb950" font-size="12.5" font-weight="700" text-anchor="end">86%</text>
 <text x="28" y="309" fill="#e6edf3" font-size="12.5">Feature set  ·  shoot / focus / movie / flash / scene</text>
 <rect x="458" y="298" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="298" width="372" height="14" rx="7" fill="#3fb950"/>
@@ -73,10 +73,10 @@
 <rect x="458" y="616" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="616" width="220" height="14" rx="7" fill="#d29922"/>
 <text x="912" y="627" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">55%</text>
-<text x="28" y="657" fill="#e6edf3" font-size="12.5">Movie  ·  stock saves an 8-second MP4 · Main gallery displays luma</text>
+<text x="28" y="657" fill="#e6edf3" font-size="12.5">Movie  ·  MP4 saved and played  ·  APL panel path traced</text>
 <rect x="458" y="646" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="646" width="140" height="14" rx="7" fill="#db6d28"/>
-<text x="912" y="657" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">35%</text>
+<rect x="458" y="646" width="148" height="14" rx="7" fill="#db6d28"/>
+<text x="912" y="657" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">37%</text>
 <text x="28" y="687" fill="#e6edf3" font-size="12.5">Connectivity HW  ·  Wi-Fi / USB</text>
 <rect x="458" y="676" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="676" width="120" height="14" rx="7" fill="#db6d28"/>
@@ -93,8 +93,8 @@
 <text x="912" y="795" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
 <text x="28" y="825" fill="#e6edf3" font-size="12.5">Card CFW  —  emuNAND + custom UI from the SD card</text>
 <rect x="458" y="814" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="814" width="384" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">96%</text>
+<rect x="458" y="814" width="388" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">97%</text>
 <rect x="40" y="838" width="351" height="18" rx="9" fill="#3fb950" fill-opacity="0.10" stroke="#3fb950" stroke-width="1"/>
 <text x="48" y="850.6" fill="#3fb950" font-size="10.5">boot/0016-17  SD-backed NAND write guard  ·  emulator PASS</text>
 <rect x="399" y="838" width="397" height="18" rx="9" fill="#3fb950" fill-opacity="0.28" stroke="#3fb950" stroke-width="1"/>
@@ -109,8 +109,8 @@
 <text x="626" y="894.6" fill="#d29922" font-size="10.5">boot/0024  legacy OFF→ON failed · no-HOT retest open</text>
 <text x="28" y="927" fill="#e6edf3" font-size="12.5">CFW  —  im.elf-free replacement (② still, movie and cold recall)</text>
 <rect x="458" y="916" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="916" width="388" height="14" rx="7" fill="#d29922"/>
-<text x="912" y="927" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">97%</text>
+<rect x="458" y="916" width="392" height="14" rx="7" fill="#d29922"/>
+<text x="912" y="927" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">98%</text>
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
@@ -118,12 +118,12 @@
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · capture metadata and selected REC folder verified through cold boot</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
-<text x="181" y="1029" fill="#e6edf3" font-size="12">Gallery panorama scroll · Digital ×4 AF · HDMI launch · locale, time-zone and DST cold recall</text>
+<text x="181" y="1029" fill="#e6edf3" font-size="12">Gallery panorama scroll · Digital ×4 AF · matched HDMI AF marks · time-zone and DST cold recall</text>
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1071" fill="#e6edf3" font-size="12">FAT32/exFAT guard · still P/M/A · movie P/M · HDMI MP4 and CEC · gallery panorama scroll</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · usb/0002 · movie/0003 · focus/0004 · display/0011 · replacement spec §7.49.88–152</text>
+<text x="181" y="1071" fill="#e6edf3" font-size="12">FAT32/exFAT guard · native enrollment and cold reentry · HDMI MP4 and CEC · selected-file zoom</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · input/0005 · movie/0003 · focus/0004 · subsystems/0012 · replacement spec</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>
