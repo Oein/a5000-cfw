@@ -15,6 +15,7 @@ The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md
 The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#8-reset-state-qemu-panel-scanout) verifies QEMU register-to-pixel scanout before guest execution and from a Linux process on a boot without im.elf.
 The [native OSD trace comparison](display/0011.%20avcam-vdf-runtime-binding-resolved.md#9-native-submit-and-ch53-comparison) matches submit and completion entries between stock and the parked sole owner, with different settled ch53 state.
 The [downstream stock trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#10-the-linux-completion-callback-can-precede-engine-delivery) separates local completion, engine receive and CPU1 ch53 programming.
+The [ObjRenderer pin trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#11-the-objrenderer-sequence-discovers-and-connects-the-osd-pin) records the stock initialization calls and OSD discovery and connect messages.
 
 ## Categories
 
