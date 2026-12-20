@@ -424,3 +424,94 @@ movies and thumbnails were byte-identical. The FAT32 copies
 matched and the overlay was clean with `01070789=00`. NAND
 SHA-256 `313d9248d4bc…` matched at guard-up, lever suspend
 and after QEMU quit.
+
+### 6.12 S33 Wind Noise Reduction during native MP4 recording
+
+The paired S33 replay used the same stock MP4 profile, 1 kHz
+AudioIp fixture and guarded launch bundle as §6.11. Both
+sides physically confirmed Wind Noise Reduction On, saved a
+movie, highlighted then confirmed Off and saved another.
+Audio Recording stayed On. Across all 16,033 Backup
+properties, Off confirmation changed only
+`01070144 01000000 → 00000000`. Highlighting Off left
+the properties unchanged.
+
+The active native SA3 start command `0x41` retained mute
+`+0x14=0` for all four clips. Readbacks of the AudioIp
+registers at offsets `+0x2c00`, `+0x3000`, `+0x3400`,
+`+0x3800`, `+0x3900` and `+0x3c00` and their sampled
+neighboring words matched across the two choices while
+recording. The same reads distinguished recording from
+standby at the path control registers.
+
+All four files strictly decoded as 1440 × 1080 H.264 and
+48 kHz stereo AAC. Both stock clips and guarded On had
+120 video frames and 187 AAC frames, with identical decoded
+PCM. Guarded Off ran longer with 135 video frames and 211
+AAC frames. Its first 190,467 decoded stereo frames matched
+the other clips, with differences in the final 1,021 frames
+of the shorter clips' shared duration. The measured 1 kHz
+amplitude was 5217.44 in all four. The first 120 video
+frames matched between stock and CFW in each setting.
+
+The static wind request route uses `libObj+0x19DF80`
+to pass the saved boolean to `AdfCh::InSetWindNr` with
+notify ID `0x2D0117`. The `libBizFw2+0x22F0C` emitter
+encodes ADF `0x2004/0x0441` with the boolean at `+0x08`
+of its 16-byte message. The separate low-cut request
+uses `0x2004/0x0422`. The av-cam reply helper
+`0x43575A04` keeps successful replies in separate
+wind and low-cut bytes at `+0x3D` and `+0x3C`.
+These offsets describe the native request and reply format.
+
+The QEMU capture producer writes the fixed sine directly
+to the DMA ring. Its register file stores the AudioIp
+control writes, and the capture producer has no filter
+stage. An acoustic attenuation check requires a modeled
+or measured filter response and suitable low-frequency input.
+
+Both FAT32 copies matched per card and the four seeded
+stills stayed byte-identical. The guarded overlay was clean
+with `01070144=00000000`. Guarded NAND SHA-256
+`4c60b540ea68…` matched from guard-up through lever suspend
+and QEMU quit. Artifacts are under
+`gallery-focus-integration/part2c-s33-wind/` in emulator recovery.
+
+### 6.12 The native Movie P panel buffer
+
+A passive QEMU comparison kept the §6.11 recording options, kit lens, and
+`cxd90014-aif.lv-source=bars`. Physical controls selected Movie Program Auto
+from still P. A short trace window recorded `cxd_aif_start`, `cxd_aif_done`
+and `cxd_aif_inject`. The panel layer, DMA and sampled physical frame
+memory were read with HMP `xp`.
+
+Stock still P showed color bars. RC group `0xF3881000` completed local
+channel 3 and the existing bars fixture repeatedly wrote 0x400 bytes by
+516 rows to bus `0x0CE00000` and `0x0CF34000`. VPH channel 51 read the
+same frame buffers through the DRAM aliases with row padding 0x80.
+Its layer register at `0xF3440144` was `0x01000233`.
+
+Stock Movie P standby showed the native OSD over black. RC channel 3
+stopped running. Its former descriptor remained programmed, so polling
+that descriptor alone would not show the transition. RC local channel 1
+started and completed with channel 0 (completion mask 0x3) and alternated
+between `0x13D00000` and `0x13FB0800` with 0x600 bytes by 1018 rows. The
+existing bars source produced no injections. VPH channel 51 instead pointed
+to `0x9D400000` or `0x9D600000`, with 0x5C0 bytes by 1080 rows and layer register
+`0x02000233`. That row size and height were also programmed in the VPH
+YC decoder. The 96 sampled words per active RC channel 1 destination and per
+VPH panel buffer were zero. The same sample of the old still buffers still
+had 84 nonzero words. Active REC retained the same geometry and used another
+VPH address, `0x9DA00000`.
+
+The recorded AIF starts do not name the producer of the 1080-row plane.
+The RC channel 1 destination and geometry differ from the panel descriptor.
+Extending the still source to that channel would leave the transport from
+its destination to the panel plane unverified.
+
+The guarded replacement matched the stock transition with the same QEMU
+binary. In its Movie P sample, all 15 RC jobs used local channel 1 and
+completed with mask 0x3. The panel and RC output samples were zero. Physical
+controls returned the guarded camera to still P, restored RC channel 3
+and the matching VPH DRAM alias, and brought back the bars. See
+[replacement §7.49.147](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749147--movie-p-panel-source-parity).
