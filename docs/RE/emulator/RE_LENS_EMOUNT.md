@@ -1425,3 +1425,34 @@ disabled restored `01 / 00000000 / 01` from the same card. Both guarded
 runs matched NAND at guard-up, suspend and quit. Both FAT32 copies
 matched on each card. Private fixture and evidence are in
 `state/recovery/goal-s54-adapter/`.
+
+### S54 stock focus-command control
+
+A disposable stock run reused the `8928368` class-2/drive-mode-1
+candidate with the existing `a5k-lens.autofocus=on` option. The
+`cxd90014-afe` contrast model was mapped at `0xF3021000`, and
+QOM read back the fixed synthetic subject at `0x4B00` (19200 lens
+units). The stock Focus Mode picker selected AF-S, confirmed by
+Backup `0x010700AF=02`. S54 started disabled with zero amount and
+an unregistered lens ID.
+
+A five-second native half-press in M produced 280 Info2 wire
+frames, all 22 bytes with block `0x04`, and 280 lens replies
+of 93 bytes starting with block `0x06`. The stock mode
+picker then selected P and a second half-press produced 366
+Info2 frames, all 22 bytes. Neither sample contained the
+trailing focus-command blocks. This includes `0x1F` scan and
+`0x1D` target, which the model only consumes after block `0x04`.
+There was no commanded focus target or resulting position trace
+to use as a stock baseline for an Enable/Clear comparison.
+
+The contrast-only [class-1 model test](RE_EMULATOR_FIDELITY.md#2013-af-s-in-the-model-2026-12-19)
+did produce a stock wire target. The class-2 adapter fixture
+still sends a zero-filled phase field `0x46`. The sample ends
+at the body-to-lens transport boundary and leaves the upstream
+class-2 admission gate unresolved. A verified real adapter
+capability and phase-data profile, or a class-2 stock control
+that emits a target on the same subject, is needed to extend
+this comparison. The guarded focus-command arm was skipped.
+Local evidence is in `goal-s54-focus-command/` under emulator
+recovery.
