@@ -5231,3 +5231,30 @@ The sole NAND and SD files matched their before-run hashes after quit.
 Retained evidence is in the `*-mount-origin-ready-*`,
 `stock-mount-origin-salvage-init` and `stock-mount-origin-mprctrl-init`
 trace families under `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.104 Native salvage startup reaches SD partition discovery (2026-12-20)
+
+The separate `MEDIA_SALVAGE_TEST` build option extends `MEDIA_STACK`
+with `InfraMprCtrl_Init` followed by `InfraSalvageStatus_Init`. The
+mount-first comparison build remains byte-identical with this option
+disabled (ARM MD5 `95d798a258a162fe8e8662c279e0fab5`).
+
+Adding Salvage alone faulted before view startup in libmprctrl
+`EventSwitcher::AddInstance` at `+0x1c7b0`. Its caller at
+libObj `+0x700a6c` supplied the uninitialized MprCtrl event
+switcher from §7.49.103. With both native initializers in stock order
+(ARM MD5 `286bfe20d978c5aebb4a064592ec5382`), the host returned
+from both calls and `openView(STLREC)` returned 0. QEMU then recorded
+SDHCI card initialization and CMD18 sector reads, and the Linux
+kernel recorded `mmca10: p1`. The earlier matched mount-first
+comparison did not issue controller commands.
+
+The host subsequently stopped in the `ObjCntMgr` worker at
+libObj `+0x743998` during the normal-temperature command. The
+instruction attempted to store through the null table pointer from
+the instance field at `+0x1160`. The observed ch53 window had no
+frame data. The NAND and SD fixture files still matched their
+original hashes after quit. Both runs staged their guest files
+in verified tmpfs. Evidence is in
+`state/recovery/goal-rung2-native-media-status/` and
+`state/recovery/goal-rung2-native-mprctrl/`.

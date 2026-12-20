@@ -493,6 +493,10 @@ static int run_engine(int go) {
                 { "/usr/lib/libInfraFsys.so",        "InfraFsys_Init" },
                 { "/usr/lib/libInfraMediaMount.so",  "InfraMediaMount_Init" },
                 { "/usr/lib/libInfraMediaDetect.so", "InfraMediaDetect_Init" },
+#ifdef MEDIA_SALVAGE_TEST
+                { "/usr/lib/libmprctrl.so",          "InfraMprCtrl_Init" },
+                { "/usr/lib/libObj.so",              "InfraSalvageStatus_Init" },
+#endif
                 { 0, 0 }
             };
             int mi;
