@@ -7375,3 +7375,15 @@ suspension. NAND matched its pre-boot hash at guard activation,
 suspend, and quit. All 12 original media files matched and both
 guard headers, both FAT copies and the flush marker passed.
 Artifacts are in `state/recovery/goal-rung2-native-selfie/`.
+
+A fresh QEMU boot on the same card repeated the tracked FAT32
+continuation. After the guard activated, the restored property
+read `010709E0 = 00`. The hinge input again left the custom HUD
+visible. Physical OFF reached native suspension and preserved
+the original NAND hash at guard activation, suspend, and quit.
+The media audit still found four new decodable pairs from the
+first session and all 12 original payloads. Both FAT copies,
+both headers and the flush marker passed again. The unguarded
+cold UART bulk read timed out. The property observation comes
+from the fresh guarded session. See
+`state/recovery/goal-rung2-native-selfie-cold/`.
