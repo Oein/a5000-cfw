@@ -370,13 +370,14 @@ static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn free
 
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT)
 /* Keep the native root-device reference alive across the normal ModelMedia mount. */
+static void *retained_sd_card;
+
 static int wait_for_sd_guard(void) {
     typedef int (*media_open_fn)(const char *, int, void **);
     media_open_fn open_media = (media_open_fn)resolve_sym(
         "/usr/lib/libInfraMediaCommon.so", "mcmn_drv_open");
-    void *card = NULL;
-    int i, result = open_media ? open_media("/dev/mmca", 0, &card) : -1;
-    if (result || !card) {
+    int i, result = open_media ? open_media("/dev/mmca", 0, &retained_sd_card) : -1;
+    if (result || !retained_sd_card) {
         fprintf(stderr, "  [sd-guard] native SD open failed (%d)\n", result);
         return 0;
     }
@@ -423,6 +424,25 @@ static int wait_for_shooting_view(void) {
     }
     fprintf(stderr, "  [ui] native shooting view unavailable\n");
     return 0;
+}
+#endif
+
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && defined(STLREC_TEST)
+static void hand_off_sd_owner(void) {
+    typedef int (*media_close_fn)(void *);
+    media_close_fn close_media = (media_close_fn)resolve_sym(
+        "/usr/lib/libInfraMediaCommon.so", "mcmn_drv_close");
+    int i;
+    if (!retained_sd_card || !close_media) return;
+    for (i = 0; i < 100; i++) {
+        if (!access("/android/mnt/sdcard/A5K/SETTING.IMG", R_OK)) {
+            fprintf(stderr, "  [sd-guard] release startup media handle: %d\n", close_media(retained_sd_card));
+            retained_sd_card = NULL;
+            return;
+        }
+        usleep(100000);
+    }
+    fprintf(stderr, "  [sd-guard] waiting for native media ownership timed out\n");
 }
 #endif
 
@@ -696,6 +716,9 @@ static int run_engine(int go) {
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT)
+                hand_off_sd_owner();
+#endif
 #ifdef REPLACEMENT_UI_TEST
                 const char *ui_path = getenv("A5K_REPLACEMENT_UI");
                 /* openView also returns the graphics object's incidental value. */

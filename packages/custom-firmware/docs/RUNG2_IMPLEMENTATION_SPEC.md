@@ -6191,3 +6191,31 @@ establishes the first blocked callback with the app phase
 omitted. The specific app or GRM dependency and replacement
 rearm remain unverified. Trace and media evidence are under
 `state/recovery/goal-rung2-power/tenth/`.
+
+#### 7.49.126 — Native SD ownership after guarded startup
+
+The host needs an early native `mcmn_drv_open("/dev/mmca")`
+reference while it brings up the SD-backed guard. Keeping that
+reference after ModelMedia and FuFsys mount the card prevented
+the kernel disk from being deleted on eject. In a disposable
+paired run, QEMU removed and restored the same medium. The
+baseline watcher stayed in `AWAY sub=hold` with `back=0`.
+
+Both tracked replacement targets now release the startup
+reference via native `mcmn_drv_close` when the first native
+shooting view has started and the protected settings file is
+readable via the FuFsys mount. The enrolled-card variant
+matched the exercised ARM binary byte for byte
+(MD5 `5b176da3b6c5a066976852c6cfa524fb`).
+
+The close returned zero. Ejection then caused actual kernel
+disk deletion and `AWAY`. Reinserting the same card produced
+the watcher's verified return (`vtok=1 vok=1`), a guarded
+flush of 49 dirty rows, and clean `UP` with `away=1 back=1`.
+The engine and watcher PIDs remained the same. No USB or
+Format transaction was active. At shutdown the NAND SHA-256
+matched at guard-up, both FAT copies matched, and both guard
+headers validated. The shooting overlay stayed visible on
+return. The fresh enrollment fixture did not produce a new
+capture after reinsert, so post-return capture remains open.
+The evidence is in `state/recovery/goal-rung2-native-card-owner/`.
