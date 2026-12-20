@@ -1060,6 +1060,8 @@ public:
             out->shotsRemaining = shotsN > 9999 ? 9999 : shotsN;
         else
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
+        if (out->shotsRemaining < 0 && out->modeMark != MODE_MARK_MOVIE)
+            out->mediaAbsent = readMediaAbsent();
         out->flashMark = readFlashMark(rec);
         readMarks(rec, gotMode ? modeD : -1, out);
         out->capturing = a5kinproc::stillCapturing(eng_);
@@ -1515,6 +1517,20 @@ public:
         out->sweepPermille = 0;
         if (eng_->readModelParam(rec, 17, 0x144, &last) && eng_->readModelParam(rec, 17, 0x145, &pos) && last > 0 && pos >= 0)
             out->sweepPermille = pos >= last ? 1000 : (int)(pos * 1000LL / last);
+    }
+
+    // ACT_LabelStillRemain distinguishes absent media from unread status (display/0016 s8).
+    bool readMediaAbsent() {
+        unsigned char preference[4] = {};
+        int primary = 0, fallback = 0;
+        if (storeRead(0x01070A45, preference) && preference[0] <= 1) {
+            primary = 1 + preference[0];
+            fallback = 3 - primary;
+        }
+        bool present = false;
+        if (eng_->readModelBoolIn("@M00A", 64, 0x12000001, primary, 0x40, &present) && present)
+            return false;
+        return eng_->readModelBoolIn("@M00A", 64, 0x12000001, fallback, 0x40, &present) && !present;
     }
 
     // Read a short 0x107 Backup property (BackupManager::Bkup_Read, libObj, read-only).

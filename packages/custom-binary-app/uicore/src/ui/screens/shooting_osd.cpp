@@ -975,7 +975,12 @@ private:
             rx -= ww + dp(12);
         }
         bool movie = s.movieState != MOVIE_IDLE;
-        if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
+        if (!movie && s.mediaAbsent) {
+            const char *mark = "NO CARD";
+            const int w = g.textWidth(GF_OSD_24, mark);
+            if (now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, mark, rgb(255, 162, 0));
+            rx -= w + dp(12);
+        } else if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
             if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf); else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
             int w = g.textWidth(GF_OSD_24, buf);
             const bool last = movie ? s.movieRemainSec < 60 : s.shotsRemaining == 0;      // nearly full: blink

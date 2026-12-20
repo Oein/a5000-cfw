@@ -74,6 +74,7 @@ struct CameraState {
     int  apertureX100;                 // 0 unknown (e.g. 180 = F1.8)
     int  shutterNum, shutterDen;       // 0 unknown (1/640 -> 1, 640)
     int  batteryPct;                   // -1 unknown (no SDCom source known in M1)
+    bool mediaAbsent;                  // confirmed empty stock media slots
     int  shotsRemaining;               // -1 unknown
     int  flashMark;                    // FlashMark
     int  meteredMark;                  // MeteredMark
@@ -139,6 +140,7 @@ struct CameraState {
         liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
+        mediaAbsent = false;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;
         steadyShot = imageSize = imageQuality = -1; shakeWarning = hotWarning = nfcMark = false; scene = SCENE_NONE; sceneProcess = 0; zoomKind = 0;

@@ -128,6 +128,7 @@ enum {
 // viewUnified2.so
 enum {
     OFF_ParamList_get      = 0x0EA4B0,  // §16.2 ParamList::get(list, id) -> ParamBase*; value at +12
+    OFF_BoolParam_get      = 0x0EA5A4,  // PrmBool::GET(list, id), byte value at +12
     OFF_IntParam_ctor      = 0x0EA468,  // §16.1 IntParam ctor(obj, value)
     OFF_CVPDM_guard        = 0x47FFF4,  // §18.1 CmnViewProcessDataMgr _cxa_guard
     OFF_CVPDM_obj          = 0x47FFF8,  // §18.1 CmnViewProcessDataMgr global singleton
@@ -237,7 +238,7 @@ public:
     // single-step readModelParam does). Returns false if unresolved. RAM-only.
     bool readModelParamIn(const char *model, unsigned long selector,
                           unsigned int inParamId, int inValue,
-                          unsigned int outParamId, int *valOut) {
+                          unsigned int outParamId, int *valOut, bool boolean = false) {
         if (!ok_ || !model) return false;
         typedef void *(*pl_ctor)(void *);
         typedef void *(*ip_ctor)(void *, int);
@@ -248,7 +249,7 @@ public:
         pl_add  add  = (pl_add) ((libObj_ + OFF_ParamList_add)  | 1);
         ip_ctor ipc  = (ip_ctor)((vu_     + OFF_IntParam_ctor)  | 1);
         gmi     g    = (gmi)    ((libObj_ + OFF_getModelInfo)   | 1);
-        pl_get  get  = (pl_get) ((vu_     + OFF_ParamList_get)  | 1);
+        pl_get  get  = (pl_get)((vu_ + (boolean ? OFF_BoolParam_get : OFF_ParamList_get)) | 1);
         unsigned char outStore[0x20], inStore[0x20];
         memset(outStore, 0, sizeof outStore);
         memset(inStore, 0, sizeof inStore);
@@ -262,10 +263,24 @@ public:
         bool ok = false;
         if (ret != 0) {
             void *p = get(outStore, outParamId);
-            if (p) { if (valOut) *valOut = *(int *)((char *)p + 12); ok = true; }
+            if (p) {
+                const char *value = static_cast<const char *>(p) + 12;
+                if (valOut) *valOut = boolean ? *reinterpret_cast<const unsigned char *>(value)
+                                              : *reinterpret_cast<const int *>(value);
+                ok = true;
+            }
         }
         free(ip);
         return ok;
+    }
+
+    bool readModelBoolIn(const char *model, unsigned long selector,
+                         unsigned int inParamId, int inValue,
+                         unsigned int outParamId, bool *valOut) {
+        int value = 0;
+        if (!readModelParamIn(model, selector, inParamId, inValue, outParamId, &value, true)) return false;
+        if (valOut) *valOut = value != 0;
+        return true;
     }
 
     // ---- SET one int param through the stock enqueue path (§15.B/§16.1) -----

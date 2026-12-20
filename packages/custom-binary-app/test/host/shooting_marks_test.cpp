@@ -69,6 +69,14 @@ int main() {
     Canvas canvas;
     screen->draw(canvas, app);
     const Gfx &gfx = app.gfx();
+    const char *noCard = "NO CARD";
+    const int cardX = PANEL_W - 17 - gfx.textWidth(GF_OSD_24, noCard);
+    const Color cardColor = rgb(255, 162, 0);
+    checkLabel(canvas, gfx, GF_OSD_24, cardX, 48, noCard, cardColor, false);
+    camera.state.mediaAbsent = true;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, cardX, 48, noCard, cardColor, true);
     const int focusX = 20 + gfx.textWidth(GF_OSD_16, "AUTO FRAME") + 12;
     const int dbX = PANEL_W - 17 - gfx.textWidth(GF_OSD_16, "IMAGE DB");
     checkLabel(canvas, gfx, GF_OSD_16, 20, 144, "AUTO FRAME", rgb(255, 255, 255), true);
@@ -78,6 +86,7 @@ int main() {
     clock.ms += 625;
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), false);
+    checkLabel(canvas, gfx, GF_OSD_24, cardX, 48, noCard, cardColor, false);
 
     screen->onAction(ACT_DELETE, 1, app);
     screen->draw(canvas, app);
