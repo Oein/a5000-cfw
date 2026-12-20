@@ -6829,9 +6829,10 @@ The NAND matched guard-up through suspend and after quit, and
 the four media file hashes agreed across cold wake.
 
 This verifies terminal timer OFF and cold key wake in the scratch
-profile. The tracked replacement keeps its mechanical-only
-admission. Matching stock's retained-session HOT wake remains an
-open requirement. Evidence is in
+profile. The tracked replacement at that point admitted mechanical
+OFF only. §7.49.142 records the later opt-in timer admission.
+Matching stock's retained-session HOT wake remains an open
+requirement. Evidence is in
 `state/recovery/goal-rung2-power/{twenty-second,twenty-third}/`.
 
 #### 7.49.139 — Settings saved while the SD card is away
@@ -6960,3 +6961,46 @@ cold restart, second suspend and final quit. Both new
 Both suspended-card audits passed the FAT copies, guard
 headers and empty flush marker. Evidence is in
 `state/recovery/goal-rung2-native-repeat-session/`.
+
+#### 7.49.142 The opt-in NOHOT launcher supports native timer shutdown
+
+The `replacement-shutdown` and `replacement-enroll-shutdown` ARM
+targets accept both the verified mechanical request (factor 7,
+type 27) and the native idle-timer tuple (factor 8, type 27,
+next boot 33). The existing guard admission applies to both.
+The launcher uses the same real inact completions and native
+suspend callbacks, followed by the guard check at the kernel
+`mem` boundary. The ARM `replacement` and `replacement-enroll`
+outputs are byte-identical to their prior builds.
+
+An idle-timer suspend in either opt-in profile ends the guarded
+session. NOHOT drops DDR. The emulated shutter wake tested
+below starts the stock cold loader. Another guarded session
+requires launcher admission again. Stock's same-session HOT wake remains an open
+parity requirement. §7.49.138 records the matched stock HOT
+control, the former tracked timer stall and the S84 store and
+save checks.
+
+The exact combined ARM output (MD5
+`9f218b8f1a9c6a07ad0aab42d7d37dc7`) ran both regression arms
+on fresh disposable cards in Sony QEMU 8928368. After enrollment,
+native AutoRepair and two RAW+JPEG stills in each arm, the timer
+arm used the ordinary S84 menu to select one minute. The actual
+timer sent `0x920205(2,60,...)`, the launcher accepted
+`8/27/33`, and EngineHost reached `cxd90014_pm_enter`.
+The board reported wake mask `81 ff fe`. The protected SD
+Backup held 60 seconds. An emulated shutter wake ran the cold
+loader and reached the original stock settings mount with
+the guard and replacement process absent.
+
+The mechanical arm used the lever. It reached the same native
+kernel suspend with factor 7 and wake mask `81 81 81`.
+Lever ON ran the stock cold loader on the same VM. Both arms
+were suspended before their protected card audits. The NAND
+hashes matched guard-up through suspend and after quit. Both
+SD headers and FAT mirrors validated, the overlay flush markers
+were clear and each arm's four captured media hashes were
+identical across cold wake. Both JPEG and ARW formats decoded.
+The separately compiled shutdown-only ARM output was
+`71b2dd6a7951d424edf426610a7103ba`. Evidence is in
+`state/recovery/goal-rung2-power/{twenty-fourth,twenty-fifth}/`.

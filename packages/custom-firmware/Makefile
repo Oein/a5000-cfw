@@ -18,7 +18,8 @@ build/engine_host-replacement build/engine_host-replacement-enroll: src/engine_h
 	mkdir -p $(@D)
 	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt
 
-# Experimental NOHOT mechanical lever path for SD-guarded emulator fixtures.
+# Opt-in NOHOT lever and idle-timer shutdown for SD-guarded emulator fixtures.
+# A wake starts the stock cold loader. Guarded HOT resume is still open.
 build/engine_host-replacement-enroll-shutdown: SHUTDOWN_FLAGS = -DSD_GUARD_ENROLL_TEST
 build/engine_host-replacement-shutdown build/engine_host-replacement-enroll-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h Makefile
 	mkdir -p $(@D)

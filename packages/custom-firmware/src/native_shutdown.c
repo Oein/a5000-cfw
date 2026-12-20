@@ -1,6 +1,6 @@
-/* Guarded mechanical power-lever shutdown in the Sony 1.10 emulator.
+/* Guarded terminal shutdown in the Sony 1.10 emulator.
  * The stock AppFw and kernel UPM retain their normal lifecycle ownership.
- * See RUNG2_IMPLEMENTATION_SPEC.md §7.49.128, §7.49.131 and §7.49.134.
+ * See RUNG2_IMPLEMENTATION_SPEC.md §7.49.134 and §7.49.142.
  */
 #include "native_shutdown.h"
 
@@ -219,11 +219,12 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
 
     const unsigned opcode = message[0];
     const unsigned source = message[-1];
-    unsigned factor = 0, type = 0;
+    unsigned factor = 0, type = 0, next_boot = 0;
     uint16_t member = 0;
     if (opcode == INACT && source == LAUNCHER_QUEUE) {
         factor = message[1];
         type = message[2];
+        next_boot = message[3];
     } else if (opcode == INACT_COMPLETE) {
         memcpy(&member, (const char *)message + 4, sizeof member);
     }
@@ -238,11 +239,13 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
             complete_phase(OFF_COMPLETE, 1);
         }
     } else if (opcode == INACT && source == LAUNCHER_QUEUE && shutdown.phase == ACTIVE) {
-        if (factor != 7 || type != 27 || !verified_guard()) {
+        const int admitted_factor = factor == 7 || (factor == 8 && next_boot == 33);
+        if (!admitted_factor || type != 27 || !verified_guard()) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);
             shutdown.phase = FAILED;
             return;
         }
+        fprintf(stderr, "[shutdown] native off request %u/%u/%u\n", factor, type, next_boot);
         shutdown.phase = WAITING_FOR_INACT;
         shutdown.media_inact(4);
         shutdown.camera_inact();
