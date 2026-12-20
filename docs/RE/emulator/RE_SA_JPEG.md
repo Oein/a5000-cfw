@@ -1300,3 +1300,23 @@ keys. The early and settled 1080p source, 4K DMA output and
 HDMI image all matched the eight saturated reference samples
 within one RGB level. The full settled HDMI frame and DMA
 buffer were byte-identical to `7b4bd4d`.
+
+## 8. Guarded CFW RAW-only and smaller JPEG captures
+
+A guarded `qemu.vc1` session (SHA-256 `9ee015c4…`) ran the release UI
+`0d1742b3…`. Physical keys selected P, Single drive and these quality and
+size options through the CFW UI. The aspect setting was 16:9 for all three
+releases.
+
+| Quality and size | Files added by one release | Decoded dimensions |
+|---|---|---|
+| RAW | One 20,316,160-byte ARW | LibRaw unpack status 0, raster 5504×3656. Embedded previews decoded at 1920×1080 and 160×120 |
+| Fine M | One 327,680-byte JPEG | FFmpeg decoded 3872×2176 with zero errors |
+| Fine S | One 229,376-byte JPEG | FFmpeg decoded 2736×1536 with zero errors |
+
+The two JPEG dimensions match the camera's measured 16:9 size list.
+[Device-measured still image sizes](<../sdcom/0006. device-measured-parameter-enums.md>)
+
+The CFW gallery went from 21 to 24 entries. Both FAT copies matched, the
+original media kept the same bytes, and the base NAND SHA-256 was identical
+at guard-up, lever suspend and quit.

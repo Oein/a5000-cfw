@@ -24,9 +24,11 @@ Last updated: 2026-12-20
 - The release CFW and slot-A QEMU candidate passed selected AVCHD playback, a single-drive P capture and guarded cold reload. The captured pair and all original media survived the cold run. Both guarded intervals preserved NAND. [Integrated smoke trial](../../docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
 - On candidate `0bce3f4`, half-press closed the CFW menu and full press saved two color JPEG/ARW pairs. After a cold boot the guarded CFW gallery showed both color thumbnails. A second lever shutdown preserved all four file bytes and the guard-up NAND hash. [Capture and cold reload evidence](../../docs/RE/emulator/RE_RAW_DEVELOP.md)
 - On guarded `qemu.st2`, the release CFW saved stills in all 15 ordinary still modes. All 16 new JPEGs decoded and all 14 new ARWs unpacked. The four Movie standby modes showed the same still-capture warning as stock. [Mode matrix and card audit](../../docs/RE/emulator/RE_SCENE_MODE_STILLS.md)
+- The release CFW saved RAW-only, 16:9 Fine M and 16:9 Fine S from physical menu selections in P single drive. The guarded NAND hash, original media and FAT copies matched at shutdown. [Format and size audit](../../docs/RE/emulator/RE_SA_JPEG.md)
 - Stock and guarded CFW matched 4K output and recovered the internal panel after leaving UHD playback with MENU and disconnecting HDMI. [Playback evidence](../../docs/RE/menu/0013.%20playback-items-root-cause-and-wiring.md)
 
 - Stock and guarded CFW saved matching decoded Standard/Right and Up/Standard panoramas from emulated scene input. The Up guarded shutdown preserved the NAND hash and retained the size and direction in a clean overlay, which the guard restored on cold boot. [Panorama evidence](../../docs/RE/imaging/0014.%20sweep-panorama-notification-and-save-path.md)
+- On `qemu.st2`, a Wide/Up repeat in stock and guarded CFW reached vertical stitch and repeatedly encoded the same JPEG strip without finishing a file. [Matched stall](../../docs/RE/emulator/RE_SCENE_MODE_STILLS.md)
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).

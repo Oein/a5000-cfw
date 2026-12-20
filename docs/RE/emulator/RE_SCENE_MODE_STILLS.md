@@ -235,3 +235,34 @@ during 20 seconds of polling per mode. The offline stock filesystem also
 contained only its original two JPEG/ARW pairs. On the CFW, the Shoot Mode
 row in the menu was used to reopen the grid in Movie standby. Each warning
 had to be acknowledged before returning to the menu.
+
+### Wide upward Sweep Panorama
+
+A separate run used the same release payload and `qemu.st2`, with the
+existing vertical motion fixture (a −22 step). The CFW mode grid and menu
+selected Sweep Panorama, Wide and Up. Backup values confirmed dial
+`0x0F`, size `0x01` and direction `0x02`. The sweep advanced through
+58 Apollo frames and the vertical stitch produced its intermediate buffer.
+Over approximately three minutes of observation, the JPEG model kept
+encoding strip type `0x19` at the same output address without issuing the
+final `0x1A` JPEG. No new still was found in the offline card audit.
+
+The VM remained running after the power-off lever and 40 polls at 1.5-second
+intervals. It was then stopped through the QEMU monitor. The guard-up,
+pre-quit and post-quit base NAND SHA-256 values matched. The pre-quit hash
+was taken after the suspend timeout.
+
+A stock twin used the same `qemu.st2` binary, identical emulator arguments,
+the same NAND seed and an independently provisioned card with matching seed
+media. Stock selected the same size and direction and accepted the same
+shutter input. It also stitched 58 Apollo frames, then repeatedly encoded one
+64 × 2160 strip at the same output address. The final JPEG command did not
+appear within the 180-second observation window. The stall therefore
+reproduces without the CFW in this configuration. Stock also stayed running
+through the power-off timeout and was stopped through the monitor. Both
+offline card audits contained only the two seeded JPEG/ARW pairs, with
+matching content hashes. Its register-level cause was not investigated here.
+
+Local evidence is under `packages/emulator/state/recovery/cfw-stills-validation/`
+with the `CFWST1` and `CFWST-PANO` prefixes. Screen captures and the still-mode
+driver are in the sibling `part2c-menu-walk/` directory.

@@ -45,7 +45,7 @@ saved a pair and suspended on both APL routes.
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
 | [RE_INTERMITTENT_FAULTS.md](RE_INTERMITTENT_FAULTS.md) | Causes of three intermittent faults, from static analysis and saved traces: power-off stall after wake, lost shutter, repeated panorama strip passes |
 | [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP manager protocol, Apollo motion and JPEG completion. Opt-in scene models saved native panoramas on stock and guarded CFW. |
-| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0: doorbell command protocol (+0x00C, mailboxes A/B/C), command types, encode/strip ("tanzaku")/sort/decode buffers; SPICA accelerator (IRQ 81/82); [H] HLE encoder/decoder; first DSC JPG on the card, playback decode; open: playback display copy, auto review |
+| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0: doorbell command protocol (+0x00C, mailboxes A/B/C), command types, encode/strip ("tanzaku")/sort/decode buffers; SPICA accelerator (IRQ 81/82); [H] HLE encoder/decoder; first DSC JPG on the card, playback decode; §8 verifies guarded CFW RAW-only and 16:9 Fine M/S captures; open: playback display copy, auto review |
 
 ## Sensor, live view, capture and playback
 | Report | One-line status |
