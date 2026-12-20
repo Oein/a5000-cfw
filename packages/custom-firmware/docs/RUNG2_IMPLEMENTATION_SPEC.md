@@ -6220,6 +6220,23 @@ return. The fresh enrollment fixture did not produce a new
 capture after reinsert, so post-return capture remains open.
 The evidence is in `state/recovery/goal-rung2-native-card-owner/`.
 
+A repeat with `make replacement` (ARM MD5
+`bff45070ef7618a9e88aaeac59d80f72`) used the already enrolled
+§7.49.121 card containing twelve existing media files. The
+native host saved two RAW+JPEG pairs on physical shutter input
+before ejection. The same-card return again reached clean `UP`
+after verification, with a 77-row transient flush and the same
+engine and watcher PIDs. Physical shutter input then saved two
+more RAW+JPEG pairs. There was no native-host restart between
+the shots. Offline validation decoded all four 5456×3632 JPEGs
+without errors and unpacked all four 5504×3656 ARWs with
+LibRaw. All twelve existing media files remained byte-identical.
+The guard-up NAND hash matched through quit, both FAT copies
+agreed, and both headers and the empty flush marker passed.
+The model supplies synthetic image input. The fresh, initially
+unpopulated fixture's capture case remains open.
+Evidence is in `state/recovery/goal-rung2-native-card-capture/`.
+
 #### 7.49.127 Emulator payload staging and native SD gate (2026-12-20)
 
 The host-side staging entry serves the bare disposable QEMU guest
