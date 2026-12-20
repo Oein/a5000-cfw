@@ -4996,3 +4996,39 @@ substate 0 and an empty pending vector. ch53 was zero and the
 640×480 display capture had zero non-black pixels. The NAND and
 SD image hashes matched their inputs through QEMU quit. Local
 captures are in `state/recovery/goal-rung2-sd-edge/`.
+
+#### 7.49.97 The native media control receives the same card classification as stock (2026-12-20)
+
+The seeded-card sole-owner run used QEMU 8928368 and worker MD5
+`e4092bbe005bf43e55ac687fc18ed5c5` from §7.49.96. The guest mount and
+library fingerprints were verified before deployment in tmpfs.
+The initial kernel trace and the later mapped-library trace both
+captured the front-media callback. The first seven bytes matched stock
+at `02 00 00 07 02 00 00`. The sole owner registered notification
+ID `0x00af60b6` with reply ID `0x00af60b5`, which were native
+allocations specific to this process. Registration and the subsequent
+inserted-media query returned 0 in the kernel and in userspace.
+The actual eight-byte query reply copied by the userspace transport
+was `[0x101, 3]` in both arms, confirming MMC classification.
+
+The order of the next layer differed. Stock called MediaMount Init,
+StartThreads and all four slot StartThread entries before the RM
+registered for media notifications. In the sole-owner control the
+successful inserted-media query returned before MediaMount Init,
+which followed by about 7.4 ms in the host trace. Native construction
+then started the same four mount-thread slots. Stock later entered
+`InfraMediaMountThread::Mount` for slot `0x1000` and immediately
+called `mcmn_drv_open` with `/dev/mmca`. Both calls had zero hits
+during the verified sole-owner observation window. This establishes
+a divergence after card classification and a different initialization
+order. The order's causal role remains open.
+
+The sole-owner worker passed view readiness, native STLREC actions and
+the model alias check, with `im.elf` absent. The guest retained
+NAND-only partitions, zero settled ch53 values and a black panel.
+NAND SHA-256 matched before launch, at settlement and after quit.
+A private read-only trace build recognized the native EngineHost
+worker and rescanned until all three media libraries were present.
+The compared traces are in local recovery
+`goal-rung2-bind-now/` as `stock-notify-mount.trace` and
+`sole-native-notify-rescan.trace`.
