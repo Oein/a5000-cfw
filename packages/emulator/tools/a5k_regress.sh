@@ -46,7 +46,7 @@ case $MODE in
 esac
 # A5K_XA: extra QEMU arguments (debug, e.g. a trace plugin), split on blanks
 [ -n "${A5K_XA:-}" ] && read -r -a _xa <<<"$A5K_XA" && XA+=("${_xa[@]}")
-mon(){ timeout 20 python3 -I "$E/tools/mon.py" "$MONP" "$@" 2>&1; }
+mon(){ timeout "${MON_TIMEOUT:-20}" python3 -I "$E/tools/mon.py" "$MONP" "$@" 2>&1; }
 phys(){ mon "xp /$1 $2" | awk -F': ' '/^[[:xdigit:]]+: /{printf "%s ", $2}'; }
 sequencer(){
   # RE_PLAYBACK_SWITCH.md §8. Keep both target and actual arrays for a stalled transition.
@@ -55,7 +55,7 @@ sequencer(){
     "$(phys 16xh 0x83DC7120)" "$(phys 16xh 0x83DC7160)"
 }
 gsh(){ timeout ${T:-30} python3 -I "$E/tools/a5kshell.py" --port $SHP run "$1" 2>&1; }
-key(){ python3 -I "$E/tools/a5kkey.py" --mon $MONP key "$1" "${2:-300}"; sleep "${3:-4}"; }
+key(){ python3 -I "$E/tools/a5kkey.py" --mon $MONP key "$1" "${2:-300}" && sleep "${3:-4}"; }
 el(){ echo $(( $(date +%s) - T0 )); }
 ok(){ echo "[$(el)s] PASS $*"; }
 bad(){ echo "[$(el)s] FAIL $*"; FAIL=$((FAIL+1)); }
@@ -87,8 +87,8 @@ awake(){
   esac
 }
 frame(){
-  local path="$W/$1.ppm" attempt result
-  for attempt in 1 2 3; do
+  local path="$W/$1.ppm" tries=${2:-3} attempt result
+  for ((attempt=1; attempt<=tries; attempt++)); do
     rm -f -- "$path"
     mon "screendump $path" >/dev/null || continue
     if result=$(python3 -I - "$path" <<'PYFRAME'
@@ -111,10 +111,15 @@ PYFRAME
       printf '%s\n' "$result"
       return 0
     fi
-    sleep 1
+    (( attempt < tries )) && sleep 1
   done
-  printf '[%ss] note: %s screen dump unavailable after three attempts\n' "$(el)" "$1" >&2
+  printf '[%ss] note: %s screen dump unavailable after %d attempt(s)\n' "$(el)" "$1" "$tries" >&2
   return 1
+}
+finish(){
+  grep -q "Unhandled fault\|Internal error" "$W/qemu.log" && bad "kernel fault in the board log"
+  echo "a5k_regress: $FAIL failed check(s), runtime $(el) s"
+  exit "$FAIL"
 }
 # Wait until the shooting screen shows the remaining-shots counter (white digits next to the
 # card icon; "NO CARD" and the "----" placeholder are orange).  A shutter press before that is
@@ -257,20 +262,39 @@ cp "$CLEAN" "$W/run.nand"
 echo "a5k_regress: mode $MODE, $N APO cycles, qemu $QEMU, work $W"
 
 # 1. boot
-if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; shell_diag boot; exit $FAIL; fi
-# the shooting screen comes up 50-60 s after the shell (det); before it, 0.3-1.6 % lit boot screens.
-# Poll instead of sampling once at a fixed time (a single sample at +45 s hit the boot screen).
-sleep 40; t=$(date +%s)
-while :; do read -r h0 nz0 <<<"$(frame shoot)"
-  awk -v n=$nz0 'BEGIN{exit !(n > 0.02)}' && break; [ $(( $(date +%s) - t )) -ge 60 ] && break; sleep 2; done
-if [ -z "$h0" ]; then
-  bad "boot: panel screen dump unavailable"
-elif awk -v n="$nz0" 'BEGIN{exit !(n > 0.02)}'; then
-  ok "boot: panel not black ($nz0 lit)"
-else
-  bad "boot: panel black ($nz0 lit)"
+if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; shell_diag boot; finish; fi
+# Stock boot screens are 0.3–1.6% lit. Require two readable, lit samples
+# five seconds apart before driving keys, with time for a loaded host.
+panel_deadline=$((SECONDS + 180)); panel_ready=0; lit_samples=0
+last_panel=unavailable
+sleep 40
+while (( SECONDS < panel_deadline )); do
+  remaining=$((panel_deadline - SECONDS))
+  (( remaining > 0 )) || break
+  (( remaining > 8 )) && remaining=8
+  read -r h0 nz0 <<<"$(MON_TIMEOUT=$remaining frame boot-probe 1)"
+  if [ -n "$h0" ]; then
+    mv -- "$W/boot-probe.ppm" "$W/shoot.ppm"
+    last_panel="$nz0 lit"
+  fi
+  if [ -n "$h0" ] && awk -v n="$nz0" 'BEGIN{exit !(n > 0.02)}'; then
+    lit_samples=$((lit_samples + 1))
+    if [ "$lit_samples" = 2 ]; then
+      panel_ready=1
+      break
+    fi
+  else
+    lit_samples=0
+  fi
+  remaining=$((panel_deadline - SECONDS))
+  (( remaining > 5 )) && remaining=5
+  (( remaining > 0 )) && sleep "$remaining"
+done
+if [ "$panel_ready" = 0 ]; then
+  bad "boot: panel not ready in 180 s after shell (last readable frame: $last_panel)"
+  finish
 fi
-sleep 5; read -r h0 nz0 <<<"$(frame shoot)"   # settled shooting-screen frame for the MENU check
+ok "boot: panel not black ($nz0 lit)"
 
 # 2. jiffies rate: bracket each HMP read so command latency cannot
 # silently bias the measured guest/host ratio in either direction.
@@ -279,8 +303,9 @@ sleep 10
 read -r t1_begin t1_end j1 <<<"$(jiffies_sample)"
 lim=0.99; [ "$MODE" = det ] && lim=0.80
 if [[ ! "$j0" =~ ^[0-9]+$ || ! "$j1" =~ ^[0-9]+$ ]] ||
-   (( j1 < j0 )); then
-  bad "jiffies: HMP counter samples unavailable or went backwards"
+   (( j1 <= j0 )); then
+  bad "jiffies: HMP counter samples unavailable or did not advance"
+  finish
 else
   read -r lower upper <<<"$(awk -v a="$t0_begin" -v b="$t0_end" \
     -v c="$t1_begin" -v d="$t1_end" -v ticks="$((j1 - j0))" \
@@ -294,14 +319,19 @@ else
 fi
 
 # 3. key map: MENU opens, MENU closes
-key menu 300 8; read -r h1 _ <<<"$(frame menu)"
-key menu 300 8; read -r h2 _ <<<"$(frame back)"
-if [ -n "$h0" ] && [ -n "$h1" ] && [ -n "$h2" ] &&
-   [ "$h1" != "$h0" ] && [ "$h2" != "$h1" ]; then
-  ok "keys: MENU open/close changes the frame"
-else
-  bad "keys: MENU frames ${h0:-unavailable} ${h1:-unavailable} ${h2:-unavailable}"
-fi
+for state in menu back; do
+  if ! key menu 300 8; then
+    bad "keys: MENU could not be sent ($state)"
+    finish
+  fi
+  read -r current _ <<<"$(frame "$state")"
+  if [ -z "$current" ] || [ "$current" = "$h0" ]; then
+    bad "keys: MENU did not change the frame ($state, $h0 -> ${current:-unavailable})"
+    finish
+  fi
+  h0=$current
+done
+ok "keys: MENU open/close changes the frame"
 
 # 4. APO cycles (stock menu: Setup > page 2 > Power Save Start Time > 10 s; from a clean NAND
 #    MENU opens on the Setup tile, page 4)
@@ -519,6 +549,4 @@ print(f"{sum(v > 8 for v in data[1::2]) / 1920:.2f}")
 fi
 
 T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || { bad "end: shell dead"; shell_diag end; }
-grep -q "Unhandled fault\|Internal error" "$W/qemu.log" && bad "kernel fault in the board log"
-echo "a5k_regress: $FAIL failed check(s), runtime $(el) s"
-exit $FAIL
+finish
