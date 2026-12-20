@@ -7103,44 +7103,6 @@ files matched exactly, both headers and both FATs validated, and
 the overlay flush marker was clear.
 Artifacts are in `state/recovery/goal-rung2-native-hdmi/`.
 
-#### 7.49.147 — Movie P panel source parity
-
-Stock and guarded replacement on QEMU
-`e4e6a5e33003db8492b092f77c4fd9c5` used the same kit lens,
-`lv-source=bars`, and movie options as §7.49.144. The
-guarded host was the same `9f218b8f1a9c6a07ad0aab42d7d37dc7`
-binary. Physical mode controls reached native Movie P
-(function mode 14 under the replacement). Both panels
-showed the native Movie P OSD over black.
-
-In still P the existing source populated RC local channel 3
-in group `0xF3881000`. VPH channel 51 at `0xF3441200`
-read the same buffer alias with 0x400 bytes per row, 0x80
-bytes of padding and 516 rows. In Movie P both owners
-switched the RC output to local channel 1 with 0x600 bytes
-per row and 1018 rows. The VPH input instead referenced
-a separate 0x5C0-byte by 1080-row frame. Samples from both
-active destinations were zero. The old channel 3 still
-descriptor contained the earlier still bars but had no
-recorded starts or source writes. Physical controls
-returned the guarded host to still P and restored the
-bars and the original DMA route.
-
-The guarded card stayed UP with the same nonce, no
-departures, clean dirty markers and an active watcher.
-After physical OFF and QEMU exit, NAND matched the
-original copy, all 16 media entries matched byte for
-byte, both FAT copies and both guard headers validated,
-and the overlay flush marker was clear.
-
-The passive traces do not identify the producer of the
-Movie panel plane. The RC and VPH buffers differ in both
-address and geometry. See
-[Movie standby §6.12](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#612-the-native-movie-p-panel-buffer)
-for the sampled descriptors and trace evidence. Local
-artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
-and `state/recovery/goal-rung2-native-movie-route-guard/`.
-
 #### 7.49.146 Pre-enrolled exFAT under the replacement runtime (2026-12-20)
 
 The geometry from USB/0002 §24 was recreated on a sparse local
@@ -7189,3 +7151,41 @@ These checks cover the reproduced fixture geometry and its
 pre-enrolled path. They leave replacement enrollment and other
 exFAT layouts open. Local evidence is in
 `state/recovery/goal-rung2-replacement-exfat/`.
+
+#### 7.49.147 — Movie P panel source parity
+
+Stock and guarded replacement on QEMU
+`e4e6a5e33003db8492b092f77c4fd9c5` used the same kit lens,
+`lv-source=bars`, and movie options as §7.49.144. The
+guarded host was the same `9f218b8f1a9c6a07ad0aab42d7d37dc7`
+binary. Physical mode controls reached native Movie P
+(function mode 14 under the replacement). Both panels
+showed the native Movie P OSD over black.
+
+In still P the existing source populated RC local channel 3
+in group `0xF3881000`. VPH channel 51 at `0xF3441200`
+read the same buffer alias with 0x400 bytes per row, 0x80
+bytes of padding and 516 rows. In Movie P both owners
+switched the RC output to local channel 1 with 0x600 bytes
+per row and 1018 rows. The VPH input instead referenced
+a separate 0x5C0-byte by 1080-row frame. Samples from both
+active destinations were zero. The old channel 3 still
+descriptor contained the earlier still bars but had no
+recorded starts or source writes. Physical controls
+returned the guarded host to still P and restored the
+bars and the original DMA route.
+
+The guarded card stayed UP with the same nonce, no
+departures, clean dirty markers and an active watcher.
+After physical OFF and QEMU exit, NAND matched the
+original copy, all 16 media entries matched byte for
+byte, both FAT copies and both guard headers validated,
+and the overlay flush marker was clear.
+
+The passive traces do not identify the producer of the
+Movie panel plane. The RC and VPH buffers differ in both
+address and geometry. See
+[Movie standby §6.12](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#612-the-native-movie-p-panel-buffer)
+for the sampled descriptors and trace evidence. Local
+artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
+and `state/recovery/goal-rung2-native-movie-route-guard/`.
