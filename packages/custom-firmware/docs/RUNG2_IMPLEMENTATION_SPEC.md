@@ -4679,3 +4679,32 @@ command and staging vector remains open.
 
 Local captures, probe addresses and verified deployed digests
 are in `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.88 An OSAL worker starts the parked sole-owner engine (2026-12-20)
+
+Two libc-only runs on the launching pthread, with and without trace
+probes, faulted in libosal_utm at ELF RVA 0xbc8. The resource-manager
+constructor called osal_subsystem_id with the accessor's expected
+thread context absent. The OSAL trampoline stores its own context
+offset relative to pthread_self, which the accessor then applies to
+the caller. In both faults, the computed read address for the
+launcher's original pthread fell outside its mappings.
+
+The ARM firmware 1.10 descriptor has name, scheduling kind, entry,
+argument and subsystem at offsets 0, 4, 8, 12 and 16, with the
+scheduling argument at 20. The native osal_create_waitable_thread
+sets up OSAL context before invoking the callback. Stock im.elf
+THREAD_APP uses subsystem 0x94, scheduling kind 4 and priority 15.
+The new OSAL_ENGINE_THREAD build runs existing engine bootstrap and
+queue service on a kind-0 worker. Its caller joins the worker, and the
+callback verifies the launcher queue's subsystem before bring-up.
+Dry-run behavior remains on the main thread.
+
+The parked test used the flags in §7.49.86 plus -DOSAL_ENGINE_THREAD.
+A disposable guest boot verified ARM MD5 de603ebb9711abb378624b2a0e1da103
+and staged it in tmpfs. The worker reached openView("view/STLREC")=0
+with im.elf absent. The delayed alias report and a separate native
+memory read agreed. The parked scenario still held substate 0,
+state 0x0a and an empty pending list. ch53 was unprogrammed and the
+frame was black. A released LIRO trial is needed to measure native
+scenario activation and pin negotiation.

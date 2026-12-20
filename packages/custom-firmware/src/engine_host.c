@@ -35,6 +35,8 @@
  *
  * Build: glibc ARM (hosts the native /usr/lib engine libs), a5k-cross toolchain:
  *   arm-linux-gnueabi-gcc -O2 -o engine_host engine_host.c -ldl
+ *   -DOSAL_ENGINE_THREAD runs --go on a native worker (SPEC §7.49.88).
+ *   -DPUSHEV_TEST with -DAPPFW_INIT reports native model state and needs -lrt.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -286,26 +288,9 @@ static void report_native_config(void) {
 }
 #endif
 
-int main(int argc, char **argv) {
-    int go = 0, i;
+static int run_engine(int go) {
+    int i;
     int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
-
-    /* SPEC §7.31: the appFw thread writes log lines to the serial console; run as a background job (`… &`)
-     * its tty writes raise SIGTTOU and job-control STOPs 15+ engine-host threads (observed: state T,
-     * wchan do_signal_stop), freezing the appFw bring-up. Ignore the tty job-control signals so the engine
-     * threads are never stopped by background console I/O. Harmless on a real device (no controlling tty). */
-    signal(SIGTTOU, SIG_IGN);
-    signal(SIGTTIN, SIG_IGN);
-    signal(SIGTSTP, SIG_IGN);
-    signal(SIGHUP,  SIG_IGN);   /* §7.33: survive setsid/orphaned-session SIGHUP when detached from the tty */
-
-    for (i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--go")) go = 1;
-        else { fprintf(stderr,
-            "usage: engine_host [--go]\n"
-            "  default = DRY-RUN: dlopen libs + resolve init symbols, call nothing.\n"
-            "  --go    = actually call the inits in order (EMULATOR ONLY, im.elf NOT running).\n");
-            return 2; }
 
     fprintf(stderr, "engine_host: %s (docs/RE/subsystems/0007)\n", go ? "LIVE --go" : "DRY-RUN");
 
@@ -632,4 +617,93 @@ int main(int argc, char **argv) {
         fprintf(stderr, "engine_host: stack up (--go). OSAL loop skipped (LAUNCHER_Q=0); set -DLAUNCHER_Q=0x94016a.\n");
     }
     return 0;
+}
+
+#ifdef OSAL_ENGINE_THREAD
+/* Firmware 1.10 ARM descriptor for osal_create_waitable_thread(kind=0).
+ * See docs/RE/binaries/0015 and the stock ABT_init caller. */
+struct osal_thread_desc {
+    const char *name;
+    uint32_t scheduling_kind;
+    void (*entry)(void *);
+    void *arg;
+    uint16_t subsystem;
+    uint16_t reserved;
+    uint32_t scheduling_arg;
+};
+
+struct engine_worker {
+    uint16_t (*subsystem_id)(void);
+    uint16_t expected_subsystem;
+    int result;
+};
+
+static void run_engine_worker(void *arg) {
+    struct engine_worker *worker = arg;
+    uint16_t subsystem = worker->subsystem_id();
+    fprintf(stderr, "engine_host: OSAL worker subsystem %#x (expected %#x)\n",
+            (unsigned)subsystem, (unsigned)worker->expected_subsystem);
+    if (subsystem == worker->expected_subsystem)
+        worker->result = run_engine(1);
+}
+
+static int run_on_osal_worker(void) {
+    const char *lib = "/usr/lib/libosal_utm.so";
+    typedef int (*create_fn)(const struct osal_thread_desc *, void **);
+    typedef int (*join_fn)(void *);
+    create_fn create = (create_fn)resolve_sym(lib, "osal_create_waitable_thread");
+    join_fn join = (join_fn)resolve_sym(lib, "osal_wait_thread_exit");
+    struct engine_worker worker = {
+        (uint16_t (*)(void))resolve_sym(lib, "osal_subsystem_id"),
+        LAUNCHER_Q >> 16, 1
+    };
+    if (!create || !join || !worker.subsystem_id) {
+        fprintf(stderr, "engine_host: OSAL worker API unavailable\n");
+        return 1;
+    }
+
+    struct osal_thread_desc desc = {
+        .name = "EngineHost",
+        .entry = run_engine_worker,
+        .arg = &worker,
+        .subsystem = worker.expected_subsystem,
+    };
+    void *handle = NULL;
+    int rc = create(&desc, &handle);
+    if (rc < 0 || !handle) {
+        fprintf(stderr, "engine_host: OSAL worker creation failed (%d)\n", rc);
+        return 1;
+    }
+    rc = join(handle);
+    if (rc != 0) {
+        fprintf(stderr, "engine_host: OSAL worker join failed (%d)\n", rc);
+        return 1;
+    }
+    return worker.result;
+}
+#endif
+
+int main(int argc, char **argv) {
+    /* Background console I/O can stop the engine's whole thread group (SPEC §7.31, §7.33). */
+    signal(SIGTTOU, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGHUP, SIG_IGN);
+
+    int go = 0, i;
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--go")) {
+            go = 1;
+        } else {
+            fprintf(stderr, "usage: engine_host [--go]\n"
+                    "  default = DRY-RUN: dlopen libs + resolve init symbols, call nothing.\n"
+                    "  --go    = actually call the inits in order (EMULATOR ONLY, im.elf NOT running).\n");
+            return 2;
+        }
+    }
+
+#ifdef OSAL_ENGINE_THREAD
+    if (go) return run_on_osal_worker();
+#endif
+    return run_engine(go);
 }
