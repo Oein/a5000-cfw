@@ -1000,6 +1000,45 @@ check, so the terminal exit code cannot score the full suite.
 Captures and monitor samples are under
 `emulator-re-wake-untraced/` in local recovery.
 
+#### Physical lever HOT followed by stock capture
+
+A separate stock `8928368` guest used deterministic SMP, M,
+the electronic kit lens, the clean NAND clone and the same
+indexed FAT32 seed. The shutter ran only after a lit stock
+shooting frame and a mounted SD inventory. The cold release
+saved two pairs at `100MSDCF/_DSC6488` and `_DSC6489`.
+
+The first two physical lever-off requests arrived as native
+factor 7 and took 32 and 86 host seconds to reach suspend.
+Both reported `sus_error=0` with DDR retained. Physical ON
+entered the native HOT vector both times and guest uptime
+advanced from 220 to 244 seconds and from 340 to 354 seconds.
+The first wake's serial shell arrived before the next
+inventory query could complete. After the inventory returned,
+a physical full press saved `_DSC6490` and `_DSC6491` pairs.
+The second wake's full press after the inventory produced no
+additional files by guest uptime 549. A subsequent idle
+off reported factor 8 and retained DDR. After that wake, an
+inventory and nonzero ch51 surface alone still did not
+establish a successful shutter release. The final retry
+overlapped another native APO and has no independent shutter
+verdict.
+
+The late snapshot from the 86-second off needed care. It
+captured zero lens BL and sequencer regions while HMP still
+reported running, followed by real suspension. It cannot
+identify the earlier C06/C07 timer contention or establish
+that contention was absent. The observable gap is between
+post-wake serial and scanout readiness and successful still
+release. Evidence is in `emulator-re-wake-lever/`.
+
+The final native factor-8 suspension and QEMU quit had the
+same stock NAND hash. Offline audit verified all four seeded
+media files and both FAT32 copies. The four new pairs
+decoded at 5456 × 3064 (JPEG) and unpacked at 5504 × 3656
+(ARW). The test leaves the cause of the missed post-wake
+release open.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
