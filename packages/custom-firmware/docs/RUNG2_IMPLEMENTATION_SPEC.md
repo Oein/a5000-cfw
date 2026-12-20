@@ -7501,6 +7501,13 @@ continuation, and did not establish this admission. The successful
 control used the shutdown profile from §7.49.146. Artifacts are in
 `state/recovery/goal-rung2-stage-exfat/`.
 
+With `--wait-seconds 300`, the combined enrollment/shutdown host
+`e3fb2ee1…` also completed the pre-enrolled exFAT profile through the
+tracked command. It exited with receipt `0`, returned the same nonce
+and MTP `03` after native suspension and quit, passed read-only fsck,
+and kept identical NAND hashes at all four checkpoints. The wait
+option changes host-side preparation and polling limits only.
+
 #### 7.49.154 — Current replacement enrollment, capture and guarded reentry
 
 The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
