@@ -5899,3 +5899,50 @@ directory has different ownership and contents. Its lifecycle
 roster must describe the components initialized by the
 replacement profile.
 
+##### Replacement participants and two guarded callback checks
+
+The initialized replacement rows in the native IMDB's initial
+suspend phase map to the following pairs. The left column gives
+stock reverse suspend order. Stock resume traverses initialized
+entries in forward load order.
+
+| Suspend | Resume |
+| --- | --- |
+| ScalarDaemon_Sus | ScalarDaemon_Res |
+| input_servant_sus | input_servant_res |
+| infra_lanc_sus | infra_lanc_res |
+| infra_dial_sus | infra_dial_res |
+| infra_hotshoe_sus | infra_hotshoe_res |
+| infra_indctr_sus | infra_indctr_res |
+| InfraMediaDetect_Suspend | InfraMediaDetect_Resume |
+| InfraEyeFiControl_Suspend | InfraEyeFiControl_Resume |
+| mcmn_suspend | mcmn_resume |
+| InfraMediaConfig_Suspend | InfraMediaConfig_Resume |
+| InfraAvbbc_Sus | InfraAvbbc_Res |
+| udate_sus | udate_res |
+
+For the user phase, the initialized rows in stock suspend order
+are `Selector_sus/res`, `uxengine_sus/res`,
+`DDSUserSus/Res`, `grm_sus/res`, `infra_input_sus/res`,
+`ABT_sus/res`, and `odl_sus/res`. The native GS initializer
+exists behind a separate option. KikiLog's exporter is loaded
+for symbol resolution; this profile does not initialize its
+stock launcher lifecycle row. The Android service and its
+backup filesystem are absent in the bare replacement profile.
+The callback pairs list candidate owners and their order.
+Independent checks are present only for Selector and udate.
+
+In ARM scratch build `8a38d4008764521dc6b773b6e54509a7`, the
+strict SD-backed guard and settings reload completed before
+MediaPwrMgr and CameraBackground initialization. One private
+marker invoked the actual Selector suspend and resume exports
+back to back. Both returned. A separate marker invoked the
+actual udate suspend and resume exports, both of which returned
+1. Each check finished with active channel 51 and visible model
+bars. A physical MENU press then opened the native menu. The SD
+watcher and its guard stayed UP, NAND matched its guard-up hash
+through quit, all 1,023 sectors in both card FAT mirrors
+matched, and the overlay flush marker was clear. The marker
+tests exercised the two initialized participants without
+registering a launcher lifecycle receiver. Evidence is in
+`state/recovery/goal-rung2-power/eighth/`.
