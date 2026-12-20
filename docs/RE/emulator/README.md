@@ -82,7 +82,7 @@ saved a pair and suspended on both APL routes.
 | [RE_RTC.md](RE_RTC.md) | RTC and the stock zone-only write path (§10). The guarded Initialize wizard commits its clock through the native ModelClock force-settled state (§11). |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
 | [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount command and timing model. Section 17 verifies the optional class-2 transport, S54 menu parity and guarded cold recall on the integrated candidate. |
-| [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep and S80 playback volume: static + dynamic RE |
+| [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep and S80 playback volume. S81 matched the native focus-confirmation beep dispatch gate on stock and protected CFW. The emulator WAV sink has no native system-sound samples. |
 | [RE_NFC.md](RE_NFC.md) | NFC ("One-touch"): chip, firmware path, emulator model spec |
 
 ## Storage, USB, network and guest access
