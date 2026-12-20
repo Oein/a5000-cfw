@@ -36,7 +36,6 @@ bool menuActionGateEnabled();
 // card (cardSession = CameraState::cardSession; refused in CARD_UP and CARD_AWAY, allowed in NONE /
 // DETACHED / LATCHED, where the guard no longer writes the card):
 //   Format (group 145): a quick format frees the guard's extents while it keeps writing them;
-//   Setting Reset (155): resets USB Connection to its default, Auto;
 //   USB Connection (138) set to anything but MTP (2): hands the card's blocks to a computer.
 // group/value = the item and (for a value change) the engine value; value < 0 = running the item.
 // Returns the one-line UTF-8 refusal to show, or 0 when it may run.
