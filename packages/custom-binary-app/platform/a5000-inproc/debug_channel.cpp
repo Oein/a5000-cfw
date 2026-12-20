@@ -8,6 +8,7 @@
 // Only brick-safe backends are called (SDCom 0x1003 / engine vtable set / reads).
 #include "engine.h"
 #include "resync.h"
+#include "emunand_session.h"
 #include "dbg_vcall.h"
 #include "uicore/platform.h"
 #include "uicore/menu_gen.h"
@@ -86,7 +87,13 @@ void exec(Ctx *c, char *line) {
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
             "getgroup <group> | apply <item|key> <opt> | readopt <item|key> | "
-            "sysaction <kind> [arg] | avail <group> [v...] | menu <item|key> | find <key> | help");
+            "sysaction <kind> [arg] | usb-prepare-test 03|04 | avail <group> [v...] | menu <item|key> | help");
+    } else if (!strcmp(cmd, "usb-prepare-test")) {
+        if (n != 2 || (strcmp(tok[1], "03") && strcmp(tok[1], "04"))) {
+            out("usb-prepare-test: usage 03|04 (ends card ownership)");
+            return;
+        }
+        out("usb-prepare-test: %s", debugUsbPrepare(c->eng, tok[1][1] - '0'));
     } else if (!strcmp(cmd, "setparam")) {
         if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("setparam: usage <id> <val>"); return; }
         if (!c->sdc) { out("setparam %d %d -> no SdcomClient", a, b); return; }

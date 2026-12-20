@@ -31,4 +31,10 @@ const char *sessionStateName(int s);
 bool requestFormatDetach();
 bool stockFormatReady();
 
+#ifdef A5K_DEBUG
+class Engine;
+// Diagnostics only. Ends card ownership without authorizing any native export.
+const char *debugUsbPrepare(Engine *eng, unsigned mode);
+#endif
+
 }  // namespace a5kinproc

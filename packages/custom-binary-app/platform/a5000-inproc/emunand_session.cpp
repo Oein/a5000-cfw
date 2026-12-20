@@ -13,6 +13,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/klog.h>
+#ifdef A5K_DEBUG
+#include "engine.h"
+#include <poll.h>
+#include <sys/wait.h>
+#endif
 
 namespace a5kinproc {
 
@@ -151,6 +156,203 @@ bool stockFormatReady() {
     const int pid = watcherPid();
     return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH;
 }
+
+#ifdef A5K_DEBUG
+namespace {
+
+struct UsbGuard {
+    char state[12], sub[8], nonce[17], usb[8], format[8], seq[9];
+    unsigned away, back, dirty, odirty, hold, writes;
+};
+
+bool usbGuard(UsbGuard *value) {
+    char line[512];
+    if (readGuardLine(line, sizeof line) || !strchr(line, '\n')) return false;
+    const char *reason = strstr(line, " why=");
+    if (!reason) return false;
+    int end = 0;
+    const int count = sscanf(line, "state=%11s sub=%7s away=%u back=%u dirty=%u odirty=%u "
+                             "wr=%u rd=%*u hdrchk=%*u vtok=%*u vok=%*u hold=%u "
+                             "watch=%*d opn=%*d base=%*d prb=%*d awayms=%*u "
+                             "nonce=%16[0-9a-f] usb=%7s usb_seq=%8[0-9a-f] format=%7s%n",
+                             value->state, value->sub, &value->away, &value->back, &value->dirty,
+                             &value->odirty, &value->writes, &value->hold, value->nonce, value->usb, value->seq,
+                             value->format, &end);
+    return count == 12 && line + end == reason && strlen(value->nonce) == 16 &&
+           strlen(value->seq) == 8;
+}
+
+bool guardCommand(const char *command) {
+    int fd = open(guardNode, O_WRONLY);
+    if (fd < 0) return false;
+    const size_t size = strlen(command);
+    const bool written = write(fd, command, size) == (ssize_t)size;
+    close(fd);
+    return written;
+}
+
+bool extents(char (&out)[4][11]) {
+    FILE *file = fopen("/android/a5k/extents", "r");
+    if (!file) return false;
+    char line[64];
+    bool ok = fgets(line, sizeof line, file) && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    int end = 0;
+    return ok && sscanf(line, "%10[0-9] %10[0-9] %10[0-9] %10[0-9]%n",
+                        out[0], out[1], out[2], out[3], &end) == 4 &&
+           !strcmp(line + end, "\n");
+}
+
+bool watcherStart(int pid, unsigned long long *start) {
+    char path[64], buf[1024];
+    const char expected[] = "/android/a5k/a5kstore";
+    snprintf(path, sizeof path, "/proc/%d/exe", pid);
+    if (readlink(path, buf, sizeof buf) != (ssize_t)(sizeof expected - 1) ||
+        memcmp(buf, expected, sizeof expected - 1)) return false;
+    snprintf(path, sizeof path, "/proc/%d/stat", pid);
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    bool ok = fgets(buf, sizeof buf, file) && strchr(buf, '\n');
+    fclose(file);
+    char *end = ok ? strrchr(buf, ')') : 0;
+    if (!end) return false;
+    char *p = end + 1;
+    // The name in parentheses is field 2, even when it contains spaces.
+    for (int field = 3; field < 22; ++field) {
+        while (*p == ' ') ++p;
+        p = strchr(p, ' ');
+        if (!p) return false;
+    }
+    while (*p == ' ') ++p;
+    if (*p < '0' || *p > '9') return false;
+    errno = 0;
+    *start = strtoull(p, &end, 10);
+    return !errno && *end == ' ';
+}
+
+bool sameOwner(const UsbGuard &a, const UsbGuard &b) {
+    return !strcmp(a.nonce, b.nonce) && a.away == b.away && a.back == b.back;
+}
+
+bool stillUp(const UsbGuard &old, const UsbGuard &current) {
+    return sameOwner(old, current) && !strcmp(current.state, "UP") &&
+           !strcmp(current.sub, "-") && !current.hold && !strcmp(current.format, "idle") &&
+           !strcmp(old.usb, current.usb) && !strcmp(old.seq, current.seq);
+}
+
+bool readUsbMode(Engine *eng, unsigned mode) {
+    if (!eng || !eng->ok()) return false;
+    typedef int (*Read)(int, void *);
+    const Read read = (Read)((eng->libObj() + 0x345A5A) | 1);
+    unsigned char value[64] = {};
+    return read(0x0107001F, value) == 0 && value[0] == mode;
+}
+
+bool syncMenuBackup() {
+    // Firmware 1.10 libbackup.so, backed by the synchronous Backup service.
+    static const unsigned char entry[] = {0x80, 0xb5, 0x84, 0xb0, 0x02, 0xaf, 0x07, 0xf1};
+    unsigned long end = 0;
+    unsigned long base = find_base("libbackup.so", &end);
+    if (!base || end < base || end - base < 0x1498 + sizeof entry ||
+        memcmp((const void *)(base + 0x1498), entry, sizeof entry)) return false;
+    typedef int (*Sync)(int);
+    return ((Sync)((base + 0x1498) | 1))(0x107) == 0;
+}
+
+bool readSavedUsb(const UsbGuard &guard, char (&range)[4][11], unsigned mode) {
+    int fds[2];
+    if (pipe(fds)) return false;
+    pid_t child = fork();
+    if (child == 0) {
+        close(fds[0]);
+        if (fds[1] != STDOUT_FILENO) {
+            if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+            close(fds[1]);
+        }
+        // The stock SIGCHLD handler can reap this child before waitpid.
+        // Report the reader's status over the same pipe as its proof.
+        static const char script[] =
+            "/android/a5k/a5kstore usb-backup /dev/mmca \"$1\" \"$2\" \"$3\" \"$4\" \"$5\"; echo reader_rc=$?";
+        char *const args[] = { (char *)"ash", (char *)"-c", (char *)script, (char *)"usb-prepare",
+                               (char *)guard.nonce, range[0], range[1], range[2], range[3], 0 };
+        execv("/bin/ash", args);
+        _exit(127);
+    }
+    close(fds[1]);
+    char line[64];
+    size_t count = 0;
+    const unsigned long start = nowMs();
+    bool done = false;
+    while (child > 0 && nowMs() - start < 4000 && count < sizeof line - 1) {
+        struct pollfd watch = { fds[0], POLLIN, 0 };
+        const int event = poll(&watch, 1, 50);
+        if (event > 0) {
+            const ssize_t n = read(fds[0], line + count, sizeof line - 1 - count);
+            if (n < 0) break;
+            count += n;
+            if (!n) { done = true; break; }
+        } else if (event < 0 && errno != EINTR) break;
+    }
+    close(fds[0]);
+    if (child > 0) waitpid(child, 0, WNOHANG);
+    char expected[64];
+    snprintf(expected, sizeof expected, "usb_mode=%02u nonce=%s\nreader_rc=0\n", mode, guard.nonce);
+    const size_t expectedLength = strlen(expected);
+    return done && count == expectedLength && !memcmp(line, expected, expectedLength);
+}
+
+}  // namespace
+
+const char *debugUsbPrepare(Engine *eng, unsigned mode) {
+    if (mode != 3 && mode != 4) return "rejected: use safe Backup byte 03 or 04";
+    UsbGuard original, current;
+    char range[4][11] = {}, recheck[4][11] = {};
+    const int pid = watcherPid();
+    unsigned long long stamp, verifyStamp;
+    if (access(RESYNC_DONE_MARKER, F_OK) || pid <= 1 || !watcherStart(pid, &stamp) ||
+        !extents(range) || !usbGuard(&original) || !stillUp(original, original) ||
+        (strcmp(original.usb, "idle") && strcmp(original.usb, "failed")) ||
+        !readUsbMode(eng, mode))
+        return "rejected: active guarded settings or watcher mismatch";
+    if (!syncMenuBackup()) return "rejected: native scoped Backup save failed";
+    const unsigned long start = nowMs();
+    for (;;) {
+        if (!usbGuard(&current) || !stillUp(original, current))
+            return "rejected: card changed during save";
+        if (!current.dirty && !current.odirty) break;
+        if (nowMs() - start >= 5000) return "rejected: pending card writes";
+        usleep(100 * 1000);
+    }
+    const unsigned savedWrites = current.writes;
+    if (!guardCommand("probe")) return "rejected: cannot open card reader probe";
+    const bool saved = readSavedUsb(original, range, mode);
+    const bool closed = guardCommand("probe end");
+    if (!saved || !closed) return "rejected: durable USB reader failed";
+    if (!usbGuard(&current) || !stillUp(original, current) ||
+        current.dirty || current.odirty || current.writes != savedWrites || !readUsbMode(eng, mode) ||
+        !extents(recheck) || memcmp(range, recheck, sizeof range) ||
+        watcherPid() != pid || !watcherStart(pid, &verifyStamp) || verifyStamp != stamp)
+        return "rejected: saved USB byte or card ownership changed";
+    const unsigned long seq = strtoul(original.seq, 0, 16);
+    if (seq >= 0xffffffffUL) return "rejected: request sequence exhausted";
+    char sequence[9], command[48];
+    snprintf(sequence, sizeof sequence, "%08lx", seq + 1);
+    snprintf(command, sizeof command, "usb-detach %s %s", original.nonce, sequence);
+    if (!guardCommand(command)) return "rejected: kernel request refused";
+    const unsigned long queued = nowMs();
+    while (nowMs() - queued < 5000) {
+        if (!usbGuard(&current) || !sameOwner(original, current) || strcmp(sequence, current.seq) ||
+            strcmp(current.format, "idle") || !strcmp(current.usb, "failed"))
+            return "rejected: kernel did not acknowledge the drain";
+        if (!strcmp(current.state, "DETACHED") && !strcmp(current.usb, "ready") &&
+            !current.dirty && !current.odirty && watcherPid() == pid &&
+            kill(pid, 0) < 0 && errno == ESRCH)
+            return "guard drained; USB export disabled";
+        usleep(100 * 1000);
+    }
+    return "rejected: drain or watcher exit unconfirmed";
+}
+#endif
 
 const char *sessionStateName(int s) {
     switch (s) {
