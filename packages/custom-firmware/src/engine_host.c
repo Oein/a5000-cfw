@@ -411,19 +411,20 @@ static int wait_for_sd_guard(void) {
 #endif
 
 #if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
-static int wait_for_shooting_view(void) {
-    typedef int (*get_mode_fn)(void);
-    get_mode_fn get_mode = (get_mode_fn)resolve_sym(
-        "/usr/lib/libObj.so", "_ZN13viewManagerIf23getCurrentFuncEventModeEv");
-    int i;
-    if (!get_mode) return 0;
-    for (i = 0; i < 100; i++) {
-        int mode = get_mode();
-        if (mode >= 3 && mode <= 8) return 1;
-        usleep(100000);
+typedef int (*replacement_mode_fn)(void);
+
+static void start_replacement_ui(const char *path) {
+    void *ui = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!ui) {
+        fprintf(stderr, "  [ui] dlopen failed: %s\n", dlerror());
+        return;
     }
-    fprintf(stderr, "  [ui] native shooting view unavailable\n");
-    return 0;
+    int (*start)(void) = (int (*)(void))dlsym(ui, "a5k_ui_start_v1");
+    if (start)
+        fprintf(stderr, "  [ui] start returned %d\n", start());
+    else
+        fprintf(stderr, "  [ui] start export unavailable\n");
+    /* Keep the module mapped for its worker's lifetime. */
 }
 #endif
 
@@ -448,6 +449,10 @@ static void hand_off_sd_owner(void) {
 
 static int run_engine(int go) {
     int i;
+#if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
+    const char *pending_ui = NULL;
+    replacement_mode_fn ui_mode = NULL;
+#endif
     int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
 
     fprintf(stderr, "engine_host: %s (docs/RE/subsystems/0007)\n", go ? "LIVE --go" : "DRY-RUN");
@@ -721,19 +726,11 @@ static int run_engine(int go) {
 #endif
 #ifdef REPLACEMENT_UI_TEST
                 const char *ui_path = getenv("A5K_REPLACEMENT_UI");
-                /* openView also returns the graphics object's incidental value. */
-                if (ui_path && ui_path[0] == '/' && (rc == 0 || wait_for_shooting_view())) {
-                    void *ui = dlopen(ui_path, RTLD_NOW | RTLD_LOCAL);
-                    if (!ui) {
-                        fprintf(stderr, "  [ui] dlopen failed: %s\n", dlerror());
-                    } else {
-                        int (*start)(void) = (int (*)(void))dlsym(ui, "a5k_ui_start_v1");
-                        if (start)
-                            fprintf(stderr, "  [ui] start returned %d\n", start());
-                        else
-                            fprintf(stderr, "  [ui] start export unavailable\n");
-                        /* Keep the module mapped for its worker's lifetime. */
-                    }
+                if (ui_path && ui_path[0] == '/') {
+                    ui_mode = (replacement_mode_fn)resolve_sym(
+                        "/usr/lib/libObj.so", "_ZN13viewManagerIf23getCurrentFuncEventModeEv");
+                    if (ui_mode) pending_ui = ui_path;
+                    else fprintf(stderr, "  [ui] native shooting view unavailable\n");
                 }
 #endif
             } else if (!ov) fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
@@ -803,6 +800,15 @@ static int run_engine(int go) {
         for (;;) {
             if (access(stop_file, F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
             receive_launcher_message(rcv, freem, 1000);
+#if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
+            if (pending_ui) {
+                int mode = ui_mode();
+                if (mode >= 3 && mode <= 8) {
+                    start_replacement_ui(pending_ui);
+                    pending_ui = NULL;
+                }
+            }
+#endif
 #if defined(APPFW_INIT) && defined(PUSHEV_TEST)
             if (report_pending && clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= report_at) {
                 report_native_config();

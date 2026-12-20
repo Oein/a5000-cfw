@@ -6409,3 +6409,30 @@ NAND hash, FAT mirrors and clean flush marker passed. Opening
 ROOT is sufficient to advance native power handling in §7.49.128
 and the separate database notification still needs investigation.
 Evidence is in `state/recovery/goal-rung2-native-root-view/`.
+
+#### 7.49.132 — Start the custom UI from the running launcher loop
+
+The earlier replacement build could reach FuFsys, release its
+startup media reference, and miss the ten-second shooting-mode
+wait. That left the custom UI unstarted for the rest of the
+session. The host now records the requested UI module when
+opening the native view. While servicing the regular launcher
+queue it checks the genuine current function mode. The host
+calls the UI export once when a native shooting mode becomes
+active. An unavailable mode accessor is a terminal error.
+
+The tracked `make replacement` binary matched the tested
+candidate byte for byte (MD5 `94a4bf816de78b2079c2245518f939b9`).
+A disposable clone of the §7.49.121 card used the same default
+shoot mode and QEMU bars setup as the earlier blocked trial.
+The launcher loop reported startup before the UI export.
+There was exactly one successful UI start, native function
+mode 3 reported a readable camera model, and the physical
+MENU key opened the custom menu. The regular card watcher
+remained active. All twelve existing media files stayed
+byte-identical, both FAT copies matched, the overlay flush
+marker was clear, and the guard-up NAND hash matched after
+quit. The enrollment build also cross-compiled and matched the
+separately built candidate. This runtime trial used the
+pre-enrolled build. Evidence is in
+`state/recovery/goal-rung2-native-late-ui/`.
