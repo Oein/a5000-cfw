@@ -1,0 +1,15 @@
+# Build inside the established a5k-cross container.
+ARM_CC ?= arm-linux-gnueabi-gcc
+REPLACEMENT_FLAGS = -DLAUNCHER_TRACE -DOSAL_ENGINE_THREAD -DSELF_GATE \
+	-DPREAPPFW_INIT -DAPPFW_INIT -DPUSHEV_TEST -DMEDIA_STACK \
+	-DMEDIA_SALVAGE_TEST -DMEDIA_FUSE_TEST -DINFRA_LANC_STARTUP \
+	-DSD_GUARD_STARTUP_TEST -DCAMERA_BACKGROUND_STARTUP \
+	-DROOT_POWER_VIEW_TEST -DMEDIA_POWER_MANAGER_STARTUP \
+	-DREPLACEMENT_UI_TEST -DSTLREC_TEST='"view/STLREC"'
+
+.PHONY: replacement
+replacement: build/engine_host-replacement
+
+build/engine_host-replacement: src/engine_host.c Makefile
+	mkdir -p $(@D)
+	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt

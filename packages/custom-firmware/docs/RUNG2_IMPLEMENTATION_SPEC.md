@@ -5982,3 +5982,76 @@ byte-identical, the two FAT32 copies matched and the overlay
 flush marker was clear. This execution did not exercise native
 power-off or suspend. Evidence is in
 `state/recovery/goal-rung2-native-sd-movie/`.
+
+#### 7.49.123 Building and starting the verified replacement profile (2026-12-20)
+
+From the repository root, build the emulator replacement host with the
+existing ARM cross image.
+
+```sh
+docker run --rm -v "$PWD/packages/custom-firmware:/work" -w /work a5k-cross make replacement
+```
+
+The output is `packages/custom-firmware/build/engine_host-replacement`.
+At the §7.49.121 source revision, the target produced MD5
+`65d3ef34f5cca2a5e2893b3e43830c1a` and compared byte-for-byte with the
+host used for that verification. The existing stock card launcher is
+a separate entry point.
+
+To reproduce the startup, use an isolated QEMU with disposable NAND
+and a copy of the **already enrolled** §7.49.121 FAT32 fixture. Keep
+USB disconnected. The following sequence assumes the bare Linux
+shell with no im.elf process. Reads and payload staging use the
+emulator guest shell.
+
+1. Mount tmpfs at `/tmp` and at the empty `/android`. Verify both
+   filesystem types in `/proc/mounts` before staging payloads. Create
+   `/android/a5k` and `/android/mnt/sdcard` there. Stage the host as
+   `/tmp/engine_host` and the ARM store tool, strict SD guard, Backup
+   reload module and existing UI as `a5kstore`, `emunand.ko`,
+   `bkreload.ko` and `ui.so` under `/android/a5k`. Compare the
+   deployed hashes against the local payloads. Use the guest module
+   preparation in the retained `prepare.sh` below, including the
+   parked LIRO start.
+2. Launch the host with
+   `A5K_REPLACEMENT_UI=/android/a5k/ui.so LD_LIBRARY_PATH=/usr/lib:/lib /tmp/engine_host --go`
+   and direct its output to a file under `/tmp`. When it reports
+   `native SD ready`, confirm the appFw has not started,
+   `/dev/mmca` is block device 250:10, and `/setting` is the
+   original `/dev/nflasha2` VFAT mount.
+3. Use `a5kstore resolve /dev/mmca A5K/EMUNAND.BIN` and the same command
+   for `A5K/SETTING.IMG`. The tested fixture has one contiguous extent
+   per file, respectively LBA/count `16512/1179712` and
+   `1196224/26632`. Require both exact pairs and verify the headers
+   with `a5kstore vhdr /dev/mmca 16512 emu 1179712` and
+   `a5kstore vhdr /dev/mmca 1196224 lovl 12800 26624`. Refuse the
+   fixture on a mismatch or if the overlay header contains
+   `A5KFLUSH` at byte 32. Patch only the staged module with
+   `a5kstore patch /android/a5k/emunand.ko 16512 1196224 12800 26624`.
+   This sequence assumes the enrolled image and performs no
+   enrollment or format.
+4. Copy `/setting/Backup.bin` to `/android/a5k/bkphys.bin`, sync and
+   unmount `/setting` before installing the patched guard. If
+   `insmod` fails, restore the original VFAT mount and stop. Require
+   `SDSTORE ready`, `LOVL on`, `NOHOT armed`, and active shadow
+   messages, then remount `/setting` on the overlay. Run the one-shot
+   Backup reload module and require its `reloaded from file` and
+   `baseline used` log. Its modprobe return alone does not prove
+   reload. Keep appFw paused until these checks pass.
+5. Read the current 16-digit nonce from the clean `state=UP sub=-`
+   line in `/proc/a5k_emunand`. Require idle USB and Format. Write
+   the nonce plus newline to `/android/a5k/early-sd.next` and rename
+   it to `/android/a5k/early-sd.ready`. Confirm appFw and FuFsys
+   start and the custom UI reaches its native-ready line. Start
+   the regular ownership checker using
+   `a5kstore watch /dev/mmca 16512 1179712 1196224 26632 /android/mnt/sdcard`
+   and verify it stays alive while the guard remains UP. For a NAND
+   oracle, snapshot the disposable backing file at guard-up before
+   publishing the nonce and compare it after QEMU quit.
+
+The retained harness at
+`state/recovery/goal-rung2-native-sd-movie/` has the exact module
+preparation, deployment, guard and observation commands in
+`prepare.sh`, `stage-hex.py`, `guard.py` and `observe.py`.
+The independent build check reused the already verified runtime
+artifact by binary comparison.
