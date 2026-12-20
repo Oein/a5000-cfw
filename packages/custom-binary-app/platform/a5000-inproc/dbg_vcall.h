@@ -73,7 +73,7 @@ inline int call(Engine *e, bool view, unsigned off, const int *a, int *r) {
     c.e = e; c.fn = fn | 1UL;
     for (int i = 0; i < 6; i++) c.a[i] = a[i];
     if (!view) { *r = runCall(&c); return 0; }
-    int vr = callOnViewThread(e, runCall, &c, r);
+    int vr = callOnViewThread(e, runCall, &c, sizeof c, r);
     return vr == VT_RAN ? 0 : vr;
 }
 
@@ -145,7 +145,7 @@ bool exec(Engine *e, char **tok, int n, Out out) {
             if (!view) r = e->cvpdmCall(Engine::CVPDM_GREY, g);
             else {
                 static GreyArg ga; ga.e = e; ga.g = g;
-                int vr = callOnViewThread(e, greyOnView, &ga, &r);
+                int vr = callOnViewThread(e, greyOnView, &ga, sizeof ga, &r);
                 if (vr != VT_RAN) r = -100 + vr;
             }
             o += snprintf(b + o, sizeof b - o, " %d=%d", g, r);
@@ -164,7 +164,7 @@ bool exec(Engine *e, char **tok, int n, Out out) {
             if (!arg(e, tok[i], &c.a[k])) { out("lcall: bad arg %s", tok[i]); return true; }
         int r = -1;
         if (!view) r = runCall(&c);
-        else { int vr = callOnViewThread(e, runCall, &c, &r); if (vr != VT_RAN) { out("lcall 0x%x -> not run (%d)", off, vr); return true; } }
+        else { int vr = callOnViewThread(e, runCall, &c, sizeof c, &r); if (vr != VT_RAN) { out("lcall 0x%x -> not run (%d)", off, vr); return true; } }
         out("lcall 0x%x%s -> %d (0x%x)", off, view ? " [view]" : "", r, r);
         return true;
     }

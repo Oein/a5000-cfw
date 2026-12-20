@@ -334,25 +334,46 @@ void writeState(const char *tag, const char *why) {
 // Same TimerManager hand-over as runOnViewThread, for any short stock call. The stock menu runs an item's
 // execProc on this thread; the Wi-Fi items (Send to Computer, View on TV) called from our own thread
 // started their screen but hung for good at "checking the image database file".
+enum FnState { FN_IDLE, FN_QUEUED, FN_RUNNING, FN_CANCELLED, FN_DONE };
 struct FnMarshal {
     int (*fn)(void *);
     void *arg;
-    volatile int state;          // 0 queued, 1 running, 2 done
+    FnState state;               // protected by mu
+    bool waiting;
     int ret;
     pthread_mutex_t mu;
     pthread_cond_t cv;
 };
-FnMarshal g_fnm = { 0, 0, 2, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+FnMarshal g_fnm = { 0, 0, FN_IDLE, false, 0, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER };
+
+void clearFnMarshal(FnMarshal &m) {
+    free(m.arg);
+    m.arg = 0;
+    m.waiting = false;
+    m.state = FN_IDLE;
+}
 
 void onViewThreadFn(void *rec, struct timespec *, void *arg) {   // TimerManager callback (view thread)
     FnMarshal *m = (FnMarshal *)arg;
-    m->state = 1;
+    pthread_mutex_lock(&m->mu);
+    if (m->state == FN_CANCELLED) {
+        clearFnMarshal(*m);
+        pthread_mutex_unlock(&m->mu);
+        free(rec);
+        return;
+    }
+    m->state = FN_RUNNING;
+    pthread_cond_signal(&m->cv);
+    pthread_mutex_unlock(&m->mu);
     g_viewTid = (long)syscall(SYS_gettid);
-    m->ret = m->fn(m->arg);
+    const int result = m->fn(m->arg);
     free(rec);
     pthread_mutex_lock(&m->mu);
-    m->state = 2;
-    pthread_cond_signal(&m->cv);
+    if (m->waiting) {
+        m->ret = result;
+        m->state = FN_DONE;
+        pthread_cond_signal(&m->cv);
+    } else clearFnMarshal(*m);
     pthread_mutex_unlock(&m->mu);
 }
 
@@ -361,7 +382,7 @@ void onViewThreadFn(void *rec, struct timespec *, void *arg) {   // TimerManager
 static void noLog(const char *, ...) {}
 void *liveStockView(Engine *eng, ResyncLog log) { return pickView(eng, log ? log : noLog); }
 
-int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret) {
+int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, size_t size, int *ret) {
     unsigned long lo = eng ? eng->libObj() : 0;
     if (!lo) return VT_NOT_RUN;
     if (g_viewTid && (long)syscall(SYS_gettid) == g_viewTid) { *ret = fn(arg); return VT_RAN; }
@@ -370,36 +391,65 @@ int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret) {
     int wfd = *(int *)(lo + OFF_g_wakePipeFd);
     pthread_mutex_t *tmu = (pthread_mutex_t *)((char *)tm + 8);
     typedef void *(*ins_fn)(void *, struct timespec *, void (*)(void *, struct timespec *, void *), void *);
-    typedef void  (*rm_fn)(void *, void *);
     FnMarshal *m = &g_fnm;
-    pthread_mutex_lock(&g_mu);                     // one call at a time from this library
-    if (m->state != 2) { pthread_mutex_unlock(&g_mu); return VT_BUSY; }
-    m->fn = fn; m->arg = arg; m->ret = 0; m->state = 0;
-    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-    pthread_mutex_lock(tmu);
-    void *rec = ((ins_fn)((lo + OFF_timer_insert) | 1))((char *)tm + 4, &now, onViewThreadFn, m);
-    pthread_mutex_unlock(tmu);
-    if (!rec) { m->state = 2; pthread_mutex_unlock(&g_mu); return VT_NOT_RUN; }
-    if (wfd > 0) { ssize_t w = write(wfd, "x", 1); (void)w; }
-    int res = VT_RAN;
+    if (pthread_mutex_trylock(&g_mu) != 0) return VT_BUSY;
     pthread_mutex_lock(&m->mu);
-    for (int waited = 0; m->state != 2; ) {
-        struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_sec += 1;
-        pthread_cond_timedwait(&m->cv, &m->mu, &dl);
-        if (m->state == 2) break;
-        if (++waited >= 5 && m->state == 0) {      // not started: take the record back
-            pthread_mutex_unlock(&m->mu);
-            pthread_mutex_lock(tmu);
-            bool cancelled = (m->state == 0);
-            if (cancelled) ((rm_fn)((lo + OFF_timer_unlink_free) | 1))((char *)tm + 4, rec);
-            pthread_mutex_unlock(tmu);
-            pthread_mutex_lock(&m->mu);
-            if (cancelled) { m->state = 2; res = VT_NOT_RUN; break; }
-        }
-        if (waited >= 30) { res = VT_BUSY; break; }   // started, still running: leave it, report busy
+    if (m->state != FN_IDLE) {
+        pthread_mutex_unlock(&m->mu);
+        pthread_mutex_unlock(&g_mu);
+        return VT_BUSY;
+    }
+    void *copy = malloc(size);
+    if (!copy) {
+        pthread_mutex_unlock(&m->mu);
+        pthread_mutex_unlock(&g_mu);
+        return VT_BUSY;
+    }
+    memcpy(copy, arg, size);
+    m->fn = fn;
+    m->arg = copy;
+    m->waiting = true;
+    m->state = FN_QUEUED;
+    pthread_mutex_unlock(&m->mu);
+    struct timespec queueDeadline, finishDeadline;
+    clock_gettime(CLOCK_REALTIME, &queueDeadline);
+    finishDeadline = queueDeadline;
+    queueDeadline.tv_sec += 5;
+    finishDeadline.tv_sec += 30;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    const bool locked = pthread_mutex_timedlock(tmu, &queueDeadline) == 0;
+    void *rec = 0;
+    if (locked) {
+        rec = ((ins_fn)((lo + OFF_timer_insert) | 1))((char *)tm + 4, &now, onViewThreadFn, m);
+        pthread_mutex_unlock(tmu);
+    }
+    if (!rec) {
+        pthread_mutex_lock(&m->mu);
+        clearFnMarshal(*m);
+        pthread_mutex_unlock(&m->mu);
+        pthread_mutex_unlock(&g_mu);
+        return locked ? VT_NOT_RUN : VT_BUSY;
+    }
+    if (wfd > 0) { ssize_t w = write(wfd, "x", 1); (void)w; }
+    pthread_mutex_lock(&m->mu);
+    while (m->state == FN_QUEUED &&
+           pthread_cond_timedwait(&m->cv, &m->mu, &queueDeadline) == 0) {}
+    while (m->state == FN_RUNNING &&
+           pthread_cond_timedwait(&m->cv, &m->mu, &finishDeadline) == 0) {}
+    m->waiting = false;
+    int res;
+    if (m->state == FN_DONE) {
+        memcpy(arg, m->arg, size);
+        *ret = m->ret;
+        clearFnMarshal(*m);
+        res = VT_RAN;
+    } else if (m->state == FN_RUNNING) {
+        res = VT_IN_PROGRESS;
+    } else {
+        m->state = FN_CANCELLED;   // the timer will release its record without running fn
+        res = VT_BUSY;
     }
     pthread_mutex_unlock(&m->mu);
-    if (res == VT_RAN) *ret = m->ret;
     pthread_mutex_unlock(&g_mu);
     return res;
 }
@@ -489,7 +539,7 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     int lk = lockAcquire();                                      // never next to a resync
     if (lk < 0) { log("menu-prep: resync lock busy"); return -2; }
     BpCall c = { eng, 0, mode, 0, 0, 0 };
-    int r = -9, vr = callOnViewThread(eng, bpOnView, &c, &r);
+    int r = -9, vr = callOnViewThread(eng, bpOnView, &c, sizeof c, &r);
     if (vr != VT_RAN || r != 1) {
         log("menu-prep: setInitForPlay not made (vt %d ret %d fm %d mode %d)", vr, r, c.fm, c.mode);
         lockRelease(lk);
@@ -507,7 +557,7 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     int r2 = 1, vr2 = VT_RAN;
     const bool moved = g_moviePress != movie && eng->currentFuncEventMode() != fm0;
     c.step = 1;
-    if (!moved) { r2 = -9; vr2 = callOnViewThread(eng, bpOnView, &c, &r2); }
+    if (!moved) { r2 = -9; vr2 = callOnViewThread(eng, bpOnView, &c, sizeof c, &r2); }
     else log("menu-prep: funcMode %d -> %d on a key, no rec init from us", fm0, eng->currentFuncEventMode());
     int st = bkRead1(eng, BK_INIT_STATE);
     lockRelease(lk);

@@ -123,13 +123,16 @@ void dexec(char *line) {
     } else if (!strcmp(cmd, "ep") && arg) {        // menu/0012 s3.8: a stock item's execProc without our UI
         char *a2 = strtok_r(0, " \t\r\n", &sp);
         int g = atoi(arg), r = -1; bool called = false;
-        static int sg; static bool *scalled;
-        sg = g; scalled = &called;
         if (a2 && !strcmp(a2, "direct")) r = g_eng.cvpdmCall(a5kinproc::Engine::CVPDM_EXEC, g, 0, &called);
         else {
-            int vr = a5kinproc::callOnViewThread(&g_eng, [](void *) -> int {
-                return g_eng.cvpdmCall(a5kinproc::Engine::CVPDM_EXEC, sg, 0, scalled); }, 0, &r);
+            struct ExecArgs { int group; bool called; };
+            ExecArgs args = { g, false };
+            int vr = a5kinproc::callOnViewThread(&g_eng, [](void *p) -> int {
+                ExecArgs *a = static_cast<ExecArgs *>(p);
+                return g_eng.cvpdmCall(a5kinproc::Engine::CVPDM_EXEC, a->group, 0, &a->called);
+            }, &args, sizeof args, &r);
             if (vr != a5kinproc::VT_RAN) { dout("ep %d -> view thread %d", g, vr); return; }
+            called = args.called;
         }
         dout("ep %d -> %d%s [%s]", g, r, called ? "" : " (not called)", a2 ? a2 : "view thread");
     } else dout("unknown: %s (st | resync | loop N | gw G V | gr G | ep G [direct])", cmd);

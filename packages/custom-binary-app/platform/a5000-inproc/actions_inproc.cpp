@@ -283,10 +283,15 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             struct Ex { Engine *eng; int g; bool called; };
             Ex ex = { eng, g, false };
             int r = 0, vr = callOnViewThread(eng, [](void *a) -> int {
-                Ex *e = (Ex *)a; return e->eng->cvpdmCall(Engine::CVPDM_EXEC, e->g, 0, &e->called); }, &ex, &r);
+                Ex *e = (Ex *)a; return e->eng->cvpdmCall(Engine::CVPDM_EXEC, e->g, 0, &e->called); }, &ex, sizeof ex, &r);
             const char *how = "view thread";
             if (vr == VT_NOT_RUN) { how = "direct (view thread unavailable)"; r = eng->cvpdmCall(Engine::CVPDM_EXEC, g, 0, &ex.called); }
-            else if (vr == VT_BUSY) { logf("action: stock item group %d execProc still running on the view thread", g); return SA_DONE; }
+            else if (vr == VT_IN_PROGRESS) { logf("action: stock item group %d execProc still running on the view thread", g); return SA_DONE; }
+            else if (vr != VT_RAN) {
+                logf("action: stock item group %d waiting for the view thread", g);
+                handToStock_cancel();
+                return SA_NOT_AVAILABLE;
+            }
             bool called = ex.called;
             logf("action: stock item group %d execProc -> %d%s [%s]", g, r, called ? "" : " (not called)", how);
             if (!called || r == 0) { handToStock_cancel(); return called ? SA_NOT_AVAILABLE : SA_UNSUPPORTED; }
@@ -331,12 +336,12 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             handToStock_begin(eng);
             if (gallery) handToStock_expectPosition(folder, item);
             PbCall pc = { eng, view, code, -3 };
-            int r = 0, vr = callOnViewThread(eng, pbOnView, &pc, &r);
-            if (vr == VT_BUSY) { logf("action: pb list group %d code %d still running on the view thread", g, code); return SA_DONE; }
+            int r = 0, vr = callOnViewThread(eng, pbOnView, &pc, sizeof pc, &r);
+            if (vr == VT_IN_PROGRESS) { logf("action: pb list group %d code %d still running on the view thread", g, code); return SA_DONE; }
             if (vr != VT_RAN) {   // the view thread did not take it: never open views from our own thread
                 logf("action: pb list group %d code %d -> view thread unavailable (%d)", g, code, vr);
                 handToStock_cancel();
-                return SA_UNSUPPORTED;
+                return vr == VT_BUSY ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
             }
             static const char *hows[] = { "openPlayback", "image-index option", "setInitForPlay+openPlayback", "print-setting option", "execProc" };
             logf("action: pb list group %d code %d view %p -> %s ret %d", g, code, view,

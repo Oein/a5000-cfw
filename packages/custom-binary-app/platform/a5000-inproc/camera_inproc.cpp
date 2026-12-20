@@ -1166,7 +1166,7 @@ public:
         const ModeRow *m = modeRow(ui);
         if (!m || !eng_ || !eng_->ok() || a5kinproc::resyncPending()) return false;   // (as in applySetting)
         ModeCall c = { eng_, m };
-        int r = 0, vr = a5kinproc::callOnViewThread(eng_, modeOnView, &c, &r);
+        int r = 0, vr = a5kinproc::callOnViewThread(eng_, modeOnView, &c, sizeof c, &r);
         logf("cam: shoot mode %d -> dial %d, 0x12A %d, %s %d: vt %d ret %d", ui, m->dial, m->exp, m->view, m->arg, vr, r);
         return vr == a5kinproc::VT_RAN && r == 1;
     }

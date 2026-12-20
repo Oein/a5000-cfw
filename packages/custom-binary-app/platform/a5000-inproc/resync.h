@@ -14,6 +14,8 @@
 // time in the process, whoever comes first does it, the other sees the done marker).
 #pragma once
 
+#include <stddef.h>
+
 namespace a5kinproc {
 
 class Engine;
@@ -72,11 +74,13 @@ void repairReplacementClockZone(Engine *eng, ResyncLog log);
 void startResyncWatcher(Engine *eng, ResyncLog log);
 
 // Run fn(arg) once on the stock AppSystem view thread (the thread the stock menu runs an item's
-// execProc on), through the same TimerManager hand-over as the resync. Waits up to 30 s.
-// VT_RAN: it ran, *ret = its result. VT_NOT_RUN: not queued, or not started within 5 s (taken back).
-// VT_BUSY: another call is pending, or it started and has not finished within 30 s.
-enum { VT_RAN = 0, VT_NOT_RUN = -1, VT_BUSY = -2 };
-int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, int *ret);
+// execProc on), through the same TimerManager hand-over as the resync. Queued data is
+// copied as bytes. Pass a plain data record whose referenced objects outlive the callback.
+// Results are copied back on VT_RAN.
+// VT_NOT_RUN means the timer is unavailable. VT_BUSY means this request did not run.
+// VT_IN_PROGRESS means this request started and still owns its copy of the data.
+enum { VT_RAN = 0, VT_NOT_RUN = -1, VT_BUSY = -2, VT_IN_PROGRESS = -3 };
+int callOnViewThread(Engine *eng, int (*fn)(void *), void *arg, size_t size, int *ret);
 
 // A live stock ViewBaseProduct for stock calls that need a view (ViewBase::requestModelExecute,
 // ViewBase::openView): the CmnViewProcessDataMgr view when it is in the live view stack, else the top
