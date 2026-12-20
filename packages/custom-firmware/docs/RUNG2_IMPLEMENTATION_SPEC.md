@@ -4851,3 +4851,53 @@ media-model activation hypothesis.
 
 Evidence is in `state/recovery/goal-rung2-bind-now/` under
 `stock-sender*` and `sole-sd-ready*`.
+
+#### 7.49.93 MEDIA_STACK with the seeded SD leaves native card registration incomplete (2026-12-20)
+
+A separate sole-owner boot used QEMU 8928368 (SHA-256 `d5c3b1c3…`),
+the same pristine NAND input, an independent copy of
+`sweep-motion-model/card.img` attached through `A5K_SD`, and the
+ready-gated OSAL worker with MEDIA_STACK enabled and GS_INIT disabled
+(`engine_host-osal-worker-media`, MD5 `d4a2bac506c555f99fb8f8157350c477`).
+The guest verified tmpfs over `/tmp` before deployment. The control
+used the normal start path with no manual SD mount or synthetic
+media event.
+
+The host logged the media-common initialization, both media
+detect/mount initializers and both explicit thread starts. IMD-RM,
+IMD-Default and IMM threads were visible. The worker acquired
+queue `0x94`, passed the native readiness check and returned
+`openView=0`. The ModelConfig aliases matched, and native
+ViewStlRec handled shooting setup actions. All six read-only scenario
+samples showed state `0xA`, substate zero and an empty pending
+vector. The observed ch53 base/pitch/line registers stayed zero, and
+the early, settled and final 640 × 480 frames contained zero
+nonblack pixels.
+
+At 103 guest seconds, the kernel still showed no vendor SD block
+partition and the process had no open SD block or FUSE descriptor.
+The `mcmn_drv`, `ms_drv` and `mmc_drv` modules were loaded, the
+controller present-state register read `0x0c010000`, and the FUSE
+device and filesystem types were available. `libInfraFsys.so` was
+mapped, but a read-only process inspection found zero at its
+`g_fsysStatus` word (`+0x61f78`, of which bit 0 marks initialization)
+and singleton slot (`+0x61f3c`). The host maps lacked
+`libInfraFuFsys.so` and libfuse, and `/android/mnt/sdcard` was absent.
+This distinguishes a loaded filesystem library from a live native
+filesystem provider.
+
+The stock route in [RE_ENGINE_TICK §9](../../../docs/RE/emulator/RE_ENGINE_TICK.md#9-sd-card-detection-sub-microcontroller-slot-switch)
+caches the front-media token `0x28017c` in mcmn_drv and can replay it
+on notification-queue registration. The earliest handoff to
+instrument in the sole-owner control is
+`InfraMediaDetectThreadRM::SetOsalIdForMediaNotify` (`+0xe654`),
+its front callback (`+0xd3d0`), and
+`CheckInsertedMedia` (`+0xdc48`), before expecting an SD partition
+or a FuFsys mount. Thread presence and the controller register do
+not identify which handoff was missed. The exact MEDIA_STACK run
+did not observe the native token or those function entries.
+
+The NAND SHA-256 was `ae17d6a7c418…` before boot, during the settled
+run and after QEMU quit. The disposable SD was byte-identical to its
+input after quit. Evidence is in
+`state/recovery/goal-rung2-media-sd/`.
