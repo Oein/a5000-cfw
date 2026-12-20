@@ -574,3 +574,41 @@ of the SPICA channel-1 output and its handoff to the 1080-row panel
 surface. Neither that transfer nor its pixel transform was observed.
 Read-only artifacts are in
 `packages/emulator/state/recovery/goal-movie-plane-descriptors/`.
+
+### 6.15 Movie APL handoff from the SPICA output
+
+A second read-only replay of stock Movie P on QEMU used the same
+kit lens and recording options as §6.13. Physical mode and Movie
+keys selected the scenario. Entry probes followed the frame
+preparation call at `0x437E28C2` from `0x437E270C` to
+`0x4369F248`. All 42 sampled APL jobs had input type 3 and selector 2.
+The helper at `0x4369E2B4` encodes that pair as `0x62000000`, which
+also appeared in the next job's input descriptor. This identifies
+the native consumer of SPICA's IIB channel-1 output (§6.14).
+
+For all 42 jobs, the destination in the setup descriptor at
+`+0x34` and the native `0x436A2904` queue's translated bus
+destination at `+0x08` addressed the same allocation.
+
+| CPU address | Bus address | Jobs |
+| --- | --- | ---: |
+| `0x9D400000` | `0x1D400000` | 9 |
+| `0x9D600000` | `0x1D600000` | 5 |
+| `0x9D800000` | `0x1D800000` | 4 |
+| `0x9DA00000` | `0x1DA00000` | 12 |
+| `0x9DC00000` | `0x1DC00000` | 12 |
+
+The distinct `0x436A260C` queue alternated between auxiliary
+`0x1A690000` and `0x1A814400` addresses. Register writers at
+`0x436A1328` and its adjacent entries selected the unit-0 bank
+`0xF3851C00`. The probe at `0x436A046E` caught 42 starts
+with value 1 for `0xF3850500`. Physical lever OFF reached native
+suspension. Artifacts are in
+`packages/emulator/state/recovery/goal-movie-apl-route/`.
+
+This establishes the native Movie APL submission from SPICA's
+selector to the panel/encoder allocation. A complete modeled
+transfer still needs a source for SPICA selector 1 and the Movie
+APL frame-plane production, byte layout and completion behavior.
+The observed APL destination alone does not justify writing a
+full frame there from the existing still bars source.
