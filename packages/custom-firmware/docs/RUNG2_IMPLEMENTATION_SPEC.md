@@ -6579,3 +6579,66 @@ profile. Replacement HOT resume, the next cold launch, and the
 custom UI profile were outside this execution. Evidence and
 scratch sources are under
 `state/recovery/goal-rung2-power/{fourteenth,fifteenth,sixteenth,seventeenth,eighteenth}/`.
+
+#### 7.49.134 Guarded mechanical shutdown with the replacement UI
+
+The §7.49.131 scratch owner was first replayed on the current
+late-UI host, using the pre-enrolled §7.49.121 card, the §7.49.132 UI
+module (MD5 `932f80e3a9b70d9934cd1607abce36f2`), the standard strict
+SD guard and QEMU 8928368. That host (MD5
+`1bf14e42e1e3439ddadf328f5cc9326d`) entered native function mode 3
+with the UI running. The actual card watcher and early startup
+nonce matched the guard. Physical lever OFF suspended QEMU via
+`cxd90014_pm_enter` with the board's factor 7 and NOHOT DDR drop.
+The protected NAND hash matched at suspend and both FAT mirrors
+and the overlay marker were clean. After that checkpoint, lever
+ON in the same QEMU cleared DDR and IRAM and ran the cold loader.
+The guest reached the stock `/dev/nflasha2` settings mount
+without the replacement guard or process.
+
+The dedicated `make replacement-shutdown` target builds
+`build/engine_host-replacement-shutdown` in the existing ARM
+cross image. To select it in the pre-enrolled emulator procedure
+in §7.49.129, pass its path as `--host-binary` with
+`--launch --continue-guard` and the regular UI and guard payloads.
+Wait for `[shutdown] guarded mechanical owner ready` before
+operating the physical lever. The normal `replacement` and
+`replacement-enroll` ARM builds match §7.49.132 byte for byte.
+
+The shutdown target opens native ROOT, starts native HDMI after
+the early guard and waits for FuFsys to take over the SD handle
+and for the replacement UI export to succeed. The owner binds
+only after the live guard agrees with its startup nonce, reports
+`UP sub=-`, idle USB and Format, a fresh watcher heartbeat and
+matching native and baseline open counts without an auxiliary
+probe allowance. It checks for clean dirties, no card ownership
+hold and the same guard state at actual Inact and again immediately
+before kernel suspend. The verified profile handles mechanical factor 7/type 27.
+
+Stock AppFw owns view and camera quiescence. The worker replies to
+native UPM only after both owned MediaPwrMgr and CameraBackground
+members complete and after the actual mapped suspend callbacks
+return in stock order. It enters `mem` only on the final native
+UPM callback. No Android lifecycle participant is instantiated.
+The guard must be clean at the userspace handoff. During native
+suspend, stock Backup can write new settings sectors before
+SDGATE drains the overlay. NOHOT ends the protected session.
+Any overlay sectors SDGATE reports as undrained and any leftover
+volatile RAM NAND rows do not survive power-off. A failed final
+guard check refuses `mem` even if native quiescence has started.
+
+The exact tracked ARM binary (MD5
+`afea84ea14b4f4a85a2f8e431b824306`) verified the late UI in native
+function mode 3. With clean UP state and `watch=-1`, it did
+not announce readiness during the four-second negative observation.
+The standard watcher started and readiness then appeared. The
+emulated lever produced both native completions, native kernel
+`cxd90014_pm_enter` in EngineHost and HMP `paused (suspended)`.
+The protected NAND matched its guard-up SHA-256
+`ae17d6a7c4184214b1c854c02822a9dd3bb13825d9dbec28aaf0cb5958f63b1c`.
+Both card headers validated, all 1,023 FAT mirror sectors matched,
+the overlay flush marker was clear and all twelve original media
+files were byte-identical. After this audit, physical ON cleared
+DDR/IRAM and ran the cold loader on the same QEMU. The bare stock
+shell reached its original settings mount. Evidence is under
+`state/recovery/goal-rung2-power/{nineteenth,twentieth}/`.

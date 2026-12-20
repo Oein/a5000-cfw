@@ -51,6 +51,15 @@
 #include <stdint.h>
 #include <time.h>
 
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+#include "native_shutdown.h"
+#if !defined(SD_GUARD_STARTUP_TEST) || !defined(ROOT_POWER_VIEW_TEST) || !defined(REPLACEMENT_UI_TEST) || !defined(STLREC_TEST) || !defined(MEDIA_POWER_MANAGER_STARTUP) || !defined(CAMERA_BACKGROUND_STARTUP) || defined(SD_GUARD_ENROLL_TEST)
+#error "NATIVE_MECHANICAL_SHUTDOWN needs the pre-enrolled replacement profile"
+#endif
+static int shutdown_ui_ready;
+static int shutdown_sd_owner_ready;
+#endif
+
 #if defined(SD_GUARD_ENROLL_TEST) && (!defined(MEDIA_STACK) || !defined(MEDIA_SALVAGE_TEST) || !defined(MEDIA_FUSE_TEST) || !defined(SD_GUARD_STARTUP_TEST) || !defined(APPFW_INIT))
 #error "SD_GUARD_ENROLL_TEST needs the guarded media and appFw startup profile"
 #endif
@@ -399,7 +408,12 @@ static int wait_for_sd_guard(void) {
                                 strstr(status, token) && strstr(status, " usb=idle ") &&
                                 strstr(status, " format=idle ");
                     fclose(file);
-                    if (ready) return 1;
+                    if (ready) {
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+                        native_shutdown_set_nonce(nonce);
+#endif
+                        return 1;
+                    }
                 }
             }
         }
@@ -421,7 +435,15 @@ static void start_replacement_ui(const char *path) {
     }
     int (*start)(void) = (int (*)(void))dlsym(ui, "a5k_ui_start_v1");
     if (start)
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+    {
+        int rc = start();
+        fprintf(stderr, "  [ui] start returned %d\n", rc);
+        shutdown_ui_ready = rc == 0;
+    }
+#else
         fprintf(stderr, "  [ui] start returned %d\n", start());
+#endif
     else
         fprintf(stderr, "  [ui] start export unavailable\n");
     /* Keep the module mapped for its worker's lifetime. */
@@ -437,7 +459,13 @@ static void hand_off_sd_owner(void) {
     if (!retained_sd_card || !close_media) return;
     for (i = 0; i < 100; i++) {
         if (!access("/android/mnt/sdcard/A5K/SETTING.IMG", R_OK)) {
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+            int rc = close_media(retained_sd_card);
+            fprintf(stderr, "  [sd-guard] release startup media handle: %d\n", rc);
+            shutdown_sd_owner_ready = rc == 0;
+#else
             fprintf(stderr, "  [sd-guard] release startup media handle: %d\n", close_media(retained_sd_card));
+#endif
             retained_sd_card = NULL;
             return;
         }
@@ -619,6 +647,12 @@ static int run_engine(int go) {
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && defined(MEDIA_POWER_MANAGER_STARTUP)
         if (!wait_for_sd_guard()) return 1;
 #endif
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+        int (*hdmi_init)(void) = (int (*)(void))resolve_sym("/usr/lib/libInfraHdmi.so", "HDMI_init");
+        int hdmi_result = hdmi_init ? hdmi_init() : -1;
+        fprintf(stderr, "[shutdown] HDMI_init=%d\n", hdmi_result);
+        if (hdmi_result != 1) return 1;
+#endif
 #ifdef MEDIA_POWER_MANAGER_STARTUP
         {
             int (*media_power_init)(void) = (int (*)(void))resolve_sym(
@@ -714,6 +748,12 @@ static int run_engine(int go) {
                 }
 #endif
 #ifdef ROOT_POWER_VIEW_TEST
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+                int root_view_rc = ov("view/ROOT", 0);
+                fprintf(stderr, "[shutdown] native ROOT open returned %d\n", root_view_rc);
+                if (root_view_rc != 0) return 1;
+                sleep(2);
+#endif
                 int root_rc = ov("view/ROOT_POWER_SW", 0);
                 fprintf(stderr, "[power-test] native ROOT_POWER_SW open returned %d\n", root_rc);
                 sleep(2);
@@ -797,9 +837,19 @@ static int run_engine(int go) {
         int report_pending = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
         time_t report_at = report_pending ? now.tv_sec + 15 : 0;
 #endif
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+        int shutdown_owner = 0;
+#endif
         for (;;) {
             if (access(stop_file, F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
-            receive_launcher_message(rcv, freem, 1000);
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+            if (!shutdown_owner && shutdown_ui_ready && shutdown_sd_owner_ready)
+                shutdown_owner = native_shutdown_arm(resolve_sym, freem);
+            if (shutdown_owner == 1)
+                native_shutdown_service(rcv, freem);
+            else
+#endif
+                receive_launcher_message(rcv, freem, 1000);
 #if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
             if (pending_ui) {
                 int mode = ui_mode();
