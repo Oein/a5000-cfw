@@ -1,6 +1,6 @@
 # input — Key, Dial, and ABT Input RE
 
-The a5000's input centers on the virtual evdev device (`/dev/input/event0`) created by `im.elf`, and receiving all keys requires an ABT (arbiter) notification. Dial rotation is a separate InfraDial path.
+The stock native UI receives keys and dial events through the firmware input queues and the view event filter. Android apps receive the separate virtual evdev output (`/dev/input/event0`), where foreground key ownership depends on ABT.
 
 | No. | Report | Status |
 |---|---|---|
@@ -8,8 +8,9 @@ The a5000's input centers on the virtual evdev device (`/dev/input/event0`) crea
 | 0002 | [InfraDial dial rotation pipeline](0002.%20infradial-dial-pipeline.md) | derived + direction determination corrected on real hardware (observed) |
 | 0003 | [Dial exposure mapping and Fn menu](0003.%20exposure-dial-and-fn-menu.md) | derived / Fn key code unconfirmed |
 | 0004 | [First MENU also reaching the stock camera: heartbeat and key pairing](0004.%20first-menu-leak-heartbeat-and-key-pairing.md) | 6 fresh injections on pinned QEMU across the M1 and M2 harnesses, 0 leaks, maximum heartbeat gap 3.312 s |
+| 0005 | [Native key and jog dispatch](0005.%20native-keys-and-jog-dispatch.md) | Stock MENU, DISP, DELETE, PLAY, both shutter levels and both jog directions traced through the native event filter on QEMU |
 
 ## Open Items
 - Verify receiving all keys by sending ABT APP_INFO from a native process
-- Re-capture evdev codes for trash·Fn·DISP·C·SK1/SK2
-- Identify the upstream dial event producer (the sender to queue 0x11B02AA)
+- Re-capture app-mode evdev DELETE, DISP and configurable soft-key mappings. Native DELETE and DISP are identified in 0005.
+- Confirm which stock controls can open the shared Fn view on the a5000. The body has no dedicated physical Fn key.
