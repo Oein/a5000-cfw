@@ -6514,3 +6514,68 @@ with `vimg=differ first_sector=0`, while the original settings mount
 remained present and the guard and nonce marker were absent. That
 rejection left both NAND and SD hashes unchanged. Evidence is under
 `state/recovery/goal-rung2-continue-replacement-enroll{,-exact,-refusal}/`.
+
+#### 7.49.131 Native HDMI initialization enables protected mechanical shutdown (2026-12-20)
+
+Matched stock and guarded replacement traces first followed
+ObjDisplay and ObjSpeaker through their native suspend entry
+points. The replacement sent both private MWF commands,
+`0x3400/0x2712` and `0x3450/0xa004`. Both sends returned 0,
+both receiver callbacks ran, and the same messages reached the
+BizFw asynchronous command receiver. Both replacement factories
+returned NULL before sequence ID allocation. The stock factories
+returned real sequence objects and both completed.
+
+Read-only snapshots of the live replacement SeqControllers
+found existing startup working sequences `0x12700` for
+ObjDisplay and `0x1a001` for ObjSpeaker. ObjSpeaker startup
+was in state 3, substate 2 (`WAIT_HDMI_GET_PIN_COMP`). Its
+actual native request addresses the HDMI dataflow service
+`0x9a015a` with command `0x8f01`. The replacement had loaded
+the native HDMI kernel module but had omitted the libInfraHdmi
+`HDMI_init` IMDB row. Native `HDMI_init` returns 1 when both
+its message and device workers start. The first scratch check
+(MD5 `dda0f871bd26811887456307e1c58889`) observed that return
+and new startup responses for both objects. Its readiness gate
+still required 0, so its launcher stayed unregistered.
+
+The corrected scratch mechanical launcher host
+(MD5 `f020880b2b078d49064512619fe82174`) used pinned QEMU
+8928368, the bare NAND, and the enrolled strict SD guard.
+It retained the native ROOT insertion from §7.49.128. It called
+the actual `HDMI_init` after the guard released startup and
+before MediaPwrMgr, CameraBackground and appFw. Its real
+`HDMI_sus` and `HDMI_res` callbacks were included in the
+initialized participant roster. The exact ARM build used
+`-std=gnu99 -O2 -Wall -Wextra`, `LAUNCHER_TRACE`,
+`OSAL_ENGINE_THREAD`, `SELF_GATE`, `PREAPPFW_INIT`, `APPFW_INIT`,
+`PUSHEV_TEST`, `MEDIA_STACK`, `MEDIA_SALVAGE_TEST`,
+`MEDIA_FUSE_TEST`, `INFRA_LANC_STARTUP`, `SD_GUARD_STARTUP_TEST`,
+`CAMERA_BACKGROUND_STARTUP`, `ROOT_POWER_VIEW_TEST`,
+`ROOT_VIEW_STARTUP_TEST`, `MEDIA_POWER_MANAGER_STARTUP` and
+`STLREC_TEST="view/STLREC"`, linked with `-ldl -lrt`.
+
+The native preview and strict card ownership watcher were active
+when the real launcher receiver registered. One physical lever
+press produced native display and speaker suspend completions,
+then TopologyManager and AppConfig shutdown. The genuine
+`0x920143` reached the launcher from UPM `0x920021`.
+The launcher waited for MediaPwrMgr and CameraBackground
+before sending `0x920144` phase 1. The subsequent genuine
+`0x92014b` and `0x92014d` phases ran the mapped callbacks,
+including HDMI, and returned phase-2 `0x920144` and
+`0x92014e`. On genuine `0x92014f` the host entered native
+`mem` suspend. QEMU traced kernel `cxd90014_pm_enter`, then
+the sub-micro reported the physical power line low. HMP reported
+`paused (suspended)`.
+
+The board log showed `sus_error 1` and DDR dropped, the expected
+guard NOHOT behavior. QEMU quit from that suspended state.
+The NAND matched guard-up SHA-256
+`ae17d6a7c4184214b1c854c02822a9dd3bb13825d9dbec28aaf0cb5958f63b1c`.
+The 1,023-sector FAT32 copies matched and the overlay flush marker
+was clear. This verified mechanical OFF in the scratch native
+profile. Replacement HOT resume, the next cold launch, and the
+custom UI profile were outside this execution. Evidence and
+scratch sources are under
+`state/recovery/goal-rung2-power/{fourteenth,fifteenth,sixteenth,seventeenth,eighteenth}/`.
