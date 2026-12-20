@@ -65,6 +65,9 @@ bool guardedInitialClockPending(Engine *eng);
 // was pending.
 int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails, bool writeState);
 
+// Refresh the native clock zone for a replacement startup bound to the live guard.
+void repairReplacementClockZone(Engine *eng, ResyncLog log);
+
 // a5kinproc: run resyncWatch on a detached background thread (no-op without a pending reload).
 void startResyncWatcher(Engine *eng, ResyncLog log);
 

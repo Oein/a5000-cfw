@@ -741,6 +741,32 @@ void repairClockZone(Engine *eng, ResyncLog log) {
 }
 }  // namespace
 
+void repairReplacementClockZone(Engine *eng, ResyncLog log) {
+    FILE *handoff = fopen("/android/a5k/early-sd.ready", "r");
+    if (!handoff) return;
+    char nonce[18];
+    bool valid = fgets(nonce, sizeof nonce, handoff) &&
+                 strspn(nonce, "0123456789abcdef") == 16 &&
+                 nonce[16] == '\n' && fgetc(handoff) == EOF;
+    fclose(handoff);
+    if (!valid) return;
+
+    FILE *guard = fopen("/proc/a5k_emunand", "r");
+    if (!guard) return;
+    char status[512], token[32];
+    bool ready = fgets(status, sizeof status, guard);
+    fclose(guard);
+    if (!ready) return;
+    char *reason = strstr(status, " why=");
+    if (!reason) return;
+    reason[1] = '\0';
+    snprintf(token, sizeof token, " nonce=%.16s ", nonce);
+    if (strncmp(status, "state=UP sub=- ", 15) || !strstr(status, token) ||
+        !strstr(status, " usb=idle ") || !strstr(status, " format=idle ")) return;
+
+    repairClockZone(eng, log);
+}
+
 bool guardedInitialClockPending(Engine *eng) {
     if (access(RESYNC_RELOAD_MARKER, F_OK) != 0 ||
         access(RESYNC_DONE_MARKER, F_OK) != 0 || !guardIsUp()) return false;

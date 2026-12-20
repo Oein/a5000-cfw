@@ -462,3 +462,21 @@ and the cold NAND SHA-256
 `2c3f63fa61b79997db2a28ce7d4623e6a43c0148c4d430950e9be286851d598f`
 within their respective sessions. Local evidence is in
 `goal-s91-subchoices/` under emulator recovery.
+
+## 15. Restoring the native clock zone in the replacement
+
+The replacement could restore the saved area without changing the
+native clock's cached zone. In the unpatched cold control, Backup
+read Hong Kong `E001` while the map and two new Exif values still
+used Tokyo/Seoul (+540 minutes). The corrected worker reuses the
+guarded, zone-only setter from §10 after checking that the
+replacement handoff nonce matches the live UP guard with USB and
+Format idle. The Card CFW resync timing is unaffected.
+
+The actual stock setter returned 0 and read back +480 minutes with
+zero DST before the UI became ready. The cold native map showed
+Hong Kong and new JPEG Exif on December 20. The virtual sub-micro
+RTC was set to December 20 at 15:25 UTC at each cold boot. The bare
+guest Linux wall clock was still near its 1970 epoch, and the map
+and Exif provide the native clock observations in this experiment.
+[Replacement verification](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749160--restore-the-native-clock-zone-from-guarded-backup)

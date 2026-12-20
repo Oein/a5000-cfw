@@ -169,6 +169,10 @@ void *worker(void *) {
     // from the store as soon as the camera shows a shooting screen (docs/RE/settings/0005, 0006 §6).
     // Our setting writes are refused until then (groupSetChecked). No-op without the reload marker.
     a5kinproc::startResyncWatcher(&eng, uicore::logf);
+    char comm[32];
+    comm_of_self(comm, sizeof comm);
+    if (strcmp(comm, "engine_host") == 0)
+        a5kinproc::repairReplacementClockZone(&eng, uicore::logf);
 
     // RE probe (file-gated; writes persistent /setting/rprobe.log). Read-only dump
     // of the stock FbContainer -> VDF OSD scanout state, for the GPU/VDF present

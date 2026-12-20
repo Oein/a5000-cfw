@@ -7643,6 +7643,45 @@ byte-identical. Both FAT mirrors and both headers validated and
 the flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-shutter-modes/`.
 
+#### 7.49.160 — Restore the native clock zone from guarded Backup
+
+QEMU `8928368` used the combined host `e3fb2ee1…`, the
+pre-enrolled FAT32 card and a sub-micro RTC base of December 20,
+2026 at 15:25 UTC. Physical keys used the replacement's Area
+Setting handoff. Left moved the native map from Tokyo/Seoul
+GMT+9 (December 21 00:32) to Hong Kong/Singapore/Beijing GMT+8
+(December 20 23:32). Confirm changed Backup `00900001` from
+`1C02` to `E001`. DST `00900000` stayed `0000`.
+
+The original replacement startup restored `E001` from SD
+after a cold boot. Its native map still showed Tokyo/Seoul
+and the new Exif values were a day ahead of the saved zone.
+After the UI worker resolves the native engine, the correction
+checks the exact replacement handoff nonce against the current
+UP guard with USB and Format idle. It then calls the existing
+Card CFW zone-only clock helper. The cold fixed UI build
+`04087f38649e6f081c51848f9749adf79055b381029b3ce8ae76f429dca50d89`
+recorded the native setter returning 0 with a readback of
+480 minutes and zero DST before the UI was ready. The cold map
+showed Hong Kong and December 20 23:29.
+
+| Capture | Native JPEG Exif DateTimeOriginal |
+| --- | --- |
+| Tokyo/Seoul before change | December 21 00:29:26–27 |
+| Hong Kong after confirm | December 20 23:33:17 |
+| Cold control with original UI | December 21 00:31:25 |
+| Cold with zone repair | December 20 23:28:40 |
+
+All nine new JPEG/ARW pairs were present and warm and seeded files
+kept their hashes across the cold runs. Every span reached lever
+suspend and kept the same NAND SHA before boot, at guard activation,
+at suspend and at quit. Both FAT mirrors and both headers validated.
+The clean overlay retained `E001/0000`. The warm and original
+cold staging attempts encountered host UART timeouts and continued
+from verified live checkpoints. The fixed cold startup completed the
+tracked `--wait-seconds 300` launcher path directly. Artifacts are
+in `state/recovery/goal-rung2-native-area/`.
+
 #### 7.49.161 — Physical OFF while the guarded card is away
 
 The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` started

@@ -41,6 +41,7 @@ measures the stock exposure response to synthetic statistics. The [RTC report](e
 identifies the stock write path for refreshing the live zone after a card Backup reload.
 The [S91 Date/Time test](emulator/RE_RTC.md#12-s91-datetime-setup-changes-the-date-in-new-jpegs-and-folders) verifies the edited date in both the folder name and captured JPEG Exif.
 The [S92 Area Setting test](emulator/RE_RTC.md#13-s92-area-setting-changes-the-local-date-in-the-map-and-jpeg-exif) verifies the local-date change in the native map and JPEG Exif through cold recall.
+The [replacement clock-zone replay](emulator/RE_RTC.md#15-restoring-the-native-clock-zone-in-the-replacement) verifies the same cold-recall behavior in the replacement runtime.
 The [S91 Summer Time and Date Format test](emulator/RE_RTC.md#14-s91-summer-time-and-date-format-in-the-native-editor) verifies the midnight crossing in JPEG Exif and the retained date field order in the native editor.
 The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback. The [guarded HDMI replay](emulator/RE_HDMI.md#8-cec-in-the-guarded-replacement) also verifies motion across attach during native MP4 playback.
 The [replacement HDMI replay](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749145--hdmi-hot-plug-and-lcd-return-in-the-guarded-replacement)
