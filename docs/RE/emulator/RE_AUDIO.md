@@ -115,14 +115,15 @@ They are reached only through veneers (offset in r1):
   (`438B251C`).
 
 ### 1.3 Clocks and reset
-* `438BCCAC` (the probe at `438BCCD4` hit at boot, thread `liro-kliro_1`):
+* Global clock setup reaches `0x438BCCAC` (the probe at `0x438BCCD4`
+  hit at boot on `liro-kliro_1`):
   * `0xF29000A4 = 0x100000` (clkrst3).
   * clkgen **0xF2A01000**: `+0x10 = 0`, `+0x00 = (v & 0xFEFFFFC0) | 0x1B`, `+0x160 = 3`, poll `+0x04` bit0,
     `+0x30 = 1`, poll `+0x30 == 0`.
 
-  This is the only busy-wait in the audio bring-up. It is already satisfied by the existing `clkgen`
-  regfile model (V). The function sits in the AudioIp module, so this is probably the audio master-clock
-  PLL [?].
+  The QEMU clock register file handles the lock and update polls.
+  The callsite is in global clock bring-up. The AudioIp path uses
+  the shared `0xF2A21000/0xF2A22000` banks described in §4.7.3.
 * `438B251C` (AudioIp HW init):
   * `PblSgSyncSel(19, {1, 2})`: sync-signal-generator selection, ties audio to the system frame timing [?].
   * `PblClkCtl(20, {0x000C0004, 0x00300010})` (`43AB4F98` → clock-register offset 320 of the Pbl clock
@@ -564,6 +565,42 @@ dispatch case returns `0x1000`. Physical speaker amplifier
 ownership and sample clock remain unresolved.
 Local callsite analysis is in `state/recovery/goal-s81-pin-ownership/`.
 
+### 4.7.3 Clock setup inherited by native PIN requests
+
+Pinned stock boot traced AudioIp initialization at `0x438B251C`.
+The call at `0x438B25C8` selects `PblSgSyncSel(19, {1, 2})`
+and writes `0x21` to `0xF340214C`. At `0x438B25F8`,
+`PblClkCtl(20)` combines `0x000C0004` with `0x00300010`
+and writes `0x003C0014` to `0xF3400148`. The index-20 path
+calls through `0x43AB3998` to the once-per-boot initializer
+`0x438BCF08` for clock banks `0xF2A21000/0xF2A22000`.
+The same helper ran earlier in global clock bring-up.
+
+AudioIp's path wrote mask `1` to `0xF2A20024` and gate/reset
+vectors `1, 4, 0x10, 0x100, 0x400` to `0xF3400340`
+and `0xF3400140`. The HDMI driver's
+`hdmi_core_audio_clock_set` uses mask `0x40000` at
+`0xF2A20024`. The boot trace recorded both writes at their
+separate call sites. The fixed AudioIp setup also wrote
+`6` to `0xF3420C50` and values `0x00020001`,
+`0x09000002` and `0xF30C000C` to `0xF3422408/2440/2444`.
+
+Three physical AF-S lock submissions and one KASHA submission
+were observed with Audio Signals On. The passive store probes
+recorded no update to the selected clock banks, clock selects,
+gate vectors or fixed serial configuration from 10 ms before
+each descriptor callback to 250 ms afterward. Each ordinary
+`0xF1` trigger cleared `0xF3423908` through `0x438BC326`
+before writing its selector and descriptor. The pulse in the
+`0xFF` branch follows a separate sequence.
+
+The observed PIN starts inherit the boot clock settings. The
+PLL reference, divider to the packed-sample reader and hardware
+sample progress are still unknown. The QEMU clock model retains
+configuration and models update/lock state. It supplies no PIN
+sample cadence. Trace inputs and counts are under
+`state/recovery/goal-s81-pin-clock/`.
+
 ### 4.8 Packed sample fields from independent SHA encodes
 
 Across the 24 installed assets (14 distinct byte strings), the first
@@ -670,6 +707,9 @@ same packed resource. The measured interval is callback
 latency and still supplies no hardware sample cadence.
 The replay and digest are under
 `state/recovery/firmware-re-android-sound/`.
+The disposable SD image changed during the app-mode session.
+The original image retained its checksum. The emulated lever
+reached native suspension before the VM and clones were removed.
 
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
