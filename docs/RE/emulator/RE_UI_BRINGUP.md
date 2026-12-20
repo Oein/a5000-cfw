@@ -196,8 +196,10 @@ event/semaphore ioctls (12–14, 17/18) must be implemented faithfully by the st
 3. CmdQueue `sub_5D3DEC` type 5 → `InternalCmdUpdate::set_data` (`sub_5D7BD4`) builds `C_DataflowInfra_StdData_OSD` /
    `Entry_OsdImageSize` (address, sizes, target offset/size, sel = bpp 2/4, out-target panel/line, channel, trans-type
    "yuv trans" (bit4, only 32 bpp; `/tmp/dn_trans_type` override), read-orientation 1) in the shared stddata memory (assert
-   `mem.is_mapped()`). Then `sub_5D7F20` takes the InternalCmd lock, does `OSDPin::send` (`DataflowInfraPin::Send` →
-   `SendASync` to the **target pin's osal id 0x59000E**, 0x34-byte MSG_PIN_SEND with the stddata pointer at +40), and arms the pending slot.
+   `mem.is_mapped()`). Then `sub_5D7F20` takes the InternalCmd lock and calls `OSDPin::send`. A connected pin sends a
+   0x34-byte MSG_PIN_SEND with the stddata pointer at +40 to the negotiated engine endpoint and
+   arms the pending slot. Stock index-0 OSD negotiated `0x59042c`. The discovery endpoint
+   `0x59000e` is queried earlier. [Verified stock path](../display/<0011. avcam-vdf-runtime-binding-resolved.md#11-the-objrenderer-sequence-discovers-and-connects-the-osd-pin>)
 4. VDF answers **MSGID_PIN_SEND_COMP** to 0x80003B. `sub_5D4364` matches on the word at msg+40: `0x10000000` → slot 2,
    `0x10000001` → slot 0, `0x10000002` → slot 1, `0x10000003` → slot 3 [? meaning of the word, mapping to update/exec/break/mute].
    The slot handler is `sub_5D7B9C`: it unlocks InternalCmd and calls the done callback (`sub_5DC100`), which signals `EEF15C` and calls
@@ -209,10 +211,12 @@ event/semaphore ioctls (12–14, 17/18) must be implemented faithfully by the st
   src = {type PIN_OSD(1), dir INOUT(3)} and dst = {PIN_OSD, INOUT, osalId & 0xFFFF0000 == **0x00590000**} (VDF).
   `DataflowInfraPin::RequestConnect` then sends MSG_PIN_CONNECT to the VDF pin and enters state 2. VDF must reply CONNECT_COMP
   (`OSDPin::connectComp` `sub_5D83F0`), after which the state is 0 (connected).
-* The request originates in the app business layer: **`[ObjRenderer]SequenceCmnInitializeCmd` / `SequenceCmnResumeInitializeCmd`**
-  (libObj ~0x1C0E7C / ~0x1C3xxx) build an MWF ObjMsg param 0xE001 = `{1 (OSD), 3 (INOUT), no, 0x59000E}` and execute
-  connect command 3 through the Avbbc command executor [?]. So the pin is connected only after appFw has started and created
-  ObjRenderer. **Before gate A opens, the OSD pin cannot be connected.**
+* After MWF creates ObjRenderer, its common initialization runs through BizFw's SequenceManager.
+  Command 3 queries pin descriptors via `ExecCommandGetPin`. The engine-side queries use
+  `0x59000e`, the Linux OSD query uses `0x80003b`, and replies return resolved descriptors
+  to the ObjRenderer sequence. Command 5 passes the resolved pair to
+  `ExecCommandReqConnectPin`. This creates the native connection after appFw has brought
+  up the relevant model objects. [Command and reply trace](../display/<0011. avcam-vdf-runtime-binding-resolved.md#11-the-objrenderer-sequence-discovers-and-connects-the-osd-pin>)
 * av-cam side (VDF, `ui_avcam.i64`): `VDF::SystemCmdPinRequestConnect::Execute` 0x43672AA0, `SystemCmdPinConnect::Execute`
   0x436729BC, `SystemCmdPinSend::OsdPinExec` 0x436731D8 → `CallOsdVdfCommand` 0x4367308C (runs the VDF OSD command lists
   `dword_43EDAACC[0xBC1/0xB23/0x1BA6]`), vtable of `VDF::SystemCmdPinSendComp` @0x43EA4050. Whether SEND_COMP is sent
