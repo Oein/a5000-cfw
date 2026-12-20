@@ -5533,3 +5533,37 @@ remained visible until the next physical MENU press. That press then
 produced the native six-tile menu with the same `88cda8aaedf8…`
 frame hash as §7.49.109. The NAND and SD images matched their
 guard-up hashes through quit.
+
+#### 7.49.114 SD-backed emuNAND starts before the replacement appFw (2026-12-20)
+
+A staged sole-owner experiment retained a native
+`mcmn_drv_open("/dev/mmca", 0, &card)` reference after the media
+initializers. The matching private diagnostic (ARM MD5
+`3820f2e7ae559e3ecb7dd092e12d9bf8`) paused before appFw while
+Linux listed both `mmca10` and `mmca10p1`. In the unguarded
+control, NAND and SD still matched their inputs at that boundary.
+Continuing from that pause preserved the ordinary FuFsys mount and
+STLREC startup.
+
+A second run used a disposable clone of the enrolled S97 FAT32 card.
+The ordinary card store tool resolved both A5K files to one extent
+each and verified both headers. With the application still paused,
+the test saved the physical Backup baseline to tmpfs, unmounted
+`/setting`, and installed the existing strict SD guard. The kernel
+reported the SD store at LBA 16512, the logical settings overlay at
+LBA 1196232, no-HOT armed, and 18 hooked leaves. The test mounted
+`/setting` over the overlay and the one-shot Backup reload reported
+the baseline was used. The bare shell used no stock im.elf or USB client.
+
+After release, the same replacement process opened STLREC, mounted
+FuFsys and displayed the native six-tile menu through a physical MENU
+press. The next MENU press restored the byte-identical shooting OSD.
+The regular ownership checker remained present, the guard was `UP`
+with 38 writes and no dirty rows, and the NAND snapshot at guard-up
+matched the original and the post-quit image. The SD card changed
+as expected, its two outer FAT32 copies matched, and the enrolled
+single-FAT settings volume retained a clean overlay flush marker.
+Both guard headers remained valid. QEMU logged the physical lever
+OFF, while the host stayed running and no native suspend was observed.
+Evidence is in `state/recovery/goal-rung2-native-early-sd/` and
+`state/recovery/goal-rung2-native-sd-guard/`.
