@@ -454,7 +454,7 @@ of the shorter clips' shared duration. The measured 1 kHz
 amplitude was 5217.44 in all four. The first 120 video
 frames matched between stock and CFW in each setting.
 
-The static wind request route uses `libObj+0x19DF80`
+The generic ADF wind request route uses `libObj+0x19DF80`
 to pass the saved boolean to `AdfCh::InSetWindNr` with
 notify ID `0x2D0117`. The `libBizFw2+0x22F0C` emitter
 encodes ADF `0x2004/0x0441` with the boolean at `+0x08`
@@ -462,13 +462,6 @@ of its 16-byte message. The separate low-cut request
 uses `0x2004/0x0422`. The av-cam reply helper
 `0x43575A04` keeps successful replies in separate
 wind and low-cut bytes at `+0x3D` and `+0x3C`.
-These offsets describe the native request and reply format.
-
-The QEMU capture producer writes the fixed sine directly
-to the DMA ring. Its register file stores the AudioIp
-control writes, and the capture producer has no filter
-stage. An acoustic attenuation check requires a modeled
-or measured filter response and suitable low-frequency input.
 
 Both FAT32 copies matched per card and the four seeded
 stills stayed byte-identical. The guarded overlay was clean
@@ -476,6 +469,43 @@ with `01070144=00000000`. Guarded NAND SHA-256
 `4c60b540ea68…` matched from guard-up through lever suspend
 and QEMU quit. Artifacts are under
 `gallery-focus-integration/part2c-s33-wind/` in emulator recovery.
+
+#### S33 dispatch and the emulator PCM receiver
+
+A passive stock trace in emulated Movie Manual observed both physical menu
+confirmations at `libObj+0x50A502`. Off passed `r1=0`, On passed
+`r1=1`, and both passed selector `r2=2`. The same two calls reached
+`libObj+0x50A58A` with MovieRec command `0x3430/0x2013`. Static
+disassembly gives parameter IDs `0x2015` for the boolean and `0x2017`
+for the converted selector. The MovieRec initialization path at
+`libObj+0x50CD18` reads Backup key `0x01070144` and calls the same
+setter with selector 2. The neighboring `0x3430/0x2029` command with
+parameter `0x2022` reads Backup key `0x01070CC5` and stayed zero during
+entries into Movie mode with either S33 value.
+
+The stock boot trace observed the ADF initialization queries cache wind
+`0x0441=0x80` and low cut `0x0422=0x81`. The probes at the generic
+ADF emitter and the AV-side reply helper had zero hits during the
+physical-setting and recording windows. The positive setting trace
+ends at the MovieRec dispatch. The downstream treatment of its
+`0x2013` command remains unverified.
+
+Two separate native MP4 recordings started with the physical Movie key
+in still Manual. Both selected AudioIp capture mode `0x7C` with DMA
+base `0x8FAE0800` and size `0x31800`. Both native SA3 AAC setups
+selected the same PCM base `0x8FAE0800`. The recorded AAC start command
+and the sampled AudioIp filter register window matched byte for byte.
+In `cxd90014_regfile.c`, `audioip_capture_tick` writes the fixed sine
+as PCM directly into this DMA buffer, which SA3 consumes at the native
+descriptor address. An acoustic attenuation check requires a separately
+measured or modeled filter response and suitable low-frequency input.
+
+The two saved files, `MAH06488.MP4` (On) and `MAH06489.MP4` (Off),
+strictly decoded to 135 H.264 video frames and 211 stereo AAC frames
+each, with byte-identical decoded signed 16-bit PCM. The stock guest
+suspended via the lever. Both FAT32 copies and all six original media
+files matched after QEMU quit.
+Artifacts are under `goal-s33-adf-native/stock/` in emulator recovery.
 
 ### 6.13 The native Movie P panel buffer
 
