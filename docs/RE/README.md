@@ -10,6 +10,8 @@ verifies native zoom and return to the selected earlier still.
 
 The [stock HOT physical-row trace](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
 maps NAND demand before final SD disk registration.
+The [replacement physical OFF refusal](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
+records the native lever request and guarded shutdown check after SD eject.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.

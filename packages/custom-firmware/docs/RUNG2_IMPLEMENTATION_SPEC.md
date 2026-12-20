@@ -7635,3 +7635,33 @@ guard-up, suspend and quit. All twelve seed media files were
 byte-identical. Both FAT mirrors and both headers validated and
 the flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-shutter-modes/`.
+
+#### 7.49.161 — Physical OFF while the guarded card is away
+
+The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` started
+through the tracked pre-enrolled FAT32 continuation with the
+§7.49.148 QEMU CEC fixture. USB was disconnected, and Format
+was idle. The configured mechanical owner reported ready after
+the watcher verified the original card. The guard was clean UP,
+with matching open counts and an active watcher.
+
+Physically ejecting the emulated SD card produced
+`AWAY` with reason `card disk deleted`. The `mmca10` sysfs block
+entry was absent. The nonce was unchanged, and both return tokens
+were zero. One physical lever OFF delivered a native factor-7,
+type-27 request. The owner logged
+`[shutdown] unsupported or unguarded off request 7/27`.
+The guest still answered the shell, and the trace contained
+neither an admitted off request nor a native `mem` invocation.
+HMP continued to report a running VM during a further 15 host
+seconds. The disposable was then quit from HMP with the card
+still out. The existing positive powered-card transition is
+recorded in §7.49.148.
+
+NAND matched its preboot hash at guard-up, before HMP quit, and
+after quit. All twelve original media files were byte-identical,
+both guard headers and FAT mirrors validated, and the overlay
+flush marker was clear. This covers the AWAY admission check
+on an already armed mechanical owner. Recovery after the
+rejected lever operation was outside the test. Evidence is in
+`state/recovery/goal-rung2-lever-away-refusal/`.
