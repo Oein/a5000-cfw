@@ -17,6 +17,8 @@ The [native key replay](<input/0005. native-keys-and-jog-dispatch.md>)
 verified ordinary stock key and jog delivery through the view filter.
 The [firmware system-sound replay](emulator/RE_AUDIO.md#47-firmware-dispatch-of-af-lock-and-electronic-shutter-pin-sounds)
 tracked AF-lock and shutter sample spans into the dedicated AudioIp PIN trigger.
+The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-level-request-ids-and-internal-delivery>)
+identifies both SDCom request IDs and the internal InfraInput message.
 The [HDMI AF-S replay](<focus/0004. af-c-focus-areas-dmf-and-ae-lock.md#135-af-s-focus-marks-on-hdmi>)
 matched stock and guarded lock masks on both external HDMI and LCD.
 
