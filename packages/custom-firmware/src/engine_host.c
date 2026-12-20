@@ -133,6 +133,10 @@ static const init_step_t kInit[] = {
     { "infra_indctr_init",    "/usr/lib/libObj.so",            "indicator" },
     { "infra_hotshoe_init",   "/usr/lib/libObj.so",            "hotshoe" },
     { "infra_dial_init",      "/usr/lib/libObj.so",            "dial" },
+#ifdef INFRA_LANC_STARTUP
+    /* The stock launcher retains the native Lanc instance for its lifetime. */
+    { "infra_lanc_init",      "/usr/lib/libObj.so",            "Lanc" },
+#endif
     { "input_servant_init",   "/usr/lib/libInputServant.so",   "input servant" },
     { "uxengine_init",        "/usr/lib/libObj.so",            "ux engine" },
     { "grm_init",             "/usr/lib/libObj.so",            "graphics resource mgr (in libObj @0x556adc, not a libgrm.so)" },

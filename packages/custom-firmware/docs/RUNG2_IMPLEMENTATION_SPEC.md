@@ -5384,3 +5384,39 @@ quit. This RAM-guard check used the fixture without the FUSE
 mountpoint. SD-backed emuNAND was not activated in these
 replacement tests. Local evidence is in
 `state/recovery/goal-rung2-native-{fuse,fuse-ready,ram-guard}/`.
+
+#### 7.49.109 Native physical MENU and Lanc lifetime (2026-12-20)
+
+The stock and sole-owner fixtures both delivered a physical QEMU
+MENU press through InfraInput, InputService and EventManager. The
+native event IDs were `0x15010112` and `0x15010111`, and both hosts
+enqueued them. The stock ViewCore consumed those events and the
+six-category menu appeared. The sole-owner build from §7.49.107
+remained on the same shooting OSD. Its Appframework thread also
+stopped consuming periodic events.
+
+A read-only register and stack sample placed that thread in
+ModelPower's native Lanc release path. The last reference entered
+the destructor's `osal_wait_thread_exit` call (libObj `+0x72796e`).
+The wait target was the native I-LancMain worker, which was still
+waiting in `osal_rcv_msg_tmo`. Stock initializes Lanc between Dial
+and the input servant. The stock `infra_lanc_init` entry gets the
+singleton and retains a reference.
+
+The optional `INFRA_LANC_STARTUP` step calls that same stock entry
+in the same order. The build without the flag matched the previous
+ARM binary byte for byte. The flagged ARM MD5 was
+`6e569efff652ec35ca4a90238d208179`. The launcher retained reference
+1 and ModelPower's native get/release pairs moved the count from 1
+to 2 and back to 1. The destructor join was absent from the boot and
+physical input trace. Scenario `0x10`, the native manager aliases,
+and shooting OSD were present. Two physical MENU holds of 500 ms
+opened the six-category menu and returned to a byte-identical
+shooting frame. This test exercised native UI navigation on the
+sole owner. The shooting background remained black.
+
+The QEMU test used disposable clones and guest tmpfs for deployment.
+The seeded SD clone hash matched after quit. The live menu arm
+changed its disposable NAND. RAM-guard and FUSE options were off
+for this one-variable comparison. Local evidence is in
+`state/recovery/goal-rung2-input-menu/`.
