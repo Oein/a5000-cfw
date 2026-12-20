@@ -5716,3 +5716,47 @@ The QEMU controls used the same options and seeded card as in
 ran without a NAND guard. SD hashes matched after quit. The NAND
 clones changed. Evidence is retained under
 `state/recovery/goal-rung2-power/{third,fourth}/`.
+
+#### 7.49.118 Scene scanout, capture, gallery, and cold settings on SD-backed emuNAND (2026-12-20)
+
+The combined ARM host `9cac375292a4ab87f1db4ed5ade9271d`
+added `CAMERA_BACKGROUND_STARTUP` to §7.49.115. It cold-booted
+from the card produced by that experiment. The preparation gate
+rejected the previous boot's real nonce and accepted the new
+nonce after Backup reload. The replacement and SD ownership
+checker ran with im.elf absent. QEMU used the kit lens fixture,
+P boot mode, and the native display timing from §7.49.113. The
+test-bar input was visible alongside the custom OSD. Both ch51
+and ch53 were programmed and the custom UI read live camera
+settings.
+
+Physical CFW keys set S03 Aspect Ratio from 16:9 to 3:2. The
+live group read back 0 and native Backup returned `0x01070012 =
+01`. A generic filesystem sync alone left the raw card property
+at `02`. The stock Backup save (`bk.elf s`) then wrote `01`
+and its companion `0x010708dc = 0e010000` into the card image.
+An independent filesystem extraction verified both values.
+
+Physical half/full shutter produced two new matched JPEG/ARW
+pairs. Both JPEGs decoded at 5456 × 3632. Both ARW raw and preview
+streams decoded without errors. The six existing media files
+remained byte-identical. The physical PLAY key opened the custom
+gallery, and Confirm displayed the latest capture `101-6490`.
+The guard finished with no dirty rows or sectors. Physical NAND
+matched the guard-up hash after QEMU quit.
+
+On another cold boot with a fresh NAND clone and the exact card
+from the warm run, the native Backup value was `02` before
+enabling emuNAND. The normal overlay reload changed it to `01`;
+the application retained `01` after startup. The previous
+session nonce was refused. The custom UI was omitted for this
+cold check. Native scene scanout and the FuFsys mount still
+started. All ten original and new media files were byte-identical
+after cold quit, as was the NAND from guard-up. The raw settings
+Backup was byte-identical to the warm post-save copy.
+
+This verifies one live-setting change and a cold recall, native
+still capture, and custom gallery playback on the combined
+replacement profile. The scene and capture source were QEMU
+fixtures. Physical lever suspend remained outside this profile.
+Evidence is in `state/recovery/goal-rung2-native-sd-{scene,cold}/`.

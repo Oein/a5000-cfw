@@ -107,10 +107,10 @@
 <text x="48" y="894.6" fill="#3fb950" font-size="10.5">boot/0018-22  overlay · launcher: emuNAND + UI · settings · power cycle · card events  ·  emulator PASS</text>
 <rect x="618" y="882" width="282" height="18" rx="9" fill="#d29922" fill-opacity="0.14" stroke="#d29922" stroke-width="1"/>
 <text x="626" y="894.6" fill="#d29922" font-size="10.5">boot/0024  legacy OFF→ON failed · no-HOT retest open</text>
-<text x="28" y="927" fill="#e6edf3" font-size="12.5">CFW  —  im.elf-free replacement (② custom UI and SD-backed emuNAND verified)</text>
+<text x="28" y="927" fill="#e6edf3" font-size="12.5">CFW  —  im.elf-free replacement (② capture and cold recall verified)</text>
 <rect x="458" y="916" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="916" width="220" height="14" rx="7" fill="#db6d28"/>
-<text x="912" y="927" fill="#db6d28" font-size="12.5" font-weight="700" text-anchor="end">55%</text>
+<rect x="458" y="916" width="260" height="14" rx="7" fill="#d29922"/>
+<text x="912" y="927" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">65%</text>
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
@@ -122,8 +122,8 @@
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1071" fill="#e6edf3" font-size="12">Custom menu + SD-backed emuNAND · native scene test bars verified separately · settings and suspend open</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · usb/0002 · movie/0003 · focus/0004 · display/0011 · replacement spec §7.49.88–116</text>
+<text x="181" y="1071" fill="#e6edf3" font-size="12">SD-backed custom UI · test-bar scene, still capture, gallery and cold settings verified · suspend open</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · usb/0002 · movie/0003 · focus/0004 · display/0011 · replacement spec §7.49.88–118</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>
