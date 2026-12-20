@@ -4,7 +4,7 @@ The path that reads body attitude/orientation. accel.ko (MMA845x) → libdig_lev
 
 | No. | Report | Status |
 |---|---|---|
-| 0001 | [Reading body rotation/orientation](0001.%20orientation-read.md) | derived producer chain, quadrant logic, SDCom start/stop IDs and native OSAL notification path. Client event identity and physical-axis correspondence remain open. |
+| 0001 | [Reading body rotation/orientation](0001.%20orientation-read.md) | Derived producer chain and quadrant logic. Stock application mode confirmed SDCom start/stop through the native parser. Angle output, client event identity and physical-axis correspondence remain open. |
 | 0002 | [image-sensor-control-surface](<0002. image-sensor-control-surface.md>) | **D3, precise negative.** IMX156 control (P2S serializer, write-only, `Imager::SetExposure/SetRead`) lives ONLY in av-cam.bin — `IMX156`/`P2SWait`/`436AE4EC` in ZERO of 627 `.c`. App reaches it only indirectly (ISO/shutter/aperture → engine AE loop); the only app-facing surface is read-only frame-size (EID 0x2065). brick-0 by inaccessibility |
 
 ## Open Items
