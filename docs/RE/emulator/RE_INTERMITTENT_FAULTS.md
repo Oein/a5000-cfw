@@ -307,6 +307,40 @@ The second proposal is implemented: commands 0x18 and 0x19 complete after `cxd90
 which is longer than the VFX and SPICA transfers of a strip. The first proposal is not implemented: the AIF model still
 keeps control bit 0 set until the transfer ends.
 
+### Wide/Up follow-up on pinned QEMU 893ee48
+
+The stock Wide/Up trial used the same `-22` vertical motion and RGB fixture
+as the earlier failed stock and guarded CFW trials. Reducing
+`cxd90014-aif.delay-us` to 300 produced 58 Apollo frames and the 2160 × 4824
+vertical stitch output. The card still contained only its seeded pairs at quit.
+The lever left the VM running during the 20-poll observation window.
+
+The AIF trace recorded 331 completions of JPEG command `0x19` at the same
+64 × 2160 strip and address. For each retry the VFX, SPICA and F30A
+timers printed a CCNR wait timeout. The VFX group started channels 0,
+1 and 3. Channel 1 read a 96-byte table from `0xc0440000`. The
+single-drive still stream uses channel 0 and one or both output
+channels 3 and 4. Its input shape alone also matched the panorama
+strip, causing the VFX and dependent SPICA timers to wait for a still
+producer during panorama encoding. The fixture and trace are retained
+under `goal-panorama/` in local emulator recovery.
+
+Excluding VFX jobs that start the table reader on channel 1 let the regular
+VFX and SPICA completion timers run. With default AIF delays, stock Wide/Up
+encoded 115 successive `0x19` strips and one final `0x1a`. A 3,375,104-byte
+JPEG decoded at 5536 × 2160 and the power lever reached native suspend.
+F30A still timed out once per strip, which adds latency. The candidate also
+passed the stock boot, HOT wake, USB, SD and still/PLAY smoke with zero
+regression failures.
+
+The guarded CFW twin used the release from `3894001` and the same default
+AIF delays. It also issued 115 `0x19` commands and saved a 5536 × 2160 JPEG.
+The decoded RGB bytes matched stock exactly. Both original JPEG/ARW pairs
+and both FAT copies matched the reference. The guarded NAND hash was the
+same at guard-up, native suspension and after quit. Evidence is under
+`goal-pano-2502467c/cfw/` in local emulator recovery. The tested QEMU is
+`qemu/build-linux-acc/qemu-system-arm.567fceb` (SHA-256 prefix `2502467c`).
+
 ---
 
 ## 4. Corrections to existing documents

@@ -29,7 +29,7 @@ Last updated: 2026-12-20
 - Stock and guarded CFW matched 4K output and recovered the internal panel after leaving UHD playback with MENU and disconnecting HDMI. [Playback evidence](../../docs/RE/menu/0013.%20playback-items-root-cause-and-wiring.md)
 
 - Stock and guarded CFW saved matching decoded Standard/Right and Up/Standard panoramas from emulated scene input. The Up guarded shutdown preserved the NAND hash and retained the size and direction in a clean overlay, which the guard restored on cold boot. [Panorama evidence](../../docs/RE/imaging/0014.%20sweep-panorama-notification-and-save-path.md)
-- On `qemu.st2`, a Wide/Up repeat in stock and guarded CFW reached vertical stitch and repeatedly encoded the same JPEG strip without finishing a file. [Matched stall](../../docs/RE/emulator/RE_SCENE_MODE_STILLS.md)
+- On pinned `567fceb`, Wide/Up saved a 5536 × 2160 JPEG with matching decoded RGB on stock and guarded CFW. Both reached native suspension and the guarded NAND hash matched through quit. [Panorama fix and comparison](../../docs/RE/emulator/RE_INTERMITTENT_FAULTS.md)
 
 ## Behavior (verified on the real device)
 - route-b injection (a5kinject offset `c37cc`) is stable, im.elf does not crash, teardown = `/android/a5k/stop` (.so swap under a new filename).

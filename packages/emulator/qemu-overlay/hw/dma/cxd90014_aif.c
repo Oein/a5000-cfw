@@ -1231,7 +1231,9 @@ static bool ccnr_vfx_armed(const AifState *vfx)
     const AifState *rc = vfx->ccnr_receiver ? vfx->ccnr_receiver->ccnr_crop
                                             : NULL;
 
-    return rc && iib_stream(vfx, 0, 0x801) &&
+    /* Panorama JPEG strips also use this input shape. Their VFX job
+     * starts channel 1 to read its LUT (RE_INTERMITTENT_FAULTS.md). */
+    return rc && !(vfx->busy & (1u << 1)) && iib_stream(vfx, 0, 0x801) &&
         vfx->r[(CH(0) + 0x24) / 4] <= APL_MAX_BYTES &&
         /* continuous drive: RC channel 3 streams into the VFX */
         !(iib_stream(rc, 3, 0x801) &&

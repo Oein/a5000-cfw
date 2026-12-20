@@ -266,3 +266,7 @@ matching content hashes. Its register-level cause was not investigated here.
 Local evidence is under `packages/emulator/state/recovery/cfw-stills-validation/`
 with the `CFWST1` and `CFWST-PANO` prefixes. Screen captures and the still-mode
 driver are in the sibling `part2c-menu-walk/` directory.
+
+On pinned `567fceb`, the same Wide/Up fixture saved a 5536 × 2160 JPEG on
+both stock and guarded CFW and reached native suspension. The decoded RGB
+matched and the guarded NAND hash stayed constant. [Cause and fixed trial](RE_INTERMITTENT_FAULTS.md#wideup-follow-up-on-pinned-qemu-893ee48)
