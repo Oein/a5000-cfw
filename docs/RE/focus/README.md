@@ -7,6 +7,7 @@ Premise: live view/exposure/capture in general are in [sdcom](../sdcom/README.md
 ## Documents
 - [0001. focus-system.md](0001.%20focus-system.md) — Complete map of the focus system (per-feature control ids + engine mechanism + OSD path + route-b verdict).
 - [0002. af-data-plane-result-round-trip.md](<0002. af-data-plane-result-round-trip.md>) — **D3.** The AF **data plane**: S1/0x1006→`SystemEventIssuerCamera`→CDAF→engine 0x1301/0x2001→`CameraEventFocusDoneEventCb`→SDCom **0x200E**→`handleFocusDoneEvent`→dataCallback(11); box rects via **0x202E**/sync **0x1029**. Resolves 0001 §4's round trip statically; **corrects the sdcom/0004 dispatch table** (0x200E=FocusDone, 0x200D=Start, 0x2002=STD, 0x202E=AreaInfo). The focus box may be app-rendered (PAS_FocusWindow in viewUnified2).
+- [0005. stock-af-illuminator-state.md](<0005. stock-af-illuminator-state.md>) traces the native S15 setting command and the typed lamp-display gate during four stock half-press trials.
 
 ## Status Summary (per feature)
 
@@ -20,7 +21,7 @@ Premise: live view/exposure/capture in general are in [sdcom](../sdcom/README.md
 | MF assist | menu node MFAssist / PARAMID_MF_ASSIST_MODE / MSGID_SET_MF_ASSIST_MODE_CMD (non-SDCom) | Automatic focus magnification on ring rotation | Engine | ✅ automatic magnified view matches stock in the emulator; Off checked on the CFW only (focus/0004 §11) |
 | MF focus distance value | `model/CAMERA` group 4 `0x10A` (mm), group 88 `0x295` / `0x296` (bar position / state); also im.elf memory +148 | Reported by lens communicator | ACT_BarFocus_MF; our OSD draws the same bar | ✅ emulator, focus/0004 §11 |
 | Peaking | **Non-SDCom**. PARAMID_PEAKING_* / Backup level 0x01070352 · color 0x01070360 / menu nodes 54·55 | ObjRenderer→OSAL VDF service (isomorphic to zebra) | **Engine VDF renders edges onto the video plane** | ⚠️ Not possible via SDCom. Backup (persistent) or in-proc OSAL injection (unverified) |
-| AF assist light | **Non-SDCom**. PARAMID_AF_LIGHT_AUTO / Backup 0x0107005C / menu node 16 | Physical LED | — | ⚠️ Backup or W1 group route |
+| AF assist light | `PARAMID_AF_LIGHT_AUTO` / Backup `0x0107005C` / menu node 16 | S15 Auto and Off reach LIRO `0x4007`. Positive lamp status is pending. | Typed Ready and On gates read false in stock QEMU trials. | W1 group 16 and guarded cold persistence verified |
 
 Legend: ✅ confirmed/wired on real device/emulator · 🔶 delegated to stock by design · ⚠️ possible but not wired/unverified.
 
