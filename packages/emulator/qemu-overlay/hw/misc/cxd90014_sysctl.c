@@ -20,6 +20,8 @@
  *          watchdog, so a guest livelock with interrupts off hung for ever
  *          where the camera resets (docs/RE/emulator/RE_EMULATOR_FIDELITY.md
  *          section 18).
+ *   +0x10  bit 25: active-high SD tab input
+ *          (mcmnd_core_getmmcwpdata+0x50 for MMC0).
  *   +0x50  reset-cause / wdt status (read by wdt_intr)
  * Other offsets behave as plain read/write storage and are logged under
  * -d unimp so new accesses get noticed.
@@ -37,6 +39,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(CXDSysctlState, CXD90014_SYSCTL)
 
 #define NREGS (0x1000 / 4)
+#define SD_WRITE_PROTECT (1u << 25)
 
 struct CXDSysctlState {
     SysBusDevice parent_obj;
@@ -45,6 +48,7 @@ struct CXDSysctlState {
     uint32_t chip_id;
     uint32_t rstreq;
     bool sd_present;
+    bool sd_write_protect;
 };
 
 static uint64_t sc_read(void *opaque, hwaddr off, unsigned size)
@@ -53,6 +57,9 @@ static uint64_t sc_read(void *opaque, hwaddr off, unsigned size)
     switch (off) {
     case 0x00:
         return s->chip_id;
+    case 0x10:
+        return (s->regs[off / 4] & ~SD_WRITE_PROTECT) |
+               (s->sd_present && s->sd_write_protect ? SD_WRITE_PROTECT : 0);
     case 0x44:
     case 0x48:
         return s->rstreq;
@@ -132,6 +139,16 @@ static void sc_set_card_in(Object *obj, bool v, Error **errp)
     }
 }
 
+static bool sc_get_sd_write_protect(Object *obj, Error **errp)
+{
+    return CXD90014_SYSCTL(obj)->sd_write_protect;
+}
+
+static void sc_set_sd_write_protect(Object *obj, bool value, Error **errp)
+{
+    CXD90014_SYSCTL(obj)->sd_write_protect = value;
+}
+
 static void sc_init(Object *obj)
 {
     CXDSysctlState *s = CXD90014_SYSCTL(obj);
@@ -149,6 +166,9 @@ static void sc_class_init(ObjectClass *klass, const void *data)
 {
     object_class_property_add_bool(OBJECT_CLASS(klass), "card-in",
                                    sc_get_card_in, sc_set_card_in);
+    object_class_property_add_bool(OBJECT_CLASS(klass), "sd-write-protect",
+                                   sc_get_sd_write_protect,
+                                   sc_set_sd_write_protect);
     DeviceClass *dc = DEVICE_CLASS(klass);
     device_class_set_legacy_reset(dc, sc_reset);
     device_class_set_props(dc, sc_props);

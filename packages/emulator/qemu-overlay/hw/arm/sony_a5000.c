@@ -232,6 +232,7 @@ struct A5KMachineState {
     uint32_t sd_write_us;           /* card programming time per write */
     bool sd_card;                   /* -M / qom-set sd-card: slot switch */
     bool sd_card_boot_off;          /* -M sd-card=off: card out at power-on */
+    bool sd_write_protect;          /* physical tab position */
     bool dram_retained;             /* last off kept DDR in self-refresh */
     uint32_t hot_entry;             /* resume vector for the HOT reset */
     uint8_t *handoff_pristine;      /* factory hand-off ROM blob copy */
@@ -2690,6 +2691,8 @@ static void a5k_init(MachineState *ms)
     s->sysctl = dev;
     s->sd_card = sd != NULL && !s->sd_card_boot_off;
     qdev_prop_set_bit(dev, "sd-present", s->sd_card);
+    object_property_set_bool(OBJECT(dev), "sd-write-protect",
+                             s->sd_write_protect, &error_fatal);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF2915000);
 
@@ -3659,6 +3662,22 @@ static bool a5k_get_sdcard(Object *o, Error **errp)
     return A5K_MACHINE(o)->sd_card;
 }
 
+static bool a5k_get_sd_write_protect(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->sd_write_protect;
+}
+
+static void a5k_set_sd_write_protect(Object *o, bool value, Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+
+    s->sd_write_protect = value;
+    if (s->sysctl) {
+        object_property_set_bool(OBJECT(s->sysctl), "sd-write-protect",
+                                 value, errp);
+    }
+}
+
 static void a5k_set_sdcard(Object *o, bool v, Error **errp)
 {
     A5KMachineState *s = A5K_MACHINE(o);
@@ -3982,6 +4001,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "sd-card",
         "SD slot card switch at run time (qom-set /machine sd-card on|off); "
         "pair with HMP eject -f sd0 / change sd0 FILE for the medium");
+    object_class_property_add_bool(oc, "sd-write-protect",
+                                   a5k_get_sd_write_protect,
+                                   a5k_set_sd_write_protect);
+    object_class_property_set_description(oc, "sd-write-protect",
+        "SD slot write-protect tab (default off; set before card insertion)");
     object_class_property_add_bool(oc, "yc-codec", a5k_get_yc_codec,
                                    a5k_set_yc_codec);
     object_class_property_set_description(oc, "yc-codec",

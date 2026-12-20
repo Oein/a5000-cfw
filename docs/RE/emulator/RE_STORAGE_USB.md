@@ -81,23 +81,39 @@ loads error `-1032` from `0xfeb8` when protected. The call in
 query. `mmc_hw_get_protect_state @ 0x7eac` reads SDHCI
 PRESENT_STATE bit 19 on the separate eMMC path.
 
-The existing sysctl model initializes the register to
-`0x0c010000` for writable SD present or `0x0d010000` for
-empty, and updates bit 24 on its card switch. A locked SD
-insert should read `0x0e010000`. The empty-slot WP level has
-no recorded board measurement. Retaining the emulator's
-empty value and applying the configured tab level when a
-card is present preserves the existing empty behavior on
-removal and lets stock see the same tab setting on reinsert.
-The model should apply the same combination after reset.
+QEMU exposes the physical tab through `-M sd-write-protect=on`
+and HMP `qom-set /machine sd-write-protect on|off`. Set the tab
+position before inserting the card. The default is writable.
+SYSCTL reports `0x0c010000` for an unlocked inserted SD card,
+`0x0e010000` for a locked inserted card, and `0x0d010000` for
+an empty slot. Since the empty slot's WP level has no recorded
+board measurement, QEMU uses its existing empty-slot value.
+The configured tab persists through removal, reinsertion and
+SoC reset. The model presents a socket switch to the native
+driver, independently of the SD card's protocol or CSD state.
 
-This tab is a sensor on the host socket. It has no SD
-protocol lock or CSD write-protect effect. For runtime
-verification, use the ordinary writable SD backend on a
-disposable clone, check native read and protected write
-behavior, and compare the locked clone with its original
-after exit. Native warning text and transition timing
-require observation on the running firmware.
+#### Stock lock and unlocked capture
+
+Inner QEMU `4a7cb61` (binary SHA-256 `87ee81d631a0…`) passed a
+CPU-paused register test of the default, startup lock, runtime
+tab changes, removal, reinsertion and reset. Two fresh stock
+1.10 sessions used that binary, deterministic SMP, M mode, an
+electronic kit lens and disposable copies of the same indexed
+FAT32 card and clean NAND.
+
+In the locked session, stock displayed the Korean “Memory card
+locked” dialog and listed the four seeded media files with
+read-only permissions. Physical half and full shutter input
+left no new files. After the physical power lever set factor 7
+and QEMU suspended with DDR retained, the complete card image
+matched the input byte for byte.
+
+The unlocked session displayed the normal remaining-shots
+counter and saved two JPEG/ARW pairs following the same shutter
+input. Native factor-7 shutdown again retained DDR. After QEMU
+quit, both JPEGs decoded, both ARWs unpacked at 5504 × 3656, the
+four seeded media files matched, and both FAT32 copies agreed.
+Local logs and screenshots are under `goal-emure-sd-lock/`.
 
 Media-change events are not interrupt driven here. mcmn registers an OSAL queue callback,
 `mcmnd_rm_callbackpoint_frontmedianotify @ 0x2fcc` (queue 0x28017C, 7-byte payload with "hold" bits). Another agent sends
