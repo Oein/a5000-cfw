@@ -134,10 +134,10 @@ They are reached only through veneers (offset in r1):
 ### 1.4 External devices: present in code, absent on the a5000
 | Item | Evidence | a5000 |
 |---|---|---|
-| **ABB** (external audio codec on SIO) | `438B7714` / `438B7780`: SIO request byte0 = 1, mode 3 or 2, **4 MHz**, 5-byte frames, tx `0x43C10EC5` = `81 00 00 00 00`, tx `0x43C10ECA` = `80 80 00 00 00`. `438B77E8`: generic write. `438B8AEC`: 1 263 158 Hz, 41/49-byte frames. All go through `438B86B0` → SIO server 0x740017. **Channel/CS come from `byte_43E734CE/CF/D0`**. | every caller first checks `sub_438B87DC()`, which **returns 0** (stub) → the ABB state machine logs and stops. `438B86B0` was never executed in the emulator |
+| **ABB** (external audio codec on SIO) | `438B7714` / `438B7780`: SIO request byte0 = 1, mode 3 or 2, **4 MHz**, 5-byte frames, tx `0x43C10EC5` = `81 00 00 00 00`, tx `0x43C10ECA` = `80 80 00 00 00`. `438B77E8`: generic write. `438B8AEC`: 1 263 158 Hz, 41/49-byte frames. All go through `438B86B0` → SIO server 0x740017. **Channel/CS come from `byte_43E734CE/CF/D0`**. | The predicate at `0x438B87DC` loads the separate byte at `0x43E734D1`, initialized to zero. The stock board-ID init writes the three adjacent configuration bytes. The `0x438B86B0` sender remained idle in the emulator traces. |
 | **HIBIKI / HIBIKI2** (AVIO "acl_hibiki", `6Hibiki` class with Input/Output/Power queues) | `43596F40` prints "SIO ch, CS port, CS bit". Its getters `4359424C/58/64` and `43594C2C` are `return 0` stubs. The register dumps in `43598614` print constant zeros | not fitted |
 | HDMI audio | hdmi.ko maps "hdmiaudi" 0xF2A20000 (0x2C) (RE_DISPLAY_GPU §6). av-cam `ProcHdmiAudioMonitor` / `ProcPinCtrlHdmiAudio` | output only when HDMI is attached. Out of scope; regfile is enough |
-| Speaker amplifier / mute GPIO | AVIO `SetSpMute` (`43593860`) goes through an object vtable, not a fixed pin; not resolved | **open** |
+| Speaker amplifier / mute GPIO | AVIO `SetSpMute` (`43593860`) reaches the unsupported-operation branch of the local vtable (§4.7.2) | Physical control remains open |
 
 **SIO channel 1 traffic seen in the emulator is not audio.** About 6 000 transfers carry the repeating frames
 `00814080 …` / `6704012B …`. The AudioIp SIO sender was never reached, so the owner is another driver [?].
