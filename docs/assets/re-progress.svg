@@ -93,8 +93,8 @@
 <text x="912" y="795" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">85%</text>
 <text x="28" y="825" fill="#e6edf3" font-size="12.5">Card CFW  —  emuNAND + custom UI from the SD card</text>
 <rect x="458" y="814" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="814" width="328" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">82%</text>
+<rect x="458" y="814" width="332" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="825" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>
 <rect x="40" y="838" width="351" height="18" rx="9" fill="#3fb950" fill-opacity="0.10" stroke="#3fb950" stroke-width="1"/>
 <text x="48" y="850.6" fill="#3fb950" font-size="10.5">boot/0016-17  SD-backed NAND write guard  ·  emulator PASS</text>
 <rect x="399" y="838" width="397" height="18" rx="9" fill="#3fb950" fill-opacity="0.28" stroke="#3fb950" stroke-width="1"/>
@@ -116,7 +116,7 @@
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
 <text x="181" y="987" fill="#e6edf3" font-size="12">Cold reload preserved media · guarded USB drain · MP4 lifecycle and AVCHD demo verified</text>
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
-<text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · 16 JPEGs and 14 ARWs verified · 5 stock HOT wakes · 0 regression failures</text>
+<text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · RAW+JPEG verified · 10 s timer and +1 EV Exif match stock</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
 <text x="181" y="1029" fill="#e6edf3" font-size="12">Selected gallery playback · Digital ×4 AF matches stock · HDMI-attached launch</text>
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
