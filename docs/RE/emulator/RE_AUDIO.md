@@ -165,9 +165,11 @@ UI (im.elf / libObj.so)
   Priority, KindID`.
   * 48 IDs: 0x00 STARTUP … 0x2F RING_CCW. Many have no file (`None`).
   * PIN beeps: 0x01 KA, 0x02 SHA, 0x03 KASHA, 0x04 FOCUSLOCK.
-* Sample files: 640–9 280 bytes, all multiples of 64. The first byte of every 64-byte block is a small value
-  (0–24), which looks like a per-block header (block ADPCM or a scale byte [?]). The sample rate is unknown
-  [?]. The decoding stage (AudioIp hardware, ADF software or SA) is not identified [?].
+* The 24 installed sample files are 640–9,280 bytes each and divide into
+  1,918 records of 32 bytes. At offset zero modulo 32, the observed byte
+  values are exactly 0–8 and 16–24. The other positions collectively
+  contain 255 distinct byte values. The meaning of the first byte, the
+  sample representation and the playback rate remain unconfirmed.
 * The UI paths tested (first-boot dialogs, menus) do not beep at all: `playDirectionBeep` is empty, and
   `beepPlay` / `ModelExecute` were never reached. Beeps worth testing later are AF lock (half-press), the
   self-timer, CAUTION, and REC start/stop. They need the shutter keys and recording to work first.
@@ -503,7 +505,8 @@ The independent stock trace and checks are in
 2. PCM format and rate in the rings; meaning of 0xF3422440/0x2444 and +0x0C50.
 3. Speaker amplifier enable / mute GPIO: AVIO `SetSpMute` goes through a vtable that is not resolved. Board
    tables (SSITEM) are the next place to look.
-4. Format of `/usr/share/avsystemsound/*.bin` (64-byte blocks with a header byte) and where it is decoded.
+4. Format and playback rate of the 32-byte system-sound records in
+   `/usr/share/avsystemsound/*.bin` (§2.1).
 5. Owner of the SIO channel 1 traffic seen in the emulator (not audio, but undocumented).
 6. Whether any UI flow other than AF lock, self-timer, caution or recording issues a beep on the a5000. The
    menu and highlight beeps are compiled out (`playDirectionBeep` empty).
