@@ -4635,3 +4635,38 @@ staging and realization. The historical constructor crash sequence
 used a mismatched entry address and does not establish a failure of
 the exported initializer. The settled scenario probe and monitor
 readbacks are in `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.87 Stock startup stages the model through the native activation dispatcher (2026-12-20)
+
+The 8928368 stock control used a cloned P-mode recording fixture with the
+E-kit lens and seeded card. Read-only probes observed the same framework
+pointer aliases as the sole-owner host. An early stock snapshot had
+scenario +8 = 0, +0x10 = 0x0a and an empty pending vector. The settled
+stock capture contained 27,575 non-black pixels of 307,200, and ch53
+read `8f758000 00000500 00000000 000001df`.
+
+The function trace recorded two `0x17001001` scenario events while the
+stock scenario was in that initial state. Next, libObj's dispatcher
+at ELF RVA `0x3225dc` received command `0x1200a041`. Its caller was
+the wrapper at `0x32266c`, with the branch-and-link at `0x322756`.
+The dispatcher writes scenario +8 and +0x0c to 1 at `0x32261e`
+and `0x322620`, then stores the incoming command at +0x14.
+The first call to the staging function at `0x3220be` showed three
+entries in the source pending vector. Object-manager ticks and
+node-realization calls followed. The first observed `0x1606000b`
+event came after the scenario had advanced to +8 = 1 and +0x10 =
+0x0b. The trace recorded one ObjRenderer creation and one pin-connect.
+The keyed case-1 body at `0x322764` had zero hits in this positive
+stock window.
+
+The sole-owner host's separate read-only diagnostic reported
+`aliases=match` at guest uptime 58.78 seconds on the parked build
+with MD5 `0d041096f5925f9590ea7a2f0b43d4f3`. Its independent guest
+memory read in the same process still had +8 = 0, +0x10 = 0x0a and
+an empty pending vector. The monitor still read zero ch53 words.
+The stock sequence gives a concrete first activation checkpoint
+for the sole-owner path. The native routing that supplies the
+command and staging vector remains open.
+
+Local captures, probe addresses and verified deployed digests
+are in `state/recovery/goal-rung2-bind-now/`.
