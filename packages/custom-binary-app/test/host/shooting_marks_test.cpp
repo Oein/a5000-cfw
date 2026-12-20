@@ -117,4 +117,40 @@ int main() {
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_21, 51, 399, "Av", rgb(255,255,255), true);
     delete screen;
+
+    camera.state = CameraState();
+    camera.state.shotsRemaining = 0;
+    assert(app.model().refresh());
+    screen = createShootingScreen();
+    const Color white = rgb(255, 255, 255);
+    const int right = PANEL_W - 17;
+    const int shotX = right - gfx.textWidth(GF_OSD_24, "0");
+
+    clock.ms = 1250;
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, shotX, 48, "0", rgb(221, 102, 0), true);
+    clock.ms = 1875;
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, shotX, 48, "0", rgb(221, 102, 0), false);
+
+    camera.state.shotsRemaining = 1;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1"), 48, "1", white, true);
+
+    camera.state.movieState = MOVIE_STANDBY;
+    camera.state.movieRemainSec = 60;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:00"), 48, "1:00", white, true);
+
+    camera.state.movieRemainSec = 59;
+    assert(app.model().refresh());
+    const int movieX = right - gfx.textWidth(GF_OSD_24, "0:59");
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, movieX, 48, "0:59", white, false);
+    clock.ms = 2500;
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_24, movieX, 48, "0:59", white, true);
+    delete screen;
 }

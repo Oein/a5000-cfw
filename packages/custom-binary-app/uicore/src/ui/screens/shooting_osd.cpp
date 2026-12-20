@@ -984,8 +984,10 @@ private:
         } else if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
             if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf); else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
             int w = g.textWidth(GF_OSD_24, buf);
-            const bool last = movie ? s.movieRemainSec < 60 : s.shotsRemaining == 0;      // nearly full: blink
-            if (!last || now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, kWhite);
+            const bool noShots = !movie && s.shotsRemaining == 0;
+            const bool blink = noShots || (movie && s.movieRemainSec < 60);
+            if (!blink || now / 625 % 2 == 0)
+                g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, noShots ? rgb(221, 102, 0) : kWhite);
             rx -= w + dp(12);
         }
         if (movie) {
