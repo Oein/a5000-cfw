@@ -6901,6 +6901,26 @@ flush marker remained clear. This distinguishes the replacement
 hot-return behavior from the stock data-recovery path in the
 matched early-eject probes.
 
+A cold replacement boot reused that same unformatted card through
+the normal pre-enrolled guard preparation. It used a new nonce and
+mounted FuFsys with the regular watcher, clean UP, no away/return,
+and idle USB and Format. It reached M shooting without a Format or
+repair operation. A fresh physical MOVIE start and stop saved
+`MAH06492.MP4` (145,700 bytes) with a THM. Strict decode returned
+105 1440 × 1080 H.264 frames and 164 AAC frames, with no errors.
+NAND matched pre-boot through quit, all twelve original media files
+still matched, both guard headers and FAT copies validated and the
+overlay flush marker was clear.
+
+The first cold QEMU attempt received a host SIGTERM during tmpfs
+staging and left both backing images unchanged. The second attempt
+used a detached QEMU. The staging CLI reported a UI checksum
+mismatch, but an independent guest check found the complete pending
+file at its exact expected size and MD5. The test verified that
+pending file, promoted it in tmpfs and continued with the normal
+pre-enrolled preparation. Evidence is in
+`state/recovery/goal-rung2-native-movie-eject{,-stock,-cold}/`.
+
 #### 7.49.141 — Re-enter guarded CFW after stock cold wake
 
 The §7.49.137 combined ARM build
