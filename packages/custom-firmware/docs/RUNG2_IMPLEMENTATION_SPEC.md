@@ -5120,3 +5120,53 @@ NAND and SD hashes matched through quit. This isolates the
 missing stock mount sequence from the experimental explicit
 STLREC open used in the earlier controls. Evidence is under
 `state/recovery/goal-rung2-native-boot-view/`.
+
+#### 7.49.101 Sole-owner creates ModelMedia and stays in media state 0 (2026-12-20)
+
+A paired startup trace on emulator `8928368` followed native ModelMedia
+from its configured factory through the first state transition. The same
+seeded SD and guest-verified mount-first host from §7.49.98 were used.
+Stock and sole-owner both called `ModelMediaToInstance` with model ID
+`0x0a` and a live ModelManager pointer. The caller at
+`libObj+0x708ede` belongs to the ModelTree setup path. It resolves the
+configured factory and stores the returned instance at `+0x708ee0`.
+Both instances entered native base-model state 0 and dispatched
+ModelMedia selectors 1, 2 and 0.
+
+Both instances received the same state-0 event `0x11004005`. The native
+ModelMedia transition handler (`+0x4d1d94`) tested a readiness value at
+`libObj+0xeed118` through getter `+0x31a648`. Stock read 2 and its
+predicate returned 1. The event handler requested state 1 and selector
+`0x3c` at `+0x4d1df0` and `+0x4d1df4`. The base state machine
+at `+0x7045e0` copied the requested state from instance offset `+0xc`
+to `+4` and called the base entry. That entry called the derived
+ModelMedia lifecycle (`+0x4d1b38`). The lifecycle dispatched selector 8
+through the adapter at `+0x3896b6` and the dispatcher at `+0x4d55c4`.
+The virtual call at `+0x4d58b6` then reached the startup method
+`+0x30b3d0`. That method triggered the activation and configured
+ObjMedia factory path from §7.49.99.
+
+Sole-owner read 0 and its predicate returned 0 on the same event.
+The transition handler returned selector `0x2e` and the instance stayed
+in state 0. STLREC still opened and the runtime configuration aliases
+matched. Sole-owner called native `ABT_init` and registered the
+ScalarDaemon resource `0x1540432`, matching those early stock
+checkpoints. It also submitted native UPM queue `0x924127` requests
+with command `0x920111` and observed changed request-buffer fields after
+round trips. Those checkpoints establish that model creation, the state-0
+event, and basic arbiter and UPM activity are present.
+
+The observed stock writer `libObj+0x31ab38` received argument 0
+from the call at `+0x31b056`, then stored 2 at `+0x31abdc`.
+The stock getter read 2 about 240 ms later in that trace.
+The sole-owner trace showed the same getter and branch with no
+corresponding writer call. The writer's native caller parses a packet
+with header `0x1004` and passes its word at offset `+0x14` as
+the argument. This stage establishes a bootstrap difference before
+activation and before SDHCI traffic. It does not establish the
+source of the packet or a dependency on the launcher queue.
+Both sole-owner NAND and SD images matched their before-run hashes
+after the relevant comparison clones quit. Evidence is retained in
+the `*-mount-origin-lifecycle-owner` and
+`*-mount-origin-readiness*` trace families under
+`state/recovery/goal-rung2-bind-now/`.
