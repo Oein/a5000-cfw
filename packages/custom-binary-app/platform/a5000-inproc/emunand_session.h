@@ -31,10 +31,13 @@ const char *sessionStateName(int s);
 bool requestFormatDetach();
 bool stockFormatReady();
 
-#ifdef A5K_DEBUG
 class Engine;
+int writeUsbConnectionSetting(Engine *eng, int value);
+
+#ifdef A5K_DEBUG
+unsigned long long debugUsbSettingRevision();
 // Diagnostics only. Ends card ownership without authorizing any native export.
-const char *debugUsbPrepare(Engine *eng, unsigned mode);
+const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision);
 #endif
 
 }  // namespace a5kinproc

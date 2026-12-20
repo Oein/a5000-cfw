@@ -9,6 +9,7 @@
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
+#include <errno.h>
 #include "dbg_vcall.h"
 #include "uicore/platform.h"
 #include "uicore/menu_gen.h"
@@ -87,13 +88,22 @@ void exec(Ctx *c, char *line) {
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
             "getgroup <group> | apply <item|key> <opt> | readopt <item|key> | "
-            "sysaction <kind> [arg] | usb-prepare-test 03|04 | avail <group> [v...] | menu <item|key> | help");
+            "sysaction <kind> [arg] | usb-revision | usb-prepare-test 03|04 [revision] | avail <group> [v...] | menu <item|key> | help");
+    } else if (!strcmp(cmd, "usb-revision") && n == 1) {
+        out("usb-revision: %llu", debugUsbSettingRevision());
     } else if (!strcmp(cmd, "usb-prepare-test")) {
-        if (n != 2 || (strcmp(tok[1], "03") && strcmp(tok[1], "04"))) {
-            out("usb-prepare-test: usage 03|04 (ends card ownership)");
+        unsigned long long revision = 0;
+        if (n == 3 && tok[2][0] >= '1' && tok[2][0] <= '9') {
+            char *end;
+            errno = 0;
+            revision = strtoull(tok[2], &end, 10);
+            if (*end || errno) revision = 0;
+        }
+        if ((n != 2 && (n != 3 || !revision)) || (strcmp(tok[1], "03") && strcmp(tok[1], "04"))) {
+            out("usb-prepare-test: usage 03|04 [revision] (ends card ownership)");
             return;
         }
-        out("usb-prepare-test: %s", debugUsbPrepare(c->eng, tok[1][1] - '0'));
+        out("usb-prepare-test: %s", debugUsbPrepare(c->eng, tok[1][1] - '0', revision));
     } else if (!strcmp(cmd, "setparam")) {
         if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("setparam: usage <id> <val>"); return; }
         if (!c->sdc) { out("setparam %d %d -> no SdcomClient", a, b); return; }

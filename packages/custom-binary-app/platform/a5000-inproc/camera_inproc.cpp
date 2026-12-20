@@ -1502,7 +1502,8 @@ public:
             }
             logf("cam: engine re-synced before the first setting write (%s)", why);
         }
-        int r = eng_->cvpdmGroupWrite(group, internalVal);
+        int r = group == 138 ? a5kinproc::writeUsbConnectionSetting(eng_, internalVal)
+                             : eng_->cvpdmGroupWrite(group, internalVal);
         // The Focus Mode Element returns zero even after posting an asynchronous
         // model update. Wait for its live value before the menu caches the readback.
         const int readAttempts = (r || group == EV_FOCUSMODE) ? 50 : 3;

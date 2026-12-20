@@ -1,6 +1,7 @@
 // emuNAND card-session state for the UI. See emunand_session.h and docs/RE/settings/0006 s9.
 #include "emunand_session.h"
 #include "resync.h"
+#include "engine.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -14,7 +15,6 @@
 #include <unistd.h>
 #include <sys/klog.h>
 #ifdef A5K_DEBUG
-#include "engine.h"
 #include <poll.h>
 #include <sys/wait.h>
 #endif
@@ -24,6 +24,14 @@ namespace a5kinproc {
 namespace {
 
 pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_usbSettingMu = PTHREAD_MUTEX_INITIALIZER;
+unsigned long long g_usbSettingRevision = 1;
+
+class UsbSettingLock {
+public:
+    UsbSettingLock() { pthread_mutex_lock(&g_usbSettingMu); }
+    ~UsbSettingLock() { pthread_mutex_unlock(&g_usbSettingMu); }
+};
 SessionInfo g_cache = { SS_NONE, false, 0, "" };
 unsigned long g_lastMs = 0;
 bool g_have = false;
@@ -155,6 +163,14 @@ bool stockFormatReady() {
         memcmp(reason - (sizeof ready - 1), ready, sizeof ready - 1)) return false;
     const int pid = watcherPid();
     return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH;
+}
+
+int writeUsbConnectionSetting(Engine *eng, int value) {
+    UsbSettingLock lock;
+    // Count the attempt before entering stock code. A refused call can still
+    // have posted a change, so it must invalidate older evidence as well.
+    if (g_usbSettingRevision != ULLONG_MAX) ++g_usbSettingRevision;
+    return eng->cvpdmGroupWrite(138, value);
 }
 
 #ifdef A5K_DEBUG
@@ -303,8 +319,16 @@ bool readSavedUsb(const UsbGuard &guard, char (&range)[4][11], unsigned mode) {
 
 }  // namespace
 
-const char *debugUsbPrepare(Engine *eng, unsigned mode) {
+unsigned long long debugUsbSettingRevision() {
+    UsbSettingLock lock;
+    return g_usbSettingRevision;
+}
+
+const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision) {
     if (mode != 3 && mode != 4) return "rejected: use safe Backup byte 03 or 04";
+    const unsigned long long revision = debugUsbSettingRevision();
+    if (revision == ULLONG_MAX || (expectedRevision && expectedRevision != revision))
+        return "rejected: USB setting revision changed";
     UsbGuard original, current;
     char range[4][11] = {}, recheck[4][11] = {};
     const int pid = watcherPid();
@@ -338,7 +362,12 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode) {
     char sequence[9], command[48];
     snprintf(sequence, sizeof sequence, "%08lx", seq + 1);
     snprintf(command, sizeof command, "usb-detach %s %s", original.nonce, sequence);
-    if (!guardCommand(command)) return "rejected: kernel request refused";
+    {
+        UsbSettingLock lock;
+        if (g_usbSettingRevision != revision)
+            return "rejected: USB setting revision changed";
+        if (!guardCommand(command)) return "rejected: kernel request refused";
+    }
     const unsigned long queued = nowMs();
     while (nowMs() - queued < 5000) {
         if (!usbGuard(&current) || !sameOwner(original, current) || strcmp(sequence, current.seq) ||
