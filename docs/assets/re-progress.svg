@@ -8,7 +8,7 @@
 <text x="28" y="104" fill="#8b949e" font-size="11">firmware + emulator, all RE areas</text>
 <rect x="258" y="72" width="590" height="20" rx="10" fill="#21262d"/>
 <rect x="258" y="72" width="443" height="20" rx="10" fill="#56d364"/>
-<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">75%</text>
+<text x="912" y="87" fill="#56d364" font-size="17" font-weight="800" text-anchor="end">76%</text>
 <text x="28" y="128" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">FIRMWARE RE  —  BINARIES &amp; INTERFACES</text>
 <line x1="28" y1="134" x2="912" y2="134" stroke="#30363d"/>
 <text x="28" y="159" fill="#e6edf3" font-size="12.5">Interface / API surface  ·  645 ELF, 119k funcs</text>
@@ -38,7 +38,7 @@
 <text x="28" y="339" fill="#e6edf3" font-size="12.5">Boot  ·  persistence  ·  recovery invariant</text>
 <rect x="458" y="328" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="328" width="300" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
+<text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">76%</text>
 <text x="28" y="369" fill="#e6edf3" font-size="12.5">Display  ·  compositing (Rigel/VDF)  ·  OSD</text>
 <rect x="458" y="358" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="358" width="312" height="14" rx="7" fill="#56d364"/>
@@ -68,7 +68,7 @@
 <text x="28" y="597" fill="#e6edf3" font-size="12.5">Live-view pipeline  ·  CamCore / AIF / VDF</text>
 <rect x="458" y="586" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="586" width="300" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="597" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
+<text x="912" y="597" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">76%</text>
 <text x="28" y="627" fill="#e6edf3" font-size="12.5">Still-capture HW path  ·  Sgc1 / Iif / IDT / OPD</text>
 <rect x="458" y="616" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="616" width="220" height="14" rx="7" fill="#d29922"/>
@@ -109,8 +109,8 @@
 <text x="626" y="894.6" fill="#d29922" font-size="10.5">boot/0024  legacy OFF→ON failed · no-HOT retest open</text>
 <text x="28" y="927" fill="#e6edf3" font-size="12.5">CFW  —  im.elf-free replacement (② still, movie and cold recall)</text>
 <rect x="458" y="916" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="916" width="300" height="14" rx="7" fill="#d29922"/>
-<text x="912" y="927" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">75%</text>
+<rect x="458" y="916" width="304" height="14" rx="7" fill="#d29922"/>
+<text x="912" y="927" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">76%</text>
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
@@ -122,8 +122,8 @@
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1071" fill="#e6edf3" font-size="12">SD enrollment · stills after same-card return · MP4 playback and cold settings · suspend open</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · usb/0002 · movie/0003 · focus/0004 · display/0011 · replacement spec §7.49.88–127</text>
+<text x="181" y="1071" fill="#e6edf3" font-size="12">SD enrollment · first still via DB recovery · hot card return · MP4 playback · suspend open</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029 · usb/0002 · movie/0003 · focus/0004 · display/0011 · replacement spec §7.49.88–130</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>

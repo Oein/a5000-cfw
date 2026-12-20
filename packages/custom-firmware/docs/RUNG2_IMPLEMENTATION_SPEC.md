@@ -6234,7 +6234,7 @@ LibRaw. All twelve existing media files remained byte-identical.
 The guard-up NAND hash matched through quit, both FAT copies
 agreed, and both headers and the empty flush marker passed.
 The model supplies synthetic image input. The fresh, initially
-unpopulated fixture's capture case remains open.
+unpopulated fixture requires the database step in §7.49.130.
 Evidence is in `state/recovery/goal-rung2-native-card-capture/`.
 
 #### 7.49.127 Emulator payload staging and native SD gate (2026-12-20)
@@ -6320,3 +6320,31 @@ matched FAT mirrors with the overlay flush marker clear.
 The launcher receiver and ROOT startup experiment remain
 in scratch. Logs and paired stock traces are under
 `state/recovery/goal-rung2-power/{eleventh,twelfth,thirteenth}/`.
+
+#### 7.49.130 — First capture on an enrolled card without an image database
+
+A pair of disposable copies started from the §7.49.124 card with
+its settings overlay enrolled and the ordinary FAT32 partition
+containing only the A5K directory. The stock AppFw opened the
+native image-database creation prompt automatically. Confirmation
+created four files under `AVF_INFO` and the AVCHD index under
+`PRIVATE`. The ordinary shutter then saved two RAW+JPEG pairs.
+
+The tracked `make replacement-enroll` host
+(MD5 `5b176da3b6c5a066976852c6cfa524fb`) opened its shooting view
+with zero available shots and no automatic confirmation. Using
+physical controls, Setup → Memory Card → Recover Image DB reached
+the native check dialog. Confirming the check and then the proposed
+repair created the same database paths and displayed completion.
+After confirmation and return to shooting, a physical shutter
+sequence saved three RAW+JPEG pairs. All JPEGs decoded at
+5456×3064 and LibRaw unpacked the 5504×3656 ARWs. The two
+firmware runs used the same modeled scene and all decoded JPEG
+luma digests matched.
+
+The user's native confirmation ran with the SD guard active and
+USB and Format idle. The NAND SHA-256 was unchanged from guard-up
+to quit. Both FAT copies, both guard headers and the empty overlay
+flush marker passed. Automatic prompt parity remains open.
+Evidence is in `state/recovery/goal-rung2-fresh-stock/` and
+`state/recovery/goal-rung2-native-fresh-db/`.
