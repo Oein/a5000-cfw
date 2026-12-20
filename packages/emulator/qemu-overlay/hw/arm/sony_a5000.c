@@ -167,6 +167,7 @@ struct A5KMachineState {
     bool key_shutter_shift_s;       /* Shift was held when S was pressed */
     bool key_shutter_space;         /* host Space held */
     DeviceState *adc[2];
+    uint8_t orientation_inputs;     /* high stimulus on ADC 0 ch6/ch7 */
     DeviceState *jog;               /* control-wheel counter */
     char *submicro_file;
     /* sub-micro RTC (docs/RE/emulator/RE_RTC.md section 7) */
@@ -2487,6 +2488,15 @@ static void a5k_wifi_init(A5KMachineState *s, qemu_irq *pic)
                                 qdev_get_gpio_in_named(card, "vdd", 1));
 }
 
+/* The two levels straddle the native ADC hysteresis band. */
+static void a5k_apply_orientation_inputs(A5KMachineState *s)
+{
+    for (int i = 0; i < 2; i++) {
+        cxd90014_adc_set_idle(s->adc[0], 6 + i,
+                             s->orientation_inputs & (1 << i) ? 1023 : 384);
+    }
+}
+
 static void a5k_init(MachineState *ms)
 {
     A5KMachineState *s = A5K_MACHINE(ms);
@@ -2745,8 +2755,7 @@ static void a5k_init(MachineState *ms)
      * channels below the band = quadrant 0 = level camera, Exif 1.  The level
      * 384 is [H] (the real sensor's output for a level camera is not known).
      */
-    cxd90014_adc_set_idle(s->adc[0], 6, 384);
-    cxd90014_adc_set_idle(s->adc[0], 7, 384);
+    a5k_apply_orientation_inputs(s);
 
     /* control-wheel TPU counter (docs/RE/emulator/RE_WHEEL_ZOOM_DATE.md 1) */
     s->jog = qdev_new(TYPE_CXD90014_JOG);
@@ -3753,6 +3762,30 @@ static void a5k_set_loader(Object *o, const char *v, Error **errp)
     A5K_MACHINE(o)->loader = g_strdup(v);
 }
 
+static char *a5k_get_orientation_inputs(Object *o, Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+
+    return g_strdup_printf("%c%c", s->orientation_inputs & 1 ? 'h' : 'l',
+                           s->orientation_inputs & 2 ? 'h' : 'l');
+}
+
+static void a5k_set_orientation_inputs(Object *o, const char *value,
+                                       Error **errp)
+{
+    A5KMachineState *s = A5K_MACHINE(o);
+
+    if (strlen(value) != 2 || !strchr("lh", value[0]) ||
+        !strchr("lh", value[1])) {
+        error_setg(errp, "orientation-inputs expects ll, lh, hl or hh");
+        return;
+    }
+    s->orientation_inputs = (value[0] == 'h') | ((value[1] == 'h') << 1);
+    if (s->adc[0]) {
+        a5k_apply_orientation_inputs(s);
+    }
+}
+
 static char *a5k_get_poff(Object *o, Error **errp)
 {
     return g_strdup(A5K_MACHINE(o)->poff);
@@ -3870,6 +3903,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
                                   a5k_set_loader);
     object_class_property_set_description(oc, "loader",
         "Stage-1 loader initramfs (bootloader NAND duties), see docs/BOOT.md");
+    object_class_property_add_str(oc, "orientation-inputs",
+                                  a5k_get_orientation_inputs,
+                                  a5k_set_orientation_inputs);
+    object_class_property_set_description(oc, "orientation-inputs",
+        "Orientation ADC stimuli (channels 6/7): ll (default), lh, hl, hh");
     object_class_property_add_str(oc, "poff", a5k_get_poff, a5k_set_poff);
     object_class_property_set_description(oc, "poff",
         "auto|restart|off: what the sub-micro does when the power-off line "

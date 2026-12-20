@@ -1517,3 +1517,28 @@ and repeat exposure. Those samples would distinguish a byte copy
 from repacking or a filter and could be checked against the known
 ARW2 representation. Evidence is under `gallery-focus-integration/part2c-s20-hdr-geometry/`
 in emulator recovery.
+
+## 11. Orientation ADC stimulus
+
+The machine option `orientation-inputs` sets the two inputs of
+ADC unit 0 channels 6 and 7. The monitor accepts the same
+two-letter value at runtime. It codes the two loads independently
+as `l` for 384 and `h` for 1023. Those values are on opposite
+sides of the native 465–528 hysteresis band from §6. The option
+uses the ADC model's idle setter, so the next ADC reset restores
+the same externally selected levels. The default remains
+`ll`, the previous level stimulus.
+
+The clean QEMU build from `d7b1d19` (SHA-256 `1f825363…`)
+reached both stock loader stages with a copied NAND and SD.
+The actual ADC result words `0xF240602C` and `0xF2406030`
+read `384/384`, `1023/384`, `384/1023`, and `1023/1023`
+after selecting `ll`, `hl`, `lh`, and `hh` respectively.
+An invalid `lg` request left both channels at 1023. Selecting
+`ll` restored both to 384. A matching relink on the known
+`8928368` reference also reached native shooting and exposed
+the SD filesystem. The four-way checks verify the modeled ADC
+input and readback. Four-way capture metadata and physical sensor
+calibration remain separate checks.
+
+Artifacts are in local `goal-emure-orientation/`.

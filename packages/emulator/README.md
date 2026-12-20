@@ -62,6 +62,12 @@ Keys pressed in the first ~20 s after the first-boot dialog appears are ignored 
 
 **Shooting mode ("mode dial").** The a5000 has **no mode-dial hardware** — the shooting mode is a soft dial (the on-screen `PAS_ModeDial` widget) whose position is persisted in Backup, not a key/ADC/GPIO input (`../../docs/RE/emulator/RE_MODE_DIAL.md`). To boot in P/A/S/M instead of SCN use the machine option **`-M sony-a5000,shoot-mode=p|a|s|m|scn`** (verified: OSD SCN→P, SCN→M); it pre-sets the persisted dial (Backup 0x1070009 exposure mode + 0x10708BF dial position) in the RAM Backup copy via the loader, exactly as the on-screen selector would. There is no host **key** for it (adding fake dial hardware would break fidelity).
 
+**Orientation sensor inputs.** Use `-M orientation-inputs=ll|lh|hl|hh` or
+`qom-set /machine orientation-inputs hl` through the monitor. The two
+letters control low/high stimuli on ADC unit 0 channels 6 and 7 in
+that order. The default `ll` preserves the existing level input.
+See [orientation ADC verification](../../docs/RE/emulator/RE_SA_JPEG.md#11-orientation-adc-stimulus).
+
 ### USB (virtual cable)
 The USB device controller (`cxd90014-usbhdc`, `../../docs/RE/emulator/RE_USB_DEVICE_CONTROLLER.md`) serves the camera's real USB gadget over
 TCP with the "A5KU" protocol (`../../docs/RE/emulator/RE_USB_HOST_PATH.md` §5). A connected TCP client is a plugged cable (VBUS on); when the
