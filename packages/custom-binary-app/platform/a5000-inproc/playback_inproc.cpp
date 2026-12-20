@@ -58,6 +58,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <stddef.h>
 #include <sys/stat.h>
 
 namespace {
@@ -97,6 +98,8 @@ struct JpegMeta {
     unsigned       thO, thL; // IFD1 thumbnail: offset (TIFF-relative) + length
     unsigned       pvO, pvL; // full-screen preview JPEG: file offset + length, 0 = none
     unsigned       exW, exH; // EXIF PixelXDimension / ImageWidth
+    unsigned       orientation, thumbnailOrientation; // IFD0, IFD1
+    bool           a5000;
     bool           panorama;
     char           date[20]; // "YYYY:MM:DD HH:MM:SS" or ""
 };
@@ -126,7 +129,7 @@ static bool sonySweepPanorama(const unsigned char *note, unsigned size, bool be)
 //  thumbnail (0x0201/0x0202), Exif sub-IFD ptr (0x8769), date (0x9003/0x0132),
 //  dims (0xA002/0xA003 PixelXY, else 0x0100/0x0101 ImageWidth/Length). Returns next IFD.
 static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
-                        JpegMeta *m, unsigned *exifSub) {
+                        JpegMeta *m, unsigned *exifSub, unsigned *orientation) {
     if (ifd > (unsigned)n || (unsigned)n - ifd < 2) return 0;
     unsigned cnt = rd16(buf + ifd, be), e = ifd + 2;
     for (unsigned i = 0; i < cnt; i++, e += 12) {
@@ -134,6 +137,20 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
         unsigned tag = rd16(buf + e, be), typ = rd16(buf + e + 2, be), num = rd32(buf + e + 4, be);
         const unsigned char *vp = buf + e + 8;
         switch (tag) {
+            case 0x0110: {
+                static const char model[] = "ILCE-5000";
+                unsigned off = rd32(vp, be);
+                if (exifSub && typ == 2 && num == sizeof model &&
+                    off <= (unsigned)n && num <= (unsigned)n - off &&
+                    !memcmp(buf + off, model, sizeof model)) m->a5000 = true;
+                break;
+            }
+            case 0x0112:
+                if (orientation && typ == 3 && num == 1) {
+                    unsigned value = rd16(vp, be);
+                    if (value >= 1 && value <= 8) *orientation = value;
+                }
+                break;
             case 0x0201: m->thO = rd32(vp, be); break;
             case 0x0202: m->thL = rd32(vp, be); break;
             case 0x8769: if (exifSub) *exifSub = rd32(vp, be); break;
@@ -150,7 +167,10 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
             case 0x9003: case 0x0132:
                 if (typ == 2 && num >= 19 && !m->date[0]) {
                     unsigned off = rd32(vp, be);
-                    if (off + 19 <= (unsigned)n) { memcpy(m->date, buf + off, 19); m->date[19] = 0; }
+                    if (off <= (unsigned)n && (unsigned)n - off >= 19) {
+                        memcpy(m->date, buf + off, 19);
+                        m->date[19] = 0;
+                    }
                 }
                 break;
             default: break;
@@ -160,18 +180,38 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
     return rd32(buf + e, be);
 }
 
-static void parseExif(JpegMeta *m) {
-    // app1 = "Exif\0\0" + TIFF; TIFF base = app1+6
-    if (!m->app1 || m->app1len < 14 || memcmp(m->app1, "Exif\0\0", 6)) return;
-    const unsigned char *t = m->app1 + 6; int tn = m->app1len - 6;
+static void parseExifBody(const unsigned char *app1, int len, JpegMeta *m) {
+    // TIFF offsets start immediately after the Exif signature.
+    if (!app1 || len < 14 || memcmp(app1, "Exif\0\0", 6)) return;
+    const unsigned char *t = app1 + 6; int tn = len - 6;
     if (tn <= 8) return;
     bool be = (t[0] == 'M');
     if ((be && t[1] != 'M') || (!be && (t[0] != 'I' || t[1] != 'I')) || rd16(t + 2, be) != 42) return;
     unsigned ifd0 = rd32(t + 4, be), exifSub = 0;
-    unsigned ifd1 = exifIfd(t, tn, ifd0, be, m, &exifSub);   // IFD0 (dims/date may be here)
+    unsigned ifd1 = exifIfd(t, tn, ifd0, be, m, &exifSub, &m->orientation);
     if (m->thL) { m->pvO = m->thO; m->pvL = m->thL; m->thO = m->thL = 0; }   // ARW: IFD0 names the preview
-    if (exifSub) exifIfd(t, tn, exifSub, be, m, 0);          // Exif sub-IFD (PixelXY, DateTimeOriginal)
-    if (ifd1)    exifIfd(t, tn, ifd1, be, m, 0);             // IFD1 = thumbnail
+    if (exifSub) exifIfd(t, tn, exifSub, be, m, 0, 0);       // PixelXY / DateTimeOriginal
+    if (ifd1) exifIfd(t, tn, ifd1, be, m, 0, &m->thumbnailOrientation);
+}
+
+static unsigned embeddedOrientation(const unsigned char *jpeg, int size) {
+    if (size < 4 || jpeg[0] != 0xff || jpeg[1] != 0xd8) return 0;
+    for (int at = 2; at + 4 <= size;) {
+        if (jpeg[at++] != 0xff) break;
+        if (jpeg[at] == 0xff) continue;
+        unsigned marker = jpeg[at++];
+        if (marker == 0xd9 || marker == 0xda) break;
+        if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        int length = rd16(jpeg + at, true);
+        if (length < 2 || length > size - at) break;
+        if (marker == 0xe1) {
+            JpegMeta own = {};
+            parseExifBody(jpeg + at + 2, length - 2, &own);
+            if (own.orientation) return own.orientation;
+        }
+        at += length;
+    }
+    return 0;
 }
 
 // The second image of the multi-picture index (APP2 "MPF\0" + TIFF) is the 1920x1080 preview.
@@ -201,7 +241,7 @@ static void readArwHead(int fd, JpegMeta *m) {
     int got = (int)pread(fd, a + 6, kApp1Max, 0);
     if (got < 16) { free(a); return; }
     m->app1 = a; m->app1len = 6 + got;
-    parseExif(m);
+    parseExifBody(m->app1, m->app1len, m);
 }
 
 // Stream the JPEG/ARW markers from fd: read only segment headers (lseek over bodies),
@@ -238,15 +278,45 @@ static void streamJpeg(int fd, JpegMeta *m) {
         }
         p = body + blen;
     }
-    parseExif(m);
+    parseExifBody(m->app1, m->app1len, m);
 }
 
 static void freeMeta(JpegMeta *m) { if (m->app1) { free(m->app1); m->app1 = 0; } }
 
 // ======================= decode glue (NanoJPEG -> RGBA, bounded) ==============
+struct RgbaOrientation {
+    int w, h;
+    ptrdiff_t first, xStep, yStep; // pixel offsets in the oriented output
+};
+
+static void fitImage(int *w, int *h, int maxW, int maxH, unsigned orientation) {
+    if (orientation >= 5) {
+        int limit = maxW; maxW = maxH; maxH = limit;
+    }
+    if (*w > maxW) { *h = (int)((long)*h * maxW / *w); *w = maxW; }
+    if (*h > maxH) { *w = (int)((long)*w * maxH / *h); *h = maxH; }
+    if (*w < 1) *w = 1;
+    if (*h < 1) *h = 1;
+}
+
+static RgbaOrientation orientRgba(int w, int h, unsigned orientation) {
+    ptrdiff_t row = w, column = h;
+    switch (orientation) {
+        case 2: return (RgbaOrientation){w, h, row - 1, -1, row};
+        case 3: return (RgbaOrientation){w, h, row * h - 1, -1, -row};
+        case 4: return (RgbaOrientation){w, h, row * (h - 1), 1, -row};
+        case 5: return (RgbaOrientation){h, w, 0, column, 1};
+        case 6: return (RgbaOrientation){h, w, column - 1, column, -1};
+        case 7: return (RgbaOrientation){h, w, column * w - 1, -column, -1};
+        case 8: return (RgbaOrientation){h, w, column * (w - 1), -column, 1};
+        default: return (RgbaOrientation){w, h, 0, 1, row};
+    }
+}
+
 // Decode the baseline JPEG in [jpg,len] and box-downscale into a fresh RGBA buffer
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
-static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, MediaImage *out) {
+static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
+                         MediaImage *out, unsigned orientation = 1) {
     njInit();
     njSetScale(0); njSetPlanes(0); njSetRowHook(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
@@ -255,16 +325,16 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, 
     int comp = njIsColor() ? 3 : 1;
     if (sw <= 0 || sh <= 0 || !src) { njDone(); return false; }
     int dw = sw, dh = sh;
-    if (dw > maxW) { dh = (int)((long)dh * maxW / dw); dw = maxW; }
-    if (dh > maxH) { dw = (int)((long)dw * maxH / dh); dh = maxH; }
-    if (dw < 1) dw = 1; if (dh < 1) dh = 1;
+    fitImage(&dw, &dh, maxW, maxH, orientation);
+    RgbaOrientation layout = orientRgba(dw, dh, orientation);
     unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1; if (sy1 > sh) sy1 = sh;
-        unsigned char *o = px + (size_t)y * dw * 4;
-        for (int x = 0; x < dw; x++, o += 4) {
+        ptrdiff_t row = layout.first + y * layout.yStep;
+        for (int x = 0; x < dw; x++) {
+            unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * sw / dw), sx1 = (int)((long)(x + 1) * sw / dw);
             if (sx1 <= sx0) sx1 = sx0 + 1; if (sx1 > sw) sx1 = sw;
             unsigned r = 0, g = 0, b = 0, cnt = 0;
@@ -282,14 +352,15 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH, 
         }
     }
     njDone();
-    out->w = dw; out->h = dh; out->px = px;
+    out->w = layout.w; out->h = layout.h; out->px = px;
     return true;
 }
 
 // The 1920x1080 preview: decoded at half size, then averaged down to maxW x maxH straight from the
 // Y, Cb and Cr planes. Peak = planes (1 MB) + result, without the RGB copy of decodeToRgba().
 static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
-static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH, MediaImage *out) {
+static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
+                          MediaImage *out, unsigned orientation) {
     njInit();
     njSetScale(1); njSetPlanes(1);
     njSetRowHook(uicore::beat);                // this takes long enough for the heartbeat (input/0004)
@@ -300,17 +371,18 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
     }
     if (!py || w < 1 || h < 1) { njDone(); return false; }
     int dw = w, dh = h;
-    if (dw > maxW) { dh = (int)((long)dh * maxW / dw); dw = maxW; }
-    if (dh > maxH) { dw = (int)((long)dw * maxH / dh); dh = maxH; }
-    unsigned char *px = dw > 0 && dh > 0 ? (unsigned char *)malloc((size_t)dw * dh * 4) : 0;
+    fitImage(&dw, &dh, maxW, maxH, orientation);
+    RgbaOrientation layout = orientRgba(dw, dh, orientation);
+    unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * h / dh), sy1 = (int)((long)(y + 1) * h / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1;
         const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
-        unsigned char *o = px + (size_t)y * dw * 4;
+        ptrdiff_t row = layout.first + y * layout.yStep;
         if ((y & 63) == 63) uicore::beat();
-        for (int x = 0; x < dw; x++, o += 4) {
+        for (int x = 0; x < dw; x++) {
+            unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * w / dw), sx1 = (int)((long)(x + 1) * w / dw), sum = 0, cnt = 0;
             if (sx1 <= sx0) sx1 = sx0 + 1;
             for (int yy = sy0; yy < sy1; yy++)
@@ -324,7 +396,7 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
         }
     }
     njDone();
-    out->w = dw; out->h = dh; out->px = px;
+    out->w = layout.w; out->h = layout.h; out->px = px;
     return true;
 }
 
@@ -425,16 +497,26 @@ public:
         if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
             unsigned char *pv = (unsigned char *)malloc(m.pvL);
             if (pv) {
-                if (pread(fd, pv, m.pvL, m.pvO) == (ssize_t)m.pvL) ok = decodePreview(pv, (int)m.pvL, maxW, maxH, out);
+                if (pread(fd, pv, m.pvL, m.pvO) == (ssize_t)m.pvL) {
+                    unsigned orientation = embeddedOrientation(pv, (int)m.pvL);
+                    // A5000 preview pixels stay on the file's original axes.
+                    if (!orientation && m.a5000) orientation = m.orientation;
+                    ok = decodePreview(pv, (int)m.pvL, maxW, maxH, out, orientation);
+                }
                 free(pv);
             }
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
-        if (!ok && m.app1 && m.thL > 0 && m.thL <= kThumbMaxBytes &&
-            6 + m.thO + m.thL <= (unsigned)m.app1len) {
+        unsigned tiffSize = m.app1len >= 6 ? (unsigned)m.app1len - 6 : 0;
+        if (!ok && m.app1 && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
+            m.thO <= tiffSize && m.thL <= tiffSize - m.thO) {
             const unsigned char *tj = m.app1 + 6 + m.thO;      // TIFF base = app1+6
-            if (m.thL >= 3 && tj[0] == 0xFF && tj[1] == 0xD8)
-                ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out);
+            if (tj[0] == 0xFF && tj[1] == 0xD8) {
+                unsigned orientation = embeddedOrientation(tj, (int)m.thL);
+                if (!orientation) orientation = m.thumbnailOrientation;
+                if (!orientation && m.a5000) orientation = m.orientation;
+                ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out, orientation);
+            }
         }
         // --- fallback: decode the MAIN image, only when provably small ---
         if (!ok && !en.raw) {
@@ -446,7 +528,7 @@ public:
                 unsigned char *full = (unsigned char *)malloc((size_t)st.st_size);
                 if (full) {
                     int fn = (int)pread(fd, full, (size_t)st.st_size, 0);
-                    if (fn > 4) ok = decodeToRgba(full, fn, maxW, maxH, out);
+                    if (fn > 4) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
                     free(full);
                 }
             }
