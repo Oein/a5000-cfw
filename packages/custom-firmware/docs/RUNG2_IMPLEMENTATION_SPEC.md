@@ -7102,3 +7102,90 @@ hash at guard activation, suspend and quit. All 12 original media
 files matched exactly, both headers and both FATs validated, and
 the overlay flush marker was clear.
 Artifacts are in `state/recovery/goal-rung2-native-hdmi/`.
+
+#### 7.49.147 — Movie P panel source parity
+
+Stock and guarded replacement on QEMU
+`e4e6a5e33003db8492b092f77c4fd9c5` used the same kit lens,
+`lv-source=bars`, and movie options as §7.49.144. The
+guarded host was the same `9f218b8f1a9c6a07ad0aab42d7d37dc7`
+binary. Physical mode controls reached native Movie P
+(function mode 14 under the replacement). Both panels
+showed the native Movie P OSD over black.
+
+In still P the existing source populated RC local channel 3
+in group `0xF3881000`. VPH channel 51 at `0xF3441200`
+read the same buffer alias with 0x400 bytes per row, 0x80
+bytes of padding and 516 rows. In Movie P both owners
+switched the RC output to local channel 1 with 0x600 bytes
+per row and 1018 rows. The VPH input instead referenced
+a separate 0x5C0-byte by 1080-row frame. Samples from both
+active destinations were zero. The old channel 3 still
+descriptor contained the earlier still bars but had no
+recorded starts or source writes. Physical controls
+returned the guarded host to still P and restored the
+bars and the original DMA route.
+
+The guarded card stayed UP with the same nonce, no
+departures, clean dirty markers and an active watcher.
+After physical OFF and QEMU exit, NAND matched the
+original copy, all 16 media entries matched byte for
+byte, both FAT copies and both guard headers validated,
+and the overlay flush marker was clear.
+
+The passive traces do not identify the producer of the
+Movie panel plane. The RC and VPH buffers differ in both
+address and geometry. See
+[Movie standby §6.12](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#612-the-native-movie-p-panel-buffer)
+for the sampled descriptors and trace evidence. Local
+artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
+and `state/recovery/goal-rung2-native-movie-route-guard/`.
+
+#### 7.49.146 Pre-enrolled exFAT under the replacement runtime (2026-12-20)
+
+The geometry from USB/0002 §24 was recreated on a sparse local
+64 GiB SDXC image with isolated exfatprogs 1.2.9. The partition
+began at LBA 32768 and used 128 KiB clusters. The formatter's
+read-only filesystem check passed. Stock QEMU 8928368 mounted
+the card through FuFsys and saw all eight A5K files. Its native
+launcher enrolled and raw-verified all 26,624 settings sectors.
+The guard reported 18 leaves, `UP`, a running watcher and idle
+USB and Format. Stock reached physical suspend, and its
+guard-up NAND SHA-256 matched the post-quit value.
+
+The replacement arm used tracked `stage-replacement.py` only
+for tmpfs staging. A private continuation selected the known
+pre-enrolled exFAT profile, with store LBA 43008 and 1,179,904
+sectors, overlay LBA 1222912 and 26,632 sectors. The tracked
+FAT32 continuation and first-enrollment admission were unchanged.
+
+The private run used the existing shutdown-capable ARM host (MD5
+`71b2dd6a7951d424edf426610a7103ba`). Both guest tools resolved one
+contiguous extent for each A5K file and verified both headers.
+The replacement reached native scene and OSD scanout, a fresh
+guard nonce, watcher opener counts `3/3`, and the running
+uicore with built-in assets. USB and Format remained idle.
+The command runner terminated the first replacement VM after
+these checks. Its final NAND hash matched the baseline, the
+extracted exFAT partition passed a read-only fsck, and the final
+strict reader recovered durable MTP `03` with that guard nonce.
+
+A detached replay restarted the same card with a fresh nonce.
+FuFsys listed the A5K files, the native startup SD handle was
+released, and the standard watcher independently checked that
+both files owned the expected extents. An ARM dynamic build of
+the same strict reader source read durable MTP `03` using the
+live nonce. USB and Format stayed idle after the read. Physical
+lever OFF reached QEMU suspension. The replacement NAND SHA-256
+matched before boot, with the guard UP, at suspension and after
+quit. The exFAT partition passed a read-only fsck again. The
+strict host reader verified the same nonce and durable mode
+after quit.
+
+The strict host reader refused root-chain, boot-checksum,
+allocation-map, duplicate-entry, FAT-linked stream and
+entry-set checksum corruption on an independent sparse copy.
+These checks cover the reproduced fixture geometry and its
+pre-enrolled path. They leave replacement enrollment and other
+exFAT layouts open. Local evidence is in
+`state/recovery/goal-rung2-replacement-exfat/`.
