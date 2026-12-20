@@ -99,8 +99,9 @@ through the cable session. The CFW's USB management channel uses MTP.
   Remote (04) before it installs the guard.
 - After the settings reload, the launcher retains MTP or PC Remote.
   Other restored values fall back to MTP in the card's settings.
-- The custom UI refuses Auto and Mass Storage while the guard owns the
-  card.
+- The custom UI refuses Auto and Mass Storage while the guard is installed,
+  including after a detach or latch. Those states alone do not certify that
+  all outstanding card I/O has finished.
 
 ## Format during a session
 
