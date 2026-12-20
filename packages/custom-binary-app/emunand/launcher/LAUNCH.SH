@@ -78,7 +78,7 @@
 # Env (optional): A5K_CARD (default /android/mnt/sdcard), A5K_DISK (default /dev/mmca),
 # A5K_PARTS=emunand,ui,usbx (default all three; "ui" alone = UI without the emuNAND, "emunand"
 # alone = no UI, "usbx" alone = only the USB channel on a stock camera),
-# A5K_UI_WAIT (seconds to wait for the UI log line, default 60),
+# A5K_UI_WAIT (seconds to wait for the UI log line, default 180),
 # A5K_RESYNC_WAIT (seconds to wait for the resync result before calling it pending, default 15),
 # A5K_REENROLL=1 (re-enroll the overlay image from the camera's /setting, discarding the card's
 # /setting contents; the way out after an interrupted flush),
@@ -104,7 +104,7 @@ case ",$PARTS," in *,ui,*) DO_UI=1 ;; *) DO_UI=0 ;; esac
 case ",$PARTS," in *,usbx,*) DO_USBX=1 ;; *) DO_USBX=0 ;; esac
 USBX=n/a                      # USB channel outcome (part 1c), for the result line
 BK=/usr/bin/bk.elf            # stock Backup tool: USB Connection = 0x0107001F (01 Auto, 02 Mass Storage, 03 MTP)
-UIWAIT=${A5K_UI_WAIT:-60}
+UIWAIT=${A5K_UI_WAIT:-180}  # Include the worker's 150-second panel OSD wait.
 RSWAIT=${A5K_RESYNC_WAIT:-15}
 RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
 DLOPEN=c37cc                  # __libc_dlopen_mode in the firmware 1.10 libc-2.11.2 (Thumb)

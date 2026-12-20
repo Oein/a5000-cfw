@@ -245,7 +245,8 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    /android/a5k/a5kinproc.so c37cc` runs. The inject counts as done only if the `dlopen`
    handle is non-zero, `im.elf` is still alive with the same pid, the `.so` is mapped in it,
    and the UI writes `inproc: uicore UI running` to `/android/a5k/ui.log` within
-   `A5K_UI_WAIT` seconds (default 60). The first 40 lines of `ui.log` are copied into
+   `A5K_UI_WAIT` seconds (default 180). This includes the worker's panel OSD wait,
+   which can run to its limit when HDMI is already connected. The first 40 lines of `ui.log` are copied into
    `LAUNCH.LOG` (the UI's own log is RAM only). Part 2 is not tried when part 1 failed.
    At its start the UI repeats the resync if `bkreload.done` exists but `resync.done` does not,
    and before its first setting write it tries again; while the engine is not re-synced it
