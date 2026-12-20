@@ -53,6 +53,10 @@ class RebootError(ShellError):
     status = 3
 
 
+class ShellTimeoutError(ShellError):
+    """A command did not return its UART acknowledgment."""
+
+
 class Session:
     """Line-oriented driver of the guest ash on the serial socket."""
 
@@ -121,8 +125,8 @@ class Session:
         m = end_re.search(buf)
         if not m:
             self.check_reboot(buf)
-            raise ShellError("no reply to %r within %.0f s (shell busy or "
-                             "guest not up?)" % (command, timeout))
+            raise ShellTimeoutError("no reply to %r within %.0f s (shell busy or "
+                                    "guest not up?)" % (command, timeout))
         beg = re.search(rb"@@BG%d\r?\n" % n, buf)
         start = beg.end() if beg else 0
         out = buf[start:m.start()]

@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 FIRMWARE = Path(__file__).resolve().parents[1]
+CONTINUE_LOG = "/tmp/replacement-continue.log"
+CONTINUE_STATUS = "/tmp/replacement-continue.status"
 sys.path.insert(0, str(FIRMWARE.parent / "emulator" / "tools"))
-from a5kshell import Session, ShellError
+from a5kshell import Session, ShellError, ShellTimeoutError
 
 
 def command(guest, text, timeout=20):
@@ -25,8 +28,22 @@ def stage(guest, payload, destination):
     command(guest, "umask 077 && : > /tmp/stage-replacement.gz")
     compressed = gzip.compress(payload)
     for offset in range(0, len(compressed), 180):
-        chunk = "".join(f"\\x{byte:02x}" for byte in compressed[offset:offset + 180])
-        command(guest, f"echo -ne '{chunk}' >> /tmp/stage-replacement.gz")
+        block = compressed[offset:offset + 180]
+        chunk = "".join(f"\\x{byte:02x}" for byte in block)
+        append = f"echo -ne '{chunk}' >> /tmp/stage-replacement.gz"
+        try:
+            command(guest, append)
+        except ShellTimeoutError:
+            # The append may have happened even when its acknowledgment was
+            # lost. Only resend if the guest still has the previous length.
+            guest.sync(20)
+            size = command(guest, 'set -- $(busybox ls -l /tmp/stage-replacement.gz); '
+                                  'echo "$5"').strip()
+            if size == str(offset).encode():
+                command(guest, append)
+            elif size != str(offset + len(block)).encode():
+                raise ShellError(f"ambiguous UART upload at byte {offset} for {destination}")
+            print(f"UART recovered at byte {offset} for {destination}", flush=True)
     digest = hashlib.md5(payload).hexdigest()
     command(guest, f"busybox gzip -dc /tmp/stage-replacement.gz > {destination}.next"
             f" && sum=$(busybox md5sum {destination}.next)"
@@ -53,6 +70,60 @@ def require_local_qemu(port):
             or not any(arg == machine or arg.startswith(machine + b",") for arg in argv)
             or any(option in arg for arg in argv for option in usb_prefixes)):
         raise ShellError("expected the Sony QEMU UART with USB disconnected")
+
+
+def wait_for_native_sd(guest):
+    deadline = time.monotonic() + 110
+    while time.monotonic() < deadline:
+        try:
+            output, rc = guest.cmd('test -n "$(pidof engine_host)" && '
+                                   'test -z "$(pidof im.elf)" && '
+                                   "busybox grep 'native SD ready' /tmp/eh.early.log")
+        except ShellTimeoutError:
+            continue
+        if rc == 0:
+            return output.decode(errors="replace")
+        time.sleep(2)
+    raise ShellError("native SD gate did not become ready; see /tmp/eh.early.log")
+
+
+def wait_for_continuation(guest, timeout):
+    # The guard can spend minutes checking and enrolling the card. Keep the
+    # UART available during that work. Only the completed guest exit status
+    # establishes whether its full startup contract passed.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status, rc = guest.cmd(f"if test -f {CONTINUE_STATUS}; "
+                                   f"then busybox cat {CONTINUE_STATUS}; fi")
+            if rc:
+                raise ShellError("cannot read the replacement continuation receipt")
+            result = status.strip()
+            if result:
+                if not result.isdigit():
+                    raise ShellError("invalid replacement continuation receipt")
+                output = command(guest, f"busybox cat {CONTINUE_LOG}").decode(errors="replace")
+                if result != b"0":
+                    raise ShellError(f"guard continuation failed ({result.decode()})\n{output}")
+                return output
+        except ShellTimeoutError:
+            continue
+        time.sleep(2)
+    raise ShellError(f"guard continuation returned no receipt after {timeout} s; see {CONTINUE_LOG}")
+
+
+def continue_guard(guest, arguments, timeout):
+    try:
+        command(guest, f'test ! -e {CONTINUE_STATUS} && test ! -e {CONTINUE_LOG} && {{ '
+                f'(sh /tmp/continue-replacement.sh{arguments}; result=$?; '
+                f'echo "$result" > {CONTINUE_STATUS}.next && '
+                f'busybox mv {CONTINUE_STATUS}.next {CONTINUE_STATUS}) '
+                f'</dev/null >{CONTINUE_LOG} 2>&1 & }}')
+    except ShellTimeoutError:
+        # A lost launch acknowledgment cannot tell us whether the job ran.
+        # Await its receipt without launching a second guard process.
+        pass
+    return wait_for_continuation(guest, timeout)
 
 
 def main():
@@ -113,16 +184,10 @@ def main():
         if args.launch:
             ui = "A5K_REPLACEMENT_UI=/android/a5k/ui.so " if args.ui else ""
             command(guest, f"{ui}sh /tmp/prepare-replacement.sh", timeout=45)
-            output = command(guest, "n=0; while [ \"$n\" -lt 30 ]; do "
-                             "busybox grep -q 'native SD ready' /tmp/eh.early.log && break; "
-                             "n=$((n+1)); busybox sleep 1; done; "
-                             "busybox grep 'native SD ready' /tmp/eh.early.log && "
-                             'test -n "$(pidof engine_host)" && test -z "$(pidof im.elf)"', timeout=40)
-            print(output.decode(errors="replace"), end="", flush=True)
+            print(wait_for_native_sd(guest), end="", flush=True)
             if args.continue_guard:
-                output = command(guest, f"sh /tmp/continue-replacement.sh{continue_args}",
-                                 timeout=160 if args.enroll else 120)
-                print(output.decode(errors="replace"), end="", flush=True)
+                print(continue_guard(guest, continue_args, 210 if args.enroll else 150),
+                      end="", flush=True)
     finally:
         guest.close()
 
