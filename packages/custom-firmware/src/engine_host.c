@@ -570,6 +570,17 @@ static int run_engine(int go) {
             }
         }
 #endif
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && defined(MEDIA_POWER_MANAGER_STARTUP)
+        if (!wait_for_sd_guard()) return 1;
+#endif
+#ifdef MEDIA_POWER_MANAGER_STARTUP
+        {
+            int (*media_power_init)(void) = (int (*)(void))resolve_sym(
+                "/usr/lib/libObj.so", "InfraMediaPwrMgr_init");
+            if (!media_power_init) return 1;
+            fprintf(stderr, "[media-power-test] init=%d\n", media_power_init());
+        }
+#endif
 #ifdef CAMERA_BACKGROUND_STARTUP
         {
             int (*camera_background_init)(void) = (int (*)(void))resolve_sym(
@@ -582,7 +593,7 @@ static int run_engine(int go) {
             fprintf(stderr, "  [camera] CameraBackground_init returned %d\n", rc);
         }
 #endif
-#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT)
+#if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && !defined(MEDIA_POWER_MANAGER_STARTUP)
         if (!wait_for_sd_guard()) return 1;
 #endif
 #ifdef APPFW_INIT

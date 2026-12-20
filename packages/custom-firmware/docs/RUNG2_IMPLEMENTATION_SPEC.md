@@ -5785,3 +5785,53 @@ and optical fidelity remain outside this comparison.
 The extracted stock files, per-container hashes, decoded JPEG
 samples and ARW strip inspection are in
 `state/recovery/goal-rung2-stock-capture-control/`.
+
+#### 7.49.119 Native media power worker and launcher lifecycle participants (2026-12-20)
+
+A separate pinned 8928368 stock run traced the launcher readiness
+send at im.elf `+0x91a4`: destination `0x920021`, command
+`0x92016e`, participant queue `0x920169`. On physical OFF, the
+launcher received `0x920143` with factor 7 and type 27. Its native
+inactivation dispatch called MediaPwrMgr, SyncAndroid and
+CameraBackground with argument 4, in that order. It received
+three `0x940122` completions, from `0x155` (SyncAndroid),
+`0xf8` (MediaPwrMgr), and `0x102` (CameraBackground).
+The last completion arrived about 11.1 wall seconds after the
+OFF callback. The launcher then sent `0x920144` with phase 1
+and its own participant identity.
+
+The stock trace continued through callbacks `0x92014b` and
+`0x92014d` with replies `0x920144` phase 2 and `0x92014e`
+respectively. The last `0x92014f` callback reached the native
+sleep routine at `+0x9fb4`, and QEMU reported suspended.
+A physical ON resumed that same stock boot. The launcher ran its
+resume callbacks and sent `0x920153`. It then processed
+`0x92015a`, activated CameraBackground, SyncAndroid and
+MediaPwrMgr, and sent `0x92015b` after activation. These
+participants and phase transitions form the scope of the
+launcher lifecycle owner.
+
+IMDB places `InfraMediaPwrMgr_init` before CameraBackground.
+The vendor routine is exported from libObj at `+0x728f7c`.
+The opt-in `MEDIA_POWER_MANAGER_STARTUP` invokes that routine
+in the same relative order. In the tested ARM build
+`5724560f0afadda47662e2111f97ed92`, the initializer returned 0
+and the core pointer at `+0x728a70` reached its real worker
+at `+0x728f6c`. A live `InfraMediaPwrMg` thread waited on
+its native futex. FuFsys remained mounted, the native shooting
+OSD and model scene bars were visible, channel 51 was programmed,
+and both the SD and NAND checksums matched their strict RAM
+guard-up hashes at exit. The real physical lever still reached
+the UPM init handler as in §7.49.117. The combined source
+orders this initializer after SD-guard readiness when that
+separate guard option is selected. The run used the RAM guard.
+
+The nonzero `openView(STLREC)` diagnostics in these root-view arms
+are incidental pointer values. Native `openView` at
+`+0x394a1c` queues the view event through `+0x394944`, then
+tail-calls `LkmGpxIF::UnsetMute`. That method returns the
+existing GPX `LkmBase` pointer if its mute byte is already
+clear. The captured scene and native view dispatch establish
+view progress independent of that return value.
+
+Evidence is retained under `state/recovery/goal-rung2-power/{fifth,sixth}/`.
