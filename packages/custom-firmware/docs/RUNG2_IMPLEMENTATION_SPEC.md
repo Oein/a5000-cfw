@@ -6439,6 +6439,16 @@ The physical NAND hash matched both pre-boot and guard-up,
 and both FAT copies, headers and the clean flush marker passed.
 Evidence is in `state/recovery/goal-rung2-native-enroll-capture/`.
 
+A cold boot of a copy of that card with the same binary entered
+shooting with 123 remaining shots and opened the custom gallery
+on the physical PLAY key. It indexed all five JPEG/ARW pairs
+as five visible entries. The first selection was the newest
+image, `100-6490`. Confirming it showed the full image. All ten
+media files were byte-identical to the previous run, both guard
+headers and FAT copies validated, the overlay marker was clear,
+and NAND matched pre-boot and guard-up after quit. Evidence is
+in `state/recovery/goal-rung2-native-enroll-cold-gallery/`.
+
 #### 7.49.132 — Start the custom UI from the running launcher loop
 
 The earlier replacement build could reach FuFsys, release its
