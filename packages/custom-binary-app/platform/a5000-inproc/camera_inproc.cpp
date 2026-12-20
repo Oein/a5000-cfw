@@ -669,6 +669,10 @@ public:
     // The marks the stock widgets show beside the exposure values (display/0016 s3): model, group and parameter are theirs.
     void readMarks(const char *rec, int mode, CameraState *out) {
         const bool movie = out->modeMark == MODE_MARK_MOVIE;
+        if (!movie && mode >= 1 && mode <= 4) {
+            unsigned char guide[4];
+            out->dialGuide = storeRead(0x01070916, guide) && guide[0] == 0;
+        }
         int v = 0, w = 0, u = 0;
         if (movie ? eng_->readModelParam("model/MOVIE_REC_MANUAL", 14, 0x215, &v) : eng_->readModelParam(rec, 30, 0x178, &v))
             out->steadyShot = v == 1 || v == 2;

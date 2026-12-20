@@ -122,6 +122,7 @@ struct CameraState {
     int  aspectRaw;                    // engine aspect value, -1 unknown
     bool spotArea;                     // the spot metering circle is shown
     bool exposureGuide;
+    bool dialGuide;
     bool liveViewEffectsOff;
     unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
     long stampMs;
@@ -137,6 +138,7 @@ struct CameraState {
         aspectRaw = -1; spotArea = false;
         panoDir = -1; panoWide = 0; sweepPermille = -1;
         exposureGuide = false;
+        dialGuide = false;
         liveViewEffectsOff = false;
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;

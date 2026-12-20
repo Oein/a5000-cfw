@@ -99,5 +99,22 @@ int main() {
     screen->draw(canvas, app);
     const int wbCentered = PANEL_W - 17 - gfx.textWidth(GF_UI_20, "4000K");
     checkLabel(canvas, gfx, GF_UI_20, wbCentered, 174, "4000K", rgb(255, 255, 255), true);
+    camera.state.has[SET_EXPOSURE_MODE] = true;
+    camera.state.v[SET_EXPOSURE_MODE] = 16;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_21, 51, 399, "P*", rgb(255,255,255), false);
+    camera.state.dialGuide = true;
+    const int modes[] = {16,18,17,19};
+    const char *labels[] = {"P*", "Av", "Tv", "Tv"};
+    for (unsigned i = 0; i < 4; ++i) {
+        camera.state.v[SET_EXPOSURE_MODE] = modes[i];
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        checkLabel(canvas, gfx, GF_OSD_21, 51, 399, labels[i], rgb(255,255,255), true);
+    }
+    screen->onAction(ACT_NAV_DOWN, 1, app);
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_21, 51, 399, "Av", rgb(255,255,255), true);
     delete screen;
 }

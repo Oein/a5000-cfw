@@ -554,6 +554,7 @@ public:
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
+        if (s.dialGuide && !s.capturing && !qbOpen_ && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
@@ -1346,6 +1347,21 @@ private:
         Color f = pct <= 20 ? rgb(255, 64, 64) : kWhite;
         int fw = (bw - 2 * inset) * pct / 100;
         if (fw > 0) c.fillRect(x + inset, y + inset, fw, h - 2 * inset, f);
+    }
+
+    void drawDialGuide(Canvas &c, const Gfx &g, const CameraState &s, const CameraModel &m) {
+        const Axis axis = static_cast<Axis>(activeAxis(s));
+        if (!m.adjustable(axis)) return;
+        const char *label = axis == AXIS_PROGRAM ? "P*" : axis == AXIS_APERTURE ? "Av" :
+                            axis == AXIS_SHUTTER ? "Tv" : axis == AXIS_ISO ? "ISO" : "EV";
+        const int cx = 34, cy = 392;
+        for (int y = -10; y <= 10; ++y) {
+            for (int x = -8; x <= 8; ++x) {
+                const int distance = 4 * x * x + 3 * y * y;
+                if (distance >= 120 && distance <= 280) c.setPixel(cx + x, cy + y, kWhite);
+            }
+        }
+        g.text(c, GF_OSD_21, cx + 17, cy + 7, label, kWhite);
     }
 
     void drawBottom(Canvas &c, const Gfx &g, const CameraState &s, App &app) {
