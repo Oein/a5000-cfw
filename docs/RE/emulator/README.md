@@ -70,7 +70,7 @@ saved a pair and suspended on both APL routes.
 | [RE_DISPLAY_SCANOUT.md](RE_DISPLAY_SCANOUT.md) | Display scan-out (VPH, AIF DMA, vsync IRQs, Rigel → VDF) |
 | [RE_GPU_P3D_CMD.md](RE_GPU_P3D_CMD.md) | DMP SMAPH-S30 P3D command lists and fixed-function registers |
 | [RE_GPU_P3D_SHADER.md](RE_GPU_P3D_SHADER.md) | DMP SMAPH-S30 shader unit (ISA, register files, upload) |
-| [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output). S87 values, cold restore and a paired virtual-TV Right-key test in native playback. |
+| [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output). S87 controls, paired native Right-key reception, and moving MP4 playback across HDMI attach. |
 | [RE_UI_BRINGUP.md](RE_UI_BRINGUP.md) | What gates the first OSD frame: im.elf "a" → Rigel/EGL → VDF |
 
 ## Input, dial, clock, lens and audio

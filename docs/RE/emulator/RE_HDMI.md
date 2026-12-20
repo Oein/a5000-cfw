@@ -523,3 +523,13 @@ Physical Off and On selections disabled and restored reception,
 and lever OFF from the re-enabled state preserved NAND and the SD
 store. The [replacement replay](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749148--native-hdmi-remote-control-in-the-replacement)
 records the tested build, setting, power lifecycle and media audit.
+
+Active movie playback also continued when the modeled HDMI cable was attached.
+The native LCD player was already moving the marker in the existing
+105-frame MP4 when the 4K-capable EDID was offered. VPH ch52 supplied
+1920 × 1080 external output from a 0x5C0-byte by 1080-row Movie
+plane. Fourteen distinct central video crops and the advancing
+external elapsed time established motion independently of the
+thumbnail. Playback completed and returned to that movie's native
+Play screen. See
+[replacement §7.49.151](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749151--native-mp4-playback-continues-across-hdmi-attach).

@@ -7387,3 +7387,36 @@ both headers and the flush marker passed again. The unguarded
 cold UART bulk read timed out. The property observation comes
 from the fresh guarded session. See
 `state/recovery/goal-rung2-native-selfie-cold/`.
+
+#### 7.49.151 — Native MP4 playback continues across HDMI attach
+
+The combined ARM build `e3fb2ee1d6834e8221156f90b03cd72b`
+ran through shipped FAT32 guard continuation on QEMU
+`e4e6a5e33003db8492b092f77c4fd9c5`. The existing §7.49.121
+clip `MAH06491.MP4` was 3.5035 seconds with 105 H.264 frames.
+Physical PLAY opened the custom index. Two physical OK presses
+opened the item and handed it to native single playback. The third
+OK press started playback. An LCD-only run confirmed motion
+and returned to the native Play screen.
+
+On replay, the 640 × 480 LCD captured the moving marker and the
+active playback bar before HDMI attach. The first 1920 × 1080
+external sample arrived 1.48 seconds of host time after attach.
+The external elapsed time advanced from 0:00:01 to 0:00:02.
+Across 16 active 1080p captures, the central video region above
+the playback OSD had 14 distinct hashes, with the model marker
+moving across columns 773–1064. TX status was `0x06`, the line
+size was `0x04380780`, and VPH ch52 read a 0x5C0-byte by
+1080-row Movie plane. At clip end, the native 4K-compatible TV
+notice appeared briefly and the external view returned to the Play
+control for the same MP4.
+
+The guard remained UP with the original nonce, clean markers,
+no departures and a watcher heartbeat under one second before
+power-off. USB and Format were idle. With HDMI still attached,
+physical lever OFF reached QEMU suspension and the board dropped
+DDR through NOHOT. NAND matched the pre-boot hash at guard
+activation, suspend and quit. All 12 original media entries were
+byte-identical, both FATs and both guard headers validated, and
+the overlay flush marker was clear. Evidence is in
+`state/recovery/goal-rung2-native-hdmi-moving/`.
