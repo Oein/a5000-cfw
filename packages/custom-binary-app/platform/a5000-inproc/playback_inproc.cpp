@@ -82,6 +82,7 @@ struct Entry {
     bool movie, raw, dead;          // dead = deduped (ARW hidden behind a JPG)
     // lazily filled by info():
     bool   meta;
+    bool   panorama;
     long   mtime;                   // 0 = not read yet (only movies and their neighbours need it)
     int    w, h;
     unsigned size;
@@ -96,6 +97,7 @@ struct JpegMeta {
     unsigned       thO, thL; // IFD1 thumbnail: offset (TIFF-relative) + length
     unsigned       pvO, pvL; // full-screen preview JPEG: file offset + length, 0 = none
     unsigned       exW, exH; // EXIF PixelXDimension / ImageWidth
+    bool           panorama;
     char           date[20]; // "YYYY:MM:DD HH:MM:SS" or ""
 };
 
@@ -106,12 +108,26 @@ static unsigned rd32(const unsigned char *p, bool be) {
               : ((unsigned)p[3] << 24) | (p[2] << 16) | (p[1] << 8) | p[0];
 }
 
+static bool sonySweepPanorama(const unsigned char *note, unsigned size, bool be) {
+    static const char header[] = "SONY DSC \0\0\0";
+    const unsigned headerSize = sizeof header - 1;
+    if (size < headerSize + 2 || memcmp(note, header, headerSize)) return false;
+    unsigned entries = rd16(note + headerSize, be);
+    if (entries > (size - headerSize - 2) / 12) return false;
+    const unsigned char *field = note + headerSize + 2;
+    for (unsigned i = 0; i < entries; ++i, field += 12) {
+        if (rd16(field, be) == 0xb041 && rd16(field + 2, be) == 3 && rd32(field + 4, be) == 1)
+            return rd16(field + 8, be) == 34; // Sony ExposureMode: Sweep Panorama.
+    }
+    return false;
+}
+
 // Parse one IFD at buf[ifd] (tiff base = buf[0], length n). Collects, where present:
 //  thumbnail (0x0201/0x0202), Exif sub-IFD ptr (0x8769), date (0x9003/0x0132),
 //  dims (0xA002/0xA003 PixelXY, else 0x0100/0x0101 ImageWidth/Length). Returns next IFD.
 static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
                         JpegMeta *m, unsigned *exifSub) {
-    if (ifd + 2 > (unsigned)n) return 0;
+    if (ifd > (unsigned)n || (unsigned)n - ifd < 2) return 0;
     unsigned cnt = rd16(buf + ifd, be), e = ifd + 2;
     for (unsigned i = 0; i < cnt; i++, e += 12) {
         if (e + 12 > (unsigned)n) return 0;
@@ -121,6 +137,12 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
             case 0x0201: m->thO = rd32(vp, be); break;
             case 0x0202: m->thL = rd32(vp, be); break;
             case 0x8769: if (exifSub) *exifSub = rd32(vp, be); break;
+            case 0x927C: {
+                unsigned note = rd32(vp, be);
+                if (typ == 7 && note <= (unsigned)n && num <= (unsigned)n - note)
+                    m->panorama |= sonySweepPanorama(buf + note, num, be);
+                break;
+            }
             case 0xA002: m->exW = (typ == 3) ? rd16(vp, be) : rd32(vp, be); break;  // PixelXDimension
             case 0xA003: m->exH = (typ == 3) ? rd16(vp, be) : rd32(vp, be); break;  // PixelYDimension
             case 0x0100: if (!m->exW) m->exW = (typ == 3) ? rd16(vp, be) : rd32(vp, be); break; // ImageWidth
@@ -144,6 +166,7 @@ static void parseExif(JpegMeta *m) {
     const unsigned char *t = m->app1 + 6; int tn = m->app1len - 6;
     if (tn <= 8) return;
     bool be = (t[0] == 'M');
+    if ((be && t[1] != 'M') || (!be && (t[0] != 'I' || t[1] != 'I')) || rd16(t + 2, be) != 42) return;
     unsigned ifd0 = rd32(t + 4, be), exifSub = 0;
     unsigned ifd1 = exifIfd(t, tn, ifd0, be, m, &exifSub);   // IFD0 (dims/date may be here)
     if (m->thL) { m->pvO = m->thO; m->pvL = m->thL; m->thO = m->thL = 0; }   // ARW: IFD0 names the preview
@@ -330,7 +353,7 @@ public:
         e->w = en.w; e->h = en.h; e->size = en.size;
         e->year = en.year; e->mon = en.mon; e->day = en.day;
         e->hour = en.hour; e->min = en.min; e->sec = en.sec;
-        e->movie = en.movie; e->raw = en.raw; e->prot = false;
+        e->movie = en.movie; e->raw = en.raw; e->prot = false; e->panorama = en.panorama;
         e->durationSec = 0;
         return true;
     }
@@ -619,6 +642,7 @@ private:
         if (fd < 0) return;
         JpegMeta m; streamJpeg(fd, &m);
         int w = m.exW ? (int)m.exW : m.sofW, h = m.exH ? (int)m.exH : m.sofH;
+        e.panorama = !e.raw && m.panorama;
         if (w > 0) { e.w = w; e.h = h; }
         if (m.date[0]) {
             int Y, M, D, hh, mm, ss;

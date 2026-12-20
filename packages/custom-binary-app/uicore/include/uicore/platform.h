@@ -168,7 +168,7 @@ struct MediaEntry {
     int      w, h;          // original pixel size (0 = unknown)
     unsigned size;          // bytes
     int      year, mon, day, hour, min, sec;
-    bool     movie, prot, raw;
+    bool     movie, prot, raw, panorama;
     int      durationSec;   // movies
 };
 struct MediaImage { int w, h; u8 *px; };    // RGBA8888, w*h*4 bytes

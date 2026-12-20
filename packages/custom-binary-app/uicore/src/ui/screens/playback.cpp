@@ -8,7 +8,7 @@
 //   - Input = abstract actions only: NAV_* / DIAL_MAIN_* move, CONFIRM opens / info, BACK or PLAYBACK or MENU
 //     leave (single -> grid -> exit), ZOOM_T opens the single view from the grid, DELETE.
 // Media comes through the Platform Media interface (list + scaled load -> RGBA); no decoding/file code here.
-//   - Movie OK, ZOOM_T in the single view, and DELETE when the platform cannot delete open the stock screens.
+//   - Movie and panorama OK, ZOOM_T in the single view, and DELETE without write access open stock screens.
 // Not yet (follow-ups, see README): own zoom + pan, opening the stock screen at the selected file, EXIF
 // exposure data, async thumbnail decode on the device.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
@@ -144,7 +144,7 @@ public:
                 case ACT_NAV_UP: case ACT_ZOOM_W: case ACT_BACK: grid_ = true; infoOn_ = false; break;
                 case ACT_CONFIRM: {
                     MediaEntry e;
-                    if (m && m->info(pidx(n), &e) && e.movie)
+                    if (m && m->info(pidx(n), &e) && (e.movie || e.panorama))
                         toStock(app, m, n, 0, 0, stockView(m, n));   // stock single playback
                     else infoOn_ = !infoOn_;
                     break;
@@ -381,9 +381,10 @@ private:
             else         infoLine(line, sizeof line, e, n);
             g.text(c, GF_UI_20, 10, 25, line, kWhite, true);
         }
-        const char *h = grid_ ? "방향/다이얼 선택   OK 보기   재생 나가기"
-                              : (ok && e.movie ? "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기"
-                                               : "좌우 이동   위 인덱스   OK 정보   T 확대   삭제   재생 나가기");
+        const char *h = "좌우 이동   위 인덱스   OK 정보   T 확대   삭제   재생 나가기";
+        if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
+        else if (ok && e.movie) h = "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기";
+        else if (ok && e.panorama) h = "OK 스크롤   좌우 이동   위 인덱스   삭제   재생 나가기";
         g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, true);
     }
 

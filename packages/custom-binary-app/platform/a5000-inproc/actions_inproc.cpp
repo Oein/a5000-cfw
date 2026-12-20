@@ -299,7 +299,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             int g = -1, code = -1, mode = -1, folder = 0, item = 0;
             int fields = arg ? sscanf(arg, "%d:%d:%d:%d:%d", &g, &code, &mode, &folder, &item) : 0;
             bool gallery = fields == 5 && mode >= 0 && mode <= 2 && folder > 0 && item > 0;
-            bool single = gallery && g == 0 && code == 0 && mode != 0;
+            bool single = gallery && g == 0 && code == 0;
             if (!eng || !eng->ok() || !(single || pbCodeKnown(g, code)) || (fields != 2 && !gallery))
                 return SA_UNSUPPORTED;
             if (gallery) {
