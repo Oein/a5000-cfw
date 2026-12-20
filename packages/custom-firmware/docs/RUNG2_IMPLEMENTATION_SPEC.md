@@ -5835,3 +5835,67 @@ clear. The captured scene and native view dispatch establish
 view progress independent of that return value.
 
 Evidence is retained under `state/recovery/goal-rung2-power/{fifth,sixth}/`.
+
+A repeat stock shutdown traced the symbol names passed by the
+IMDB phase iterator to the native call helper at im.elf
+`+0xac28`. The initial suspend callbacks ran in this order:
+
+```text
+dig_level_sus
+HapiLib_Sus
+ScalarDaemon_Sus
+input_servant_sus
+SyncAndroid_sus
+infra_lanc_sus
+infra_dial_sus
+geo_sus
+infra_sircs_sus
+compass_sus
+infra_hotshoe_sus
+gps_sus
+rsrc_hotshoe_sus
+gps_rsrc_sus
+InfraNetDeviceInfo_Sus
+infra_tp_sus
+infra_indctr_sus
+netservice_sus
+InfraMediaDetect_Suspend
+WlanAdjust_Sus
+InfraEyeFiControl_Suspend
+wlanResource_sus
+infra_nfc_sus
+infra_airplane_mode_sus
+CEC_sus
+mcmn_suspend
+HDMI_sus
+InfraMediaConfig_Suspend
+Hotplug_Suspend
+UsbControl_Suspend
+senser_sus
+InfraAvbbc_Sus
+UsbBusPower_Suspend
+udate_sus
+```
+
+The on-demand saver exited between the two phases. The user
+suspend callbacks were `Selector_sus`, `uxengine_sus`,
+`DDSUserSus`, `gs_sus`, `grm_sus`, `jiritsu_sus`,
+`infra_input_sus`, `ABT_sus`, `KikiLogGenerator_sus` and
+`odl_sus`. The stock monitor reached suspended and the SD hash
+matched after quit. Trace and post-quit hashes are under
+`state/recovery/goal-rung2-power/seventh/`.
+
+The launcher registers `0x920169` at `+0x9c9e` with
+the sync callback `+0x95b1`, which forwards ordinary UPM
+lifecycle commands onto launcher queue `0x94016a`. Its
+worker at `+0xa06c` handles the phases. The replacement's
+queue service currently releases those async payloads after
+tracing them and is a separate part of the lifecycle gap.
+The stock Android suspension callback communicates with its
+Android service and writes an Android backup. Its resume
+fallback formats `/dev/nflasha17` when the expected backup
+files are absent. The bare replacement's tmpfs Android
+directory has different ownership and contents. Its lifecycle
+roster must describe the components initialized by the
+replacement profile.
+
