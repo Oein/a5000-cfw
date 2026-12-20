@@ -1537,8 +1537,24 @@ after selecting `ll`, `hl`, `lh`, and `hh` respectively.
 An invalid `lg` request left both channels at 1023. Selecting
 `ll` restored both to 384. A matching relink on the known
 `8928368` reference also reached native shooting and exposed
-the SD filesystem. The four-way checks verify the modeled ADC
-input and readback. Four-way capture metadata and physical sensor
-calibration remain separate checks.
+the SD filesystem.
+
+In the full-build replay, the stock firmware accepted five
+separate shutter presses in M with the electronic kit-lens
+fixture. From the same running camera, the monitor drove
+`ll → hl → hh → lh → ll` with each selection confirmed at the
+ADC. The camera saved 2, 2, 2, 3, and 2 JPEG/ARW pairs
+respectively. All JPEGs decoded strictly, and LibRaw unpacked all
+ARWs at 5504 × 3656. The JPEG Exif Orientation sequence was
+`1 → 6 → 3 → 8 → 1` in the same groups. At the final low/low
+selection the native quadrant byte at physical `0x83E75216`
+returned to zero.
+
+The stock power lever reached native suspension with factor 7
+and retained DDR. After quit, both FAT32 copies agreed and
+all four seeded media files remained byte-identical. The test
+establishes the firmware's digital orientation response. The
+stimulus magnitudes specify model inputs instead of a measured
+transfer curve for the physical sensor.
 
 Artifacts are in local `goal-emure-orientation/`.

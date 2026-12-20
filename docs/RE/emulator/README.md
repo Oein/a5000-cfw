@@ -45,7 +45,7 @@ saved a pair and suspended on both APL routes.
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
 | [RE_INTERMITTENT_FAULTS.md](RE_INTERMITTENT_FAULTS.md) | Power-off stall, lost shutter and panorama strip retries. The VFX classification fix restores Wide/Up save and suspend on stock and guarded CFW. |
 | [RE_SA_DSP.md](RE_SA_DSP.md) | SA DSP manager protocol, Apollo motion and JPEG completion. Opt-in scene models saved native panoramas on stock and guarded CFW. |
-| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0, including doorbell commands, encode/strip/sort/decode buffers, SPICA interrupts and the HLE encoder/decoder. §8 verifies guarded RAW-only and 16:9 Fine M/S captures. §9 fits the scene-backed Fine S thumbnail and compares actual SPICA and JPEG transport for S22 Off and High Contrast Mono. The MakerNote changes while scene-backed effect rendering remains open. §10 identifies the unmodeled native HDR CamCore prepass. §11 verifies all four orientation ADC input pairs. |
+| [RE_SA_JPEG.md](RE_SA_JPEG.md) | JPEG codec on SA0, including doorbell commands, encode/strip/sort/decode buffers, SPICA interrupts and the HLE encoder/decoder. §8 verifies guarded RAW-only and 16:9 Fine M/S captures. §9 fits the scene-backed Fine S thumbnail and compares actual SPICA and JPEG transport for S22 Off and High Contrast Mono. The MakerNote changes while scene-backed effect rendering remains open. §10 identifies the unmodeled native HDR CamCore prepass. §11 verifies all four orientation ADC input pairs and native JPEG Exif values from 11 saved JPEG/ARW pairs. |
 
 ## Sensor, live view, capture and playback
 | Report | One-line status |
