@@ -13,8 +13,8 @@ maps NAND demand before final SD disk registration.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.
-The [native key replay](<input/0005. native-keys-and-jog-dispatch.md>)
-verified ordinary stock key and jog delivery through the view filter.
+The [native key and stock launcher replay](<input/0005. native-keys-and-jog-dispatch.md>)
+verified key and jog delivery through the native view filter and Android evdev.
 The [firmware system-sound replay](emulator/RE_AUDIO.md#47-firmware-dispatch-of-af-lock-and-electronic-shutter-pin-sounds)
 tracked AF-lock and shutter sample spans into the dedicated AudioIp PIN trigger.
 The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-level-request-ids-and-internal-delivery>)
