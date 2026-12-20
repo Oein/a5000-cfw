@@ -118,12 +118,12 @@
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · selected REC folder cold recall · repeat folder creation with 15 pairs</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
-<text x="181" y="1029" fill="#e6edf3" font-size="12">Gallery panorama scroll · Digital ×4 AF · matched HDMI AF marks · time-zone and DST cold recall</text>
+<text x="181" y="1029" fill="#e6edf3" font-size="12">Aligned exposure scales · four DISP layouts · gallery orientation · matched HDMI AF marks</text>
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1071" fill="#e6edf3" font-size="12">FAT32/exFAT guard · native enrollment and cold reentry · HDMI MP4 and CEC · selected-file zoom</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · input/0005 · sensor/0001 · movie/0003 · focus/0004 · replacement spec</text>
+<text x="181" y="1071" fill="#e6edf3" font-size="12">FAT32/exFAT guard · cold reentry · HDMI MP4 and CEC · selected-file zoom · native panorama capture</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · display/0016 · input/0005 · sensor/0001 · movie/0007 · replacement spec</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>
