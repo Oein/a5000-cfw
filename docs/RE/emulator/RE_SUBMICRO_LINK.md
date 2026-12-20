@@ -357,7 +357,33 @@ in the stale part.
 50.05 ms. So one job in three gets its slot B in time and two wait for the next V, and the pattern drifts against the V count [I]. By §1.4 the micro answers
 every slot A, which is once per V. That makes it an emulator fault [I].
 
-**Fix written, not tested.** The strobe follows each slot A by 1 ms, with the 50 ms as a fallback. It is not in the tree.
+**Slot-A-triggered strobe.** The candidate starts the rising edge 1 ms after each standalone
+128-byte slot A while the periodic strobe is low and the command link is idle. It retains
+the periodic fallback and the existing wake guard. The 1 ms delay is a model choice. The
+physical camera's delay has not been measured.
+
+The stock M-mode trial on `qemu.vc1` (SHA-256 prefix `9ee015c4`) traced 6,753 V with 60
+wheel steps. After the gate first became active at about frame 490, all 51 complete
+120-frame windows from frame 600 through 6719 had zero duplicates and zero missing
+frames. Each of the 12 remainders had 10 job runs per window. There was one duplicate
+in the earlier gate-inactive startup. The step counter advanced from 0 to 60. The 38
+actual shutter changes all appeared in the notice, with up to 0.417 s between the first
+monitor samples of the new value and notice. Steps at the end of the range have no
+change to report. The trace and monitor samples are in `emu-track/still2/ev/vc1*` under
+emulator recovery.
+
+Two stock regressions completed on the same candidate with zero failures each.
+The first exercised one suspend and HOT wake (329 s). A separate five-cycle run
+completed every HOT wake and passed USB MTP, SD removal and reinsertion, capture,
+playback and the final guest shell check. Logs are `reg-vc1.log` and `reg-vc1-n5.log`
+in the same evidence directory.
+
+The P single-drive sequence produced 40 JPEG/ARW pairs in one guest. The host
+harness received SIGTERM during release 36. The guest stayed up and finished
+that pair. The harness then sent the final four releases in the live guest.
+Offline inspection decoded all 40 JPEGs at 5456 × 3064 and unpacked all 40 RAW
+images at 5504 × 3656, with both previews decoding. See `vc1-p40.log` and
+`vc1-p40-media.log`.
 
 ## Appendix — IRQ-133 (p0.12) rate observed at runtime (2026-12-08, Linux emu + guest shell)
 

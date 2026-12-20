@@ -39,7 +39,7 @@ saved a pair and suspended on both APL routes.
 |---|---|
 | [RE_AVCAM_IRQ_BOOT.md](RE_AVCAM_IRQ_BOOT.md) | av-cam interrupts, early task graph, sub-micro link (static) |
 | [RE_USERLAND_SUBCPU.md](RE_USERLAND_SUBCPU.md) | Cold-boot userland, av-cam (LIRO) and the "sub-CPU" side |
-| [RE_SUBMICRO_LINK.md](RE_SUBMICRO_LINK.md) | av-cam ⇄ sub-micro link — transport layer. Section 7: why the shutter notice `0x2014` goes stale (fix not tested) |
+| [RE_SUBMICRO_LINK.md](RE_SUBMICRO_LINK.md) | av-cam ⇄ sub-micro link — transport layer. Section 7: slot-A-triggered strobes restored timely shutter notices in a stock M-mode trial |
 | [RE_ENGINE_TICK.md](RE_ENGINE_TICK.md) | Engine frame tick → sub-micro → UI startup |
 | [RE_ENGINE_OOPS.md](RE_ENGINE_OOPS.md) | av-cam task-113 NULL `memcpy` oops |
 | [RE_ENGINE_STABILITY.md](RE_ENGINE_STABILITY.md) | Nondeterministic engine failures: sensor power-on + NULL call |
@@ -97,7 +97,7 @@ saved a pair and suspended on both APL routes.
 | [RE_WIFI.md](RE_WIFI.md) | Wi-Fi (Atheros AR6003 on SDIO): RE and emulation spec |
 | [RE_GUEST_SHELL.md](RE_GUEST_SHELL.md) | Guest root shell and file transfer while the stock UI runs |
 | [RE_MOVIE_STANDBY.md](RE_MOVIE_STANDBY.md) | Why Movie standby was almost frozen: the mode dial photos made the LDEC model decode each stream many times and the virtual clock fell behind. First MENU 53 s → 5.5 s. Section 6: why recordings failed (event order, V period, SD write time, sound with Audio Recording Off) and the fixes |
-| [RE_SCENE_MODE_STILLS.md](RE_SCENE_MODE_STILLS.md) | Why a still in single drive never finished (Portrait and most scenes): the CCNR filter path had no completion. Merged and on by default. Section 6: the two faults behind the lost stills (a strip that nobody started, and the lens link) |
+| [RE_SCENE_MODE_STILLS.md](RE_SCENE_MODE_STILLS.md) | Single-drive and lens fixes. Section 8: guarded release CFW saved stills in all 15 ordinary modes. All four Movie modes showed the same still-capture warning as stock. |
 
 ## Hardware / provenance references
 | Report | One-line status |

@@ -45,6 +45,7 @@ docs/
 ```
 
 ## 상태
+- **에뮬레이터 보호 모드**. 릴리스 CFW로 일반 정지 사진 모드 15개에서 모두 파일을 저장했습니다. 후속 검증에서 선택한 AVCHD 재생, 단일 촬영, 콜드 부팅 후 보존을 확인했고, 두 보호 세션에서 각각 NAND 해시가 일치했습니다. [검증 결과](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
 - **트랙 B route-b**: 실기에서 렌더·메뉴·입력·카메라읽기(촬영 중) 동작. 현재 과제 = present 반응성(캐시드 매핑), 뷰모드별 오버레이 가시성. → [`packages/custom-binary-app/STATUS.md`](packages/custom-binary-app/STATUS.md)
 - **역설계**: 디스플레이/카메라/설정/입력/메뉴/SDCom/부팅/이미징 등 카테고리별 정리. → [`docs/RE/README.md`](docs/RE/README.md)
 

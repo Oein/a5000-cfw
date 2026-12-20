@@ -43,6 +43,7 @@ docs/
 ```
 
 ## Status
+- **Guarded emulator**: the release CFW saved stills in all 15 ordinary shooting modes. A follow-up run verified selected AVCHD playback, single-drive capture and cold retention with the NAND hash preserved in both guarded sessions. [Test results](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md)
 - **Track B route-b**: render, menu, input, and camera read (while shooting) work on the real device. Current tasks = present responsiveness (cached mapping), per-view-mode overlay visibility. → [`packages/custom-binary-app/STATUS.md`](packages/custom-binary-app/STATUS.md)
 - **Reverse engineering**: organized per category — display / camera / settings / input / menu / SDCom / boot / imaging, etc. → [`docs/RE/README.md`](docs/RE/README.md)
 

@@ -195,3 +195,43 @@ Scripts and logs are in `packages/emulator/state/recovery/emu-track/still2/` (no
 | `order.py QLOG` | counts the arming orders and the lens overlaps in such a trace |
 
 `nav.py` selects a mode by comparing the dial picture with a reference. A fixed number of key presses sometimes missed.
+
+## 8. Guarded CFW on the final still build
+
+The single-drive fix was checked from the release CFW with the `qemu.st2` emulator.
+The camera's center-key mode grid selected all 15 ordinary still modes, and the
+dial Backup value was read after each change. The CFW drive picker selected
+Single in P and the mode carried it through P/A/S/M and both autos. The
+mode-specific drive defaults applied in the scenes. The test used the synthetic
+picture and the card fixture's RAW+JPEG configuration.
+
+| Modes | New files reported by guest |
+|---|---|
+| P, A, S, M, Intelligent Auto, Superior Auto | One JPEG and one ARW each |
+| Portrait, Landscape, Macro, Night Portrait, Night View, Sunset | One JPEG and one ARW each |
+| Sports Action | Two JPEG/ARW pairs from one held press |
+| Anti Motion Blur, Hand-held Twilight | One JPEG each |
+
+The CFW gallery showed 19 entries (16 new stills, two seeded stills and one
+seeded clip). The selected newest entry, `100-6504`, matched the Sunset shot.
+The launcher reported guard UP and re-sync complete before capture. The base
+NAND SHA-256 matched at guard-up, suspension and after QEMU quit. The offline
+FAT32 audit found 16 new JPEGs and 14 new ARWs. All JPEGs decoded without
+errors at 5456 × 3064, and all ARWs unpacked successfully at 5504 × 3656 with
+both embedded JPEG previews decoding without errors. These final file sizes
+and counts came from the offline card, after the guest flushed it.
+
+The stock and CFW fixtures were on separate monitor and shell ports. On the
+CFW fixture the initial image-database dialogs reported ready flag 6, which
+the local walk's readiness script does not recognize. The two visible dialogs
+were confirmed, after which the flag changed to 2 and the launcher continued.
+
+### Movie standby
+
+All four Movie exposure modes (P, A, S and M) showed the stock warning that
+stills cannot be taken in Movie mode. This was observed on both the CFW and
+stock with the same 900 ms full shutter press. No new JPG or ARW appeared
+during 20 seconds of polling per mode. The offline stock filesystem also
+contained only its original two JPEG/ARW pairs. On the CFW, the Shoot Mode
+row in the menu was used to reopen the grid in Movie standby. Each warning
+had to be acknowledged before returning to the menu.
