@@ -1384,10 +1384,9 @@ All 59 path-A starts logged the same tuple for offsets
 The first path-B start logged `+0x24=0` in the cold Off
 capture and `0x300` in the later Mono capture. The latter is
 also the last value observed across Off's path-A starts.
-This order leaves carryover as a candidate explanation, so
-the difference does not identify an effect control. The SA0
-JPEG operation types, dimensions and scan sizes matched in
-both capture windows.
+The reverse-order replay below ties the observed value to capture
+order across the two sessions. The SA0 JPEG operation types,
+dimensions and scan sizes matched in both capture windows.
 
 The lever reached native suspend before quit. The offline
 FAT32 mirrors agreed and all four seeded media files matched
@@ -1397,17 +1396,59 @@ the Sony MakerNote field `0x200E` read 0 for Off and 13 for
 Mono. The original scene supplied to the encoder remained
 fixed across the pair.
 
-These sampled transport fields leave the selection-to-pixel
-path unresolved. A receiver trace should correlate the native
-effect control with the configuration consumed by a processed
-image producer, then sample that producer's output before
-JPEG on the two selections. Trace and card audits are under
-`state/recovery/goal-s22-upstream-effects/`.
+Trace and card audits are under `state/recovery/goal-s22-upstream-effects/`.
 
 The patched binary (`225ab747…`) also completed the stock default-scene
 regression with zero failures in 345 seconds. The run covered a HOT
 wake, MTP, SD removal and reinsertion, two JPEG/ARW pairs and playback.
 The log is under `goal-scene-thumbnail-stock-regression/`.
+
+### S22 selector reaches the native per-shot settings
+
+A fresh stock `225ab747…` guest captured High Contrast Mono first,
+then Effect Off, at Fine S, 16:9, Single drive. Both selectors were
+chosen with physical menu input. Read-only instruction probes traced
+selection to the LIRO receiver and then to the native capture settings.
+
+- `libObj+0x3d7528` prepares ObjCamera category `0x3100`, message
+  `0x75f6`. The dispatch path maps parameter `0x2b3` to model ordinals
+  `640` for Mono and `633` for Off through `libObj+0x3b6390`, then
+  sends Obj command `0x9754` through `libObj+0x3f0fa4`.
+- `libObj+0x878cb4` serializes a 20-byte LIRO category 5, command
+  `0x409a` packet. The post-send probe at `libObj+0x9a6a18`
+  recorded header bytes `05 00 9a 40` and selector byte `07` or
+  `00` at payload offset `+0x08`.
+- LIRO dispatch descriptor `0x43eb0410` points to the Thumb receiver
+  at `0x437618c8`. It writes the selector to template
+  `0x43d800b4 + 0xa4` and passes the template to `0x437c26cc`.
+  The applied-state store at `0x43753818` writes the same selector
+  to `0x43d7ebcc + 0x1c`. Both chains appeared in the probes.
+- The shutter copy at `0x437c2866` copied `0x53c` bytes from
+  `0x43d800b4` to `0x43dbdbc4` for both exposures. Post-shot guest
+  reads of the template field `0x43d80158`, applied field
+  `0x43d7ebe8`, and per-shot field `0x43dbdc68` yielded `07` at all
+  three locations for Mono and `00` at all three for Off.
+
+The first SPICA path-B start read `+0x24=0` for Mono, first in this
+session, and `0x300` for Off, second in this session. The earlier
+Off-first session gave the same sequence with the effect order reversed.
+The 119 ordered SPICA AIF transfers matched after address normalization,
+and both exposures used the same SA0 JPEG operation sequence. Probes at
+the Original filter entry points `0x43a1373e`, `0x43a1341e`,
+`0x43a137ce`, shared job `0x43a066d2`, Quick entry points
+`0x43a13d7a`, `0x43a13a1a`, and VEF entry points `0x4368ae7c`,
+`0x4368aea0`, `0x4368b5a0`, `0x4368b4d4`, `0x4368c51c` produced
+no hits in this replay.
+
+After native lever suspend, both FAT32 mirrors agreed and all four
+seed files matched their sources. `_DSC6488.JPG` (Mono) and
+`_DSC6489.JPG` (Off) were each 2,719,744 bytes. Both decoded strictly
+at 2736 × 1536, with identical RGB and MakerNote `0x200E` values 13
+and 0 respectively. The supplied RGB fixture still feeds the JPEG
+encoder, so this replay establishes selection through capture settings.
+The consumer of the per-shot selector and its output plane remain
+unidentified. Traces, field reads and the offline audit are under
+`state/recovery/goal-s22-native-effect-route/`.
 
 ## 10. Auto HDR exposure and RAW transport
 
