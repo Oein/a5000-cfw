@@ -6752,6 +6752,78 @@ enrollment-only and shutdown-only outputs were byte-identical to
 the previously verified builds. Evidence is in
 `state/recovery/goal-rung2-power/twenty-first/`.
 
+#### 7.49.138 The native idle timer and guarded power-session boundary
+
+The paired idle test used Sony QEMU 8928368, kit lens, P mode,
+bars and disposable copies of the same populated SD fixture.
+Stock used its Setup menu. The replacement used the current
+custom UI and the same native backing parameter. The one-minute
+setting was checked using the existing read-only Backup command
+(`0x01070030 = 3c000000`). Host input stopped after closing each
+menu.
+
+Stock's `UTIMER2` thread called `k_upm_mss_apo_cb` with
+`0x920205(2,60,...)`. UPM accepted
+`0x920141(8,26,33)`, normalized it to factor 8/type 27/next 33
+and sent `0x920143` to AppFw. AppFw sent input invalidation
+`0x92014a` and phase-1 `0x920144` as queue `0x920168`.
+The stock launcher ran its native inact stage with mode 4 and
+returned phase 1 after the three native participants completed.
+It then handled `0x92014b`, `0x92014d` and `0x92014f`, entering
+`cxd90014_pm_enter` in im.elf. The sub-micro reported factor 8,
+stay off and wake mask `81 ff fe`. A physical shutter wake kept
+DDR (`sus_error=0`), resumed the same kernel and im.elf PID, and
+ran the UPM resume and activation phases.
+
+On the exact §7.49.137 replacement ARM host, S84 initially read
+back native group 132 raw 3 while native Backup still showed
+300 seconds. Without another input or save, Backup began reading
+60 seconds. The native timer then fired
+`0x920205(2,60,...)`; UPM and AppFw followed the same factor 8
+request and AppFw completed its inactivation. The mechanical-only
+launcher reported `unsupported or unguarded off request 8/27`.
+QEMU stayed running, with the strict guard UP. The actual
+timer and the launcher admission boundary are independent.
+
+The on-card Backup still held 300 seconds after this timer test.
+An ordinary guarded `bk.elf s` reported completion, and offline
+extraction of the logical overlay then read `3c000000` at
+`0x01070030`. This distinguishes the asynchronous native Backup
+update from the subsequent save to SD. The on-guest store
+footprint table only verifies values. Its two older S84 entries
+do not determine which UI values the firmware stores. The
+protected NAND and existing twelve media files matched through
+quit, and the FAT mirrors and flush marker passed.
+
+A separate scratch ARM target (MD5
+`9f218b8f1a9c6a07ad0aab42d7d37dc7`) admitted factor 8 only with
+warm type 27 and next boot 33. It kept the current guard,
+owner checks and callbacks. Fresh enrollment, native AutoRepair
+and real captures preceded the same native one-minute setting.
+The scratch trace recorded the real timer and the AppFw phase,
+then UPM phase-1 and phase-2 `0x920144` and `0x92014e` from
+the launcher queue `0x920169`. The kernel entered
+`cxd90014_pm_enter` in EngineHost and the board powered down with
+factor 8 and wake mask `81 ff fe`. The scripted poll expired
+before the last transition. An independent HMP read confirmed
+`paused (suspended)` before the protected audit.
+
+The combined guard's NOHOT set `sus_error=1` and the emulated
+board dropped DDR. At suspend both card headers and FAT mirrors
+validated, the overlay marker was clear and the card Backup
+contained 60 seconds. Both captured JPEGs decoded and both ARWs
+unpacked. Physical shutter wake on the same VM cleared DDR and
+IRAM and ran the cold loader. The bare stock guest reached its
+original settings mount with the guard and engine_host absent.
+The NAND matched guard-up through suspend and after quit, and
+the four media file hashes agreed across cold wake.
+
+This verifies terminal timer OFF and cold key wake in the scratch
+profile. The tracked replacement keeps its mechanical-only
+admission. Matching stock's retained-session HOT wake remains an
+open requirement. Evidence is in
+`state/recovery/goal-rung2-power/{twenty-second,twenty-third}/`.
+
 #### 7.49.139 — Settings saved while the SD card is away
 
 The tracked `make replacement` profile (ARM MD5
