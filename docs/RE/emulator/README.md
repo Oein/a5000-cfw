@@ -97,6 +97,7 @@ saved a pair and suspended on both APL routes.
 | [RE_WIFI.md](RE_WIFI.md) | Wi-Fi (Atheros AR6003 on SDIO): RE and emulation spec |
 | [RE_GUEST_SHELL.md](RE_GUEST_SHELL.md) | Guest root shell and file transfer while the stock UI runs |
 | [RE_MOVIE_STANDBY.md](RE_MOVIE_STANDBY.md) | Why Movie standby was almost frozen: the mode dial photos made the LDEC model decode each stream many times and the virtual clock fell behind. First MENU 53 s → 5.5 s. Section 6: why recordings failed (event order, V period, SD write time, sound with Audio Recording Off) and the fixes |
+| [RE_SCENE_MODE_STILLS.md](RE_SCENE_MODE_STILLS.md) | Why a still in single drive never finished (Portrait and most scenes): the CCNR filter path had no completion. Patch written, **not merged** |
 
 ## Hardware / provenance references
 | Report | One-line status |

@@ -1220,6 +1220,13 @@ private:
         } else ap[0] = 0;
         int evv = 0; bool hasEv = s.get(SET_EV, &evv);
         if (hasEv) fmtEv(evv, ev, sizeof ev); else ev[0] = 0;
+        const bool metered = s.meteredMark != METERED_NONE;
+        if (metered) {
+            const int a = s.meteredTenths < 0 ? -s.meteredTenths : s.meteredTenths;
+            ev[0] = 0;
+            if (s.meteredMark != METERED_UNKNOWN)
+                snprintf(ev, sizeof ev, "%s%d.%d", s.meteredTenths > 0 ? "+" : s.meteredTenths < 0 ? "-" : "\xc2\xb1", a / 10, a % 10);
+        }
         int isov = 0; bool hasIso = s.get(SET_ISO, &isov);
         if (hasIso) { if (isov == 0) snprintf(iso, sizeof iso, "AUTO"); else snprintf(iso, sizeof iso, "%d", isov); }
         else iso[0] = 0;
@@ -1240,7 +1247,8 @@ private:
         int wS = ss[0] ? g.textWidth(F, ss) : 0;
         int wA = ap[0] ? g.textWidth(F, ap) : 0;
         int tE = ev[0] ? g.textWidth(F, ev) : 0;
-        int wE = ev[0] ? tE + (icons ? evW + padEv : 0) : 0;
+        const int mmW = metered ? g.textWidth(GF_OSD_26, "M.M.") : 0;
+        int wE = metered ? mmW + padEv + tE : ev[0] ? tE + (icons ? evW + padEv : 0) : 0;
         int isoLabelW = icons ? isoW : g.textWidth(GF_OSD_26, "ISO");
         int wI = isoLabelW + padIso + (iso[0] ? g.textWidth(F, iso) : 0);
         int total = wS + gap + wA + gap + wE + gap + wI;
@@ -1251,7 +1259,11 @@ private:
         x += wS + gap;
         if (wA) g.text(c, F, x, base, ap, color(act == AXIS_APERTURE, enA));
         x += wA + gap;
-        if (wE) {
+        if (metered) {
+            g.text(c, GF_OSD_26, x, base, "M.M.", kWhite);
+            x += mmW + padEv;
+            if (s.meteredMark != METERED_OVER || app.nowMs() / 625 % 2 == 0) g.text(c, F, x, base, ev, kWhite);
+        } else if (wE) {
             if (icons) { g.icon(c, evIcon, x, iconCy - evH / 2, enE ? 255 : 90); x += evW + padEv; }
             g.text(c, F, x, base, ev, color(act == AXIS_EV, enE));
         }

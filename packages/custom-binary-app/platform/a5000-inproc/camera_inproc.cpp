@@ -100,6 +100,7 @@ enum {
     SEL_WB       = 19,   // 0x138 WB preset             (PATH A) WrapperWhiteBalance
     SEL_APERTURE = 52,   // 0x1B5 F*100, 0x27E valid    (PATH A)
     SEL_SHUTTER  = 53,   // 0x1B8 num / 0x1B9 den, 0x27F valid (PATH A) WrapperShutterSpeed
+    SEL_METERED  = 47,   // 0x19D 0 = valid, 1 = no value; 0x19F value; 0x1A0 2 = half steps (PATH A) ACT_IconExposureCompensation
     SEL_AELOCK   = 66,   // 0x1E2 metering state, 1 or 3 = not locked (PATH A, stock AEL icon)
     SEL_ISO      = 72,   // 0x1F4 cur / 0x1F5 autoMin / 0x1F6 autoMax (PATH A) WrapperIso
 };
@@ -633,6 +634,20 @@ public:
 
     // Movie state and times, as the stock labels read them (viewUnified2 ACT_LabelMovieStanby 0x2A953C,
     // ACT_LabelMovieRecTime 0x2A733C, ACT_LabelMovieRemain 0x2A827C; movie/0006).
+    // The stock rule (ACT_IconExposureCompensation): only in M, and not with ISO Auto (0 or 58).
+    void readMetered(CameraState *out, int modeD) {
+        const char *cam = "model/CAMERA";
+        int iso = 0, state = -1, value = 0, step = 0;
+        if (modeD != 4 || !eng_->readModelParam(cam, SEL_ISO, 0x1F4, &iso) || iso == 0 || iso == 58) return;
+        if (!eng_->readModelParam(cam, SEL_METERED, 0x19D, &state) || state < 0 || state > 1) return;
+        out->meteredMark = uicore::METERED_UNKNOWN;
+        if (state == 1 || !eng_->readModelParam(cam, SEL_METERED, 0x19F, &value) ||
+            !eng_->readModelParam(cam, SEL_METERED, 0x1A0, &step) || (step != 1 && step != 2)) return;
+        const int limit = step == 2 ? 4 : 6, n = value < 0 ? -value : value, shown = n > limit ? limit : n;
+        const int tenths = step == 2 ? shown * 5 : (shown * 10 + 1) / 3;
+        out->meteredMark = n > limit ? uicore::METERED_OVER : uicore::METERED_VALUE;
+        out->meteredTenths = value < 0 ? -tenths : tenths;
+    }
     void readMovie(CameraState *out) {
         static const char kMovie[] = "@M0D4";
         const int fm = eng_->currentFuncEventMode();
@@ -835,6 +850,7 @@ public:
         if (eng_->cvpdmGroupRead(EV_EXPCOMP, &evRaw) && evRaw >= 0 && evRaw <= 30)
             setV(out, SET_EV, 15 - evRaw);
         else setV(out, SET_EV, 0);
+        readMetered(out, gotMode ? modeD : -1);
 
         // --- AE lock: the value the stock AEL icon reads. Measured: 1 free, 0 locked (focus/0004 s10.4)
         int ael = 1;

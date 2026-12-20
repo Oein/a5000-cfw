@@ -54,6 +54,9 @@ enum AfFrameKind { AF_FRAME_IDLE = 0, AF_FRAME_ZONE, AF_FRAME_OK, AF_MARK_DOT, A
 struct AfFrame { int x, y, w, h, kind; };
 enum { AF_FRAMES_MAX = 12 };
 
+// Metered Manual: M with a fixed ISO shows the distance to the metered exposure instead of the compensation.
+enum MeteredMark { METERED_NONE, METERED_UNKNOWN, METERED_VALUE, METERED_OVER };   // OVER = clamped at 2 EV, blinks
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -63,6 +66,8 @@ struct CameraState {
     int  batteryPct;                   // -1 unknown (no SDCom source known in M1)
     int  shotsRemaining;               // -1 unknown
     int  flashMark;                    // FlashMark
+    int  meteredMark;                  // MeteredMark
+    int  meteredTenths;                // signed EV x 10 for METERED_VALUE / METERED_OVER
     int  focusState;                   // FocusState
     AfFrame afFrames[AF_FRAMES_MAX];
     int  afFrameN;                     // -1 = the platform does not report AF frames
@@ -111,7 +116,7 @@ struct CameraState {
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
-        capturing = false;
+        capturing = false; meteredMark = METERED_NONE; meteredTenths = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;
