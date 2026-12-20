@@ -65,7 +65,7 @@ Evidence: every literal or `MOV32` in the AIP driver (`av-cam.mmio.tsv`: pages 0
 | +0x0C20–0x0C4C | written once at init | path config [?] | H |
 | +0x0C50 | 4-bit field, init writes `6` (`438B75E4(6)`) | mode/clock select [?] | H |
 | **+0x1000 + 0x400·n, n = 0..2** | generic accessors `438B6030` (write) / `438B6040` (read): `addr = (0x3CD084 + n) << 10` | **three ring-buffer DMA channels** (§1.2) | H (structure S from code) |
-| +0x1C00–0x1C60 | R: +0x1C00/04/0C/18 (`438BC514…`), +0x1C14, +0x1C1C&3, +0x1C34&7; W: +0x1C2C bit0, +0x1C30 byte, +0x1C60 bits0/16 | level meters / status (recording-level display) [?] | H |
+| +0x1C00–0x1C60 | Dedicated PIN sample command, start/end pointers, arm, selector and status polling. The stock AF-lock, electronic shutter and self-timer use this window (§4.6–4.9). | PIN system-sound transfer | V |
 | +0x2000–0x2444 | DSP parameters written in bulk (`438B6590`, `438B677C`). Reads at +0x2060..+0x206C and +0x2360 (`438B60C4`) are only compared, never polled | processing chain "AUDIO_IP_CONFIG_TYPE_VGS/PR/MF/BANDI/CONS", mixer [?] | H |
 | +0x2400–0x2444 | `438B75F0`: +0x404 &=~0x100; +0x408=0x00020001; +0x440=0x09000002; +0x444=0xF30C000C; +0x400 \|=1; +0x404 \|=0x100 | serial-interface / format setup [?] | H |
 | +0x2C00–0x2C08 | bits 0,1,4 (+0x2C00), mask 0xFFFFECCC (+0x2C04), bit0 (+0x2C08) | switches [?] | H |
@@ -493,10 +493,142 @@ The descriptor span is 3,712 bytes. A read-only physical
 memory snapshot of that span matched the archived
 `Dslr_Emnt_FocusLock.bin` byte for byte (SHA-256
 `691ead99b542…`). This ties the asset named by the native
-beep table to the actual hardware trigger. The encoding of
-the asset and the converter's PCM output remain unverified.
+beep table to the actual hardware trigger. The converter's
+PCM output remains unverified.
 The independent stock trace and checks are in
-`goal-s81-native-pin-chain/` in local recovery.
+`goal-s81-native-pin-chain/` in local recovery. The same trace
+recorded electronic shutter request 3 with bounds
+`0x8fe4e500..0x8fe4ee40` (2,368 bytes) and a descriptor word of
+`0x7300`, exactly the value used for the 3,712-byte AF-lock sound.
+
+### 4.7.1 Resource backing extent and sample bounds
+
+An independent stock replay traced registration at `0x43567190`,
+the resource query at `0x439B2AB8` and the returned pair stored at
+`0x43567160`. Each table row keeps the file size separately from
+the pair of native backing address and extent.
+
+| Sound | Resource | Sample bytes | Backing address | Backing extent |
+|---|---:|---:|---:|---:|
+| KA | `0x433` | 640 | `0x8FE3FF00` | `0x7300` |
+| SHA | `0x434` | 1,728 | `0x8FE47200` | `0x7300` |
+| KASHA | `0x435` | 2,368 | `0x8FE4E500` | `0x7300` |
+| FocusLock | `0x438` | 3,712 | `0x8FE55800` | `0x7300` |
+| REC start | `0x436` | 3,456 | `0x8C804000` | `0xC800` |
+| REC stop | `0x437` | 9,280 | `0x8C810800` | `0xC800` |
+
+The stride between consecutive addresses in each bank matches
+the corresponding extent. During dispatch, `0x4356650C` calls
+`0x439B44FC` to retrieve the sampled row. It combines the backing
+address with the sample offset to obtain the start and adds the
+file size to obtain the exclusive end. The outer AudioIp command
+`0x10E` carries inner command `0x100` to `0x43AB111A`, which
+copies the descriptor into the active context through `0x438BA71C`.
+Physical AF-S and full shutter inputs reproduced the chain through
+the `0x438BA1B8` hardware call for both FocusLock and KASHA.
+
+The four words are backed by the resource's start, extent, start,
+and exclusive end. In the observed single-span assets the two start
+words match. Field `+0x1c04` receives the backing extent and sample
+bytes equal `+0x1c18 - +0x1c0c`. The native ADF diagnostic at
+`0x4356ADCC` calls the fields `buffAdr`, `buffSize`, `StartAdr`
+and `StopAdr`. Probe scripts and logs are in
+`state/recovery/firmware-re-pin-descriptor/`.
+
+### 4.7.2 Hardware command, status and alternate selector
+
+The trigger at `0x438BA89C` calls `0x43AB31B0` to read state
+`+0x1c1c[1:0]` and status `+0x1c34[2:0]`. A nonzero status
+returns 2 before a descriptor or selector write. With status
+clear, the ordinary `0xf1` branch writes the four descriptor
+words, followed by separate read-modify-write operations for
+`+0x1c2c[0]` and `+0x1c60[0]`. This branch is selected if state
+differs from 1 or the retry argument equals 2. Stock AF lock and
+KASHA used this branch.
+
+With state 1 and another argument, the firmware instead selects
+`0xff`. It zeros the first two descriptor words, writes the
+retained start and end, sets the same arm and enable bits and
+pulses and reads back `+0x3908[0]`. This alternate branch is
+statically resolved. Its hardware effect remains open. During the
+ordinary callback, `0x438BA4EE` calls through `0x43AB31C4` to set
+`+0x1c60[16]`, read `+0x1c14` and poll both status fields. This
+accounts for the bit already being set at the next playback start.
+
+The deferred PIN command uses its own AudioIp state and
+registers. Software mode transitions use `+0x3904[0]`,
+volume uses `+0x3904[14:12]`, and `+0x3908[0]) belongs to the
+alternate trigger. The AVIO `SetSpMute` diagnostic at
+`0x43593860` sends operation `0x10` to `0x43591818`, whose
+dispatch case returns `0x1000`. Physical speaker amplifier
+ownership and sample clock remain unresolved.
+Local callsite analysis is in `state/recovery/goal-s81-pin-ownership/`.
+
+### 4.8 Packed sample fields from independent SHA encodes
+
+Across the 24 installed assets (14 distinct byte strings), the first
+byte of each 32-byte record takes values `0–8` and `16–24`. Other byte
+positions each take 201–219 distinct values. The first 640 bytes of
+the KASHA resource match the entire KA resource, including its six
+zero-payload tail records. KASHA's remaining 1,728 bytes differ from
+standalone SHA in 1,659 positions.
+
+The separately stored SHA passages provide a comparison across
+different encodes of the same signal. With the first byte of each
+record removed, the best alignment places the standalone sequence
+ten payload bytes later in the KASHA suffix. This offset won in
+eight independent 200-byte windows. Treating each payload byte as a
+signed residual and multiplying it by `2 ** (control & 0x0f)` gave
+correlation 0.9949998. The best tested unscaled unsigned-byte and
+signed-nibble interpretations gave 0.9633721 and 0.7345304.
+
+Adding the previous reconstructed value times `15/16` when
+`control & 0x10` is set raised correlation to 0.9999931 across
+1,664 aligned values and reduced the RMS difference from 258.388
+to 24.601 in the scaled domain. Resetting predictor history at
+each record raised RMS to 3310.577. Resetting only on mode
+transitions gave 240.981. A blind coefficient fit on the whole
+pair and on two disjoint 800-value windows selected values between
+`3841/4096` and `3843/4096`. All three fits round to `60/64` at
+six-bit precision.
+
+The resource evidence supports one control byte followed by 31
+signed 8-bit residuals, a low-nibble binary scale, and a conditional
+first-order predictor with continuous history. The reconstruction
+predicts 3,596 values for FocusLock, 620 for KA, 1,674 for SHA and
+2,294 for KASHA. The paired assets do not resolve integer rounding,
+saturation, reset state between jobs, channel layout or sample rate.
+Local resource analysis and comparisons are in
+`state/recovery/firmware-native-sound-format/`.
+
+### 4.9 Stock self-timer requests share the PIN output
+
+Stock P-mode replays selected 10-second and 2-second drive modes
+through physical keys. Backup read drive and delay pairs `07/01`
+and `08/01`, respectively, with Audio Signals On in both. The 10-second
+timer issued 13 APP requests and the 2-second timer issued six.
+Every APP request reached `0x43566AB4`, had native slot 7 at
+packet offset `+0x12`, and reached the PIN dispatcher.
+
+The deferred path wrote the tuple
+`{0x8c81d000, 0xc800, 0x8c81d000, 0x8c81dac0}` at AudioIp
+offsets `+0x1c00/+0x1c04/+0x1c0c/+0x1c18`. A read-only copy of the
+2,752-byte span matched both stock timer assets byte for byte.
+`Dslr_Emnt_SelfTimer_RemoteRelease.bin` and
+`Dslr_Emnt_SelfTimer_2sec.bin` have distinct names and logical IDs
+`0x0D` and `0x2C` in `beeplist.txt` and identical file contents.
+The slot alone does not identify the logical ID. The
+channel-1 and channel-2 ring start probes remained idle in both runs.
+
+All six 2-second requests returned zero through the AudioIp
+completion callback at `0x439B4204`, 64.5–69.1 host milliseconds
+after the first descriptor store. The deferred handler uses status
+polls. This QEMU register file supplies no PIN sample consumer or
+completion IRQ. These observations measure software completion
+timing. Both scenarios reached one native CA capture-start and then
+a separate KASHA PIN request. The shell did not reconnect for the
+2-second test's final file query.
+Logs and checks are in `state/recovery/fw-re-selftimer-audio/`.
 
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
@@ -505,8 +637,8 @@ The independent stock trace and checks are in
 2. PCM format and rate in the rings; meaning of 0xF3422440/0x2444 and +0x0C50.
 3. Speaker amplifier enable / mute GPIO: AVIO `SetSpMute` goes through a vtable that is not resolved. Board
    tables (SSITEM) are the next place to look.
-4. Format and playback rate of the 32-byte system-sound records in
-   `/usr/share/avsystemsound/*.bin` (§2.1).
+4. Hardware rounding, saturation, reset behavior and playback rate of the
+   packed system-sound records (§4.8).
 5. Owner of the SIO channel 1 traffic seen in the emulator (not audio, but undocumented).
 6. Whether any UI flow other than AF lock, self-timer, caution or recording issues a beep on the a5000. The
    menu and highlight beeps are compiled out (`playDirectionBeep` empty).
