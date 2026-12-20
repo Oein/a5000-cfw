@@ -1,4 +1,110 @@
-# HANDOFF — 2026-12-19
+# HANDOFF — 2026-12-20
+
+The owner asked for this update and for a stop. No VM, build or agent of this
+session is running. The real camera was not used. The goal "emuNAND + CFW
+complete" is **not met yet**. Everything is committed and pushed up to
+`9dc3737`, except the emulator patch named in step 2. Older handoffs follow
+below as history; where they differ, this section is current.
+
+Definition of done (owner): the CFW boots, and every stock menu item works
+through our UI in the emulator with the same result as stock, with the guarded
+NAND unchanged.
+
+## State in short
+
+| Area | State |
+|---|---|
+| emuNAND guard | NAND equal at guard-up, suspend and quit in the four guarded sessions of 2026-12-20 that ran the check (SR1, MM2, MM3, MM4) |
+| Shooting mode from our own grid | Done. All 20 modes. Stored bytes compared with stock: equal for all scenes, M and Movie M; earlier runs cover the rest (menu/0015) |
+| Menu pages per mode | Greys and values equal stock in every mode except Movie A and Movie S, which were not compared (menu/0012) |
+| Movies | MP4 and AVCHD record and play. Six MP4 recordings in one CFW session were complete, two of them with Audio Recording Off. The clips hold a test picture, not the live view |
+| Metered Manual (M.M.) | New in `9dc3737`. Blinks at the limits as on stock; values between were compared by shutter sweep (display/0008 §1.4) |
+| **Shutter value on our screen** | **Open fault, CFW only.** See step 1 |
+| Stills in single drive | The committed emulator never finishes them, so Portrait and most scenes save nothing, on stock too. Patch written, not merged. See step 2 |
+| Final integrated acceptance on a new pinned emulator build | Not run |
+
+## Resume here
+
+Local paths are relative to `packages/emulator/state/recovery/` (not in git).
+
+1. **Shutter value stays old (CFW).** In M, turn the wheel: the shown shutter
+   often freezes, sometimes for more than 20 steps, then jumps to the right
+   value. Stock followed 120 of 120 steps driven in parallel.
+   - The engine takes the steps. The M.M. value moves, and the next update is right.
+   - Our screen reads `0x1B8`/`0x1B9` of camera model group 53. Only
+     `sub_3BAB70` in libObj writes that copy at run time, on message `0x3100853D`.
+     The chain before it is NID `0x2008` → `sub_84E758` → model action `sub_3CA098`.
+   - Not known: where the message is lost with our UI running, and whether
+     older builds do it too. First test the build before `9dc3737`, then one
+     with fewer model reads. The UI log `/android/a5k/ui.log` shows
+     `shift axis=0 timeout` for each missed step.
+   - Repeat it with `part2c-menu-walk/tools/sw.py TAG ROUNDS`, which turns the
+     wheel on both VMs and writes a sheet. Put both sides in M first.
+2. **Merge the single-drive still patch.** `emu-track/scene-stills.patch` applies
+   to `9dc3737`'s tree; the report is `docs/RE/emulator/RE_SCENE_MODE_STILLS.md`.
+   Before merging, explain:
+   - one of 40 stills that was not on the card after 60 s (build `s3`);
+   - two failed checks in the one regression run of build `s4`: power-save time
+     unreadable at 238 s, shell dead at 568 s;
+   - a white block in the live view of `s4`. Check whether `qemu.mg12` has it.
+
+   Binary: `emu-track/scnstill/qemu.s4`. Logs: `emu-track/scnstill/ev/`.
+   After merging: rebuild, take a still in every mode from our UI on the CFW.
+3. **Compare Movie A and Movie S menu pages**, half-step M.M. values, and M with
+   ISO Auto. None of these were tried.
+4. **Final acceptance** (TODO): new pinned emulator build, full regression,
+   guarded CFW run with the release payload, then `STATUS.md` and the progress
+   picture.
+5. **Other open items** are in `docs/AI_DOCS/0002.TODO.md`. Main ones: the menu row
+   "Shoot Mode" still opens the stock dial; AVCHD thumbnails in our gallery;
+   the slow or wrong pictures of S28; spot sizes and Wide in 3:2 against stock;
+   HDMI; a check of our screen plane during recording on the real camera.
+
+## Run a session
+
+From the repository root. `W=packages/emulator/state/recovery/part2c-menu-walk`.
+
+- CFW: `A5K_EMU=qemu.mg12 bash $W/up.sh NAME`. Stock: `up-stock.sh NAME`. Wait for
+  `UP_DONE` before any key. After quitting a VM wait a few seconds, or the port
+  is still in use.
+- Ports: stock 57811 monitor, 57812 shell; CFW 57821 and 57822.
+- Keys: `$W/walk.py stock|cfw TOKENS`. `r` (movie) and the shutter `shift-s` go
+  through `packages/emulator/tools/mon.py`. `o` is the power lever and ends the
+  guarded session. One wheel step is `sendkey shift-bracket_left 120` (or `_right`).
+- End with `bash $W/off-check.sh NAME`. It switches off, quits and prints the three
+  NAND hashes. They must be equal.
+- A changeable metering: `qom-set /machine/unattached/device[47] x-live-metering 100`.
+  Without it the metering stays at its limit. For a scene, add
+  `-global cxd90014-aif.lv-source=file:PATH.pgm` to `cfw/extra-args` and
+  `stock/extra-args`, and take it out afterwards.
+- `/dev/shm/a5k-walk` is lost at a reboot. The steps to rebuild it are under "Rebuild the
+  walk pair" below.
+- Scripts of this session are in `$W/tools/` (`mm.py` picture sheets, `bk2.py`
+  Backup steps, `mt.py`, `rv.py`, `sw.py` wheel sweeps). They write into that
+  folder. They need Python with Pillow, which `recovery/venv` does not have, and
+  `lk.sh` expects it in `tools/venv`.
+
+## Binaries
+
+| File | What it is |
+|---|---|
+| `emu-track/qemu.mg12` (sha256 `a48e4479...`) | the committed emulator overlay (`c072f42`) |
+| `emu-track/scnstill/qemu.s4` (sha256 `464ae5b7...`) | private build with the still patch; it has the `sd-write-us` option |
+| `emu-track/qemu.mg11`, `qemu.sgv1` | older; `sgv1` is still the default in `up.sh` |
+| `a5kinproc.so` md5 `fdc3e849...`, `a5kresync.so` md5 `4049e3b9...` | CFW payload of `9dc3737` |
+
+Rebuild the emulator with `emu-track/rebuild.sh`. It copies only the overlay. A change in
+`patches/qemu-v10.1.0-sony-a5000.patch` must be applied to `emu-track/source` by hand.
+
+## Clean up when the work is finished
+
+`emu-track/play/`, `emu-track/mp4play/`, `emu-track/movmode/`,
+`emu-track/scnstill/` (source, s28, ev), `qemu.mg11`, `/dev/shm/a5k-emu`, and the
+decompile output on windev under `C:\a5000`. `/` has 168 GB free (60 % used).
+
+---
+
+# Previous handoff — 2026-12-19
 
 The owner asked for this update and for a stop. No VM, build or agent of this
 session is running. The real camera was not used. The goal "emuNAND + CFW
