@@ -4969,3 +4969,30 @@ obtains them through OSAL, so the native initialization and callback
 registration are the relevant comparison points for the sole-owner
 host. Logs and the exact early probe addresses are in
 `state/recovery/goal-rung2-bind-now/stock-notify-*`.
+
+#### 7.49.96 Native media constructors and a physical SD reinsert (2026-12-20)
+
+The firmware's MediaDetect and MediaMount constructors already invoke
+their respective StartThreads functions. The MEDIA_STACK host now
+calls the native mcmn, Fsys, MediaDetect and MediaMount initializers
+once, before appFw. It leaves thread creation to the constructors
+and drops the extra calls through private singleton offsets.
+This supersedes the startup assumption in §7.49.70–74.
+
+A non-instrumented live 8928368 boot staged ARM MD5
+`e4092bbe005bf43e55ac687fc18ed5c5` in verified tmpfs and used the
+same seeded SD as the earlier comparison. The host opened STLREC
+and reported matching model aliases. Its task list had one IMD-RM
+and one IMD-Default process thread. At the first settled sample
+`/proc/partitions` had no SD partition and opening `/dev/mmca`
+reported no device or address.
+
+Removing and reinserting the same disposable card through the
+ordinary QEMU card controls changed the card-detect register from
+`0x0c010000` to `0x0d010000` and back. The host stayed alive without
+im.elf. After the reinsert the kernel still had no SD partition,
+`/dev/mmca` returned the same error, and scenario state 0x0a had
+substate 0 and an empty pending vector. ch53 was zero and the
+640×480 display capture had zero non-black pixels. The NAND and
+SD image hashes matched their inputs through QEMU quit. Local
+captures are in `state/recovery/goal-rung2-sd-edge/`.
