@@ -39,7 +39,7 @@ From the decompile corpus (callers in `arbiter.so.c`, `accel.ko.c`, `im.elf.c`):
 | 2 | **register the launcher sync-msg-queue cb** (`osal_reg_sync_msg_queue_cb`) | **[EXPORT]** | queue id = **`0x94016a`** (CONFIRMED). IDA stripped the import-stub args, but disasm of im.elf `main` recovered it: `ldr r0,[0x9dd0]=0x0094016a` before `blx 0x8ea8`; same id cached in `dword_15410`. Secondary sub-mode queue `0x920169`. **No longer a blocker** (subsystems/0008). |
 | 3 | dlopen libOnDemandLoader → `odl_init` | [EXPORT] | |
 | 4 | dlopen libMWF → `MWF_Init` | [EXPORT] | |
-| 5 | dlopen arbiter.so → `ABT_init` | [EXPORT] | starts ABT_WORKER (prio 329, queue 0x1490211) |
+| 5 | dlopen arbiter.so → `ABT_init` | [EXPORT] | starts ABT_WORKER (prio 329, queue 0x1490411) |
 | 6 | dlopen libObj → `infra_input_init`, indicator/tp/hotshoe/dial, `input_servant_init`, uxengine/grm/DDS/udate | [EXPORT] | bodies all in libObj; ScalarBase ctor registers `s_postEventFunc` here |
 | 7 | dlopen libScalarDaemon → `ScalarDaemon_Init` | [EXPORT] | `ABT_reg_resource(0x1540432)`; requires ABT up (step 5) |
 | 8 | OSAL message-dispatch loop (`osal_rcv_msg_tmo(0x94016a, &buf, tmo)` + handler) | [EXPORT] | wired in `engine_host.c`; the rcv r0 is `dword_15410`=`0x94016a` (im.elf:0x9eaa) |
@@ -476,7 +476,7 @@ returns. No OSAL primitive spins (`snd_sync` to an unregistered queue returns `0
 
 **im.elf infra-init order (Q1).** BEFORE the liro insmod: `osal_reg_sync_msg_queue_cb(0x94016A)` (launcher
 queue), then stage-u `.so`: libosal×3, libbackup, `odl_init`, KikiLog, libSysDef, **`MWF_Init`**,
-**`ABT_init`** (arbiter worker on `0x1490211`), `infra_input_init`, libJiritsu. ★ **then
+**`ABT_init`** (arbiter worker on `0x1490411`), `infra_input_init`, libJiritsu. ★ **then
 `init_module(liro, adr=0x43541000 …)`** → entry_pre+entry_main. AFTER: UPM handshake
 (`osal_reg_sync_msg_queue_cb(0x920169)` + `snd_sync 0x920114`), then stage-i: CoreSync, `grm_init`, gs,
 `DDSUserInit`, `uxengine_init`, Indctr/Tp/Hotshoe/Sircs/InfraDial/Lanc, **`input_servant_init`**,
@@ -7472,3 +7472,15 @@ retained guard would be available while its card is AWAY. The
 replacement profiles continue using NOHOT. Details and row
 ranges are in
 [boot/0025 §9.2](../../../docs/RE/boot/0025.%20emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk).
+
+#### 7.49.157 — Stock ScalarBoot completion comes from Android
+
+The stock completion in §7.49.149 originates in Android
+`system_server`. Native `libandroid_servers.so+0xe7a2`
+calls the bionic `ABT_set_state` with command `6`, which sends
+the completion payload on `0x01490411`. Tracing the kernel send,
+ABT worker, proxy observer and ScalarBoot event in the same stock
+boot established the full handoff. The guarded bare host does not
+run the Android sender. The observation does not establish a safe
+replacement boot-completion owner or validate a recovery action.
+See [SD media service §12](../../../docs/RE/emulator/RE_SD_MEDIA_SERVICE.md#12-stock-sender-for-the-scalarboot-completion).

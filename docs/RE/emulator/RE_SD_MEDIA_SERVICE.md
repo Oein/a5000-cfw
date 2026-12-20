@@ -404,3 +404,44 @@ With a medium, det mode, current build:
 
 The repair model switch therefore completes at run time. The capture-to-card chain is still open
 (`RE_EMULATOR_FIDELITY.md` §17).
+
+## 12. Stock sender for the ScalarBoot completion
+
+The guarded replacement comparison observed native recovery on stock
+and a Format prompt on the replacement after an interrupted MP4 write.
+The difference already existed before REC. The stock ROOT view had
+completed the ScalarBoot transition while the guarded host had opened
+shooting with ROOT still in state 1. See
+[replacement §7.49.149](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749149--native-interrupted-movie-recovery-after-sd-reinsertion).
+
+Three passive stock cold boots on disposable QEMU copies narrowed the
+sender. The first observed byte `06` enter `ABT_wq_update` from
+`ABT_worker_thread`, then reach `PRXY_observer_cb` and ScalarBoot
+through a second buffer. The worker's receive literal at
+`arbiter.so+0x195c` is `0x01490411`. The sender probe for that
+queue previously filtered on the observer resource `0x88044d`.
+The actual control message has first word `00000006` and does
+not carry that resource as its first word.
+
+The second run observed the kernel UIPC send for `0x01490411`
+and payload `06` from task `er.ServerThread`. Live `/proc` task
+and mapping readback located the task in Android `system_server`.
+The third run traced the same operation at the native call site.
+The mapped Android `libandroid_servers.so+0xe7a2` passed command
+`6` to the bionic `libarbiter_proxy.so+0xc84`
+(`ABT_set_state`). Its `libosal_uipc.so+0x2b18` send and
+`+0x5fb8` UIPC wrapper passed queue `0x01490411` and the same
+payload to the kernel. The ABT worker and proxy callback then
+ran in `im.elf`, and ScalarBoot constructed `0x1306b001`.
+The stock SD content hash matched the input after each VM quit.
+
+The bare guarded replacement has no Android `system_server`.
+This identifies the stock producer but does not establish a
+native replacement readiness condition for the same transition.
+The remaining separate question is whether a user-requested
+recovery can use the native salvage flow after the watcher
+authenticates the returning card and the typed MEDIA model still
+requests salvage. No recovery action, FORMAT confirmation, or
+boot completion message was invoked in these probes.
+
+Artifacts are under `state/recovery/goal-rung2-root-motion-{caller,aq0411,android-sender}/`.
