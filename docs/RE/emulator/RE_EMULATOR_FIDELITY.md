@@ -1081,6 +1081,40 @@ The harness finished with two failed checks in 524 host
 seconds and quit QEMU through HMP. Local logs are under
 `emulator-re-readiness-live/`.
 
+#### Stock APO with watchdog and timer tracing
+
+One focused repeat used the same stock `8928368` binary (QEMU
+SHA-256 `d5c3b1c30a85…`), deterministic SMP, M mode, kit lens
+and disposable copies of the clean NAND and indexed SD image.
+Before changing APO through Setup, HMP enabled the existing
+CXD4115 write and match traces. An MMIO read at `0xf2402000`
+sampled WDT CTRL `0x80001012` and CMP `0x0007a314` (500500
+ticks at 1 MHz, or 0.5005 virtual seconds).
+
+The panel passed at +56 host seconds and both MENU transitions
+passed at +83. The readiness sample put jiffies/real between
+0.994121 and 1.006683. The verified ten-second setup led to a
+single factor-8 suspend. The board kept DDR with `sus_error=0`,
+then entered the HOT vector `0x800523cc` at +180. The shell
+returned with uptime 169 seconds at +184, satisfying continuity
+against the original guest. Setup restored the five-minute
+timeout. The focused run finished with zero failed checks in
+213 seconds. USB, card and capture checks were outside this run.
+
+The stock board took 12.593 host seconds between acknowledging
+the power-off request and lowering GPIO p0.10. The trace recorded
+388 CPU0 timer matches, 388 acknowledgments and 388 watchdog
+feed writes in that window. The longest host gap between feeds
+was 7.060 seconds. Channels 2, 3 and 4 each matched once near
+the start of that gap, then all traced timers were silent for
+7.052 host seconds until the next channel 0 match, acknowledged
+and followed by a feed. The watchdog did not expire. HOT
+rearmed CTRL and CMP to their original values. The host interval
+alone therefore cannot identify a missed deadline on the modeled
+virtual clock. The earlier pre-suspend expiry did not recur,
+and its cause remains unresolved. Local logs are under
+`emulator-re-wdt-focus/`.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
