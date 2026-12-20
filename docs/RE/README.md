@@ -29,6 +29,8 @@ the native timer expiry that submits factor-8 power-off.
 The [Movie APL report](<movie/0007. native-apl-setup-and-completion.md>)
 maps native submission and address registers, the compressed YC
 writer and panel reader, and the separate interrupt path.
+The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
+identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [HDMI AF-S replay](<focus/0004. af-c-focus-areas-dmf-and-ae-lock.md#135-af-s-focus-marks-on-hdmi>)
 matched stock and guarded lock masks on both external HDMI and LCD.
 

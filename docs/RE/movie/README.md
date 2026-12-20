@@ -11,6 +11,9 @@ A stock cold replay using physical Movie input finalized an eight-second MP4 wit
 A later [paired native Movie capture](<0003. record-dataflow-and-playback-paths.md#paired-stock-and-guarded-native-movie-capture>) used the same opt-in recorder model on stock and guarded CFW. Both MP4s strictly decoded with 120 video and 187 audio frames. Every sampled source byte was zero.
 
 The [Movie DMA direction check](../emulator/RE_MOVIE_STANDBY.md#614-movie-spica-dma-direction-and-the-missing-panel-handoff) identifies the 88,000-byte region as a SPICA path-B input and separates it from the IIB output.
+The [RC strip replay](../emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
+identifies the Movie SPICA input producer and traces the two-frame
+MDMA descriptor ring that supplies its 1440 × 1080 stream.
 
 ## Documents
 | # | Title | Contents |

@@ -688,7 +688,72 @@ CPU addresses `0x93D00000` and `0x93FB0800`, with geometry
 bus addresses `0x13D00000` and `0x13FB0800` for those allocations.
 The RC output and the APL-fed detector branch therefore do not
 account for a selector-1 write at their observed AIF endpoints.
-The remaining upstream question is which path supplies the
-1440 × 1080 stream to selector 1 in Movie.
+The follow-up in §6.17 identifies the producer in the separate RC
+strip register bank.
 
 Artifacts are in `packages/emulator/state/recovery/goal-movie-iib1/`.
+
+### 6.17 Movie RC output 2 supplies SPICA selector 1
+
+In a cold stock replay the firmware's IIB allocator at `0x43895F80`
+granted slot 0 to owner `0x43` from the resource path at
+`0x436FA9B1`. The still detector subsequently acquired and released
+slot 1 under owner `0x4E` from `0x437711D9`. In Movie P the native
+frame used the resource calls at `0x4377250C` to acquire two owner-`0x43`
+leases. The first was selector 1 for RC output 2 and SPICA input.
+The second was selector 2 for SPICA output and APL input. Movie
+released the pair via `0x436FA093`; the detector moved to selector 3.
+
+The RC packager `0x438D65FC` calls `0x438D4AD8` with the second
+output descriptor. During Movie that block carried destination type
+2 and selector 1 at `+0x08` and `+0x0C`. The compiler at
+`0x43ABB454` selects IIB bus base `0x60000000` for type 2, and
+`0x43ABB474` places the selector in bits 16–19 of the output control.
+The firmware follows the RC submission with the SPICA call at
+`0x437E3170`, passing selector 1 as its input. These are the
+observed producer and consumer of the same allocated route.
+
+The internal RC output descriptors are delivered by MDMA unit 1
+channel 0 to `0xF388B000`. The first strip in each of two guest frame
+descriptors gave the following register image.
+
+| Internal RC output 2 register | First strip | Last strip |
+| --- | ---: | ---: |
+| Control `0xF388B014` | `0x12803` | `0x10803` |
+| Address `0xF388B018` | `0x60000000` | `0x60000B10` |
+| Bytes transferred per row `0xF388B01C` | `0x90` | `0x30` |
+| Skip after each transfer `0xF388B020` | `0xAB0` | `0xB10` |
+| Last row index `0xF388B024` | `0x437` | `0x437` |
+
+Each frame contains 23 contiguous strips, with 21 interior strips
+of `0x80` bytes. Every strip covers 1080 rows and the transfer plus
+skip equals `0xB40` bytes per row. This is the packed 1440-pixel
+stream size independently measured at SPICA in §6.16. The adjacent
+output-1 strip descriptor uses the separate `0x13D00000` or
+`0x13FB0800` DRAM allocation. Its presence in the generic AIF trace
+does not account for the internal IIB output-2 descriptor.
+
+The guest's two native MDMA frame lists contain 94 records each.
+The first head `0x91990180` links from its last strip to the second
+head `0x91999980`; the second links back to the first. Both lists
+have a valid final RC strip. The preparer at `0x43ABB474` uses the
+remaining strip or band predicate from `0x43ABB35A` for control
+bit 13. This bit is set for the first 22 strips and clear for the
+last strip of each frame.
+
+The QEMU MDMA loop copied the first 65 descriptors before returning
+to the guest. Its last copy was a control word to `0xF3880044`.
+The suspended VM retained next pointer `0x91990590` at
+`0xF0103108`, the unprocessed 66th record. The visible RC strip bank
+therefore held output 2 at address `0x60000710`, covering only the
+first `0x790` bytes of the 2880-byte row when combined with earlier
+strips. In the same snapshot, VPH's active Movie descriptor at
+`0x9DA00000` used `0x5C0`-byte rows and final row `0x437`.
+
+A larger iteration cap would process later frames from the same
+cyclic list. Modeling native progress needs the RC request and
+frame boundary, followed by the SPICA and APL data transformations.
+The byte order of Movie RC's IIB payload and the SPICA operation
+remain open. The read-only allocator, submission, DMA and panel
+artifacts are in `packages/emulator/state/recovery/goal-movie-iib-lease/`
+and `packages/emulator/state/recovery/goal-movie-iib-rc/`.
