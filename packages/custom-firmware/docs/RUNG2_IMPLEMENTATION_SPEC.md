@@ -7835,3 +7835,20 @@ never recovered the SD disk and so does not exercise any second
 shutdown request. Artifacts are in
 `state/recovery/goal-rung2-lever-away-return/` and
 `state/recovery/goal-rung2-lever-after-verified-return/`.
+
+A bounded alternate used the same NAND, card and ARM binaries
+with QEMU `8928368` (binary SHA `d5c3b1…`), the default EDID,
+and a confirmed `AWAY` dwell of 3.149 guest seconds. This arm
+also waited to request OFF until after physical reinsertion.
+The native disk returned with the original nonce and clean
+`UP away=1 back=1 vtok=1 vok=1` and matching open counts.
+The first physical OFF then admitted `7/27/31`. Native inactivation
+completed for members `0xf8` and `0x102`, both OFF completion
+phases ran, and QEMU suspended with the sub-micro driving p0.10
+low and dropping DDR through NOHOT. NAND SHA-256 matched at
+preboot, guard-up, suspend and quit. All twelve original media
+files, both headers, both FATs and the clear flush marker passed.
+The alternate proves ordinary shutdown after a verified return
+in that fixture. The contribution of the QEMU, EDID and dwell
+differences to the earlier control's UART loss is unresolved.
+Evidence is in `state/recovery/goal-rung2-lever-after-verified-return-dwell/`.
