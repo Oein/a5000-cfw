@@ -9,7 +9,7 @@ Status: **Static analysis confirmed** (local Hex-Rays cache `packages/data/re/id
 ## Documents
 - [0001. flash-modes-and-fire.md](<0001. flash-modes-and-fire.md>) — flash mode/compensation/red-eye control ids + enums + pop-up/charge/fire mechanism + OSD state path + route-b verdict.
 - [0002. popup-charge-ready-path.md](<0002. popup-charge-ready-path.md>) — **D3.** Pop-up/charge/test = ObjCamera ObjMsg cat 0x3100 (0x7572/0x7570/0x6512); status NIDs (EID 0x201E/0x201D/0x201F, charge 0/1/2). **Corrects 0x1352**: it is the flash-charge *param-id* read via registered event **0x2**, not an event number. All brick-0.
-- [0003. charge-timing-and-mode-sequences.md](<0003. charge-timing-and-mode-sequences.md>) — charge states, command sequence of each mode, prefire metering in the emulator, and the stock/CFW comparison of Fill, Slow Sync, Rear Sync and Red Eye Reduction (§10).
+- [0003. charge-timing-and-mode-sequences.md](<0003. charge-timing-and-mode-sequences.md>) — charge states, command sequence of each mode, prefire metering in the emulator, the stock/CFW comparison of Fill, Slow Sync, Rear Sync and Red Eye Reduction (§10), and a paired charged-to-recharging sequence (§11).
 
 ## One-line conclusions (control id + mechanism + route-b per feature)
 
