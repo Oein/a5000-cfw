@@ -100,6 +100,8 @@ public:
     virtual bool readLiveHistogram(unsigned * /*bins*/) { return false; }
     // The AF frames to draw now, as many as returned (0 = none). -1 = not supported.
     virtual int  readAfFrames(AfFrame * /*out*/, int /*max*/) { return -1; }
+    // The Smile Shutter display as the stock shows it now.
+    virtual void readSmile(SmileMeter *out) { out->sensitivity = -1; out->score = 0; }
     // Set one catalog setting. Returns true only if the new value was read back
     // (settings can be silently ignored depending on the exposure mode).
     virtual bool setSetting(int /*catalogId*/, int /*val*/) { return false; }

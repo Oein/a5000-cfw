@@ -72,6 +72,7 @@ public:
         if (fw) o->wifiStatus = !strcmp(fw, "connecting") ? WIFI_CONNECTING : !strcmp(fw, "connected") ? WIFI_CONNECTED
                               : !strcmp(fw, "ap") ? WIFI_AP : WIFI_NONE;
         o->batteryPct = battery_; o->shotsRemaining = shots_;
+        const char *dm = getenv("A5K_FAKE_DRIVE_RAW"); if (dm) o->driveRaw = atoi(dm);
         const char *ff = getenv("A5K_FAKE_FLASH"); o->flashMark = ff ? atoi(ff) : FLASH_MARK_NONE;   // FlashMark
         const char *mk = getenv("A5K_FAKE_MODE_MARK"); o->modeMark = mk ? atoi(mk) : MODE_MARK_NONE; // ModeMark
         const char *pd = getenv("A5K_FAKE_PANO"); int d = 0, sw = -1;                                        // "direction,sweep permille"
@@ -165,6 +166,10 @@ private:
     int  focusArea_ = 0, metering_ = 0, wb_ = 0, storageFmt_ = 2, aeLock_ = 0;
     int  param_[2048];
     bool have_[2048];
+    void readSmile(SmileMeter *o) {                    // "sensitivity,score"
+        const char *e = getenv("A5K_FAKE_SMILE");
+        if (!e || sscanf(e, "%d,%d", &o->sensitivity, &o->score) != 2) { o->sensitivity = -1; o->score = 0; }
+    }
     static void set(CameraState *o, int id, int v) { o->has[id] = true; o->v[id] = v; }
     void push(int kind, int msg, int a = 0) {
         int nt = (evTail_ + 1) % 16; if (nt == evHead_) return;

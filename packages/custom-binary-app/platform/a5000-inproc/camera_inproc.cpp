@@ -309,9 +309,8 @@ static int wbUiToRaw(int ui) {
 //   icon remap sub_21DAD4 (input 0,1,4,5,10,12,22,32,34,36 -> icon idx 1,2,6,8,14,17,32,47,
 //   50,52), so the eventId-7 raw IS the engine drive code = the menu value. The wrapper
 //   (sub_21DAD4 output) is not needed. uicore SET_DRIVE {single0,burst1,bracket2,spd-prior-burst3},
-//   SET_SELF_TIMER {10,2,0}. Sub-variant raws are conservatively folded (marked [?]); the
-//   exact self-timer DURATION (10s vs 2s) is a separate sub-setting not in eventId 7, so only
-//   the presence of self-timer (raw 5) is set, with 10s as the [?] default.
+//   SET_SELF_TIMER {10,2,0}. The raw carries the variant too (self-timer length, bracket step):
+//   CameraState::driveRaw keeps it for the OSD.
 static void driveRawToUi(int raw, int *drive, int *selftimer) {
     *drive = 0; *selftimer = 0;
     switch (raw) {
@@ -319,12 +318,12 @@ static void driveRawToUi(int raw, int *drive, int *selftimer) {
         case 1:  *drive = 1; break;                  // continuous/burst    PROVEN
         case 2: case 3: *drive = 1; break;           // continuous Hi/Lo    [?]
         case 4:  *drive = 3; break;                  // speed-priority cont PROVEN
-        case 5:  *drive = 0; *selftimer = 10; break; // self-timer          PROVEN (10s default [?])
+        case 5:  *selftimer = 10; break;             // self-timer 10 s     PROVEN (menu/0012 s9)
+        case 6:  *selftimer = 2; break;              // self-timer 2 s      PROVEN
+        case 7: case 8: *selftimer = 10; break;      // self-timer 10 s, 3 / 5 pictures  PROVEN
         case 10: *drive = 0; break;                  // self-portrait -> single
-        case 12: case 22: *drive = 2; break;         // bracket (cont/single) PROVEN
-        case 32: case 34: *drive = 2; break;         // WB / DRO bracket -> bracket PROVEN
         case 36: *drive = 0; break;                  // remote -> single
-        default: *drive = 0; break;                  // [?] unknown (incl. self-timer sub-variants) -> single
+        default: *drive = raw >= 12 && raw <= 35 ? 2 : 0; break;   // brackets: cont. 12-21, single 22-31, WB 32-33, DRO 34-35
     }
 }
 
@@ -531,7 +530,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -669,6 +668,26 @@ public:
         if (eng_->cvpdmGroupRead(6, &v)) out->movieRecSetting = v;
         out->movieAudioOff = eng_->cvpdmGroupRead(43, &v) && v == 1;
         out->movieWindCut = eng_->cvpdmGroupRead(46, &v) && v == 0;
+    }
+
+    // Smile Shutter (display/0016 s1): shown while it is armed and the focus is not locked. The score is held
+    // while the engine has no valid threshold.
+    void readSmile(uicore::SmileMeter *out) {
+        const unsigned long now = monoMs();
+        if (!smileReadAt_ || now - smileReadAt_ >= 120) {
+            smileReadAt_ = now;
+            int on = 0, lock = 0, level = -1, valid = 0, score = 0;
+            const bool shown = eng_ && eng_->ok() && eng_->readModelParam("@M00F", 26, 0x173, &on) && on == 2 &&
+                               !(eng_->readModelParam("@M00F", 6, 0x106, &lock) && lock == 1) &&
+                               eng_->readModelParam("@M00F", 19, 0x148, &level) && level >= 0 && level <= 2;
+            smile_.sensitivity = shown ? level : -1;
+            if (!shown) smile_.score = 0;
+            else if (eng_->readModelParam("@M00F", 27, 0x1FA, &valid) && valid) {
+                if (!eng_->readModelParam("@M00F", 27, 0x1F8, &valid) || !valid || !eng_->readModelParam("@M00F", 27, 0x174, &score)) score = 0;
+                smile_.score = score < 0 ? 0 : score > 100 ? 100 : score;
+            }
+        }
+        *out = smile_;
     }
 
     // The AF state of the stock view: STILL_REC group 6 and 14, CAMERA group 14 and 24 (focus/0004 s13).
@@ -911,7 +930,7 @@ public:
 
         // --- drive / self-timer: PATH B eventId 7 (LIVE; raw==menu value PROVEN) --
         int drvRaw = -1, drvUi = 0, stUi = 0;
-        if (eng_->cvpdmGroupRead(EV_DRIVE, &drvRaw)) driveRawToUi(drvRaw, &drvUi, &stUi);
+        if (eng_->cvpdmGroupRead(EV_DRIVE, &drvRaw)) { driveRawToUi(drvRaw, &drvUi, &stUi); out->driveRaw = drvRaw; }
         setV(out, SET_DRIVE,      drvUi);
         setV(out, SET_SELF_TIMER, stUi);
 
@@ -1256,7 +1275,8 @@ public:
             for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
             return -1;
         }
-        if (mi.type != MT_ENUM || mi.group < 0 || !eng_ || !eng_->ok()) return -1;
+        bool shown = mi.type == MT_ACTION && mi.nOpts > 0;         // hand-off row: the value is only displayed
+        if ((mi.type != MT_ENUM && !shown) || mi.group < 0 || !eng_ || !eng_->ok()) return -1;
         if (eng_->cvpdmCall(a5kinproc::Engine::CVPDM_CURINV, mi.group)) return -1;   // no meaning in this mode: the stock shows "-"
         int raw = -1;
         if (!eng_->cvpdmGroupRead(mi.group, &raw)) return -1;
@@ -1489,7 +1509,8 @@ private:
     AfInfo af_;                                  // readAfFrames: last state, frames and read times
     uicore::AfFrame afOut_[uicore::AF_FRAMES_MAX];
     int afN_;
-    unsigned long afReadAt_, afFullAt_;
+    unsigned long afReadAt_, afFullAt_, smileReadAt_;
+    uicore::SmileMeter smile_;
     unsigned long focusBarEnd_;                  // readFocusBar: hide time (0 = hidden), last state and position
     int focusBarSt_, focusBarPos_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)

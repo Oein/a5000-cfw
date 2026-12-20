@@ -53,6 +53,7 @@ bool CameraModel::refresh() {
     ns.focusState = st_.focusState;           // owned by the model (events/AF)
     ns.afFrameN = st_.afFrameN;
     memcpy(ns.afFrames, st_.afFrames, sizeof ns.afFrames);
+    ns.smile = st_.smile;
     ns.stampMs = clock_ ? clock_->nowMs() : 0;
     st_ = ns;
     syncWifi();
@@ -62,6 +63,9 @@ bool CameraModel::refresh() {
 
 void CameraModel::refreshAfFrames() {
     if (!cam_ || !online()) return;
+    SmileMeter sm;
+    cam_->readSmile(&sm);
+    if (sm.sensitivity != st_.smile.sensitivity || sm.score != st_.smile.score) { st_.smile = sm; reads_++; }
     AfFrame f[AF_FRAMES_MAX];
     memset(f, 0, sizeof f);
     const int n = cam_->readAfFrames(f, AF_FRAMES_MAX);

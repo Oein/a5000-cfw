@@ -49,6 +49,7 @@
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include "nanojpeg.h"
+#include "avchd_thumb.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -335,7 +336,7 @@ public:
     }
 
     // thumb = the 160x120 EXIF thumbnail; otherwise the 1920x1080 preview, or the thumbnail when the
-    // file has none. An MP4 has its picture in the .THM file beside it. AVCHD has none here (play badge only).
+    // file has none. An MP4 has its picture in the .THM file beside it, an AVCHD clip in the AV index.
     bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (i < 0 || i >= n_ || maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
@@ -384,6 +385,13 @@ public:
 
     // MAH0xxxx.MP4 -> MAH0xxxx.THM, a plain 160x120 JPEG the stock writes after the recording
     static bool loadThm(const char *path, int maxW, int maxH, MediaImage *out) {
+        if (hasExt(path, ".MTS")) {
+            unsigned char *b = (unsigned char *)malloc(a5kinproc::AVCHD_THUMB_MAX);
+            int n = b ? a5kinproc::avchdThumb(path, b) : 0;
+            bool ok = n > 0 && decodeToRgba(b, n, maxW, maxH, out);
+            free(b);
+            return ok;
+        }
         if (!hasExt(path, ".MP4")) return false;
         char p[sizeof(((Entry *)0)->path)];
         snprintf(p, sizeof p, "%s", path);

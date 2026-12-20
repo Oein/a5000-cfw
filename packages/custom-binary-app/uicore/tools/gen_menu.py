@@ -117,7 +117,7 @@ def main():
         enum = it["kind"] in (M.ENUM, M.MODEL, M.PB)
         typ = "MT_ENUM" if enum else "MT_ACTION"
         opts = ("kO%d" % i) if it["opts"] else "0"
-        dflt = str(it["opts"][0][0]) if it["opts"] and it["kind"] != M.PB else ""   # PB: no value of its own
+        dflt = str(it["opts"][0][0]) if it["opts"] and enum and it["kind"] != M.PB else ""   # PB, hand-off: no value to assume
         arg = (cstr(it["view"]) if it["kind"] == M.VIEW else
                cstr("0x%x:0x%08x" % (it["param"], it["bk"])) if it["kind"] == M.MODEL else "0")
         src.append("    { %s, %s, %s, 0, %d, %s, 0, 0, %s, %d, %d, %s, %s },   // %s" % (

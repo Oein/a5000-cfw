@@ -28,9 +28,11 @@ def E(s, key, label, g, opts, note=""):
     return dict(s=s, key=key, label=label, kind=ENUM, g=g, opts=opts, note=note)
 
 
-def H(s, key, label, g, note=""):
-    """Hand-off row: run the stock item (execProc(g)) -> its own stock screen."""
-    return dict(s=s, key=key, label=label, kind=ITEM, g=g, opts=[], note=note)
+def H(s, key, label, g, note="", shows=()):
+    """Hand-off row: run the stock item (execProc(g)) -> its own stock screen.
+    shows = [(group value, text), ...]: the present value the stock row shows (menu/0012 s9). Display only,
+    our menu never applies these; a value that is not listed shows the hand-off mark."""
+    return dict(s=s, key=key, label=label, kind=ITEM, g=g, opts=list(shows), note=note)
 
 
 def L(s, key, label, cmd, param, bk, opts, note=""):
@@ -108,6 +110,28 @@ KEY_CENTER = [(ce, "초점부분확대" if lab == "초점 확대" else lab) for 
 KEY_LRD = [(l, "초점부분확대" if lab == "초점 확대" else lab) for lab, _c, _ce, l in _KF if l is not None]
 
 
+# Present value of the hand-off rows: group value -> text of the stock row (menu/0012 s9, read on both sides).
+# The stock row leaves the variant out ("단일 브래킷", not "단일 브래킷: 0.3EV").
+def same(text, *vals):
+    return [(v, text) for v in vals]
+
+
+SHOW_DRIVE = ([(0, "단일 촬영"), (1, "연속 촬영"), (4, "셔터우선연속촬영")] + same("셀프타이머", 5, 6)
+              + same("셀프타이머(연속)", 7, 8) + same("연속 브래킷", 13, 17, 19, 20, 21)
+              + same("단일 브래킷", 23, 27, 29, 30, 31) + same("WB 브래킷", 32, 33) + same("DRO 브래킷", 34, 35))
+SHOW_FOCUS_AREA = [(0, "와이드"), (6, "존"), (1, "중앙")] + same("플렉스블 스팟", 3, 4, 5)
+SHOW_WB = [(0, "자동"), (1, "태양광"), (2, "그늘"), (3, "흐림"), (4, "백열등"), (5, "형광등: 따뜻한 흰색"),
+           (6, "형광등: 차가운 흰색"), (7, "형광등: 주간의 백색"), (8, "형광등: 태양광"), (9, "플래시"),
+           (10, "수중 자동"), (11, "색 온도/필터"), (13, "사용자 정의")]
+SHOW_STYLE = [(0, "표준"), (1, "생생한"), (6, "인물"), (7, "풍경"), (8, "일몰"), (11, "흑백"), (13, "세피아")]
+SHOW_EFFECT = ([(0, "끔")] + same("토이 카메라", 2, 3, 4, 5, 6) + [(7, "팝 컬러")] + same("포스터화", 9, 10)
+               + [(11, "레트로효과"), (12, "소프트 하이 키")] + same("컬러 추출", 14, 15, 16, 17)
+               + [(18, "하이컨트라스트모노")] + same("소프트 초점", 20, 21, 22) + same("HDR 그림", 24, 25, 26)
+               + [(27, "리치톤 모노크롬")] + same("미니어처", 29, 30, 31, 32, 33, 34, 35) + [(36, "수채화")]
+               + same("일러스트레이션", 38, 39, 40))
+SHOW_FACE = [(0, "끔"), (1, "켬 (등록된 얼굴)"), (2, "켬")]
+SHOW_BRIGHTNESS = [(1, "수동"), (2, "화창한 날씨")]
+
 CATS = [
     ("카메라 설정", 0xab463b, "MI_CAMERA", [
         ("촬영 모드/화질", [
@@ -132,7 +156,7 @@ CATS = [
         ]),
         ("드라이브/플래시", [
             H("S09", "drive", "드라이브 모드", 7,
-              "self-timer / bracket variants carry a second stored value -> the stock picker"),
+              "self-timer / bracket variants carry a second stored value -> the stock picker", SHOW_DRIVE),
             E("S10", "flash-mode", "플래시 모드", 8, [(0, "플래시 끔"), (1, "자동 플래시"), (2, "필 플래시"),
                                                  (3, "저속 동조"), (5, "후막 동조")]),
             E("S11", "flash-comp", "플래시 보정", 9, ev_opts(-6, 6, 9)),
@@ -140,7 +164,8 @@ CATS = [
         ]),
         ("초점", [
             E("S13", "focus-mode", "초점 모드", 13, [(0, "단일 AF"), (2, "연속 AF"), (4, "DMF"), (6, "수동 초점")]),
-            H("S14", "focus-area", "초점 영역", 187, "Flexible Spot carries a size and a position -> stock picker"),
+            H("S14", "focus-area", "초점 영역", 187, "Flexible Spot carries a size and a position -> stock picker",
+              SHOW_FOCUS_AREA),
             E("S15", "af-illuminator", "AF 보조광", 16, [(0, "자동"), (1, "끔")]),
             H("S23", "focus-magnifier", "초점 확대", 184),
             E("S25", "lock-on-af", "Lock-on AF", 29, [(0, "끔"), (1, "켬"), (2, "켬(촬영 시작)")]),
@@ -154,17 +179,17 @@ CATS = [
         ]),
         ("색/효과", [
             H("S19", "white-balance", "화이트 밸런스", 23,
-              "colour temperature value, fine adjustment and custom capture live in the stock picker"),
+              "colour temperature value, fine adjustment and custom capture live in the stock picker", SHOW_WB),
             E("S20", "dro-hdr", "DRO/자동 HDR", 24, DRO),
             H("S21", "creative-style", "크리에이티브 스타일", 25,
-              "style + contrast/saturation/sharpness per style -> stock picker"),
+              "style + contrast/saturation/sharpness per style -> stock picker", SHOW_STYLE),
             # S22: the group-26 Element (CustomPictureEffect::setValue) also stores 0x010706E5/EB, which
             # the stock Picture Effect screen never writes (menu/0012 s1, twin-measured) -> the stock item.
-            H("S22", "picture-effect", "사진 효과", 26),
+            H("S22", "picture-effect", "사진 효과", 26, "", SHOW_EFFECT),
             E("S30", "color-space", "색 공간", 41, [(0, "sRGB"), (1, "AdobeRGB")]),
         ]),
         ("얼굴/자동", [
-            H("S26", "face-detect", "미소/얼굴 인식", 31, "Smile Shutter carries a sensitivity -> stock picker"),
+            H("S26", "face-detect", "미소/얼굴 인식", 31, "Smile Shutter carries a sensitivity -> stock picker", SHOW_FACE),
             E("S27", "soft-skin", "소프트 스킨 효과", 32, [(0, "끔"), (3, "낮음"), (2, "중간"), (1, "높음")]),
             E("S28", "auto-framing", "자동 피사체 프레이밍", 33, [(0, "끔"), (1, "자동")]),
             E("S29", "steadyshot", "SteadyShot", 208, onoff()),
@@ -259,7 +284,7 @@ CATS = [
     ]),
     ("설정", 0x8a6a3c, "MI_WRENCH", [
         ("표시/소리", [
-            H("S79", "monitor-brightness", "모니터 밝기", 120, "Manual carries a level -2..+2 -> stock picker"),
+            H("S79", "monitor-brightness", "모니터 밝기", 120, "Manual carries a level -2..+2 -> stock picker", SHOW_BRIGHTNESS),
             E("S80", "volume", "음량 설정", 123, VOLUME),
             E("S81", "audio-signals", "오디오 신호", 124, [(0, "켬"), (1, "끔")]),
             E("S82", "tile-menu", "타일 메뉴", 128, onoff()),

@@ -68,6 +68,16 @@ int driveIcon(int drive, int selfTimer) {
     }
 }
 
+// Drive modes the icon atlas has no picture for: two short lines in the place of the icon.
+bool driveBadge(int raw, const char **a, const char **b) {
+    static const char *const kEv[10] = { 0, "0.3EV", 0, 0, 0, "0.7EV", 0, "1.0EV", "2.0EV", "3.0EV" };
+    if (raw == 7 || raw == 8) { *a = "10s"; *b = raw == 7 ? "C3" : "C5"; return true; }
+    if (raw == 13) return false;                                        // BRK C 0.3EV has an icon
+    if (raw >= 12 && raw <= 31) { *a = raw < 22 ? "BRK C" : "BRK S"; *b = kEv[(raw - 12) % 10]; return *b != 0; }
+    if (raw >= 32 && raw <= 35) { *a = raw < 34 ? "BRK WB" : "BRK DRO"; *b = raw & 1 ? "Hi" : "Lo"; return true; }
+    return false;
+}
+
 int focusIcon(int focusMode, int afMode) {
     if (focusMode == 6)  return ICON_S_16_DD_PARTS_OSD_ICON_SETTING_AUTOFOCUSMODE_MF;
     if (focusMode == 10) return ICON_S_16_DD_PARTS_OSD_ICON_SETTING_AUTOFOCUSMODE_DMF;
@@ -542,6 +552,7 @@ public:
         if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
+        if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
@@ -907,7 +918,10 @@ private:
         }
         int di = driveIcon(dr, st), fi = focusIcon(fm, af);
         if (g.hasIcons()) {
-            if (s.movieState == MOVIE_IDLE) g.icon(c, di, 87, 15);      // a movie has no drive mode
+            const char *l1, *l2;
+            if (s.movieState != MOVIE_IDLE) {}                          // a movie has no drive mode
+            else if (driveBadge(s.driveRaw, &l1, &l2)) { g.text(c, GF_OSD_15, 84, 28, l1, kWhite); g.text(c, GF_OSD_15, 84, 45, l2, kWhite); }
+            else g.icon(c, di, 87, 15);
             g.icon(c, fi, 148, 15);
         } else {
             const char *ft = fm == 6 ? "MF" : fm == 10 ? "DMF" : (af == 2 ? "AF-C" : "AF-S");
@@ -1356,6 +1370,37 @@ private:
                 }
             }
         }
+    }
+
+    // Smile Shutter: face icon for the sensitivity, level bar, and the release point (display/0016 s1).
+    static void drawSmile(Canvas &c, const SmileMeter &m) {
+        const int top = 146;                                // the stock has 137: below our AEL tag
+        const Color face = rgb(221, 221, 221), frame = rgb(68, 68, 68);
+        for (int i = 0; i < 2; i++) {                       // brackets
+            int bx = i ? 43 : 10, ex = i ? 47 : 10;
+            c.fillRect(ex, top - 42, 3, 34, face);
+            c.fillRect(bx, top - 42, 7, 3, face); c.fillRect(bx, top - 11, 7, 3, face);
+        }
+        static const signed char kHalf[24] = { 4, 6, 8, 9, 10, 10, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12, 11, 11, 10, 10, 9, 8, 6, 4 };
+        const int cx = 30, fy = top - 37;
+        for (int y = 0; y < 24; y++) c.fillRect(cx - kHalf[y], fy + y, kHalf[y] * 2, 1, face);
+        const Color hole = rgb(0, 0, 0);
+        c.fillRect(cx - 6, fy + 6, 3, 5, hole); c.fillRect(cx + 3, fy + 6, 3, 5, hole);
+        for (int y = 0; y < (m.sensitivity + 1) * 2; y++) { // mouth: opens with the smile that is asked for
+            int w = 8 - y - (m.sensitivity == 0 ? y * 2 : 0);
+            c.fillRect(cx - w, fy + 14 + y, w * 2, 1, hole);
+        }
+        c.fillRect(20, top, 20, 226, frame);
+        static const short kCell[5][2] = { { 182, 220 }, { 137, 176 }, { 93, 131 }, { 48, 87 }, { 4, 42 } };
+        const Color on[5] = { rgb(204, 204, 187), rgb(221, 221, 136), rgb(221, 204, 85), rgb(221, 170, 34), rgb(255, 153, 51) };
+        const int level = top + 222 - m.score * 218 / 100;
+        for (int i = 0; i < 5; i++) {
+            const int a = top + kCell[i][0], b = top + kCell[i][1] + 1, l = level < a ? a : level > b ? b : level;
+            c.fillRect(23, a, 14, l - a, rgb(17, 17, 17));
+            c.fillRect(23, l, 14, b - l, on[i]);
+        }
+        static const short kPoint[3] = { 134, 88, 45 };     // a cell border, not the height of the threshold
+        for (int i = 0; i < 11; i++) c.fillRect(49 + i, top + kPoint[m.sensitivity] - i * 2 / 3, 1, i * 2 / 3 * 2 + 1, kWhite);
     }
 
     void drawFocusFrame(Canvas &c, const CameraState &s) {

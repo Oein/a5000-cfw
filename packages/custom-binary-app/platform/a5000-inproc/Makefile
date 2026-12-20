@@ -53,7 +53,7 @@ UICORE_SRCS := \
   src/model/menu_gen.cpp src/model/apply.cpp src/model/apply_gen.cpp
 
 # this backend + reused a5000 data/sys
-LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp actions_inproc.cpp resync.cpp emunand_session.cpp
+LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp avchd_thumb.cpp actions_inproc.cpp resync.cpp emunand_session.cpp
 CLOCAL_SRCS := nanojpeg.c            # baseline JPEG decoder (MIT, compiled as C)
 REUSE_SRCS  := $(NATIVE)/platform/a5000/keymap.cpp $(NATIVE)/platform/a5000/sys_a5000.cpp
 

@@ -1,0 +1,13 @@
+// The stock's own thumbnail of an AVCHD clip, read from the card's AV index (docs/RE/playback/0008).
+#pragma once
+
+namespace a5kinproc {
+
+enum { AVCHD_THUMB_MAX = 0x3000 };      // one slot of AVIN0001.INT
+
+// mts = <card>/PRIVATE/AVCHD/BDMV/STREAM/nnnnn.MTS. Copies the clip's 160x120 JPEG to buf (AVCHD_THUMB_MAX
+// bytes) and returns its length, or 0 when the index does not give a picture for this clip beyond doubt.
+// Opens the files read-only and reads a few hundred bytes of the index.
+int avchdThumb(const char *mts, unsigned char *buf);
+
+}

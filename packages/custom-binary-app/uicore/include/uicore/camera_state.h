@@ -57,6 +57,12 @@ enum { AF_FRAMES_MAX = 12 };
 // Metered Manual: M with a fixed ISO shows the distance to the metered exposure instead of the compensation.
 enum MeteredMark { METERED_NONE, METERED_UNKNOWN, METERED_VALUE, METERED_OVER };   // OVER = clamped at 2 EV, blinks
 
+// Smile Shutter display (display/0016): what the camera releases on, and how far the smile is.
+struct SmileMeter {
+    int sensitivity;                   // -1 = not shown, 0 slight, 1 normal, 2 big
+    int score;                         // 0..100
+};
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -69,9 +75,11 @@ struct CameraState {
     int  meteredMark;                  // MeteredMark
     int  meteredTenths;                // signed EV x 10 for METERED_VALUE / METERED_OVER
     bool programShift;                 // P: the pair is shifted, shown as P*
+    int  driveRaw;                     // engine drive code with its variant (menu/0012 s9), -1 unknown
     int  focusState;                   // FocusState
     AfFrame afFrames[AF_FRAMES_MAX];
     int  afFrameN;                     // -1 = the platform does not report AF frames
+    SmileMeter smile;
     bool capturing;                    // a still is being exposed or processed: the mode cannot change
     int  movieState;                   // MovieState
     int  movieSec;                     // recorded seconds while MOVIE_REC
@@ -117,7 +125,7 @@ struct CameraState {
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
-        capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false;
+        capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;

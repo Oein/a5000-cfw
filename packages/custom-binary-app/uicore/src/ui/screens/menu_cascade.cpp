@@ -323,13 +323,14 @@ public:
         if (i < 0 || i >= MENU_ITEMS || fresh_[i] || !app_ || !app_->model().online()) return;
         fresh_[i] = 1;
         avail_[i] = app_->model().itemAvail(i, -1);
-        if (kMenuItems[i].type == MT_ENUM && kMenuItems[i].route != MR_PB) {
+        const MenuItem &it = kMenuItems[i];
+        if ((it.type == MT_ENUM && it.route != MR_PB) || (it.type == MT_ACTION && it.nOpts > 0)) {
             int o = app_->model().readOption(i);
             if (o >= 0 && o < optCount(i)) {
                 char raw[24], lab[48];
                 optAt(i, o, raw, lab);
                 strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
-            } else if (kMenuItems[i].group >= 0) {
+            } else if (it.group >= 0) {
                 val_[i][0] = 0;         // no value now: never show the table's default as if it were set
             }
         }
@@ -347,8 +348,9 @@ public:
         ensure(idx);
         const MenuItem &it = kMenuItems[idx];
         if (it.type == MT_ACTION) {
-            const char *mode = isShootMode(idx) && app_ ? shootModeLabel(app_->model().state()) : 0;
-            snprintf(out, n, "%s", mode ? mode : "\xe2\x96\xb6");   // else: stock screen hand-off
+            const char *now = isShootMode(idx) && app_ ? shootModeLabel(app_->model().state()) : 0;
+            for (int i = 0; i < it.nOpts && !now; i++) if (val_[idx][0] && !strcmp(it.opts[i].raw, val_[idx])) now = it.opts[i].label;
+            snprintf(out, n, "%s", now ? now : "\xe2\x96\xb6");   // else: stock screen hand-off
             return;
         }
         if (it.type == MT_INFO) { snprintf(out, n, "%s", it.def[0] ? it.def : "--"); return; }
