@@ -7458,3 +7458,17 @@ and quit. All five media payloads were byte-identical,
 both FAT32 copies and both guard headers validated, and
 the overlay flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-native-panorama-playback/`.
+
+#### 7.49.156 — Stock HOT physical-row boundary
+
+A source-matched stock QEMU repeat mapped 15 ordinary p4 rows
+and 41 separate compressed LDEC rows accessed before final
+`mmca10` recreation. The first p4 read of absolute sector
+`0x18e88` reached physical block `0x79f`, page `0x08`.
+The same im.elf PID continued across the physical warm lever
+cycle, and the card hash matched after quit. The observed
+stock row set does not determine whether matching rows in a
+retained guard would be available while its card is AWAY. The
+replacement profiles continue using NOHOT. Details and row
+ranges are in
+[boot/0025 §9.2](../../../docs/RE/boot/0025.%20emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk).

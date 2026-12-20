@@ -1,5 +1,8 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
+The [stock HOT physical-row trace](<0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
+maps the ordinary and compressed NAND reads before final SD disk registration.
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [Firmware packaging, partitions, boot chain](0001.%20firmware-partitions-and-boot-chain.md) | derived + observed |
