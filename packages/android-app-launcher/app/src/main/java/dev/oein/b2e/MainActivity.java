@@ -126,8 +126,8 @@ public class MainActivity extends Activity {
         b.append("Root     : ").append(s.rootProblem == null ? "available (bootin)" : "NOT available: " + s.rootProblem).append('\n');
         b.append("Now      : ").append(s.summary()).append('\n');
         b.append("USB      : ").append(s.usbMode == null ? "reading ..." : s.usbModeOk
-                ? "MTP (only MTP is safe with a computer during a session)"
-                : s.usbMode + " -- NOT safe during a session: set MENU > Setup > USB Connection > MTP").append('\n');
+                ? s.usbMode
+                : s.usbMode + " — select MTP or PC Remote before starting emuNAND").append('\n');
         if (s.lastResult != null || s.lastExit >= 0) {
             b.append("Last run : ").append(s.lastWhen).append('\n');
             if (s.lastResult != null) b.append("  ").append(s.lastResult).append('\n');
@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
                 } else if (s.payloadOk && s.rootProblem == null && !s.launcherBusy && !s.guardLoaded
                         && s.usbMode != null && !s.usbModeOk) {
                     b.append("USB Connection is ").append(s.usbMode).append(": the launcher would refuse.\n"
-                            + "Set MENU > Setup > USB Connection > MTP, then open this app again.\n");
+                            + "Select MTP or PC Remote in MENU > Setup > USB Connection, then open this app again.\n");
                 } else if (!s.payloadOk) {
                     b.append("The card payload is not usable: nothing will be started.\n");
                 } else if (s.rootProblem != null) {

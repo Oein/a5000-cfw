@@ -498,7 +498,7 @@ public:
     void commit(App &app) {
         int idx = curItem();
         char raw[24], lab[48];
-        {   // emuNAND card session (boot/0028): USB Connection other than MTP is refused while it runs
+        {   // During a guarded session, refuse USB modes that can export the card as a block device.
             const MenuItem &mi = kMenuItems[idx];
             int eng = (mi.type == MT_ENUM && valSel_ < mi.nOpts) ? mi.opts[valSel_].eng : -1;
             if (const char *no = menuCardBlock(mi.group, eng, app.model().state().cardSession)) {

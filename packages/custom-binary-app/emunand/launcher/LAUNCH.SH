@@ -189,9 +189,9 @@ $B grep -q '^/dev/nflasha2 /setting vfat ' /proc/mounts || fail "/setting is not
 set -- $($B ls -l "$DISK" 2>/dev/null)
 [ "${1#b}" != "$1" ] && [ "$5" = "250," ] && [ "$6" = 10 ] || fail "$DISK is not block device 250,10 (got: $*)"
 case "$(usbmode)" in       # docs/RE/usb/0002: Mass Storage / Auto hand the card to a computer under the guard
-    03) ;;
-    01) fail "USB Connection is set to Auto: with a computer that takes mass storage the camera hands the card to it while the emuNAND writes it. Set MENU > Setup > USB Connection > MTP, then start again" ;;
-    02) fail "USB Connection is set to Mass Storage: the camera would hand the card to a computer while the emuNAND writes it. Set MENU > Setup > USB Connection > MTP, then start again" ;;
+    03|04) ;;
+    01) fail "USB Connection is set to Auto: it can export the card as a block device. Select MTP or PC Remote, then start again" ;;
+    02) fail "USB Connection is set to Mass Storage: it exports the card as a block device. Select MTP or PC Remote, then start again" ;;
     *)  log "*** WARNING: USB Connection (Backup 0x0107001F) not readable ('$(usbmode)'); use only MTP with a computer during this session ***" ;;
 esac
 
@@ -295,11 +295,14 @@ $B insmod "$RUN/bkreload.ko" 2>/dev/null    # init always returns an error by de
 l=$($B dmesg | $B grep 'a5k_bkreload: ' | last)
 case "$l" in *"a5k_bkreload: reloaded from file"*"baseline used"*) log "  $l" ;;
     *"a5k_bkreload: reloaded from file"*) log "  $l"; log "*** settings reload ran WITHOUT the boot-time baseline ***" ;; *) loud "settings reload failed: ${l:-no a5k_bkreload line}" ;; esac
-u=$(usbmode)        # the reload brought the card's settings: keep USB Connection at MTP in this session
-if [ "$u" != 03 ]; then
+u=$(usbmode)        # Keep restored MTP or PC Remote during the card session.
+case "$u" in
+03|04) ;;
+*)
     if $BK w 0107001F 03 >/dev/null 2>&1 && [ "$(usbmode)" = 03 ]; then log "USB Connection was '$u' in the card's settings: set to MTP for this session (card copy only)"
     else log "*** USB Connection is '$u' in the card's settings and could not be set to MTP: do NOT connect a computer during this session ***"; fi
-fi
+    ;;
+esac
 PID2=$(imelf) || loud "im.elf vanished"
 log "emuNAND UP (enroll=$ENROLL store=$E image=$L im.elf=$PID2)"
 EMU=up

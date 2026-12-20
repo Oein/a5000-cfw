@@ -66,7 +66,7 @@ final class RootExec {
 
     /**
      * Read-only: the camera's USB Connection setting (Backup 0x0107001F: 01 Auto, 02 Mass
-     * Storage, 03 MTP) into tmpfs, through the stock Backup tool (docs/RE/usb/0002).
+     * Storage, 03 MTP, 04 PC Remote) into tmpfs, through the stock Backup tool (docs/RE/usb/0002).
      */
     static String usbModeCommand() {
         String c = "(/bin/busybox mkdir -p /android/a5k; /usr/bin/bk.elf r 0107001F > /android/a5k/" + USB_MODE_FILE

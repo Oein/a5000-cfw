@@ -82,7 +82,7 @@ implemented.
 The page store (`EMUNAND.BIN`) has no cross-session hazard. Its rows are per-session (never read by a
 later session), so a half-written row is never used.
 
-## USB during a session: MTP only (docs/RE/usb/0002, boot/0028)
+## USB during a session (docs/RE/usb/0002, boot/0028)
 
 In USB Connection **Mass Storage**, and in **Auto** with a computer that takes mass storage, the
 camera hands the whole card to the computer as a block device. A guard older than boot/0028 went on
@@ -90,15 +90,16 @@ writing the `EMUNAND.BIN` and `SETTING.IMG` extents underneath without noticing;
 deleted those files then had its own files and the camera's overwritten (measured, usb/0002 §3).
 In **MTP** the camera keeps the card mounted itself and exposes no `A5K/` file, and MTP cannot
 delete, write or format (measured on the emulated a5000).
+In **PC Remote** the camera also keeps the card mounted. The emulator
+enumerated a single PTP interface and the guard retained both files
+through the cable session. The CFW's USB management channel uses MTP.
 
-The rule stays **MTP only**:
-- the launcher refuses to start part 1 unless USB Connection (Backup `0x0107001F`) is MTP (03)
-  (exit 1, camera stock, `FAIL: USB Connection is set to Auto|Mass Storage ... Set MENU > Setup >
-  USB Connection > MTP`);
-- after the settings reload it sets the card's copy to MTP if the card held another value
-  (`USB Connection was 'NN' in the card's settings: set to MTP ...`);
-- the custom UI refuses its "USB connection", "Format" and "settings reset" rows during a card
-  session (toast; boot/0028).
+- The launcher rejects Auto (01) or Mass Storage (02) before starting
+  emuNAND. MTP (03) and PC Remote (04) pass the check.
+- After the settings reload, the launcher retains MTP or PC Remote.
+  Other restored values fall back to MTP in the card's settings.
+- The custom UI refuses Auto and Mass Storage while the guard owns the
+  card. It also refuses Format during card ownership.
 
 The defence when Mass Storage happens anyway (stock menu with the UI stopped, or an older UI),
 since boot/0028 [emu]:

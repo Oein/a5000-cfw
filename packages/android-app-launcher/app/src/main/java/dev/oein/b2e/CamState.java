@@ -52,8 +52,8 @@ final class CamState {
     String lastWhen = "";       // "this boot" / "an earlier boot"
     boolean lastEarlierBoot;    // the last result is from a session that a power-off has ended
     String b2eNote;             // our own command's note (app still open, ...)
-    String usbMode;             // USB Connection setting: "MTP" / "Auto" / "Mass Storage" / null (not read yet)
-    boolean usbModeOk;          // MTP (the only mode that keeps the card with the camera)
+    String usbMode;             // USB Connection setting, or null while unread.
+    boolean usbModeOk;          // MTP and PC Remote keep the card with the camera.
     boolean uiCopyBlocked;      // UI stopped in this boot: the same .so cannot be loaded again (soname)
 
     /** @param libDir the app's nativeLibraryDir (holds the start wrapper) */
@@ -235,7 +235,7 @@ final class CamState {
         if (d.startsWith("03")) { usbMode = "MTP"; usbModeOk = true; }
         else if (d.startsWith("01")) usbMode = "Auto";
         else if (d.startsWith("02")) usbMode = "Mass Storage";
-        else if (d.startsWith("04")) usbMode = "PC Remote";
+        else if (d.startsWith("04")) { usbMode = "PC Remote"; usbModeOk = true; }
         else usbMode = "unknown (" + d + ")";
     }
 

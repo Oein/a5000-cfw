@@ -36,7 +36,7 @@ bool menuActionGateEnabled();
 // card (cardSession = CameraState::cardSession; refused in CARD_UP and CARD_AWAY, allowed in NONE /
 // DETACHED / LATCHED, where the guard no longer writes the card):
 //   Format (group 145): a quick format frees the guard's extents while it keeps writing them;
-//   USB Connection (138) set to anything but MTP (2): hands the card's blocks to a computer.
+//   USB Connection (138): Auto (0) and Mass Storage (1) can export the card's blocks.
 // group/value = the item and (for a value change) the engine value; value < 0 = running the item.
 // Returns the one-line UTF-8 refusal to show, or 0 when it may run.
 const char *menuCardBlock(int group, int value, int cardSession);

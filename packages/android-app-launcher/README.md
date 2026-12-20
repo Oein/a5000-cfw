@@ -15,10 +15,11 @@ exit 5, card state and the Mass Storage defence: [docs/RE/boot/0028](<../../docs
   a plain stock camera with nothing of ours loaded.
 - **After switching on, open the app again** and start again. The card keeps the settings and
   files of the earlier sessions; the new session continues from them.
-- **USB: only MTP.** During a session connect a computer only with MENU > Setup > USB Connection =
-  MTP. The launcher refuses to start in Auto or Mass Storage, and the app says so before you
-  press anything. The custom UI refuses USB Connection, Format and settings reset during a
-  session. If the card is exported as Mass Storage anyway, the guard stops writing the card at
+- **USB: MTP or PC Remote.** Select either mode under MENU > Setup >
+  USB Connection. The launcher and custom UI refuse Auto or Mass Storage
+  while starting or running a protected session. The CFW's USB management
+  channel uses MTP. The custom UI refuses Format while the card is owned
+  by the guard. If the card is exported as Mass Storage anyway, the guard stops writing the card at
   once and, if the computer changed the `A5K` files or formatted the card, ends the card part of
   the session (`DETACHED`, shown as "CARD DETACHED"): the camera goes on, but settings changed
   from then on are not saved.
@@ -56,7 +57,7 @@ playback / recording with the start armed). The shutter stays with the camera; i
 also reach the app while the camera leaves it (measured), so the app ignores them (scans 516, 517,
 518) in every state. The power lever and the other camera keys stay with the camera. With no card, an invalid payload (required file missing, a file listed in `MD5SUMS` missing,
 wrong size, md5 mismatch) or USB
-Connection not MTP, the app offers no start at all and the camera stays stock. Opening it again
+Connection set to Auto or Mass Storage, the app offers no start and the camera stays stock. Opening it again
 while emuNAND is up is harmless: the launcher only re-checks (idempotent).
 
 **[down]** (wheel down) loads only the USB command channel (`A5K/A5KUSBX.SO`, launcher part
@@ -72,7 +73,7 @@ and the memory it holds is not given back (boot/0023 F5), so a second copy would
 little. Switch off, switch on, open the app and start again.
 
 Exit codes shown by the app: 0 up · 1 failed, camera stock (the reason line says why, e.g. USB
-Connection not MTP) · 2 failed after the guard loaded (NAND protected; switching off ends the
+Connection set to Auto or Mass Storage) · 2 failed after the guard loaded (NAND protected; switching off ends the
 session) · 3 custom UI not up · 4 up but the engine not re-synced (do not change settings in the
 stock menu this session) · 5 up, the engine re-sync is **pending** (not a failure: it runs by
 itself once the shooting screen is in front; a menu or playback was open).
