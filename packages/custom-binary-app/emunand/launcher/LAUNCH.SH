@@ -152,7 +152,15 @@ kv() {      # parse "k=v k=v ..." from a5kstore into fs/lba/sectors/contiguous (
     case "$lba$sectors" in ''|*[!0-9]*) return 1 ;; esac
 }
 want_md5() { while read m n; do [ "$n" = "$1" ] && { echo $m; return 0; }; done < "$DIR/MD5SUMS"; return 1; }
-usbmode() { v=$($BK r 0107001F 2>/dev/null); v=${v##*data:}; v=${v%%,*}; set -- $v; echo "$1"; }   # "03" = MTP
+usbmode() {
+    v=$($BK r 0107001F 2>/dev/null) || return 1
+    case "$v" in *data:*,*) ;; *) return 1 ;; esac
+    v=${v##*data:}
+    v=${v%%,*}
+    set -- $v
+    [ $# -eq 1 ] || return 1
+    printf '%s\n' "$1"
+}
 
 # ---- 0. single instance ------------------------------------------------------------------
 $B mkdir -p "$RUN" || { echo "a5k-launch: cannot create $RUN"; exit 1; }
@@ -198,7 +206,7 @@ case "$(usbmode)" in       # docs/RE/usb/0002: Mass Storage / Auto hand the card
     03|04) ;;
     01) fail "USB Connection is set to Auto: it can export the card as a block device. Select MTP or PC Remote, then start again" ;;
     02) fail "USB Connection is set to Mass Storage: it exports the card as a block device. Select MTP or PC Remote, then start again" ;;
-    *)  log "*** WARNING: USB Connection (Backup 0x0107001F) not readable ('$(usbmode)'); use only MTP with a computer during this session ***" ;;
+    *)  fail "USB Connection mode could not be verified. Select MTP or PC Remote, then start again" ;;
 esac
 
 for f in A5KSTORE:a5kstore EMUNAND.KO:emunand.ko BKRELOAD.KO:bkreload.ko; do

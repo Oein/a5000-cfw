@@ -95,7 +95,8 @@ enumerated a single PTP interface and the guard retained both files
 through the cable session. The CFW's USB management channel uses MTP.
 
 - The launcher rejects Auto (01) or Mass Storage (02) before starting
-  emuNAND. MTP (03) and PC Remote (04) pass the check.
+  emuNAND. It requires a successful Backup read of MTP (03) or PC
+  Remote (04) before it installs the guard.
 - After the settings reload, the launcher retains MTP or PC Remote.
   Other restored values fall back to MTP in the card's settings.
 - The custom UI refuses Auto and Mass Storage while the guard owns the
