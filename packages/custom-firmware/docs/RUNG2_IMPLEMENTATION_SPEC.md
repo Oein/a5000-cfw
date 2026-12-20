@@ -7004,3 +7004,29 @@ identical across cold wake. Both JPEG and ARW formats decoded.
 The separately compiled shutdown-only ARM output was
 `71b2dd6a7951d424edf426610a7103ba`. Evidence is in
 `state/recovery/goal-rung2-power/{twenty-fourth,twenty-fifth}/`.
+
+#### 7.49.143 — Change exposure mode in a running replacement session
+
+The §7.49.137 combined host (ARM MD5
+`c19c629af6dd30d545e0b5cb4d5afca9`) used the pre-enrolled
+§7.49.121 card and the tracked `--launch --continue-guard`
+entry point. It started in Program Auto. Physical custom
+MENU keys opened the shooting-mode grid. Selecting Manual
+changed the native camera mode and the live OSD displayed
+M with 1/640. A physical shutter saved two RAW+JPEG pairs.
+The same grid then selected Aperture Priority and the
+native function mode changed to 4. A physical shutter saved
+two further pairs without a host restart.
+
+The Manual JPEGs recorded Exif ExposureProgram 1 and 1/640.
+The Aperture Priority JPEGs recorded ExposureProgram 3 and
+30 seconds through the modeled scene. All four 5456×3632
+JPEGs and 5504×3656 ARWs decoded cleanly. The synthetic
+raster was the same across the modes. The test evaluates
+the live mode transitions and capture metadata.
+
+The physical lever reached suspended QEMU, NAND matched
+pre-boot at suspend and quit, all twelve original media
+files remained byte-identical, both FAT copies matched,
+and the guard headers and empty overlay marker validated.
+Evidence is in `state/recovery/goal-rung2-native-mode-switch/`.
