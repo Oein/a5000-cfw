@@ -1323,8 +1323,20 @@ index b43d45bc..2ec1be34 100644
  system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files('npcm7xx_sdhci.c'))
  system_ss.add(when: 'CONFIG_CADENCE_SDHCI', if_true: files('cadence_sdhci.c'))
 +system_ss.add(when: 'CONFIG_AR6003_SDIO', if_true: files('ar6003_sdio.c'))
+diff --git a/hw/sd/sdhci-internal.h b/hw/sd/sdhci-internal.h
+index 9f768c4..766d55c 100644
+--- a/hw/sd/sdhci-internal.h
++++ b/hw/sd/sdhci-internal.h
+@@ -312,6 +312,7 @@ extern const VMStateDescription sdhci_vmstate;
+     DEFINE_PROP_UINT8("sd-spec-version", _state, sd_spec_version, 2), \
+     DEFINE_PROP_UINT8("uhs", _state, uhs_mode, UHS_NOT_SUPPORTED), \
+     DEFINE_PROP_UINT8("vendor", _state, vendor, SDHCI_VENDOR_NONE), \
++    DEFINE_PROP_UINT32("write-busy-us", _state, write_busy_us, 0), \
+     \
+     /* Capabilities registers provide information on supported
+      * features of this specific host controller implementation */ \
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 3c897e54..16529e19 100644
+index 3c897e5..bcadbe5 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -217,10 +217,26 @@ static uint8_t sdhci_slotint(SDHCIState *s)
@@ -1370,7 +1382,156 @@ index 3c897e54..16529e19 100644
  static void sdhci_set_readonly(DeviceState *dev, bool level)
  {
      SDHCIState *s = (SDHCIState *)dev;
-@@ -1638,6 +1662,7 @@ static void sdhci_bus_class_init(ObjectClass *klass, const void *data)
+@@ -292,6 +316,7 @@ static void sdhci_reset(SDHCIState *s)
+ 
+     timer_del(s->insert_timer);
+     timer_del(s->transfer_timer);
++    timer_del(s->busy_timer);
+ 
+     /*
+      * Set all registers to 0. Capabilities/Version registers are not cleared
+@@ -333,6 +358,33 @@ static void sdhci_data_transfer(void *opaque);
+ 
+ #define BLOCK_SIZE_MASK (4 * KiB - 1)
+ 
++/* The card has programmed the data and releases DAT0 */
++static void sdhci_write_busy_end(void *opaque)
++{
++    SDHCIState *s = opaque;
++
++    s->prnsts &= ~(SDHC_DATA_INHIBIT | SDHC_DAT_LINE_ACTIVE);
++    if (s->norintstsen & SDHC_NISEN_TRSCMP) {
++        s->norintsts |= SDHC_NIS_TRSCMP;
++    }
++    sdhci_update_irq(s);
++}
++
++/*
++ * After a write the card holds DAT0 low while it programs, and Transfer
++ * Complete waits for it.  Returns false if the model has no programming time.
++ */
++static bool sdhci_write_busy_start(SDHCIState *s)
++{
++    if (!s->write_busy_us) {
++        return false;
++    }
++    s->prnsts |= SDHC_DATA_INHIBIT | SDHC_DAT_LINE_ACTIVE;
++    timer_mod(s->busy_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++              s->write_busy_us * (int64_t)SCALE_US);
++    return true;
++}
++
+ static void sdhci_send_command(SDHCIState *s)
+ {
+     SDRequest request;
+@@ -346,6 +398,9 @@ static void sdhci_send_command(SDHCIState *s)
+     request.arg = s->argument;
+ 
+     trace_sdhci_send_command(request.cmd, request.arg);
++    if (request.cmd != 12) {
++        s->write_open = false;
++    }
+     rlen = sdbus_do_command(&s->sdbus, &request, response, sizeof(response));
+ 
+     if (s->cmdreg & SDHC_CMD_RESPONSE) {
+@@ -372,7 +427,9 @@ static void sdhci_send_command(SDHCIState *s)
+ 
+         if (!(s->quirks & SDHCI_QUIRK_NO_BUSY_IRQ) &&
+             (s->norintstsen & SDHC_NISEN_TRSCMP) &&
+-            (s->cmdreg & SDHC_CMD_RESPONSE) == SDHC_CMD_RSP_WITH_BUSY) {
++            (s->cmdreg & SDHC_CMD_RESPONSE) == SDHC_CMD_RSP_WITH_BUSY &&
++            !(request.cmd == 12 && s->write_open &&
++              sdhci_write_busy_start(s))) {
+             s->norintsts |= SDHC_NIS_TRSCMP;
+         }
+     }
+@@ -392,6 +449,8 @@ static void sdhci_send_command(SDHCIState *s)
+ 
+ static void sdhci_end_transfer(SDHCIState *s)
+ {
++    uint8_t cmd;
++
+     /* Automatically send CMD12 to stop transfer if AutoCMD12 enabled */
+     if ((s->trnmod & SDHC_TRNS_ACMD12) != 0) {
+         SDRequest request;
+@@ -409,6 +468,17 @@ static void sdhci_end_transfer(SDHCIState *s)
+             SDHC_DAT_LINE_ACTIVE | SDHC_DATA_INHIBIT |
+             SDHC_SPACE_AVAILABLE | SDHC_DATA_AVAILABLE);
+ 
++    /*
++     * WRITE_BLOCK and an auto-stopped WRITE_MULTIPLE_BLOCK program now; an open
++     * WRITE_MULTIPLE_BLOCK does so at the host's STOP_TRANSMISSION.
++     */
++    cmd = s->cmdreg >> 8;
++    s->write_open = cmd == 25 && !(s->trnmod & SDHC_TRNS_ACMD12);
++    if ((cmd == 24 || cmd == 25) && !s->write_open &&
++        sdhci_write_busy_start(s)) {
++        return;
++    }
++
+     if (s->norintstsen & SDHC_NISEN_TRSCMP) {
+         s->norintsts |= SDHC_NIS_TRSCMP;
+     }
+@@ -1157,6 +1227,8 @@ static inline void sdhci_reset_write(SDHCIState *s, uint8_t value)
+         s->norintsts &= ~SDHC_NIS_CMDCMP;
+         break;
+     case SDHC_RESET_DATA:
++        timer_del(s->busy_timer);
++        s->write_open = false;
+         s->data_count = 0;
+         s->prnsts &= ~(SDHC_SPACE_AVAILABLE | SDHC_DATA_AVAILABLE |
+                 SDHC_DOING_READ | SDHC_DOING_WRITE |
+@@ -1429,6 +1501,7 @@ void sdhci_initfn(SDHCIState *s)
+                                    sdhci_raise_insertion_irq, s);
+     s->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                      sdhci_data_transfer, s);
++    s->busy_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdhci_write_busy_end, s);
+ 
+     s->io_ops = &sdhci_mmio_le_ops;
+ }
+@@ -1437,6 +1510,7 @@ void sdhci_uninitfn(SDHCIState *s)
+ {
+     timer_free(s->insert_timer);
+     timer_free(s->transfer_timer);
++    timer_free(s->busy_timer);
+ 
+     g_free(s->fifo_buffer);
+     s->fifo_buffer = NULL;
+@@ -1505,6 +1579,25 @@ static const VMStateDescription sdhci_pending_insert_vmstate = {
+     },
+ };
+ 
++static bool sdhci_write_busy_vmstate_needed(void *opaque)
++{
++    SDHCIState *s = opaque;
++
++    return s->write_busy_us != 0;
++}
++
++static const VMStateDescription sdhci_write_busy_vmstate = {
++    .name = "sdhci/write-busy",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = sdhci_write_busy_vmstate_needed,
++    .fields = (const VMStateField[]) {
++        VMSTATE_BOOL(write_open, SDHCIState),
++        VMSTATE_TIMER_PTR(busy_timer, SDHCIState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
+ const VMStateDescription sdhci_vmstate = {
+     .name = "sdhci",
+     .version_id = 1,
+@@ -1542,6 +1635,7 @@ const VMStateDescription sdhci_vmstate = {
+     },
+     .subsections = (const VMStateDescription * const []) {
+         &sdhci_pending_insert_vmstate,
++        &sdhci_write_busy_vmstate,
+         NULL
+     },
+ };
+@@ -1638,6 +1732,7 @@ static void sdhci_bus_class_init(ObjectClass *klass, const void *data)
      SDBusClass *sbc = SD_BUS_CLASS(klass);
  
      sbc->set_inserted = sdhci_set_inserted;
@@ -1592,10 +1753,32 @@ index 55d363f5..755bd13b 100644
  
  #endif /* HW_SD_H */
 diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
-index 51fb30ea..4a40702b 100644
+index 51fb30e..d585152 100644
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
-@@ -105,6 +105,9 @@ struct SDHCIState {
+@@ -48,6 +48,7 @@ struct SDHCIState {
+ 
+     QEMUTimer *insert_timer;       /* timer for 'changing' sd card. */
+     QEMUTimer *transfer_timer;
++    QEMUTimer *busy_timer;         /* card programming after a write */
+     qemu_irq irq;
+ 
+     /* Registers cleared on reset */
+@@ -87,6 +88,7 @@ struct SDHCIState {
+     uint16_t data_count;   /* current element in FIFO buffer */
+     uint8_t  stopped_state;/* Current SDHC state */
+     bool     pending_insert_state;
++    bool     write_open;   /* CMD25 sent, waiting for the host's CMD12 */
+     /* Buffer Data Port Register - virtual access point to R and W buffers */
+     /* Software Reset Register - always reads as 0 */
+     /* Force Event Auto CMD12 Error Interrupt Reg - write only */
+@@ -100,11 +102,15 @@ struct SDHCIState {
+     uint8_t sd_spec_version;
+     uint8_t uhs_mode;
+     uint8_t vendor;        /* For vendor specific functionality */
++    uint32_t write_busy_us; /* Card programming time per write command */
+     /*
+      * Write Protect pin default active low for detecting SD card
       * to be protected. Set wp_inverted to invert the signal.
       */
      bool wp_inverted;

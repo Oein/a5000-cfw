@@ -227,6 +227,7 @@ struct A5KMachineState {
     char *hdmi_edid;                /* -M hdmi-edid=FILE */
     DeviceState *hdmi_tx, *cec;
     DeviceState *sysctl;            /* card-detect level, see a5k_set_sdcard */
+    uint32_t sd_write_us;           /* card programming time per write */
     bool sd_card;                   /* -M / qom-set sd-card: slot switch */
     bool sd_card_boot_off;          /* -M sd-card=off: card out at power-on */
     bool dram_retained;             /* last off kept DDR in self-refresh */
@@ -2644,6 +2645,7 @@ static void a5k_init(MachineState *ms)
         qdev_prop_set_uint8(h, "sd-spec-version", 3);
         qdev_prop_set_uint8(h, "uhs", 0);
         qdev_prop_set_uint64(h, "capareg", 0x017834b4);  /* 3.3V, HS, ADMA2, SDMA */
+        qdev_prop_set_uint32(h, "write-busy-us", s->sd_write_us);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(h), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(h), 0, 0xF0300000);
         sysbus_connect_irq(SYS_BUS_DEVICE(h), 0, pic[GIC_ID(218)]);
@@ -3566,6 +3568,12 @@ static void a5k_flash_recharge(Object *o, Visitor *v, const char *name,
     visit_type_uint32(v, name, &A5K_MACHINE(o)->flash_recharge, errp);
 }
 
+static void a5k_sd_write_us(Object *o, Visitor *v, const char *name,
+                            void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &A5K_MACHINE(o)->sd_write_us, errp);
+}
+
 static bool a5k_get_ccnr_gray(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->ccnr_gray;
@@ -3925,6 +3933,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
         "engine V at 59.94 Hz as on the camera (needed for movie recording)");
     object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
                                    a5k_set_flash_prefire);
+    object_class_property_add(oc, "sd-write-us", "uint32",
+                              a5k_sd_write_us, a5k_sd_write_us, NULL, NULL);
+    object_class_property_set_description(oc, "sd-write-us",
+        "time in us the SD card is busy after each write command "
+        "(default 10000, 0 = none; docs/RE/emulator/RE_MOVIE_STANDBY.md 6.8)");
     object_class_property_add(oc, "flash-recharge", "uint32",
                               a5k_flash_recharge, a5k_flash_recharge,
                               NULL, NULL);
@@ -3969,6 +3982,7 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
 
 static void a5k_instance_init(Object *o)
 {
+    A5K_MACHINE(o)->sd_write_us = 10000;
     A5K_MACHINE(o)->warm_resume = true;     /* stock: HOT resume */
 }
 

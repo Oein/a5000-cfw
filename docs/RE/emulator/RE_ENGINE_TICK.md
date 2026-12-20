@@ -16,12 +16,13 @@ Task 65 (engine main, `43764494`) runs to completion (gdb confirmed every call r
 | +0x40+4k | source ID of channel k | `436AC600` |
 | +0x60+4n | per-source mode (always 1) | `436AC644` |
 | +0xE0 | free-running counter | `436AC5F4` |
-| +0xE4 / +0xE8 / +0xEC | 0 / 0x17 / run | `436AC3A4` → 24 MHz/(0x17+1) = **1 MHz** [hypothesis] |
+| +0xE4 / +0xE8 / +0xEC | 0 / 0x17 / run | `436AC3A4` → 24 MHz/(0x17+1) = 1 MHz [hypothesis, **refuted**: the counter runs at 2 MHz, see below] |
 | +0xF4 / +0xF8 / +0xFC | group B (10 comparators) status / enable (0x3FF) / W1C | IRQ 84 handler `436AC440` |
 | +0x110+8k / +0x114+8k | comparator k arm(1)/disarm(0) / compare value | `436AC81C`; the handler disarms before the callback → one-shot |
 
 Runtime values (gdb): engine config struct `0x43D87254` +0x24 = **0x8257 = 33367 µs (29.97 fps)**, +0x2C = 0x104A (1/8 frame).
-This matches the 1 MHz hypothesis exactly. Source 29 → `4376C1E4` (frame start), 28 → `4376F181`, 30 → `4376C028`, 23 → `4376A07C`.
+This was read as 33.37 ms. **Correction (2026-12-20):** the firmware halves counter differences to get microseconds, so the counter runs at 2 MHz and the
+period is 16.68 ms, 59.94 per second ([RE_MOVIE_STANDBY](RE_MOVIE_STANDBY.md) section 6.3). The model uses it with `-M v60=on`. Source 29 → `4376C1E4` (frame start), 28 → `4376F181`, 30 → `4376C028`, 23 → `4376A07C`.
 Which hardware signal each source ID corresponds to is unknown [?] → since there is no sensor, **all active channels fire once per engine frame period**.
 
 ## 2. Sub-microcontroller slot A permit flag 0x43D887AE

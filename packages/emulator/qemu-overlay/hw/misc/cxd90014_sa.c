@@ -268,6 +268,7 @@ struct CxdSaState {
     bool sa3_aac_encode;
     bool sa3_ac3_encode;
     bool audio_ac3_active;
+    bool audio_silent;              /* Audio Recording Off */
     uint32_t aac_pcm_read;
     uint32_t aac_es_write;
     uint32_t aac_report_write;
@@ -2157,7 +2158,11 @@ static bool sa_aac_encode_pending(CxdSaState *s, uint32_t sample_count,
         return false;
     }
 
-    sa_aac_read_pcm(pcm, pcm_read, samples, bytes);
+    if (s->audio_silent) {
+        memset(samples, 0, bytes);
+    } else {
+        sa_aac_read_pcm(pcm, pcm_read, samples, bytes);
+    }
     encoded = sa_audio_host_encode(samples, bytes, s->audio_ac3_active,
                                    &encoded_size);
     if (!encoded) {
@@ -2277,6 +2282,10 @@ static void sa_aac_handle_codec(CxdSaState *s)
         for (unsigned int i = 0; i < ARRAY_SIZE(aac_stereo); i++) {
             uint32_t parameter = ldl_le_p(command + 0x0C + 4 * i);
 
+            if (i == 2 && parameter == 1) {
+                /* With Audio Recording Off: the multiplexer still wants sound */
+                parameter = 0;
+            }
             aac &= parameter == aac_stereo[i];
             ac3 &= parameter == ac3_stereo[i];
         }
@@ -2293,6 +2302,7 @@ static void sa_aac_handle_codec(CxdSaState *s)
         }
 
         s->audio_ac3_active = ac3;
+        s->audio_silent = ldl_le_p(command + 0x14) == 1;
         s->aac_pcm_read = pcm_start;
         s->aac_es_write = s->aac_setup.es.base;
         s->aac_report_write = s->aac_setup.reports.base;

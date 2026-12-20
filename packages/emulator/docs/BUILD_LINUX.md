@@ -349,9 +349,11 @@ A5K_DET=1 A5K_LENS=ekit ./run.sh -display none -M shoot-mode=m \
     -global cxd90014-sa.sa3-aac-heartbeat=on \
     -global cxd90014-sa.sa3-aac-encode=on \
     -global cxd90014-regfile.audioip-capture=on \
-    -global cxd90014-aif.spica-output-marker=on \
     -global cxd90014-spica.paired-completion=on
 ```
+
+Leave `cxd90014-aif.spica-output-marker` off. It is a diagnostic option and paints a magenta band over the live view. The SD card is busy
+for 10 ms after each write (`-M sd-write-us=N`). Below about 7 ms, every second MP4 recording from a still mode fails.
 
 Send the Movie key with `sendkey r 400` once to start and again to stop.
 Check native finalization and sync the guest's card before extracting the

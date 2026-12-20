@@ -107,21 +107,9 @@ The recording test needs the fixed shift. With `shift=auto` on this busy host th
 binary, and a clip recorded after a still was empty (1,289 bytes) in both binaries. This is the known lateness problem of
 [movie/0004](<../movie/0004. avchd-segment-end-and-clip-listing.md>) section 9 [I].
 
-### 3.1 Recording from Movie standby is unreliable with and without the patch
+### 3.1 Recording from Movie standby
 
-Steps: dial to Movie, MENU open and close, movie button, about 35 s host time, movie button. Fixed shift 1. [O]
-
-| Binary | Complete clips | Failed runs |
-|---|---|---|
-| Before | 1 of 4 (240 frames, 8.0 s) | two 0-byte files, one 1,289-byte file |
-| After | 2 of 7 (270 and 240 frames) | one 0-byte file, four 1,289-byte files. One of these runs was stopped by hand |
-
-- The failure exists without the patch, so the patch did not introduce it. The sample is too small to compare the rates.
-- Three of the patched runs ended on the panel message "System error". The unpatched runs of this test did not show it. The unpatched
-  binary did show it in another test, a clip recorded after a still with `shift=auto`. Whether the patch changes how often it appears is
-  **open**.
-- No mechanism for an influence is known. The decoder delivers the same data at the same point of guest time. [D]
-- The cause of these failures was not investigated.
+This was unreliable with and without this patch. Cause, fix and test results are in section 6.
 
 ## 4. Ruled out
 
@@ -143,3 +131,212 @@ would then no longer follow real time across a stall. This is in the QEMU accele
 Movie standby has little reserve: it needs about 90 % of one host core, so a loaded host can still push it to shift 4.
 
 To check a slow VM, read `timers_state.icount_time_shift` and `last_delta`. A shift that stays at 4 with a large negative `last_delta` is this state.
+
+## 6. Recording from Movie standby (second study, same day)
+
+### 6.1 Answer
+
+Two timing faults of the engine model broke recordings. Neither is related to the LDEC patch or to a lagging clock.
+
+1. **Wrong order of two frame events.** The model raised event sources 29 and 30 in one interrupt. The firmware then handles 30 first. Its
+   routine starts the V task on another CPU before the routine of source 29 has stored the new V number. If the task wins this race, it
+   takes the V for a late one and drops it. During a recording one lost V can stop the picture chain for good. [O, D]
+2. **The engine V ran at half speed.** The model used 33.37 ms. The camera uses **16.68 ms** (59.94 per second). The sound capture ran at
+   the right 48 kHz, so it was twice as fast as the engine expected. The firmware's PCM reader then lost its place about every 24 V and
+   waited one full lap of the ring, about one second. If the start of the recording fell into such a gap, the sound encoder was never
+   started and the file stayed empty. [O, D]
+
+The second fault also explains the clips that were only half as long as the recording, reported in
+[movie/0004](<../movie/0004. avchd-segment-end-and-clip-listing.md>) sections 9.6 and 10.
+
+### 6.2 Fault 1, the event order
+
+| Fact | Mark |
+|---|---|
+| The engine registers source 29, then 30 and 23. It takes the highest free channel each time: 28 → channel 7, 29 → 6, 30 → 5, 23 → 4 (read from `0xF3C30040`) | O |
+| The IRQ 83 handler reads the status, clears it, and then calls the routines from channel 0 up. So 30 runs before 29 when both bits are set | D |
+| Trace of one normal V: source 30 routine, post to VD_Sequence, source 29 routine, V number stored. The store comes about 35 us after the post (host time) | O |
+| VD_Sequence compares the posted V with the stored one at `0x4376BDD0`. Run t3 had 3 mismatches in 2,190 V. In each the posted number was one **higher** than the stored one, so the task was early, not late | O |
+| In t3 the mismatch at +16.0 s was the last V with an encoder completion. Pins stopped at +16.7 s, and from +16.8 s every picture buffer request failed (950 times). The panel stayed in recording, the file had 0 bytes | O |
+| Run t4, same binary, had no mismatch in 924 V and gave a complete clip | O |
+
+The window is short and depends on how QEMU shares its thread between the four CPUs. That makes the fault random.
+
+### 6.3 Fault 2, the V period
+
+| Evidence for 16.68 ms | Mark |
+|---|---|
+| The firmware halves every difference of the event counter (`0xF3C300E0`) before it uses it as microseconds, for example for the log text "start delayed ... us". The counter therefore runs at 2 MHz. The V constant `0x8257` = 33367 is then 16.68 ms | D |
+| The other two constants, 40000 and 41708, become 20.00 and 20.85 ms: 50 and 47.95 per second, twice 25 and 23.98 | D |
+| The PCM reader works with one call per V. It accepts a block of 1,536 samples when the block ends 800 to 1,600 samples ahead. The window is 800 samples wide, which is one V at 59.94 Hz. For the other rates the numbers are 960 and 992, or 50 and 48 per second | D |
+| MP4 30p takes one picture every 2 V. With 33.37 ms that gave 15 pictures per second | O |
+| The lens check treats 16,666 us after a V as its end, and its reply windows only fit a 2 MHz counter ([fidelity report](RE_EMULATOR_FIDELITY.md) section 17) | D |
+
+What the old period did to the sound (run d1): the DMA passed one block more than the reader every 24 V or so. The reader needs to be one or
+two blocks ahead. At a distance of 0 it reports "no data" until the DMA has gone round the ring of 33 blocks. Sound packets therefore came
+for about 24 V and were missing for about 32 V. In d1 the recording asked for V `0x782` as its start. The reader had stopped at `0x76D` and
+came back at `0x78C`. The start command `0x41` never reached SA3, and the file had 0 bytes. [O]
+
+The earlier report [movie/0003](<../movie/0003. record-dataflow-and-playback-paths.md>) describes the same misses. It looked for the cause in the
+ring wrap.
+
+The statement in [RE_LIVEVIEW_PIPELINE](RE_LIVEVIEW_PIPELINE.md) that one V is one engine frame remains right. Only the length of that V was wrong, and
+the engine frame has the same factor. The 1 MHz clock in [RE_ENGINE_TICK](RE_ENGINE_TICK.md) was marked as a hypothesis there.
+
+### 6.4 The patch
+
+`movie-record.patch` in `packages/emulator/state/recovery/emu-track/movmode/`, against the working tree. Four files.
+
+| Change | Default |
+|---|---|
+| `cxd90014_evsel.c`: source 30 is raised when the guest acknowledges source 29. The handler acknowledges before it calls the routines, so the second interrupt always follows them. No time constant is needed | always on |
+| `-M v60=on`: V of 16.68 ms in SYSV, 2 MHz event counter, and a doubled Sgc1 clock so that a live-view frame still equals one V | **off** |
+
+`v60` is off by default because it doubles the engine work per second for every mode. **Use it only with a fixed clock rate,
+`-icount shift=1,sleep=on`.** With `shift=auto` the guest is overloaded and still capture failed in two of two runs (section 6.5). Recording also
+needs the options in `part2c-menu-walk/mp4-args` and, for playback, `-M movie-play=on`.
+
+Not known: the real distance between sources 29 and 30 [I], and the real Sgc1 clock (54 MHz is the value that fits) [I].
+
+### 6.5 Results
+
+**What these clips prove.** The encoder model puts the same stored colour-bar picture into the clip for every encoder completion, and the
+microphone is a sine tone. A complete clip therefore proves the recording sequence, the timing and the file structure. It does **not** show
+that the live picture was encoded: all frames of a clip are identical. [O]
+
+Acceptance runs. Fixed shift 1, `v60=on`, `movie-play=on`, about 35 s of host time between the two presses, clock lag 0.00 s in every sample. All [O].
+
+| Runs | Binary | Load at start | Result |
+|---|---|---|---|
+| v1, a1–a8, from Movie standby | fix on the older overlay | 4.4–7.3 | **9 of 9 complete**: 270 to 315 frames, 9.0 to 10.5 s, sound within 0.02 s of the picture, no decode error, back in Movie standby (funcMode 8) |
+| f1, from Movie standby | final patch on the current overlay | 5.0 | complete, 315 frames, 10.5 s, funcMode 8 |
+| p1, from P | final patch on the current overlay | 4.5 | complete, 300 frames, 10.0 s, back in P (funcMode 2) |
+
+None of these 11 runs had a lost V, a failed buffer request or a System Error. Run v1 counted exactly 2.0 V per picture, and its PCM reader
+stayed one or two blocks ahead all the time.
+
+Stock regression (`a5k_regress.sh -n 1 -c`) with the final binary. All [O].
+
+| `v60` | Clock rate | Result |
+|---|---|---|
+| off (default) | `auto` | **0 failed checks** |
+| off | fixed shift 1 | still, playback, power save and USB pass. Only the clock-rate check fails, which a fixed shift must do |
+| on | fixed shift 1 | the same as the row above: only the clock-rate check fails. The still was written after 5 s |
+| on | `auto` | **4 failed checks in each of two runs.** No still was written in 300 s either time. Other failures moved between the runs: menu steps, wake, playback, shell |
+
+The clock was at shift 3 and 4 in the last case. That is the overload of section 0, so this is a load effect and not a wrong clock. [I], from the
+pass at fixed shift 1.
+
+### 6.6 System Error and the LDEC patch
+
+No effect of the LDEC patch on System Error was shown. Both binaries are from before the recording fixes; they differ only in the LDEC patch.
+
+| Recordings from Movie standby, [O] | With the LDEC patch | Without it |
+|---|---|---|
+| Alternating series: traced, `-icount shift=1`, load 2.9 to 5.0, clock lag 0 | 6 runs: **0 System Error**, 2 complete clips | 6 runs: **0 System Error**, 1 complete clip |
+| Earlier runs: no trace, not alternating | 7 runs: 3 System Error | 4 runs: 0 System Error |
+
+- In the earlier runs the error came during the recording (35 s after the start) or at or after the stop, never in standby. [O]
+- All runs together give 3 of 13 against 0 of 10. That can be chance (one-sided exact test: 0.16). The two series ran under different
+  conditions, so the sum is only a rough guide. [D]
+- Recordings failed with both binaries, 4 of 6 and 5 of 6. [O] The causes should be those of sections 6.2 and 6.3; they were not traced again run by run. [I]
+- One of the two complete clips with the patch came from a run that was still in the recording mode (funcMode 9) at the end. [O]
+
+A small effect cannot be ruled out with six runs each.
+
+### 6.7 Corrections to other reports
+
+These were not edited.
+
+| Report | Statement | Now |
+|---|---|---|
+| movie/0004 section 9.6 | no 59.94 V exists, because the table holds 33,367, 40,000 and 41,708 us | those numbers are half microseconds, so the first one is 59.94 V/s. The half speed of 60i clips should have the same cause [I]. With `v60`, AVCHD recordings are complete (section 6.8) |
+| movie/0003, PCM gaps | the gap comes from the ring wrap | the wrap sets its length. The cause is the V period |
+| RE_ENGINE_TICK, RE_LIVEVIEW_PIPELINE | the event counter runs at 1 MHz, V = 33.37 ms | 2 MHz, 16.68 ms |
+
+### 6.8 Every second MP4 recording failed
+
+Found after the first patch: from P, recordings 1 and 3 of a session were fine, 2 and 4 showed REC without a time and left no file.
+
+**Cause: the SD card model was too fast.** A write took no guest time. The recorder then finished the file before the engine had stopped
+its encoder. On that path the stock recorder ends in a state that ignores the next start. The stop of the failed recording leads it out
+of that state, so the third recording works again. No engine state was left over from the previous recording.
+
+| Fact | Mark |
+|---|---|
+| At the second MOVIE press the recorder state machine (`libObj.so`, `ObjMovieRecorderCore`) is in state 14, "stop ready". A working start needs state 1, "idle". State 14 has no entry for the start message | O |
+| A stop in P uses the "conclusive" stop (message 0x2005). Its first state drops the event "recording complete" (0x1000000D). If that event comes after the pins are closed, the recorder goes 20 → 18 → 19 → 14 → 1. If it comes before, it goes 20 → 14 and stays there | D, both paths O |
+| Model without write time: the last of the 34 writes ends 161 ms after the first. "Recording complete" comes 0.1 ms after the stop answer, before the pins close: state 14 | O, guest time |
+| With 10 ms per write the writes take 428 ms. The stop answer comes at write 18 of 34, "recording complete" 233 ms later: state 1 | O, guest time |
+| Movie standby uses the normal stop (0x2003), which has no such trap: 3 of 3 recordings worked before the fix | O |
+| AVCHD from P uses the conclusive stop too, but its clip database is written after the pins close: 2 of 2 worked before the fix | O |
+| The fault does not depend on the length (22, 14, 12 and 10 s) and not on `trick-play.patch`: a binary without it lost recording 2 of 3 | O |
+
+An earlier test with 5 ms per write had failed as well and was first read as a refutation. It was just below the limit:
+
+| `sd-write-us` | Complete recordings (P, MP4 12M, one session each) |
+|---|---|
+| 0 | 2 of 4 |
+| 2000 | 2 of 4 |
+| 5000 | 3 of 4 |
+| 7000 | 4 of 4 |
+| 8500 | 4 of 4 |
+| **10000 (default)** | **6 of 6** |
+| 20000 | 4 of 4 |
+
+All [O], clock lag 0, load up to 5.4. The limit is a race, so it moves with the number of writes.
+
+The patch gives the SD host model (`hw/sd/sdhci.c`) a card busy time after each write command: "transfer complete" comes when the card
+has finished. `-M sd-write-us=N` sets it. The default is 10000, 0 is the old behaviour. The WLAN host keeps 0.
+**10 ms is not a measured value of the camera or of a card.** [I] It was chosen with margin above the limit found here. The camera may have
+the same trap with a very fast card; that was not tested.
+
+**Results with the fix and commit 57dd575 (the new MP4 picture recorder), all [O]:**
+
+| Session | Result |
+|---|---|
+| P, MP4, 22 s on / 16 s off, six recordings (binary without the change of 6.9) | 6 of 6 complete, 6.0 to 6.5 s each, no decode error |
+| Control: final binary with `sd-write-us=0`, four recordings | 2 of 4 (numbers 1 and 3), so the new picture recorder neither caused nor hid the fault |
+| Movie standby, MP4, three recordings (before 57dd575) | 3 of 3 complete |
+| P, AVCHD, three recordings | 3 of 3 complete, 2.9 to 3.4 s each (12 s of host time between the presses), no decode error |
+| Stock regression (`a5k_regress.sh -n 1 -c`, default options) | 0 failed checks |
+
+**The magenta band** (about 27 lines, top of the live view) is a separate effect. It is not tied to failed recordings: it also showed in
+complete ones. It is the diagnostic option `cxd90014-aif.spica-output-marker=on`, which fills an 88,000 byte output buffer with `0x5A`.
+
+- Our YC layout turns `0x5A` bytes into exactly the colour on the screen, `#D800F9`. [D, O]
+- 88,000 bytes are 61 lines of 1,440 pixels at one byte per pixel, or 27 panel lines. [D]
+- With the option: band in 26 of 67 different panel pictures of one session. Without it: 0 of 30, and 6 of 6 recordings complete. [O]
+
+Leave the option out. Nothing in a recording needs it. It has been removed from the example in `packages/emulator/docs/BUILD_LINUX.md`.
+
+### 6.9 MP4 with Audio Recording Off
+
+Audio Recording Off alone (Backup `0x01070789` = 0) is enough to break the recording. Wind Noise Reduction and Auto Slow Shutter were at
+their defaults. [O]
+
+| Fact | Mark |
+|---|---|
+| The firmware records sound in this mode too. It starts the sound capture and sends the normal start command `0x41` to SA3 | O |
+| One word of that command differs: the third parameter (`+0x14`) is 1 instead of 0 | O |
+| The model accepted only the exact stereo command with 0. It left the command unanswered, so no AAC packet ever came | O, D |
+| The MP4 multiplexer needs sound records for every write, also in this mode. Without them it writes no picture either, and gives up after 600 tries in a row. A file with only a header, or with 0 bytes, is what remains | D |
+
+So the guess in the report was right: the model lacked the sound packets that close the stream. The parameter is read as "mute" [I]. The
+patch accepts it and encodes silence, for AAC and for AC-3. The multiplexer rule shows that the file must have a sound track. That the
+camera puts pure silence into it is [I].
+
+| Session, all [O] | Result |
+|---|---|
+| Without the fix, on 57dd575 | The recording ended by itself 23 s (host time) after it had started and left 1,289 bytes with a THM. The next MOVIE press started a second one: 1,289 bytes, no THM |
+| P, MP4, four recordings | 4 of 4 complete, 6.0 to 6.5 s, silent sound track, no decode error |
+| Movie standby, MP4, two recordings | 2 of 2 complete |
+| P, AVCHD, two recordings | 2 of 2 complete, silent AC-3 track |
+
+**On the guarded CFW**, merged build, marker option out [O]: four MP4 recordings from P in a row, then Audio Recording Off in our own menu and
+two more. All six files are complete and decode without an error. The last two have a silent sound track, and our screen shows
+the "microphone off" mark during them. The guarded NAND was the same before and after. The magenta band did not appear.
+
+The patch for 6.8 and 6.9 is `movie-second-rec.patch` in `packages/emulator/state/recovery/emu-track/movmode/`, against 57dd575. The SD
+part changes an upstream QEMU file, so it is an edit of `patches/qemu-v10.1.0-sony-a5000.patch`. QEMU must be set up again after it.
+The limit of section 6.5 holds here as well: the encoder model writes a test picture, not the live view.
