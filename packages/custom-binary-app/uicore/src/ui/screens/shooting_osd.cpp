@@ -648,16 +648,32 @@ private:
             char label[24];
             fmtShutter(s, label, sizeof label);
             const double speed = double(s.shutterDen) / s.shutterNum;
-            drawBar(c, g, 294, GF_OSD_21, "1/4", "1/4000",
-                    exposureScale(speed, 0.25, 4000), label);
+            drawExposureBar(c, g, 294, "1/4", "1/4000",
+                            exposureScale(speed, 0.25, 4000), label);
         }
         if (s.apertureX100 > 0) {
             char label[24];
             const double aperture = s.apertureX100 / 100.0;
             fmtAperture(s.apertureX100, label, sizeof label);
-            drawBar(c, g, 326, GF_OSD_21, "F1.4", "F22",
-                    exposureScale(aperture, 1.4, 22), label);
+            drawExposureBar(c, g, 326, "F1.4", "F22",
+                            exposureScale(aperture, 1.4, 22), label);
         }
+    }
+
+    static void drawExposureBar(Canvas &c, const Gfx &g, int base, const char *low,
+                                const char *high, int permille, const char *value) {
+        // Both lanes share a track and label columns, even when just one lane is visible.
+        const int endpointFont = GF_OSD_21, valueFont = GF_OSD_26;
+        const int trackLeft = 140, trackWidth = dp(180) - 16, gap = 12;
+        const int highLeft = trackLeft + trackWidth + gap;
+        const int valueLeft = highLeft + g.textWidth(endpointFont, "1/4000") + gap;
+        const int valueWidth = g.textWidth(valueFont, "1/4000");
+        const int align = valueWidth - g.textWidth(valueFont, value);
+
+        g.text(c, endpointFont, trackLeft - gap - g.textWidth(endpointFont, low), base, low, kWhite);
+        drawBarTrack(c, trackLeft, base - 9, trackWidth, permille);
+        g.text(c, endpointFont, highLeft, base, high, kWhite);
+        g.text(c, valueFont, valueLeft + (align > 0 ? align : 0), base, value, kWhite);
     }
 
     static bool hasDetailMarks(const CameraState &s) {
@@ -1228,19 +1244,23 @@ private:
         }
     }
 
+    static void drawBarTrack(Canvas &c, int x, int cy, int width, int permille) {
+        const int bh = dp(14);
+        c.fillRect(x, cy - 1, width, 3, rgba(255, 255, 255, 192));
+        const int kx = x + width * permille / 1000;
+        c.fillRect(kx - 3, cy - bh / 2 + 1, 6, bh - 2, rgb(0xff, 0x9a, 0x2e));
+    }
+
     // ZoomBar row of Track A: label, dp(180) x dp(14) track + knob (6px wide, 2px inset), label, 12dp, 16sp text.
     static void drawBar(Canvas &c, const Gfx &g, int base, int lf, const char *l, const char *r, int permille, const char *txt) {
-        const int bw = dp(180), bh = dp(14);
+        const int bw = dp(180);
         const int tf = GF_OSD_26;
         int wl = g.textWidth(lf, l), wr = g.textWidth(lf, r);
         int wt = txt[0] ? g.textWidth(tf, txt) + dp(12) : 0;
         int total = wl + bw + wr + wt;
         int x = (PANEL_W - total) / 2;
         g.text(c, lf, x, base, l, kWhite); x += wl;
-        int cy = base - 9;
-        c.fillRect(x + 8, cy - 1, bw - 16, 3, rgba(255, 255, 255, 192));
-        int kx = x + 8 + (bw - 16) * permille / 1000;
-        c.fillRect(kx - 3, cy - bh / 2 + 1, 6, bh - 2, rgb(0xff, 0x9a, 0x2e));
+        drawBarTrack(c, x + 8, base - 9, bw - 16, permille);
         x += bw;
         g.text(c, lf, x, base, r, kWhite); x += wr;
         if (txt[0]) g.text(c, tf, x + dp(12), base, txt, kWhite);
