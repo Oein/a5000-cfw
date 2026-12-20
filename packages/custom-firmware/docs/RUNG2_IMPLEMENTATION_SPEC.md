@@ -6381,6 +6381,16 @@ all twelve prior media files matched, both FAT copies agreed, both
 guard headers validated and the flush marker was clear. Evidence is
 in `state/recovery/goal-rung2-continue-replacement-late/`.
 
+Staging now captures the MD5 in the guest shell and compares its
+first field to the host's expected digest in the same command
+that promotes the pending file. A bare QEMU regression replay added
+an unrelated UART line ahead of successful verification and
+promoted the full ARM host with its exact MD5. In a second upload
+the test substituted corrupted pending bytes before the verify
+step. The guest rejected the upload and retained the already
+published ARM file at its original digest. NAND matched through
+quit. Evidence is in `state/recovery/goal-rung2-stage-uart-noise/`.
+
 #### 7.49.130 — First capture on an enrolled card without an image database
 
 A pair of disposable copies started from the §7.49.124 card with

@@ -27,12 +27,12 @@ def stage(guest, payload, destination):
     for offset in range(0, len(compressed), 180):
         chunk = "".join(f"\\x{byte:02x}" for byte in compressed[offset:offset + 180])
         command(guest, f"echo -ne '{chunk}' >> /tmp/stage-replacement.gz")
-    output = command(guest, f"busybox gzip -dc /tmp/stage-replacement.gz > {destination}.next"
-                     f" && busybox md5sum {destination}.next")
     digest = hashlib.md5(payload).hexdigest()
-    if output.split()[:1] != [digest.encode()]:
-        raise ShellError(f"checksum mismatch for {destination}")
-    command(guest, f"busybox chmod 755 {destination}.next && busybox mv {destination}.next {destination}")
+    command(guest, f"busybox gzip -dc /tmp/stage-replacement.gz > {destination}.next"
+            f" && sum=$(busybox md5sum {destination}.next)"
+            f" && test \"${{sum%% *}}\" = '{digest}'"
+            f" && busybox chmod 755 {destination}.next"
+            f" && busybox mv {destination}.next {destination}")
     print(f"{digest}  {destination}", flush=True)
 
 
