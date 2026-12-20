@@ -413,3 +413,14 @@ session ended before writing the initial NAND hash, so this
 paired run establishes the media and settings result and
 the suspend-to-quit NAND interval. Logs and media audits
 are under `gallery-focus-integration/part2c-s32-audio/` in emulator recovery.
+
+A guarded cold repeat on the same card read native On before
+launch and restored Off from the SD overlay. The physical On
+and Off confirmations each changed only `01070789` across
+16,033 Backup properties. Both new MP4s decoded with 120 H.264
+frames and 187 AAC frames. On carried the 1 kHz signal. Off
+produced the same PCM hash as the paired run. The previous
+movies and thumbnails were byte-identical. The FAT32 copies
+matched and the overlay was clean with `01070789=00`. NAND
+SHA-256 `313d9248d4bc…` matched at guard-up, lever suspend
+and after QEMU quit.
