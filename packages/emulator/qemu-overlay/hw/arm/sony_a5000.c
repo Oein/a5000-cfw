@@ -148,6 +148,7 @@ struct A5KMachineState {
     int submicro_step;
     bool submicro;
     bool submicro_wait_cpu;         /* HOT: strobes wait for the CPU */
+    bool submicro_run;              /* strobes have started since power-on */
     uint8_t *submicro_frames;
     /* CA (Darwin) side of the release handshake (a5k_ca_*) */
     bool ca_s2req;                  /* p10.3, CPU output */
@@ -1262,6 +1263,8 @@ static void a5k_ca_s2req(void *opaque, int n, int level)
     }
 }
 
+#define A5K_SLOT_B_NS   (1 * SCALE_MS)      /* slot A -> strobe, hypothesis */
+
 static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
 {
     if (a5k_ca_xfer(opaque, ch, buf, len)) {
@@ -1292,6 +1295,19 @@ static void a5k_submicro_xfer(void *opaque, int ch, uint8_t *buf, int len)
     } else {
         a5k_rtc_tx(s, buf);
         a5k_submicro_slot_a(s, buf, out);
+        if (len == 128 && s->submicro_run && !s->submicro_step &&
+            !s->ca_s2req && s->ca_phase == A5K_CA_IDLE) {
+            /*
+             * The micro answers every slot A with its strobe for slot B, so
+             * the CPU gets one slot B per V (RE_SUBMICRO_LINK.md 1.4).  The
+             * engine's per-V jobs wait for it (flag 0x1A bit 0x10).  With one
+             * slot B per 50 ms, two of three jobs ran a V late and the
+             * shutter notice 0x2014 stopped for up to 30 s
+             * (RE_SUBMICRO_LINK.md section 7).
+             */
+            timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      A5K_SLOT_B_NS);
+        }
     }
     if (len > 128) {
         /* 256-byte exchange: slot A followed by slot B */
@@ -1307,9 +1323,9 @@ static void a5k_submicro_tick(void *opaque)
         return;
     }
     /* p0.12 must be LOW when the engine tick samples it, otherwise the CPU
-     * skips its slot-A exchange ("FrtComSkip"): give a 1 ms strobe every
-     * 50 ms (each edge is a link event 0; the trailing one is ignored in
-     * the states it lands in). */
+     * skips its slot-A exchange ("FrtComSkip"): give a 1 ms strobe after
+     * each slot A, or after 49 ms without one (each edge is a link
+     * event 0; the trailing one is ignored in the states it lands in). */
     if (s->ca_s2req || s->ca_phase != A5K_CA_IDLE) {
         /* command mode (S2REQ high): only the CA exchange strobes */
         timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -1317,6 +1333,7 @@ static void a5k_submicro_tick(void *opaque)
         return;
     }
     qemu_set_irq(qdev_get_gpio_in(s->gpio, 3 * 32 + 17), 0); /* request low */
+    s->submicro_run = true;
     s->submicro_step ^= 1;
     qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 12), s->submicro_step);
     timer_mod(s->submicro_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -2352,6 +2369,7 @@ out:
     s->rtc_ack = 0;
     if (s->submicro_t && s->submicro) {
         s->submicro_step = 0;
+        s->submicro_run = false;
         s->submicro_wait_cpu = hot;
         if (hot) {
             /*

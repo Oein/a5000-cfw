@@ -12,7 +12,7 @@
 | 0003 | [engine-side-apply-issueevent-chain](<0003. engine-side-apply-issueevent-chain.md>) | **D3 mechanism** | Receiver side: every issuer → `SysParamList` → `issueEvent` → `Event` → `s_postEventFunc` into `model/SCALAR_CAMERA`(2) / `SCALAR_STILL_REC`(3); per-setting model+event table; all shooting params volatile → brick-0 |
 | 0004 | [shots-remaining-and-flash-mark](<0004. shots-remaining-and-flash-mark.md>) | **verified in the emulator** | Shots left and the flash mark come from `model/STILL_REC` selectors 7 and 40 to 43; the CFW shows both |
 | 0005 | [sweep-panorama-screen](<0005. sweep-panorama-screen.md>) | **screen verified in the emulator** | Where the stock panorama screen gets its direction, size and sweep progress; the CFW draws the same and the wheel turns the direction. Six size and direction pairs gave the same pixels on stock and the guarded CFW |
-| 0006 | [shutter-step-and-notify-path](<0006. shutter-step-and-notify-path.md>) | **static; live checks listed** | Path of a wheel step in M and of the shutter notice (`0x2014` → `0x31008531`, not `0x3100853D`). A repeated ±1 can be dropped by the camera manager, the engine keeps only the last step, and the notice is sampled every 12 frames |
+| 0006 | [shutter-step-and-notify-path](<0006. shutter-step-and-notify-path.md>) | **static and live checks** | Wheel steps in M, batching and the shutter notice (`0x2014` → `0x31008531`). The slot-A strobe restores timely notices in the stock emulator trace. |
 
 ## Key conclusions (route-b perspective)
 

@@ -76,6 +76,11 @@ Every value here was recovered from the official 1.10 firmware (kernel
 | nandc data window | 0x10000000 (64 KiB) | — | unimp |
 | arm7io | 0x00011000 | 170 | cxd90014-nand |
 
+The sub-micro reply strobe on P0.12 follows an idle-link slot A. The model
+uses a 1 ms response delay (H) and retains the 50 ms fallback cadence.
+The emulator's shutter notification and five HOT wakes were verified with
+this timing (V). [Sub-micro link timing](RE_SUBMICRO_LINK.md#7-the-50-ms-strobe-and-the-shutter-notice-0x2014-2026-12-20)
+
 ## NAND geometry (lld.ko cache in the snapshot, identical in the emulator)
 Registers left by the bootloader: 0x140=0 (dies-1), 0x150=0x40 (pages/block), **0x170=0x1000 (main page size 4096)**,
 **0x180=0x100 (spare 256)**, 0x270 also pre-set — see `NAND_PROTOCOL.md`. → 4096+256 B pages, 64 pages/block,
