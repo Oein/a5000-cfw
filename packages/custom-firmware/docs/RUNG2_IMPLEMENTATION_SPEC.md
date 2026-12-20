@@ -5500,3 +5500,36 @@ from verified guest tmpfs. The stock and matched-option sole-owner
 SD clone hashes matched after quit. Their disposable NAND hashes
 changed. FUSE and the RAM guard were off in this comparison. Local captures and probe lists are in
 `state/recovery/goal-rung2-scene-plane/`.
+
+#### 7.49.112 Explicit custom UI startup inside the replacement host (2026-12-20)
+
+The existing custom UI has an explicit `a5k_ui_start_v1` entry. It
+starts one detached worker per loaded module. The stock constructor
+still selects im.elf and uses the same starter. With
+`REPLACEMENT_UI_TEST`, the replacement host opens the absolute
+`A5K_REPLACEMENT_UI` path and calls that entry after native ViewManager
+readiness and successful STLREC opening. The configured host uses
+`/android/a5k/stop-engine-host` to keep the UI's stop marker scoped to
+its worker.
+
+On the 8928368 disposable QEMU pair inputs from §7.49.110, ARM
+host MD5 `c0bc259412f7d5c6b89cbca0d809b5b3` and UI MD5
+`932f80e3a9b70d9934cd1607abce36f2` ran with the strict RAM guard
+attached before the host launch. Both deployment and UI log paths
+were on verified tmpfs. The explicit start returned 0 and the host
+served the launcher queue with no stock im.elf process. The UI reached
+`uicore UI running` using its VDF backend, then reported
+`camModelReadable=1`. A physical MENU press passed through native
+input into the custom UI's MENU action and changed its screen stack
+from one to two. HMP frame hashes identified the custom shooting OSD
+(`4a56913aa6f5…`) and the custom menu (`108ffc4dc6e1…`). No asset
+pack was installed in the fixture, so the fallback showed the custom
+layout and icons with missing localized labels. Log and frame evidence
+is in `state/recovery/goal-rung2-native-plugin/`.
+
+The UI stop marker ended its worker, restored the input and display
+hooks and retained the same replacement PID. The last rendered frame
+remained visible until the next physical MENU press. That press then
+produced the native six-tile menu with the same `88cda8aaedf8…`
+frame hash as §7.49.109. The NAND and SD images matched their
+guard-up hashes through quit.

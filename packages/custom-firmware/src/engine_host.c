@@ -595,6 +595,22 @@ static int run_engine(int go) {
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
+#ifdef REPLACEMENT_UI_TEST
+                const char *ui_path = getenv("A5K_REPLACEMENT_UI");
+                if (rc == 0 && ui_path && ui_path[0] == '/') {
+                    void *ui = dlopen(ui_path, RTLD_NOW | RTLD_LOCAL);
+                    if (!ui) {
+                        fprintf(stderr, "  [ui] dlopen failed: %s\n", dlerror());
+                    } else {
+                        int (*start)(void) = (int (*)(void))dlsym(ui, "a5k_ui_start_v1");
+                        if (start)
+                            fprintf(stderr, "  [ui] start returned %d\n", start());
+                        else
+                            fprintf(stderr, "  [ui] start export unavailable\n");
+                        /* Keep the module mapped for its worker's lifetime. */
+                    }
+                }
+#endif
             } else if (!ov) fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
         }
 #endif
@@ -645,7 +661,14 @@ static int run_engine(int go) {
         fprintf(stderr, "  [step9] SKIP first-view open: build -DFIRSTVIEW_KEY='\"view/STLREC\"' (a stock model-owning engine view) to raise live-view. openView is CONFIRMED exported @libObj 0x394a1c (subsystems/0009).\n");
 #endif
 
-        fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8). stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);
+        const char *stop_file = "/android/a5k/stop";
+#ifdef REPLACEMENT_UI_TEST
+        const char *requested_ui = getenv("A5K_REPLACEMENT_UI");
+        if (requested_ui && requested_ui[0] == '/')
+            stop_file = "/android/a5k/stop-engine-host";
+#endif
+        fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8). stop=%s\n",
+                (unsigned)LAUNCHER_Q, stop_file);
 #if defined(APPFW_INIT) && defined(PUSHEV_TEST)
         /* Read native state after startup without delaying launcher queue service. */
         struct timespec now;
@@ -653,7 +676,7 @@ static int run_engine(int go) {
         time_t report_at = report_pending ? now.tv_sec + 15 : 0;
 #endif
         for (;;) {
-            if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
+            if (access(stop_file, F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
             receive_launcher_message(rcv, freem, 1000);
 #if defined(APPFW_INIT) && defined(PUSHEV_TEST)
             if (report_pending && clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= report_at) {

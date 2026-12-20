@@ -375,6 +375,19 @@ void *worker(void *) {
 
 } // namespace
 
+extern "C" __attribute__((visibility("default")))
+int a5k_ui_start_v1(void) {
+    static int started;
+    if (__sync_lock_test_and_set(&started, 1)) return 0;
+    pthread_t t;
+    int rc = pthread_create(&t, 0, worker, 0);
+    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
+      if (fd>=0){ char b[40]; int n=snprintf(b,sizeof b,"pthread_create rc=%d\n",rc); ::write(fd,b,n); ::close(fd);} }
+    if (rc == 0) pthread_detach(t);
+    if (rc != 0) __sync_lock_release(&started);
+    return rc;
+}
+
 __attribute__((constructor))
 static void a5kinproc_ctor(void) {
     char comm[32]; comm_of_self(comm, sizeof comm);
@@ -383,9 +396,5 @@ static void a5kinproc_ctor(void) {
     { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
       if (fd>=0){ ::write(fd,comm,strlen(comm)); ::write(fd," ctor\n",6); ::close(fd);} }
     if (strcmp(comm, "im.elf") != 0) return;     // inert everywhere but im.elf
-    pthread_t t;
-    int rc = pthread_create(&t, 0, worker, 0);
-    { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
-      if (fd>=0){ char b[40]; int n=snprintf(b,sizeof b,"pthread_create rc=%d\n",rc); ::write(fd,b,n); ::close(fd);} }
-    if (rc == 0) pthread_detach(t);
+    a5k_ui_start_v1();
 }
