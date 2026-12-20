@@ -6642,3 +6642,46 @@ files were byte-identical. After this audit, physical ON cleared
 DDR/IRAM and ran the cold loader on the same QEMU. The bare stock
 shell reached its original settings mount. Evidence is under
 `state/recovery/goal-rung2-power/{nineteenth,twentieth}/`.
+
+#### 7.49.135 Native fresh-card AutoRepair in the enrollment profile
+
+Use `make replacement-enroll` and the §7.49.130 enrollment procedure.
+After the native SD startup handle closes successfully and
+`/android/mnt/sdcard/A5K/SETTING.IMG` is readable, the ordinary launcher
+worker samples the three conditions used by stock
+`DefRootView::ActionOpenRepair`. The typed native model reads must show
+`model/MEDIA` Boolean `0x47` true, `model/MEDIA` Boolean `0x46` false,
+and `model/ROOT` selector 5 integer `0x103` different from 1.
+The worker requests `openView("view/AUTOREPAIR", 1)` once if the conditions
+match during the startup window. Stock still controls the confirmation,
+database creation and result. The launcher supplies the native view entry
+point because automatic delivery of the stock root action on this host
+has not been established. The startup scope does not cover later card
+insertion.
+
+On the fresh enrollment fixture, the standard guard and watcher were
+active and the ordinary FAT32 root contained only `A5K/` before any key
+input. The native prompt was pixel-identical to stock while the normal
+custom UI was running. Physical emulated OK created the four
+`AVF_INFO` files and the `PRIVATE/AVCHD` path. A second OK dismissed
+the native completion. One physical shutter sequence saved two RAW+JPEG
+pairs. Both JPEGs decoded at 5456×3064 and both 5504×3656 ARWs unpacked
+with LibRaw. The pre-boot physical NAND hash matched after quit. Both FAT
+copies and both guard headers validated and the overlay marker stayed clear.
+
+The populated control used the same enrollment binary with the standard
+pre-enrolled continuation and the two existing RAW+JPEG pairs. It stayed
+in shooting with the ordinary UI active. The launcher logged one
+completed startup check without requesting the prompt. After the
+emulator quit, the existing media and all four database file SHA-256
+digests and the physical NAND hash matched. Both FAT copies and guard
+headers validated and the overlay marker was clear.
+
+The exact verified enrollment ARM MD5 was
+`0fad36f6ff5db443d46731a8e2e15c1b`. The integrated
+`replacement` and `replacement-shutdown` outputs were
+byte-identical to their prior verified profiles (MD5
+`94a4bf816de78b2079c2245518f939b9` and
+`afea84ea14b4f4a85a2f8e431b824306`). The stock action and typed
+parameter interface are documented in [RE_SD_MEDIA_SERVICE §6](../../../docs/RE/emulator/RE_SD_MEDIA_SERVICE.md#6-native-autorepair-dispatch-and-fresh-card-confirmation).
+Evidence is in `state/recovery/goal-rung2-auto-repair-trigger/final-*`.

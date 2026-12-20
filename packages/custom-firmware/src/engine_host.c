@@ -451,6 +451,10 @@ static void start_replacement_ui(const char *path) {
 #endif
 
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && defined(STLREC_TEST)
+#ifdef SD_GUARD_ENROLL_TEST
+static int startup_sd_owner_ready;
+#endif
+
 static void hand_off_sd_owner(void) {
     typedef int (*media_close_fn)(void *);
     media_close_fn close_media = (media_close_fn)resolve_sym(
@@ -459,7 +463,14 @@ static void hand_off_sd_owner(void) {
     if (!retained_sd_card || !close_media) return;
     for (i = 0; i < 100; i++) {
         if (!access("/android/mnt/sdcard/A5K/SETTING.IMG", R_OK)) {
+#ifdef SD_GUARD_ENROLL_TEST
+            int result = close_media(retained_sd_card);
+            startup_sd_owner_ready = result == 0;
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
+            shutdown_sd_owner_ready = result == 0;
+#endif
+            fprintf(stderr, "  [sd-guard] release startup media handle: %d\n", result);
+#elif defined(NATIVE_MECHANICAL_SHUTDOWN)
             int rc = close_media(retained_sd_card);
             fprintf(stderr, "  [sd-guard] release startup media handle: %d\n", rc);
             shutdown_sd_owner_ready = rc == 0;
@@ -472,6 +483,69 @@ static void hand_off_sd_owner(void) {
         usleep(100000);
     }
     fprintf(stderr, "  [sd-guard] waiting for native media ownership timed out\n");
+}
+#endif
+
+#ifdef SD_GUARD_ENROLL_TEST
+typedef void (*repair_list_fn)(void *);
+typedef int (*repair_model_fn)(const char *, int, void *, const void *);
+typedef const void *(*repair_get_fn)(const void *, unsigned long, unsigned long);
+typedef int (*repair_open_fn)(const char *, int);
+enum {
+    REPAIR_PARAM_INT = 1,
+    REPAIR_PARAM_BOOL = 5,
+    REPAIR_PARAM_VALUE_OFFSET = 12,
+};
+struct native_repair_api {
+    repair_list_fn init;
+    repair_list_fn done;
+    repair_model_fn model;
+    repair_get_fn get;
+    repair_open_fn open;
+};
+
+static int read_repair_parameter(const struct native_repair_api *api, const char *model, int selector,
+                                 unsigned long id, unsigned long type, int *value) {
+    uint32_t list[8] = {0};
+    api->init(list);
+    const unsigned char *entry = api->model(model, selector, list, NULL) ? api->get(list, id, type) : NULL;
+    int found = entry != NULL;
+    if (found) {
+        if (type == REPAIR_PARAM_BOOL)
+            *value = entry[REPAIR_PARAM_VALUE_OFFSET];
+        else
+            memcpy(value, entry + REPAIR_PARAM_VALUE_OFFSET, sizeof(*value));
+    }
+    api->done(list);
+    return found;
+}
+
+static int try_native_auto_repair(void) {
+    if (access("/android/mnt/sdcard/A5K/SETTING.IMG", R_OK) != 0)
+        return 0;
+    static struct native_repair_api api;
+    if (!api.open) {
+        const char *lib = "/usr/lib/libObj.so";
+        api.init = (repair_list_fn)resolve_sym(lib, "_ZN9ParamListC1Ev");
+        api.done = (repair_list_fn)resolve_sym(lib, "_ZN9ParamListD1Ev");
+        api.model = (repair_model_fn)resolve_sym(lib, "_ZN13viewManagerIf12getModelInfoEPKciP9ParamListPKS2_");
+        api.get = (repair_get_fn)resolve_sym(lib, "_ZNK9ParamList3getEmm");
+        api.open = (repair_open_fn)resolve_sym(lib, "_ZN13viewManagerIf8openViewEPKci");
+        if (!api.init || !api.done || !api.model || !api.get || !api.open) {
+            fprintf(stderr, "  [auto-repair] native repair API unavailable\n");
+            return 1;
+        }
+    }
+
+    int repair = -1, salvage = -1, root = -1;
+    int media_read = read_repair_parameter(&api, "model/MEDIA", 0x47, 0x47, REPAIR_PARAM_BOOL, &repair);
+    int salvage_read = read_repair_parameter(&api, "model/MEDIA", 0x46, 0x46, REPAIR_PARAM_BOOL, &salvage);
+    int root_read = read_repair_parameter(&api, "model/ROOT", 5, 0x103, REPAIR_PARAM_INT, &root);
+    if (!media_read || !salvage_read || !root_read || repair != 1 || salvage != 0 || root == 1)
+        return 0;
+    int result = api.open("view/AUTOREPAIR", 1);
+    fprintf(stderr, "  [auto-repair] requested native confirmation (openView returned %d)\n", result);
+    return 1;
 }
 #endif
 
@@ -840,6 +914,14 @@ static int run_engine(int go) {
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
         int shutdown_owner = 0;
 #endif
+#ifdef SD_GUARD_ENROLL_TEST
+        int repair_pending = startup_sd_owner_ready;
+        struct timespec repair_started;
+        if (repair_pending && clock_gettime(CLOCK_MONOTONIC, &repair_started) != 0) {
+            fprintf(stderr, "  [auto-repair] startup timer unavailable\n");
+            repair_pending = 0;
+        }
+#endif
         for (;;) {
             if (access(stop_file, F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
@@ -850,6 +932,18 @@ static int run_engine(int go) {
             else
 #endif
                 receive_launcher_message(rcv, freem, 1000);
+#ifdef SD_GUARD_ENROLL_TEST
+            if (repair_pending) {
+                struct timespec repair_now;
+                if (try_native_auto_repair()) {
+                    repair_pending = 0;
+                } else if (clock_gettime(CLOCK_MONOTONIC, &repair_now) != 0 ||
+                           repair_now.tv_sec - repair_started.tv_sec >= 15) {
+                    fprintf(stderr, "  [auto-repair] native confirmation condition not observed at startup\n");
+                    repair_pending = 0;
+                }
+            }
+#endif
 #if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
             if (pending_ui) {
                 int mode = ui_mode();
