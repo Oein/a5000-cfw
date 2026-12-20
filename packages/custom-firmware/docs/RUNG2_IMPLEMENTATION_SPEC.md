@@ -6525,6 +6525,21 @@ remained present and the guard and nonce marker were absent. That
 rejection left both NAND and SD hashes unchanged. Evidence is under
 `state/recovery/goal-rung2-continue-replacement-enroll{,-exact,-refusal}/`.
 
+The shipped guest-side staging comparator was also exercised
+through the complete `--launch --continue-guard --enroll` command
+with the unified enrollment and shutdown build
+`9f218b8f1a9c6a07ad0aab42d7d37dc7`. On a fresh M-mode FAT32 fixture,
+all staged payloads passed guest verification, the blank header
+and 26,624 settings sectors passed their exact comparisons, and
+the custom UI started with SD assets. Physical MENU opened the
+custom menu. Before OFF, the watcher and engine were running with
+guard UP, no away/return, no dirty rows or sectors and USB and
+Format idle. Physical OFF reached native suspend, and QEMU
+reported that `sus_error=1` dropped DDR. The original NAND hash
+matched through quit, both guard headers and the two FAT32 copies
+validated and the overlay marker was clear. Evidence is in
+`state/recovery/goal-rung2-enroll-shipped-stage/`.
+
 #### 7.49.131 Native HDMI initialization enables protected mechanical shutdown (2026-12-20)
 
 Matched stock and guarded replacement traces first followed
