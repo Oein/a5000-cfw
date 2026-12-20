@@ -6858,3 +6858,33 @@ the FAT copies and clean guard headers. All three new pairs
 decoded and remained byte-identical across the cold boot.
 Evidence is in `state/recovery/goal-rung2-native-away-settings/`
 and `state/recovery/goal-rung2-native-away-settings-cold/`.
+
+#### 7.49.141 — Re-enter guarded CFW after stock cold wake
+
+The §7.49.137 combined ARM build
+`c19c629af6dd30d545e0b5cb4d5afca9` launched twice in the same
+isolated QEMU with the same already enrolled FAT32 card. Each
+launch used the tracked `stage-replacement.py --launch
+--continue-guard --host-binary` path and the known UI payload.
+There was no enrollment or Format operation. The first session
+saved two new RAW+JPEG pairs, then reached kernel suspension
+on physical lever OFF. The regular watcher and the mechanical
+owner had admitted a clean guard before OFF.
+
+Physical lever ON performed the NOHOT stock cold boot. The
+guest shell showed the original `/dev/nflasha2 /setting` mount
+with neither the replacement host nor guard active. Staging
+again through the same entry point issued a new guard nonce
+and started a new watcher and custom UI. The first session's
+images were visible by path. Physical MENU opened the custom
+menu, and half-shutter returned before the second physical OFF.
+Both OFF tests reached QEMU's suspended state.
+
+Physical NAND matched its pre-boot SHA-256 at both suspends
+and after quit. The 12 seed media were unchanged at the first
+suspend. All 16 media files were byte-identical across the
+cold restart, second suspend and final quit. Both new
+5456×3632 JPEGs and both 5504×3656 ARWs decoded cleanly.
+Both suspended-card audits passed the FAT copies, guard
+headers and empty flush marker. Evidence is in
+`state/recovery/goal-rung2-native-repeat-session/`.
