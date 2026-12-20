@@ -22,7 +22,8 @@ tracked AF-lock and shutter sample spans into the dedicated AudioIp PIN trigger.
 The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-level-request-ids-and-internal-delivery>)
 verifies both SDCom requests at the native level parser in stock application mode.
 The [stock power-save trace](<boot/0030. stock-power-save-timer-and-shutter-activity.md>)
-maps the timer and records physical shutter-half hold and release around factor-8 suspend.
+traces the Setup timeout extension, the shutter-half stopper and
+the native timer expiry that submits factor-8 power-off.
 The [Movie APL report](<movie/0007. native-apl-setup-and-completion.md>)
 maps native submission and address registers, the compressed YC
 writer and panel reader, and the separate interrupt path.
