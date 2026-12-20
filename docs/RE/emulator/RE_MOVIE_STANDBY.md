@@ -571,7 +571,7 @@ a DRAM writer at that address. The old marker diagnostic made those
 bytes visible by writing to an input span. It did not exercise the
 hardware output route. The outstanding Movie route is the consumer
 of the SPICA channel-1 output and its handoff to the 1080-row panel
-surface. Neither that transfer nor its pixel transform was observed.
+surface. The follow-up in §6.15 locates its native APL programming.
 Read-only artifacts are in
 `packages/emulator/state/recovery/goal-movie-plane-descriptors/`.
 
