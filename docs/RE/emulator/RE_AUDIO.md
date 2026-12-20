@@ -34,13 +34,12 @@ memory-access plugin. Every boot used a pristine NAND clone.
    `435619B8` hit), `[ADF][SYSND] PS ON`, and 16 system-sound table and volume registrations. The only
    polling loop in the audio bring-up is the audio clock generator 0xF2A01000, which is already modelled
    (`clkgen`).
-5. **No beep request reaches av-cam in the tested UI flows.**
+5. **The boot-dialog navigation did not request a beep.**
    * Arrow/OK keys in the first-boot dialogs call `HighlightManager::playDirectionBeep`, which is an empty
      function in this build (libObj `0x37C3D4`: `push; add r7; pop`).
    * `AppWidgetBase::beepPlay`, `LkmBeepIF::ModelExecute` and every `ObjSystemSound` "BeepPlay" command were
      never called.
-   * Real beeps (AF lock, self-timer, caution, rec start/stop, shutter sound) need shutter, half-press and
-     recording paths that are not wired yet.
+   * The later AF-lock test reaches the native sound request and playback dispatch (§4.4).
 6. **Minimal plan:** keep the register-file behaviour (it already works). Later, add a `cxd90014-audioip`
    model with three ring-buffer DMA channels that advance their position registers in real time, and send the
    playback channel to a QEMU `audiodev`. Real movie audio additionally needs the **SA DSP** codecs
@@ -216,6 +215,16 @@ the engine command and completion, and the AudioIp playback DMA position
 or samples for those timestamps. The established boot register-file
 behavior is insufficient to prove PCM output gain.
 
+The retained channel-1 native proof in §4.3 supplies a nonzero
+reference fixture: the `MAH06488.MP4` from
+`s80-native-gallery-visible-reservation-seven/` and its matching
+`native-ch1.wav`. The AudioIp monitor copies the guest DMA bytes
+directly to the QEMU sink. Its register-file write path stores
+AudioIp register values without applying playback gain to the
+output samples. The WAV can therefore detect gain applied in
+guest software upstream of that ring. It cannot measure gain
+applied by the physical output stage after DMA.
+
 ### 2.5 Stock-indexed synthetic movie control
 
 Four existing emulator-recorded `MAH06488.MP4` files were 1,289
@@ -340,6 +349,42 @@ Six card media hashes, the two original sources, and both FAT32 tables
 passed the offline audit. Evidence is under
 `s80-native-gallery-aip-monitor/` and
 `movie-overlay-merge/gallery-audioip-channel1-integrated/` in recovery.
+
+### 4.4 AF-lock system sound and Audio Signals (S81)
+
+The stock test used the `8928368` emulator build, P and stock AF-S
+(`0x010700AF = 02`), with the existing contrast-peak AF fixture. A
+held half press acquired focus with Audio Signals On and Off. The
+screenshots show the green confirmation dot and AF frames. The
+setting was checked through `0x01070026` (On `01 00 00 00`, Off
+`03 00 00 00`). The Off test was repeated after a cold boot and
+after changing the synthetic target so the lens reacquired focus.
+
+Both values reached the av-cam PIN request at `0x43566938` for
+FOCUSLOCK (ID 4). With Off, the request reached the parser at
+`0x43566DFC` and stopped before the PIN playback functions. When
+On was restored through the stock picker, the native trace reached
+`0x439B43A6` and `0x439B4274`, and the sample-dispatch and
+volume-apply functions at `0x439B40F8` and `0x43567394` ran for
+ID 4. The receiver alone does not show whether the sound was
+allowed to play. Each stock channel-2 WAV contained a header with
+zero PCM frames after shutdown. Sampled channel-2 MMIO stayed zero
+during both conditions.
+
+The guarded `format-async-release` CFW reproduced this native contrast
+after a clean launch and re-sync. With On, both half presses reached
+the playback and volume probes. The Audio Signals picker saved Off
+as `03 00 00 00` while AF-S stayed selected. With the synthetic
+target moved from `0x4B00` to `0x4400`, the autofocus frames went
+green and the two half presses again reached the PIN handler and its
+parser. Neither reached sample dispatch, volume apply, or the PIN
+playback state machine after the change. This verifies the setting
+through the native playback-dispatch boundary. The closed CFW WAV
+also contained zero PCM frames. Acoustic output remains unverified.
+The base NAND SHA-256 matched at guard-up, suspend and after quit.
+
+Logs, captured WAVs and paired screen evidence are in recovery
+`goal-s81-audio-signals/`.
 
 ---------------------------------------------------------------------------------------------------
 ## 5. Open questions
