@@ -405,6 +405,23 @@ static int wait_for_sd_guard(void) {
 }
 #endif
 
+#if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
+static int wait_for_shooting_view(void) {
+    typedef int (*get_mode_fn)(void);
+    get_mode_fn get_mode = (get_mode_fn)resolve_sym(
+        "/usr/lib/libObj.so", "_ZN13viewManagerIf23getCurrentFuncEventModeEv");
+    int i;
+    if (!get_mode) return 0;
+    for (i = 0; i < 100; i++) {
+        int mode = get_mode();
+        if (mode >= 3 && mode <= 8) return 1;
+        usleep(100000);
+    }
+    fprintf(stderr, "  [ui] native shooting view unavailable\n");
+    return 0;
+}
+#endif
+
 static int run_engine(int go) {
     int i;
     int ok_deps = 0, n_deps = 0, resolved = 0, n_init = 0, deferred = 0;
@@ -669,7 +686,8 @@ static int run_engine(int go) {
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
 #ifdef REPLACEMENT_UI_TEST
                 const char *ui_path = getenv("A5K_REPLACEMENT_UI");
-                if (rc == 0 && ui_path && ui_path[0] == '/') {
+                /* openView also returns the graphics object's incidental value. */
+                if (ui_path && ui_path[0] == '/' && (rc == 0 || wait_for_shooting_view())) {
                     void *ui = dlopen(ui_path, RTLD_NOW | RTLD_LOCAL);
                     if (!ui) {
                         fprintf(stderr, "  [ui] dlopen failed: %s\n", dlerror());

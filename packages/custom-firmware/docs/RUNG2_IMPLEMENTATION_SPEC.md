@@ -5761,31 +5761,6 @@ replacement profile. The scene and capture source were QEMU
 fixtures. Physical lever suspend remained outside this profile.
 Evidence is in `state/recovery/goal-rung2-native-sd-{scene,cold}/`.
 
-#### 7.49.120 Stock control for replacement still-capture output (2026-12-20)
-
-A disposable stock 8928368 control used the P-mode fixture, E-kit
-lens, timing and `lv-source=bars` options from §7.49.118. Physical
-stock menu input changed the shooting aspect from 16:9 to 3:2.
-The shooting display confirmed P, 20M and RAW+JPEG. Physical shutter
-input produced two complete ARW/JPEG pairs and an additional JPEG
-without a matched ARW in the final filesystem. All four media files
-already on the stock seed were byte-identical after the run.
-
-The three new stock JPEGs and the two replacement JPEGs from
-§7.49.118 each strictly decoded to the same 5456 × 3632 RGB24
-buffer (SHA-256 prefix `9e4955b34086`). The four ARWs had matching
-5504 × 3656 image-strip geometry and TIFF compression tag 32767.
-The 20,122,624 encoded image-strip bytes in each had SHA-256
-prefix `e900c28084de`. The individual container hashes differed.
-This establishes matching synthetic image payloads for the
-compared outputs under this emulator profile. The ARW check
-compares the encoded strips. Capture counts, real sensor output
-and optical fidelity remain outside this comparison.
-
-The extracted stock files, per-container hashes, decoded JPEG
-samples and ARW strip inspection are in
-`state/recovery/goal-rung2-stock-capture-control/`.
-
 #### 7.49.119 Native media power worker and launcher lifecycle participants (2026-12-20)
 
 A separate pinned 8928368 stock run traced the launcher readiness
@@ -5946,3 +5921,64 @@ matched, and the overlay flush marker was clear. The marker
 tests exercised the two initialized participants without
 registering a launcher lifecycle receiver. Evidence is in
 `state/recovery/goal-rung2-power/eighth/`.
+
+#### 7.49.120 Stock control for replacement still-capture output (2026-12-20)
+
+A disposable stock 8928368 control used the P-mode fixture, E-kit
+lens, timing and `lv-source=bars` options from §7.49.118. Physical
+stock menu input changed the shooting aspect from 16:9 to 3:2.
+The shooting display confirmed P, 20M and RAW+JPEG. Physical shutter
+input produced two complete ARW/JPEG pairs and an additional JPEG
+without a matched ARW in the final filesystem. All four media files
+already on the stock seed were byte-identical after the run.
+
+The three new stock JPEGs and the two replacement JPEGs from
+§7.49.118 each strictly decoded to the same 5456 × 3632 RGB24
+buffer (SHA-256 prefix `9e4955b34086`). The four ARWs had matching
+5504 × 3656 image-strip geometry and TIFF compression tag 32767.
+The 20,122,624 encoded image-strip bytes in each had SHA-256
+prefix `e900c28084de`. The individual container hashes differed.
+This establishes matching synthetic image payloads for the
+compared outputs under this emulator profile. The ARW check
+compares the encoded strips. Capture counts, real sensor output
+and optical fidelity remain outside this comparison.
+
+The extracted stock files, per-container hashes, decoded JPEG
+samples and ARW strip inspection are in
+`state/recovery/goal-rung2-stock-capture-control/`.
+
+#### 7.49.121 Replacement records and plays MP4 under SD-backed emuNAND (2026-12-20)
+
+The ARM host `65d3ef34f5cca2a5e2893b3e43830c1a` added
+`ROOT_POWER_VIEW_TEST` and `MEDIA_POWER_MANAGER_STARTUP` to
+§7.49.118. It attached the guard before initializing MediaPwrMgr
+and CameraBackground. Both initializers returned 0. The native
+power-switch view was opened and the STLREC call returned
+`868280`. That return comes from the native graphics tail call
+and is not the dispatch result. For a nonzero value, the optional
+UI loader now waits for a native still-shooting event mode
+before attaching. The custom UI started with live native M mode
+6 and loaded the fonts and icons from the SD card. The build
+without the optional UI loader matched its previous control.
+
+A physical MOVIE press entered REC and the displayed timer
+advanced. A second press stopped recording. The card contained
+`MAH06491.MP4` (145,700 bytes) and a 160 × 120 THM. The MP4
+decodes at 1440 × 1080 with 105 H.264 frames and 164 AAC frames,
+with no decoder errors. The 105 QEMU AVC input probes reported
+zero sampled source bytes. The recording checks native control,
+encoding and muxing with the emulator's model stream.
+
+The physical PLAY key opened the custom gallery at the new MP4.
+Confirm selected it, then another Confirm handed the item off
+to native single playback. Native playback displayed advancing
+video, including the moving marker in the model stream. A
+physical half-shutter returned to the shooting scene and OSD.
+
+The strict SD guard and ownership checker remained UP with no
+dirty rows or overlay sectors before quit. NAND still matched
+the guard-up SHA-256 at quit, all ten earlier media files were
+byte-identical, the two FAT32 copies matched and the overlay
+flush marker was clear. This execution did not exercise native
+power-off or suspend. Evidence is in
+`state/recovery/goal-rung2-native-sd-movie/`.
