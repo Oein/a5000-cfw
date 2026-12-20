@@ -53,8 +53,8 @@
 
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
 #include "native_shutdown.h"
-#if !defined(SD_GUARD_STARTUP_TEST) || !defined(ROOT_POWER_VIEW_TEST) || !defined(REPLACEMENT_UI_TEST) || !defined(STLREC_TEST) || !defined(MEDIA_POWER_MANAGER_STARTUP) || !defined(CAMERA_BACKGROUND_STARTUP) || defined(SD_GUARD_ENROLL_TEST)
-#error "NATIVE_MECHANICAL_SHUTDOWN needs the pre-enrolled replacement profile"
+#if !defined(SD_GUARD_STARTUP_TEST) || !defined(ROOT_POWER_VIEW_TEST) || !defined(REPLACEMENT_UI_TEST) || !defined(STLREC_TEST) || !defined(MEDIA_POWER_MANAGER_STARTUP) || !defined(CAMERA_BACKGROUND_STARTUP)
+#error "NATIVE_MECHANICAL_SHUTDOWN needs the guarded replacement profile"
 #endif
 static int shutdown_ui_ready;
 static int shutdown_sd_owner_ready;

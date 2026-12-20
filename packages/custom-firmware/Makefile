@@ -7,17 +7,19 @@ REPLACEMENT_FLAGS = -DLAUNCHER_TRACE -DOSAL_ENGINE_THREAD -DSELF_GATE \
 	-DROOT_POWER_VIEW_TEST -DMEDIA_POWER_MANAGER_STARTUP \
 	-DREPLACEMENT_UI_TEST -DSTLREC_TEST='"view/STLREC"'
 
-.PHONY: replacement replacement-enroll replacement-shutdown
+.PHONY: replacement replacement-enroll replacement-shutdown replacement-enroll-shutdown
 replacement: build/engine_host-replacement
 replacement-enroll: build/engine_host-replacement-enroll
 replacement-shutdown: build/engine_host-replacement-shutdown
+replacement-enroll-shutdown: build/engine_host-replacement-enroll-shutdown
 
 build/engine_host-replacement-enroll: REPLACEMENT_FLAGS += -DSD_GUARD_ENROLL_TEST
 build/engine_host-replacement build/engine_host-replacement-enroll: src/engine_host.c Makefile
 	mkdir -p $(@D)
 	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt
 
-# Experimental NOHOT mechanical lever path for the pre-enrolled emulator fixture.
-build/engine_host-replacement-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h Makefile
+# Experimental NOHOT mechanical lever path for SD-guarded emulator fixtures.
+build/engine_host-replacement-enroll-shutdown: SHUTDOWN_FLAGS = -DSD_GUARD_ENROLL_TEST
+build/engine_host-replacement-shutdown build/engine_host-replacement-enroll-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h Makefile
 	mkdir -p $(@D)
-	$(ARM_CC) -std=gnu99 -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) -DNATIVE_MECHANICAL_SHUTDOWN $(filter %.c,$^) -o $@ -ldl -lrt
+	$(ARM_CC) -std=gnu99 -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) -DNATIVE_MECHANICAL_SHUTDOWN $(SHUTDOWN_FLAGS) $(filter %.c,$^) -o $@ -ldl -lrt

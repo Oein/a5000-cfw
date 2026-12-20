@@ -6711,3 +6711,43 @@ matching FAT copies and a clear overlay marker. The original
 card still had no database because its creation was never
 approved. USB and Format stayed idle. The replay uses
 `state/recovery/goal-rung2-native-foreign-card/`.
+
+#### 7.49.137 First enrollment, still capture and mechanical shutdown in one ARM profile
+
+Build `make replacement-enroll-shutdown` in the established ARM
+cross image. Use the fresh emulator fixture and the enrollment
+invocation from §7.49.133 with
+`--host-binary packages/custom-firmware/build/engine_host-replacement-enroll-shutdown`.
+The existing `--enroll` option selects the blank-card checks and
+reads the UI from `A5K/A5KUI.SO`. The default target and default
+CLI host selection are unchanged.
+
+On a newly provisioned 4 GiB FAT32 card in QEMU 8928368,
+the one-command preparation compared the eight blank header
+sectors and all 26,624 settings data sectors. The strict SD guard,
+its normal watcher and the late replacement UI started. The
+native AutoRepair dialog opened while the ordinary FAT root still
+contained only A5K. Physical emulated OK created the four
+AVF_INFO files and PRIVATE/AVCHD. The shooting screen returned
+with native function mode 3 and a readable camera model.
+One full shutter input saved two RAW+JPEG pairs. Both 5456×3064
+JPEGs decoded and both 5504×3656 ARWs unpacked. A physical
+MENU input entered the custom menu, with a `screens 1->2 stock=0`
+dispatch. Half shutter returned to the shooting screen.
+
+A physical lever OFF reached `cxd90014_pm_enter` in EngineHost
+and QEMU reported `paused (suspended)`. The guard's NOHOT dropped
+DDR. The physical NAND matched pre-boot and guard-up SHA-256
+`ae17d6a7c4184214b1c854c02822a9dd3bb13825d9dbec28aaf0cb5958f63b1c`.
+Both SD headers and FAT mirrors validated, and the overlay flush
+marker was clear. Only after the protected audit, lever ON on
+the same VM cleared DDR and IRAM and ran the stock cold loader.
+The bare guest reached its original settings mount. After quit
+the NAND and all four media file digests still matched their
+suspend checkpoints.
+
+The tracked combined ARM output was byte-identical to the replay
+binary (MD5 `c19c629af6dd30d545e0b5cb4d5afca9`). The normal,
+enrollment-only and shutdown-only outputs were byte-identical to
+the previously verified builds. Evidence is in
+`state/recovery/goal-rung2-power/twenty-first/`.
