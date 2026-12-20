@@ -6134,3 +6134,55 @@ no dirty rows or overlay sectors. Both SD headers were valid, the
 outer FAT32 copies agreed and the settings flush marker was clear.
 Evidence is in `state/recovery/goal-rung2-native-enroll/` and
 `state/recovery/goal-rung2-native-enroll-ui/`.
+
+#### 7.49.125 Owned replacement suspend callbacks stop at GRM without app quiescence (2026-12-20)
+
+The scratch ARM host `08ca1097edce704edc579fb989349ad0` used
+the same bare NAND and enrolled SD fixtures as §7.49.122.
+With the strict SD guard and ownership checker active, the
+native shooting scene used both channel-51 buffers in 24
+samples. A physical full shutter saved a new RAW/JPEG pair.
+The extracted JPEG decoded at 5456 × 3064. The ARW identified
+as an ILCE-5000 RAW container.
+
+The scratch worker again received both actual `0x940122`
+inactivation completions. It then called the 19 mapped
+participants from §7.49.119 using the native warm-mode value
+4. It used reverse IMDB order for initial and user suspend
+respectively and would resume in one forward IMDB pass. The
+12 initial callbacks completed. The user phase returned
+from `Selector_sus`, `uxengine_sus` and `DDSUserSus`.
+The next callback, `grm_sus`, entered and was still blocked
+at the end of the 25 four-second polling intervals. The
+resume pass and the active phase therefore did not run. The
+test had no app-side quiescence or kernel lifecycle registration.
+At quit the owner process and SD watcher were alive, guard
+state was UP with no dirty rows or overlay sectors, NAND
+matched its guard-up SHA-256, both FAT copies matched and
+the overlay flush marker was clear.
+
+A separate stock physical OFF/ON trace established the app
+operations around the launcher phases. The AppFw PowerMgr
+wrapper at libObj `+0x3197d8` owns app queue `0x920168`. Its
+callback at `+0x31964c` received OFF `0x920143`. The trace
+then showed camera EE stop `0x3007`, ModelRoot's topology
+suspend at `+0x565a98` and AppConfig suspend at `+0x5659f0`,
+followed by launcher CameraBackground inactivation and
+`0x300e`. Stock completed suspend. After physical ON, its
+launcher resumed its roster and activated CameraBackground
+before the app callback received `0x92015a`. ModelRoot
+resumed AppConfig at `+0x565a44`, topology at `+0x565b00`,
+then entered model-resume completion at `+0x5659cc`. The
+stock shooting scene and channel 51 were visible afterward.
+
+The kernel enforces this app/launcher ordering. After app
+`0x92014a` moves UPM from state 17 to 19, app-sourced
+`0x920144` causes the launcher OFF on queue `0x920169`.
+In the warm inverse, `0x920153` causes launcher activation.
+Only launcher-sourced `0x92015b` triggers activation on
+the app queue. A complete replacement launcher owner could
+use that sequencing with a live native app owner. This test
+establishes the first blocked callback with the app phase
+omitted. The specific app or GRM dependency and replacement
+rearm remain unverified. Trace and media evidence are under
+`state/recovery/goal-rung2-power/tenth/`.
