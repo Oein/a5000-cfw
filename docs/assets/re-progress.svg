@@ -114,13 +114,13 @@
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
-<text x="181" y="987" fill="#e6edf3" font-size="12">64-row persistence · guarded capture and cold reload on slot-A QEMU · NAND matched in each session</text>
+<text x="181" y="987" fill="#e6edf3" font-size="12">Guarded capture and cold reload · S101 clock setup · S93 native Format · NAND hashes matched</text>
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · 16 JPEGs and 14 ARWs verified · 5 stock HOT wakes · 0 regression failures</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
-<text x="181" y="1029" fill="#e6edf3" font-size="12">Chosen MP4, AVCHD and still positions · Wide/Up decoded pixels match across stock and CFW</text>
+<text x="181" y="1029" fill="#e6edf3" font-size="12">Selected media playback · HDMI-attached launch · TV Right control in native playback</text>
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
-<text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · S101 first-run clock commit · still pixel fidelity · crop · movie · flash · AF/AE</text>
+<text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effect processing · movie · flash · AF/AE</text>
 <text x="181" y="1071" fill="#8b949e" font-size="11">Evidence: boot/0029 · playback/0003 · display/0016 · RE_SCENE_MODE_STILLS · RE_SUBMICRO_LINK</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
