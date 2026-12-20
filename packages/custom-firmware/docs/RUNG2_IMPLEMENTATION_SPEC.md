@@ -4540,3 +4540,32 @@ To prevent a false inference: §7.49.79-82 fully reverse-engineered the av-cam e
 It does **not** unblock the im.elf-free `engine_host` implementation of that target. The autonomous engine_host render path was taken to its terminus in §7.49.54-67: the blocker is NOT "we don't know the render target" (now fully known) — it is that the libObj **model-layer bootstrap** (initializeModelConfig → FUN_003122e0 → scenario-ctrl + ModelConfig::realize, which stages the object graph the render sequence consumes) cannot be driven from the re-host: it HANGS (§7.49.60, appFw thread holds a static-init/heap lock) or crashes in a **broken-relocation cascade** (§7.49.62-66) because the re-host lacks the full im.elf loader/init state. §7.49.67 concluded this is an inherent tension of the re-host premise, = the replacement-transition reconstruction (CLAUDE.md §4, in-person device phase), NOT a finite patch.
 
 So §7.46's "emulator implementation is in-scope dev" is **superseded** by §7.49.67 for the RENDER path specifically: knowing the render target does not make the model-layer bootstrap autonomously drivable. Net standing position (unchanged by §7.49.79-82): the shippable CFW render path is **Track B** (inject into the live im.elf, where the model layer + compositor already run; emulator-verified §7.49.78). The completed render-wall RE is the authoritative spec for the FUTURE in-person replacement-transition, and deepens Track B's understanding of the engine it injects into — it is analysis value, not an autonomous implementation unblock. brick-0.
+
+#### 7.49.84 Sole-owner replay on QEMU 8928368 (2026-12-20)
+
+The existing `engine_host_media` binary ran on a disposable copy of the
+sole-owner NAND seed from §7.45. The QEMU binary had SHA-256 prefix
+`d5c3b1c30a85`. The deployed host binary matched the local MD5
+`68f843bdbb8da72c88e4775f3b2bce54`. The guest process check found
+`engine_host` alive and `im.elf` absent. LIRO reported that it was waiting
+for a write to `/proc/liro/start`, which the harness left pending.
+
+`InfraMediaConfig_Init` ran and `openView("view/STLREC")` returned 0.
+The guest recorded `ActionEyeFocusOff`, two `Eyefocus_On` calls and
+`ActionChangeSelfShootingMode` at guest seconds 48–49. The historical
+one-time MEDIA_CONFIG attribute and NULL probes appeared. The only
+observed `-1020` message in the settled log came from NET_SVC.
+Both 640 × 480 HMP captures contained zero non-black pixels. The four
+words starting at ch53 `0xF3441320` were zero. Sampled tiled and panel RAM
+contained nonzero bytes whose source was unverified. This reproduces the
+view-action and black-scanout observations of §7.49.77 on the maintained
+emulator. Local evidence is in `state/recovery/goal-rung2-sole-owner/`.
+
+The live-engine control in §7.47 already released LIRO after graphics
+initialization and before appFw startup. It registered ViewManager and
+left the tiled target empty. The explicit live-engine STLREC path in
+§7.49.3 and the later initialization experiments in §7.49.54–67 still left
+one prerequisite open. The sole-owner host needs to initialize the model
+database, model services and scenario factories in the order that lets
+EE_START create and connect ObjRenderer. That sequence is the remaining
+emulator implementation work for native live-view scanout.
