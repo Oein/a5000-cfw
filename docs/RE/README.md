@@ -12,6 +12,7 @@ identifies the stock write path for refreshing the live zone after a card Backup
 The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback.
 The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#7-a-separate-guest-process-wrote-one-prewarmed-panel-frame) verifies that a separate guest process can write and restore pixels with the stock UI stopped.
 The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#8-reset-state-qemu-panel-scanout) verifies QEMU register-to-pixel scanout before guest execution.
+The [native OSD trace comparison](display/0011.%20avcam-vdf-runtime-binding-resolved.md#9-native-submit-and-ch53-comparison) matches submit and completion entries between stock and the parked sole owner, with different settled ch53 state.
 
 ## Categories
 
