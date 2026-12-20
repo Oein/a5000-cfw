@@ -756,6 +756,14 @@ public:
         }
     }
 
+    // A space of this unit type holds its slot of the pool until the space itself is deleted; MA_Free alone keeps it taken.
+    // Four leaks empty the pool; an im.elf abort on movie entry was seen in such a session (display/0015 s6).
+    int deleteSpace(int space) {
+        typedef int (*fn_del)(int *, int);
+        int param[3] = { 0, -1, 0 };                       // as the stock passes it (0x5D69B8)
+        return ((fn_del)T(a5kinproc::OFF_MA_DeleteSpace))(param, space);
+    }
+
     // Our own OSD plane: MA_CreateSpace(NULL name, unit type 0x4092E) -> MA_Alloc -> LogicalToPhysical.
     // Returns false (nothing held) on any MA error; the caller falls back to grm_sens_work.
     bool allocOwnPlane() {
@@ -768,11 +776,12 @@ public:
         int r = ((fn_cs)T(a5kinproc::OFF_MA_CreateSpace))(desc, &sp);
         if (r != 0 || !sp) { plog("vdf: own plane: MA_CreateSpace(type 0x%x) = %d -> grm_sens_work fallback", a5kinproc::OSD_PLANE_UNIT_TYPE, r); return false; }
         r = ((fn_al)T(a5kinproc::OFF_MA_Alloc))(sp, 0, 0, &h, -1, 0);
-        if (r != 0 || !h) { plog("vdf: own plane: MA_Alloc = %d -> grm_sens_work fallback", r); return false; }
+        if (r != 0 || !h) { plog("vdf: own plane: MA_Alloc = %d -> grm_sens_work fallback", r); deleteSpace(sp); return false; }
         r = ((fn_l2p)T(a5kinproc::OFF_MA_LogicalToPhys))(sp, h, &ph);
         if (r != 0 || !ph) {
             plog("vdf: own plane: MA_LogicalToPhysical = %d -> grm_sens_work fallback", r);
             ((fn_fr)T(a5kinproc::OFF_MA_Free))(sp, h);
+            deleteSpace(sp);
             return false;
         }
         maSpace_ = sp; maHandle_ = h; ownPlane_ = true; ownBuf_ = false;
@@ -1149,12 +1158,13 @@ public:
         if (mfd_ >= 0) { ::close(mfd_); mfd_ = -1; }
         if (shadow_) { free(shadow_); shadow_ = 0; }
         if (line_)   { free(line_);   line_   = 0; }
-        // our own OSD plane goes back to DMM (the empty MA space object, 184 B of heap, stays)
+        // our own OSD plane and its space go back to DMM
         if (ownPlane_ && maSpace_ && maHandle_) {
             typedef int (*fn_fr)(int, int);
             int r = ((fn_fr)T(a5kinproc::OFF_MA_Free))(maSpace_, maHandle_);
-            plog("vdf: own OSD plane freed (MA_Free %d)", r);
-            maHandle_ = 0; ownPlane_ = false; g_vdfOwnPlane = false;
+            int rd = deleteSpace(maSpace_);
+            plog("vdf: own OSD plane freed (MA_Free %d, MA_DeleteSpace %d)", r, rd);
+            maHandle_ = 0; maSpace_ = 0; ownPlane_ = false; g_vdfOwnPlane = false;
         }
         // the grm_sens_work buffer we bound goes back to the stock camera (state as before the UI)
         if (ownBuf_ && *(volatile unsigned char *)(lo_ + a5kinproc::OFF_g_osdAllocFlag) == 1 &&

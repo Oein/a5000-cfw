@@ -122,6 +122,7 @@ enum {
     OFF_MA_Alloc           = 0x5E7384,
     OFF_MA_Free            = 0x5E73B2,
     OFF_MA_LogicalToPhys   = 0x5E745C,
+    OFF_MA_DeleteSpace     = 0x5E734C,   // (int param[3] = {0, -1, 0}, space)
     OSD_PLANE_UNIT_TYPE    = 0x4092E
 };
 // viewUnified2.so

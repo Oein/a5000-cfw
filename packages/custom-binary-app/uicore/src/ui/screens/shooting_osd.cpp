@@ -135,7 +135,7 @@ const char *qbKoLabel(int id, int val) {
         case SET_DRIVE: switch (val) {
             case 0: return "\xeb\x8b\xa8\xec\x9d\xbc";        // 단일
             case 1: return "\xec\x97\xb0\xec\x86\x8d";        // 연속
-            case 2: return "\xeb\xb8\x8c\xeb\x9e\x98\xeb\x9c\xb7"; // 브래킷
+            case 2: return "\xeb\xb8\x8c\xeb\x9e\x98\xed\x82\xb7"; // 브래킷
             case 3: return "\xec\x86\x8d\xeb\x8f\x84\xec\x9a\xb0\xec\x84\xa0"; } break; // 속도우선
         case SET_WB: switch (val) {
             case 0:  return "\xec\x9e\x90\xeb\x8f\x99";        // 자동
@@ -262,8 +262,8 @@ const char *driveLabelKo(int v) {
 
 class ShootingScreen : public Screen {
 public:
-    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), disp_(DISP_GRAPHIC),
-                       histogramAt_(-1000), histogramVisible_(false), exposureGuideUntil_(0),
+    ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
+                       histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
                        qbOpen_(false), qbSel_(0), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
@@ -304,7 +304,7 @@ public:
             case ACT_MOVIE_REC: m.toggleMovie(); break;
             case ACT_ZOOM_T: case ACT_ZOOM_W:
                 m.zoom(a == ACT_ZOOM_T ? +1 : -1); zoomUntil_ = now + kZoomShowMs; break;
-            case ACT_CUSTOM_1: dispatchKey(SK_C1, now, app, m); break;   // customizable (default: DISP)
+            case ACT_CUSTOM_1: case ACT_DELETE: if (value == 1) dispatchKey(SK_C1, now, app, m); break;   // the ? / Delete button, customizable (default: DISP)
             case ACT_DIAL_MAIN_CW:  case ACT_DIAL_MAIN_CCW: {
                 lastUse_ = now;
                 if (m.state().modeMark == MODE_MARK_PANORAMA && target_ == T_MAIN) {
@@ -541,6 +541,7 @@ public:
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
         if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
         if (disp_ != DISP_NO_INFO || s.monitorDisplayMask) drawBottom(c, g, s, app);
+        drawZoom(c, g, s, now);
         if (disp_ == DISP_GRAPHIC) {
             if (s.monitorDisplayMask && s.modeMark != MODE_MARK_PANORAMA) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
@@ -549,7 +550,7 @@ public:
                 g.text(c, GF_UI_24, 345, 262, "촬영 모드 전환", kWhite);
         }
         if (s.modeMark == MODE_MARK_PANORAMA && s.panoDir >= 0) drawPanoramaGuide(c, g, s);
-        if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s);
+        if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s, app, now);
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
@@ -625,6 +626,7 @@ private:
             disp_ = (disp_ + 1) % DISP_COUNT;
         } while (!(enabled & (1u << disp_)));
         histogramAt_ = -1000;
+        infoAt_ = -1000;
         histogramVisible_ = false;
     }
 
@@ -657,21 +659,31 @@ private:
         }
     }
 
-    void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s) {
-        int value;
-        char label[40];
-        if (s.get(SET_FOCUS_AREA, &value)) {
-            qbValueLabel(SET_FOCUS_AREA, value, label, sizeof label);
-            g.text(c, GF_OSD_21, 20, 160, label, kWhite);
+    // The settings the stock's all-info display shows besides the two rows every display has. Text = the menu row's
+    // own value, read once a second while this display is up.
+    void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s, App &app, long now) {
+        enum { LEFT = 6, N = 12 };
+        static const struct { const char *key, *name; } kInfo[N] = {
+            { "focus-area", 0 }, { "metering", 0 }, { "face-detect", "얼굴" }, { "lock-on-af", "Lock-on" }, { "flash-mode", 0 }, { "flash-comp", "플래시" },
+            { "white-balance", 0 }, { "dro-hdr", "DRO" }, { "creative-style", "스타일" }, { "picture-effect", "효과" },
+            { "movie-format", 0 }, { "movie-rec", 0 },
+        };
+        if (now - infoAt_ >= 1000) {
+            infoAt_ = now;
+            for (int i = 0; i < N; i++) {
+                const int item = menuItemIndex(kInfo[i].key), o = app.model().readOption(item);
+                info_[i] = o >= 0 && o < kMenuItems[item].nOpts ? kMenuItems[item].opts[o].label : 0;
+            }
         }
-        if (s.get(SET_METERING, &value)) {
-            qbValueLabel(SET_METERING, value, label, sizeof label);
-            g.text(c, GF_OSD_21, 20, 194, label, kWhite);
-        }
-        if (s.get(SET_WB, &value)) {
-            qbValueLabel(SET_WB, value, label, sizeof label);
-            const int right = PANEL_W - 20;
-            g.text(c, GF_OSD_21, right - g.textWidth(GF_OSD_21, label), 160, label, kWhite);
+        char t[96];
+        const int left = s.smile.sensitivity >= 0 ? 72 : 20;
+        for (int i = 0; i < N; i++) {
+            if (!info_[i] || (i >= 10 && s.movieState != MOVIE_IDLE)) continue;
+            const bool right = i >= LEFT, off = !strcmp(info_[i], "끔");
+            const bool named = kInfo[i].name && (off || strcmp(kInfo[i].key, "dro-hdr"));   // "DRO 끔", but "D-R 최적화: 자동"
+            snprintf(t, sizeof t, "%s%s%s", named ? kInfo[i].name : "", named ? " " : "", info_[i]);
+            const int y = 150 + i % LEFT * 28;
+            g.text(c, GF_UI_20, right ? PANEL_W - dp(10) - g.textWidth(GF_UI_20, t) : left, y, t, kWhite);
         }
     }
 
@@ -956,7 +968,8 @@ private:
         if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
             if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf); else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
             int w = g.textWidth(GF_OSD_24, buf);
-            g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, kWhite);
+            const bool last = movie ? s.movieRemainSec < 60 : s.shotsRemaining == 0;      // nearly full: blink
+            if (!last || now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, kWhite);
             rx -= w + dp(12);
         }
         if (movie) {
@@ -964,8 +977,28 @@ private:
             else snprintf(buf, sizeof buf, s.movieState == MOVIE_STARTING ? "REC ..." : "STBY");
             int w = g.textWidth(GF_OSD_24, buf);
             g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, rgb(255, 48, 48));
+            rx -= w + dp(12);
         }
-        if (movie) drawMovieSettings(c, g, s);
+        if (s.nfcMark) {
+            c.rectOutline(rx - 19, rowCy - 11, 19, 22, kWhite);
+            g.text(c, GF_OSD_16, rx - 14, rowCy + 6, "N", kWhite);
+        }
+        int x2 = 87;                                // second row: movie or picture format, then SteadyShot
+        if (movie) x2 = drawMovieSettings(c, g, s);
+        else if (s.modeMark != MODE_MARK_PANORAMA && s.imageSize >= 0 && s.imageQuality >= 0) {
+            const char *size = s.imageQuality == 0 ? "" : optLabel("image-size", s.imageSize);       // RAW alone has one size
+            char f[64];
+            snprintf(f, sizeof f, "%s  %s%s%s", s.aspectRaw == 1 ? "16:9" : "3:2", size, size[0] ? "  " : "",
+                     s.imageQuality == 0 ? "RAW" : s.imageQuality == 1 ? "RAW+J" : s.imageQuality == 3 ? "FINE" : "STD");
+            g.text(c, GF_OSD_19, x2, 89, f, kWhite);
+            x2 += g.textWidth(GF_OSD_19, f) + 14;
+        }
+        if (s.steadyShot >= 0 || s.shakeWarning) drawSteadyShot(c, g, x2, s.steadyShot, s.shakeWarning && now / 625 % 2 == 0);
+        if (s.hotWarning && now / 625 % 2 == 0) {
+            c.fillRect(252, rowCy - 14, 62, 28, rgb(255, 196, 0));
+            g.text(c, GF_UI_19, 283 - g.textWidth(GF_UI_19, "고온") / 2, rowCy + 7, "고온", rgb(0, 0, 0), false);
+        }
+        if (s.scene != SCENE_NONE) drawScene(c, g, s);
         int ael = 0;
         if (s.get(SET_AE_LOCK, &ael) && ael) {         // AE lock tag under the mode icon
             c.rectOutline(17, 70, 52, 28, kWhite);
@@ -984,7 +1017,40 @@ private:
     }
 
     // Second row during a movie: file format, record setting, and the microphone or wind mark as on the stock screen.
-    void drawMovieSettings(Canvas &c, const Gfx &g, const CameraState &s) {
+    // SteadyShot hand as on the stock screen: shake marks beside it when on, "OFF" when off, "!" when the shutter is slow.
+    static void drawSteadyShot(Canvas &c, const Gfx &g, int x, int state, bool warn) {
+        if (state >= 0) {
+            static const signed char kTop[4] = { 76, 73, 72, 74 };
+            for (int i = 0; i < 4; i++) c.fillRect(x + 8 + i * 4, kTop[i], 3, 84 - kTop[i], kWhite);      // fingers
+            c.fillRect(x + 8, 82, 15, 9, kWhite);                                                     // palm
+            c.fillRect(x + 4, 80, 3, 5, kWhite); c.fillRect(x + 6, 84, 3, 4, kWhite);                 // thumb
+            c.fillRect(x, 73, 2, 6, kWhite); c.fillRect(x + 1, 71, 2, 3, kWhite);
+            c.fillRect(x + 26, 73, 2, 6, kWhite); c.fillRect(x + 25, 71, 2, 3, kWhite);
+            x += 33;
+            if (state == 0) { g.text(c, GF_OSD_16, x, 91, "OFF", kWhite); x += g.textWidth(GF_OSD_16, "OFF") + 6; }
+        }
+        if (warn) { c.fillRect(x, 71, 14, 21, kWhite); c.fillRect(x + 6, 74, 3, 10, rgb(0, 0, 0)); c.fillRect(x + 6, 86, 3, 3, rgb(0, 0, 0)); }
+    }
+
+    // Scene found by the auto modes, with the process Superior Auto uses for it.
+    static void drawScene(Canvas &c, const Gfx &g, const CameraState &s) {
+        static const char *const kName[SCENE_COUNT] = { 0, "역광", "풍경", "야경", "삼각대 사용 야경", "손으로 들고 야경촬영", "낮은 조명",
+            "매크로", "스포트라이트", "역광 인물", "야간 인물", "인물", "아기" };
+        const char *how = 0;
+        switch (s.sceneProcess) {
+            case 4: case 5: how = "연속 촬영"; break;
+            case 6:  how = "자동 HDR"; break;
+            case 8:  how = "4장"; break;
+            case 10: how = "저속 동기"; break;
+            case 11: how = "주간 동기"; break;
+            case 14: how = "저속 셔터"; break;
+        }
+        char t[96];
+        snprintf(t, sizeof t, "%s%s%s", kName[s.scene], how ? "  " : "", how ? how : "");
+        g.text(c, GF_UI_24, 87, 122, t, kWhite);
+    }
+
+    int drawMovieSettings(Canvas &c, const Gfx &g, const CameraState &s) {
         char buf[48];
         snprintf(buf, sizeof buf, "%s  %s", optLabel("movie-format", s.movieFormat), optLabel("movie-rec", s.movieRecSetting));
         int x = 87;
@@ -1001,6 +1067,7 @@ private:
             for (int i = 0; i < 24; i++) { c.fillRect(x + 2 + i, 71 + wave[i], 1, 2, kWhite); c.fillRect(x + 2 + i, 82 + wave[i], 1, 2, kWhite); }
             c.fillRect(x + 25, 71, 2, 13, kWhite);
         }
+        return x + (s.movieAudioOff ? 18 + g.textWidth(GF_OSD_16, "OFF") + 12 : s.movieWindCut ? 41 : 0);
     }
     static const char *optLabel(const char *key, int raw) {
         const MenuItem &it = kMenuItems[menuItemIndex(key)];
@@ -1110,12 +1177,26 @@ private:
             else if (s.mfDistMm > 0) snprintf(t, sizeof t, "0.%dm", s.mfDistMm < 100 ? 1 : (s.mfDistMm + 50) / 100);
             drawBar(c, g, 372, GF_OSD_24, "NEAR", "FAR", s.mfBarPermille, t);
         }
+    }
+
+    // Zoom in every display: the bar while it moves; the magnification stays, but not over an empty screen.
+    void drawZoom(Canvas &c, const Gfx &g, const CameraState &s, long now) {
+        const int y = disp_ == DISP_HISTOGRAM ? 320 : 408;      // the histogram is at the lower right
+        if (s.zoomPermille != zoomSeen_) {           // also moves with the lever on the lens
+            if (zoomSeen_ >= 0 && s.zoomPermille >= 0) zoomUntil_ = now + kZoomShowMs;
+            zoomSeen_ = s.zoomPermille;
+        }
+        char t[24];
+        const char *kind = s.zoomKind == 1 ? "S" : s.zoomKind == 2 ? "C" : "D";
+        if (s.zoomKind) snprintf(t, sizeof t, "%s x%d.%d", kind, s.zoomMag10 / 10, s.zoomMag10 % 10);
+        if (s.zoomKind && now >= zoomUntil_ && disp_ != DISP_NO_INFO)
+            g.text(c, GF_OSD_26, (PANEL_W - g.textWidth(GF_OSD_26, t)) / 2, y, t, kWhite);
         if (s.zoomPermille >= 0 && now < zoomUntil_) {
-            char t[24];
-            if (s.focalMm > 0 && s.zoomMag10 > 0) snprintf(t, sizeof t, "%dmm  x%d.%d", s.focalMm, s.zoomMag10 / 10, s.zoomMag10 % 10);
+            if (s.zoomKind) {}
+            else if (s.focalMm > 0 && s.zoomMag10 > 0) snprintf(t, sizeof t, "%dmm  x%d.%d", s.focalMm, s.zoomMag10 / 10, s.zoomMag10 % 10);
             else if (s.focalMm > 0) snprintf(t, sizeof t, "%dmm", s.focalMm);
             else t[0] = 0;
-            drawBar(c, g, 408, GF_OSD_26, "W", "T", s.zoomPermille, t);
+            drawBar(c, g, y, GF_OSD_26, "W", "T", s.zoomPermille, t);
         }
     }
 
@@ -1417,8 +1498,11 @@ private:
 
     Target target_;
     long   lastUse_, zoomUntil_;
+    int    zoomSeen_;                   // last bar position
     int    disp_;
     long   histogramAt_;
+    long   infoAt_;                     // all-info display: last read of the menu values
+    const char *info_[12];
     bool   histogramVisible_;
     long   exposureGuideUntil_;
     unsigned histogram_[LUMA_HISTOGRAM_BINS];

@@ -78,9 +78,18 @@ public:
         const char *pd = getenv("A5K_FAKE_PANO"); int d = 0, sw = -1;                                        // "direction,sweep permille"
         if (pd) { sscanf(pd, "%d,%d", &d, &sw); o->panoDir = d; o->sweepPermille = sw; }
         o->movieState = movie_ ? MOVIE_REC : MOVIE_IDLE;
+        // "steady,shake,size,quality,hot,nfc,scene,process,zoom kind,magnification x10,bar permille"
+        const char *ma = getenv("A5K_FAKE_MARKS");
+        int k[11] = { -1, 0, -1, -1, 0, 0, 0, 0, 0, 0, -1 };
+        if (ma) {
+            sscanf(ma, "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8, k + 9, k + 10);
+            o->steadyShot = k[0]; o->shakeWarning = k[1]; o->imageSize = k[2]; o->imageQuality = k[3]; o->hotWarning = k[4];
+            o->nfcMark = k[5]; o->scene = k[6]; o->sceneProcess = k[7];
+        }
         o->movieSec = movie_ ? (int)((nowMs() - movieStart_) / 1000) : 0;
         o->movieRemainSec = movie_ ? 1800 - o->movieSec : 1800;
         o->zoomPermille = zoomPm_; o->focalMm = 16 + zoomPm_ * 34 / 1000; o->zoomMag10 = 10 + zoomPm_ * 30 / 1000;
+        if (k[8]) { o->zoomKind = k[8]; o->zoomMag10 = k[9]; if (k[10] >= 0) o->zoomPermille = k[10]; }
         if (focusMode_ == 6 || focusMode_ == 10) { o->mfBarPermille = 400; o->mfDistMm = 1200; }
         o->valid = true;
         return true;

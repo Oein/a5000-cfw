@@ -670,6 +670,55 @@ public:
         out->movieWindCut = eng_->cvpdmGroupRead(46, &v) && v == 0;
     }
 
+    // The marks the stock widgets show beside the exposure values (display/0016 s3): model, group and parameter are theirs.
+    void readMarks(const char *rec, int mode, CameraState *out) {
+        const bool movie = out->modeMark == MODE_MARK_MOVIE;
+        int v = 0, w = 0, u = 0;
+        if (movie ? eng_->readModelParam("model/MOVIE_REC_MANUAL", 14, 0x215, &v) : eng_->readModelParam(rec, 30, 0x178, &v))
+            out->steadyShot = v == 1 || v == 2;
+        out->shakeWarning = eng_->readModelParam("@M00B", 49, 0x1A3, &v) && v == 1;
+        if (!movie && mode != 5) {
+            if (eng_->readModelParam(rec, 22, 0x155, &v) && v >= 0 && v <= 2) out->imageSize = v;
+            if (eng_->readModelParam(rec, 22, 0x158, &v) && eng_->readModelParam(rec, 22, 0x157, &w))
+                out->imageQuality = v == 1 ? 0 : v == 2 ? 1 : w == 1 ? 3 : w == 0 ? 4 : -1;        // menu codes: RAW, RAW+J, Fine, Standard
+        }
+        if (eng_->readModelParam("@M007", 0, 0x100, &u) && (u == 1 || u == 2)) {
+            out->hotWarning = (eng_->readModelParam("@M007", 3, 0x10D, &v) && v >= 2 && v <= 4) ||
+                              (eng_->readModelParam("@M007", 4, 0x10D, &w) && w >= 2 && w <= 4);
+        }
+        out->nfcMark = eng_->readModelParam("@M0FD", 1, 0x101, &v) && v == 1;
+
+        if (mode == 6 || mode == 7 || mode == 8 || mode == 45) {
+            int who = 0, what = 0, how = 0, proc = 0;
+            if (eng_->readModelParam("@M00B", 32, 0x16D, &who) && eng_->readModelParam("@M00B", 32, 0x16E, &what)) {
+                eng_->readModelParam("@M00B", 32, 0x16F, &how);
+                eng_->readModelParam("@M00B", 33, 0x171, &proc);
+                out->scene = sceneOf(who, what, how, proc);
+                if (mode == 8) out->sceneProcess = proc;
+            }
+        }
+
+        // Zoom: kind and magnification, and the bar position. With a power zoom lens the stock bar has an optical and an
+        // electronic half (0x403 = 0); otherwise the whole bar is electronic zoom.
+        int kind = 0, mag = 0, elec = 0, opt = 0, lens = 0;
+        if (eng_->readModelParam("@M00B", 7, 0x2E2, &kind) && kind >= 1 && kind <= 3 && eng_->readModelParam("@M00B", 7, 0x401, &mag) && mag >= 100) {
+            out->zoomKind = kind;
+            out->zoomMag10 = mag < 110 ? 11 : mag / 10;
+        }
+        const bool power = eng_->readModelParam("@M00B", 155, 0x403, &lens) && lens == 0;
+        if (eng_->readModelParam("@M00B", 7, 0x110, &elec) && elec >= 0 && elec <= 15 &&
+            (!power || (eng_->readModelParam("@M00B", 7, 0x10F, &opt) && opt >= 0 && opt <= 31)))
+            out->zoomPermille = power ? opt * 500 / 31 + elec * 500 / 15 : elec * 1000 / 15;
+    }
+    static int sceneOf(int who, int what, int how, int proc) {
+        static const unsigned char kAlone[8] = { 0, 0, SCENE_BACKLIGHT, SCENE_LANDSCAPE, SCENE_NIGHT, SCENE_LOW_LIGHT, SCENE_MACRO, SCENE_SPOTLIGHT };
+        if (what < 1 || what > 7) return SCENE_NONE;
+        if (who == 1) return what != 4 ? kAlone[what] : how == 3 ? SCENE_NIGHT_TRIPOD : proc == 8 ? SCENE_TWILIGHT : SCENE_NIGHT;
+        if (who != 2 && who != 3) return SCENE_NONE;
+        return what == 2 ? SCENE_BACKLIGHT_PORTRAIT : what == 4 ? SCENE_NIGHT_PORTRAIT : what == 7 ? SCENE_SPOTLIGHT
+             : who == 2 ? SCENE_PORTRAIT : SCENE_INFANT;
+    }
+
     // Smile Shutter (display/0016 s1): shown while it is armed and the focus is not locked. The score is held
     // while the engine has no valid threshold.
     void readSmile(uicore::SmileMeter *out) {
@@ -985,6 +1034,7 @@ public:
         else
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
         out->flashMark = readFlashMark(rec);
+        readMarks(rec, gotMode ? modeD : -1, out);
         out->capturing = a5kinproc::stillCapturing(eng_);
         readFocusBar(rec, (fmFM == 6 || fmFM == 10) && out->modeMark != MODE_MARK_MOVIE, out);
         out->wifiStatus = WIFI_NONE;

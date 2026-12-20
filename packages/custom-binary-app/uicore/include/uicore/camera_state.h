@@ -57,6 +57,10 @@ enum { AF_FRAMES_MAX = 12 };
 // Metered Manual: M with a fixed ISO shows the distance to the metered exposure instead of the compensation.
 enum MeteredMark { METERED_NONE, METERED_UNKNOWN, METERED_VALUE, METERED_OVER };   // OVER = clamped at 2 EV, blinks
 
+// Scenes of Intelligent Auto and Superior Auto (display/0016 s3.1).
+enum Scene { SCENE_NONE = 0, SCENE_BACKLIGHT, SCENE_LANDSCAPE, SCENE_NIGHT, SCENE_NIGHT_TRIPOD, SCENE_TWILIGHT, SCENE_LOW_LIGHT,
+             SCENE_MACRO, SCENE_SPOTLIGHT, SCENE_BACKLIGHT_PORTRAIT, SCENE_NIGHT_PORTRAIT, SCENE_PORTRAIT, SCENE_INFANT, SCENE_COUNT };
+
 // Smile Shutter display (display/0016): what the camera releases on, and how far the smile is.
 struct SmileMeter {
     int sensitivity;                   // -1 = not shown, 0 slight, 1 normal, 2 big
@@ -80,6 +84,13 @@ struct CameraState {
     AfFrame afFrames[AF_FRAMES_MAX];
     int  afFrameN;                     // -1 = the platform does not report AF frames
     SmileMeter smile;
+    // Marks of the stock screen (display/0016 s3).
+    int  steadyShot;                   // -1 not shown, 0 off, 1 on
+    bool shakeWarning;                 // shutter too slow to hold the camera
+    int  imageSize, imageQuality;      // engine values of the menu rows image-size / quality, -1 unknown
+    bool hotWarning, nfcMark;
+    int  scene;                        // Scene recognised in the auto modes
+    int  sceneProcess;                 // @M00B 33/0x171 in Superior Auto, 0 otherwise
     bool capturing;                    // a still is being exposed or processed: the mode cannot change
     int  movieState;                   // MovieState
     int  movieSec;                     // recorded seconds while MOVIE_REC
@@ -88,6 +99,7 @@ struct CameraState {
     bool movieAudioOff, movieWindCut;  // Audio Recording Off / Wind Noise Reduction On
     int  zoomPermille;                 // 0 wide .. 1000 tele, -1 = lens has no zoom info
     int  focalMm;                      // current focal length, 0 unknown
+    int  zoomKind;                     // 0 none, 1 smart, 2 clear image, 3 digital
     int  zoomMag10;                    // magnification x10 (18 = x1.8), 0 unknown
     int  mfBarPermille;                // focus distance bar (MF / DMF): 0 near .. 1000 far, -1 = not shown
     int  mfDistMm;                     // its distance label: 0 none, -1 infinity, else mm
@@ -126,6 +138,7 @@ struct CameraState {
         apertureX100 = 0; shutterNum = shutterDen = 0;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;
+        steadyShot = imageSize = imageQuality = -1; shakeWarning = hotWarning = nfcMark = false; scene = SCENE_NONE; sceneProcess = 0; zoomKind = 0;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;
