@@ -36,6 +36,47 @@ using uicore::SA_UNSUPPORTED;
 void handToStock_begin(Engine *eng, HandoffExit exit = EXIT_MENU);
 void handToStock_cancel();
 
+void handToStock_expectPosition(int group, int item);
+
+// Playback/0003. These structures are passed by value by the camera's ARM ABI.
+struct PlaybackCondition { unsigned words[14]; };
+struct PlaybackEntryId { unsigned words[4]; };
+
+static unsigned galleryManager(Engine *eng, unsigned long ctrl) {
+    unsigned media = 0;
+    typedef int (*GetMedia)(int, unsigned *);
+    ((GetMedia)((eng->libObj() + 0x2FAF3C) | 1))(1, &media);
+    typedef unsigned (*GetManager)(unsigned);
+    return media ? ((GetManager)((ctrl + 0x10EC4) | 1))(media) : 0;
+}
+
+static int setGalleryFocus(Engine *eng, int mode, int group, int item, bool *emptyAvchd) {
+    unsigned long mpr = find_base("libmpr.so"), ctrl = find_base("libmprctrl.so");
+    if (!mpr || !ctrl) return -1;
+
+    const unsigned masks[] = { 1, 4, 8 };
+    PlaybackCondition cond = {{ masks[mode], mode == 2 ? 1u : 3u }};
+    PlaybackEntryId id = {{ mode == 2 ? 1u : 0u, 0, (unsigned)group, (unsigned)item }};
+    *emptyAvchd = false;
+    if (mode == 2) {
+        void *self = *(void **)(ctrl + 0x3DD1C);
+        unsigned manager = galleryManager(eng, ctrl);
+        if (!self || !manager) return -1;
+        typedef int (*GetFocus)(void *, unsigned, PlaybackCondition, PlaybackEntryId,
+                                unsigned, unsigned *, unsigned *, PlaybackEntryId *, unsigned *);
+        PlaybackEntryId query = {{ 1, 0, ~0u, ~0u }}, out = {};
+        unsigned found[2] = {}, kind = 0, resume[32] = {};
+        int r = ((GetFocus)((mpr + 0x21BF88) | 1))(self, manager, cond, query, 8, found, &kind, &out, resume);
+        if (r != 0 && r != 8) return r;
+        *emptyAvchd = r == 8;
+    }
+    void *self = *(void **)(ctrl + 0x3DD1C);
+    unsigned manager = galleryManager(eng, ctrl);
+    if (!self || !manager) return -1;
+    typedef int (*SetFocus)(void *, unsigned, PlaybackCondition, PlaybackEntryId);
+    return ((SetFocus)((mpr + 0x21C014) | 1))(self, manager, cond, id);
+}
+
 // Launch an Android PMCA app (OM Tweak etc.) through the chroot ActivityManager CLI. `am` runs in
 // RAM and writes nothing to flash (brick-0). component = "pkg/.Class"; 0 = fall through to the Sony
 // launcher path (handled by the caller). Returns 0 if `am` was spawned, -1 on fork/exec failure.
@@ -247,34 +288,41 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             return SA_DONE;
         }
         case SYS_STOCK_PB: {
-            // arg "<group>:<code>" (menu_cascade commit of an MR_PB row): one stock playback list button.
-            // The gallery adds ":<content>" = the stock view mode of the selected file (0 still, 1 MP4,
-            // 2 AVCHD). When the stored view mode hides that file, or is the Date View (3) and the item
-            // is greyed there (files the image database does not know), the mode changes to the file's
-            // folder view first. The item's own greying then decides, so no empty view is ever opened.
-            int g = arg ? atoi(arg) : -1;
-            const char *c = arg ? strchr(arg, ':') : 0;
-            int code = c ? atoi(c + 1) : -1;
-            if (!eng || !eng->ok() || !pbCodeKnown(g, code)) return SA_UNSUPPORTED;
-            bool okg = false;
-            int grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
-            const char *t = strchr(c + 1, ':');
-            if (t && g != 110) {                // 110 (View Mode) sets its own
-                int want = atoi(t + 1), cur = stockPlaybackViewMode(eng);
-                if (cur != want && !(want == 0 && cur == 3 && okg && !grey)) {
-                    int r = browserPrepare(eng, uicore::logf, want);
-                    if (r != 1) return SA_NOT_AVAILABLE;
-                    grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
-                }
+            // Menu rows supply group:code. A gallery request appends mode:group:item.
+            int g = -1, code = -1, mode = -1, folder = 0, item = 0;
+            int fields = arg ? sscanf(arg, "%d:%d:%d:%d:%d", &g, &code, &mode, &folder, &item) : 0;
+            bool gallery = fields == 5 && mode >= 0 && mode <= 2 && folder > 0 && item > 0;
+            bool single = gallery && g == 0 && code == 0 && mode != 0;
+            if (!eng || !eng->ok() || !(single || pbCodeKnown(g, code)) || (fields != 2 && !gallery))
+                return SA_UNSUPPORTED;
+            if (gallery) {
+                int prep = browserPrepare(eng, logf, stockPlaybackViewMode(eng) == mode ? -1 : mode);
+                if (prep < 0) return SA_NOT_AVAILABLE;
+                bool emptyAvchd;
+                int focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
+                if (focus == 0xA && prep == 0 && browserPrepare(eng, logf, mode) == 1)
+                    focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
+                logf("action: gallery focus mode %d position %d/%d -> %d", mode, folder, item, focus);
+                if (focus != 0 || (emptyAvchd && browserPrepare(eng, logf, mode) != 1)) return SA_NOT_AVAILABLE;
             }
+            bool okg = false;
+            int grey = single ? 0 : eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
             // The stock menu refuses a greyed item with its caution (menu/0013 s2) -- same here.
             if (okg && grey) {
                 logf("action: pb list group %d code %d -> greyed in stock", g, code);
                 return SA_NOT_AVAILABLE;
             }
+            if (single) {
+                handToStock_begin(eng);
+                handToStock_expectPosition(folder, item);
+                if (eng->openStockView("view/SINGLEPB") == 0) return SA_DONE;
+                handToStock_cancel();
+                return SA_NOT_AVAILABLE;
+            }
             void *view = pbView(eng, g);
             if (!view) { logf("action: pb list group %d: no live Element view", g); return SA_UNSUPPORTED; }
             handToStock_begin(eng);
+            if (gallery) handToStock_expectPosition(folder, item);
             PbCall pc = { eng, view, code, -3 };
             int r = 0, vr = callOnViewThread(eng, pbOnView, &pc, &r);
             if (vr == VT_BUSY) { logf("action: pb list group %d code %d still running on the view thread", g, code); return SA_DONE; }

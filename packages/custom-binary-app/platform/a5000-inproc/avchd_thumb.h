@@ -10,4 +10,7 @@ enum { AVCHD_THUMB_MAX = 0x3000 };      // one slot of AVIN0001.INT
 // Opens the files read-only and reads a few hundred bytes of the index.
 int avchdThumb(const char *mts, unsigned char *buf);
 
+// One-based playback day and clip indexes for a stream file.
+bool avchdPosition(const char *mts, int *group, int *item);
+
 }

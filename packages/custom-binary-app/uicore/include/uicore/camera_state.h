@@ -89,6 +89,9 @@ struct CameraState {
     bool shakeWarning;                 // shutter too slow to hold the camera
     int  imageSize, imageQuality;      // engine values of the menu rows image-size / quality, -1 unknown
     bool hotWarning, nfcMark;
+    int  whiteBalanceKelvin;           // zero unless the colour-temperature preset has a live value
+    int  whiteBalanceAB, whiteBalanceGM;
+    bool autoFramed, imageDatabaseError, focusMagnifier;
     int  scene;                        // Scene recognised in the auto modes
     int  sceneProcess;                 // @M00B 33/0x171 in Superior Auto, 0 otherwise
     bool capturing;                    // a still is being exposed or processed: the mode cannot change
@@ -139,6 +142,9 @@ struct CameraState {
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;
         steadyShot = imageSize = imageQuality = -1; shakeWarning = hotWarning = nfcMark = false; scene = SCENE_NONE; sceneProcess = 0; zoomKind = 0;
+        whiteBalanceKelvin = 0;
+        whiteBalanceAB = whiteBalanceGM = 0;
+        autoFramed = imageDatabaseError = focusMagnifier = false;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;

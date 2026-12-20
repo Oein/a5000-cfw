@@ -254,11 +254,10 @@ static int isoWrapperToNumber(int wrap) {
     return 0;                                                             // AUTO / unknown
 }
 
-// WHITE BALANCE: model/CAMERA(@M00B) sel 19 paramId 0x138 raw == settings_tree
-// WhiteBalance `14=`, cross-checked against WrapperWhiteBalance::getWhiteBalance switch
-// (viewUnified2 0x224F24: raw1=Daylight 2=Shade 3=Cloudy 4=Incandescent 5..8=Fluor(WW/CW/
-// DW/DL) 9=Flash 10=UnderwaterAuto 11=ColorTemp 13..15=Custom; raw0=AWB no icon). Mapped to
-// uicore kVals_WB A-side value. Returns -1 when unknown (leave unset). PROVEN (raw->label).
+// White balance mode: model/CAMERA (@M00B), selector 19, parameter 0x138.
+// The stock shooting icon uses modes 11–13 for custom WB and 14 for Kelvin (display/0016).
+static const int kWbColorTemp = 14;
+
 static int wbRawToUi(int raw) {
     switch (raw) {
         case 0:  return 0;    // auto (AWB)
@@ -272,17 +271,14 @@ static int wbRawToUi(int raw) {
         case 8:  return 10;   // fluorescent daylight
         case 9:  return 11;   // flash
         case 10: return 16;   // underwater-auto
-        case 11: return 15;   // color-temp / filter
-        case 18: return 15;   // color-temp (alt raw) [?]
-        case 12: case 13: case 14: case 15: return 14; // custom (1/2/3)
+        case 18: return 16;   // underwater-auto, a5000
+        case kWbColorTemp: return 15;
+        case 11: case 12: case 13: return 14;
         default: return -1;   // unknown -> leave unset, log raw
     }
 }
-// INVERSE of wbRawToUi (uicore kVals_WB A-side -> model/CAMERA WB mode raw). Used by the WB
-// SET path (setSetting SET_WB -> route A requestModelExecute cmd18 {0x136=mode}, spec §3). The
-// A-side set matches the catalog kVals_WB exactly; the inverse is injective (custom folds to the
-// canonical raw 12). Returns -1 on an A-side value with no engine raw (reject, no fabrication).
-static int wbUiToRaw(int ui) {
+// The stock White Balance list (group 23) has its own option IDs (menu/0012).
+static int wbUiToGroupOption(int ui) {
     switch (ui) {
         case 0:  return 0;    // auto (AWB)
         case 4:  return 1;    // daylight
@@ -296,7 +292,7 @@ static int wbUiToRaw(int ui) {
         case 11: return 9;    // flash
         case 16: return 10;   // underwater-auto
         case 15: return 11;   // color-temp / filter
-        case 14: return 12;   // custom (canonical raw 12)
+        case 14: return 13;   // custom
         default: return -1;
     }
 }
@@ -698,6 +694,22 @@ public:
             }
         }
 
+        out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
+                          eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
+        out->focusMagnifier = eng_->readModelParam("@M00B", 106, 0x2E5, &v) && (v == 0 || v == 1);
+
+        // The stock image database caution checks three states and six recovery flags (display/0016).
+        const unsigned int databaseParams[] = { 0x4B, 0x4C, 0x4D, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F };
+        int databaseValues[sizeof databaseParams / sizeof databaseParams[0]] = {};
+        const int databaseCount = sizeof databaseValues / sizeof databaseValues[0];
+        eng_->readModelParams("@M00A", 85, databaseParams, databaseValues, databaseCount);
+        for (int i = 0; i < databaseCount; ++i) {
+            if (databaseValues[i] == (i < 3 ? 2 : 1)) {
+                out->imageDatabaseError = true;
+                break;
+            }
+        }
+
         // Zoom: kind and magnification, and the bar position. With a power zoom lens the stock bar has an optical and an
         // electronic half (0x403 = 0); otherwise the whole bar is electronic zoom.
         int kind = 0, mag = 0, elec = 0, opt = 0, lens = 0;
@@ -970,11 +982,26 @@ public:
         } else { out->shutterNum = 0; out->shutterDen = 0; }     // unknown -> blank (no fake value, menu/0012)
 
         // --- white balance: PATH A sel 19 / 0x138 (LIVE; raw==menu value PROVEN) --
-        // wbRawToUi: 0x138 raw -> uicore kVals_WB A-side (settings_tree cross-checked).
-        int wbRaw = -1;
-        if (eng_->readModelParam("model/CAMERA", SEL_WB, 0x138, &wbRaw)) {
+        // The shooting model returns preset IDs, which differ from the menu's option IDs.
+        const unsigned int wbParams[] = { 0x138, 0x141, 0x13B, 0x13E };
+        int wbValues[] = { -1, 0, 0, 0 };
+        eng_->readModelParams("model/CAMERA", SEL_WB, wbParams, wbValues, 4);
+        const int wbRaw = wbValues[0];
+        if (wbRaw >= 0) {
             int wbUi = wbRawToUi(wbRaw);
             if (wbUi >= 0) setV(out, SET_WB, wbUi); else setV(out, SET_WB, 0);
+            if (wbRaw == kWbColorTemp && wbValues[1] >= 25 && wbValues[1] <= 99)
+                out->whiteBalanceKelvin = wbValues[1] * 100;
+            if (wbUi > 0) {
+                if (wbValues[2] >= -7 && wbValues[2] <= 7)
+                    out->whiteBalanceAB = wbValues[2];
+                int offset = 0;
+                const bool known = wbRaw < 11 || wbRaw > 13 ||
+                    eng_->readModelParam("@M00B", 21, 0x14F, &offset);
+                const long long gm = -(static_cast<long long>(wbValues[3]) + offset);
+                if (known && gm >= -9 && gm <= 9)
+                    out->whiteBalanceGM = gm > 7 ? 7 : (gm < -7 ? -7 : gm);
+            }
         } else setV(out, SET_WB, 0);                              // default auto
 
         // --- drive / self-timer: PATH B eventId 7 (LIVE; raw==menu value PROVEN) --
@@ -1190,13 +1217,10 @@ public:
             logf("cam: set focus-area val%d -> group187 raw%d read-back %d", val, raw, rb);
             return rb == raw;
         }
-        // WHITE BALANCE: the stock WB item, CmnViewProcessDataMgr group 23 (menu/0012; its values equal the
-        // 0x138 raw the OSD decodes: AWB 0 ... Underwater 10, C.Temp 11, Custom 13). The old route A
-        // (requestModelExecute cmd18) never reached the engine in the emulator.
+        // White Balance uses the stock list's group 23 options (menu/0012).
         if (catalogId == SET_WB) {
             if (!eng_ || !eng_->ok()) return false;
-            int raw = wbUiToRaw(val);
-            if (raw == 12) raw = 13;                         // custom: the a5000 menu's Custom = 13
+            int raw = wbUiToGroupOption(val);
             if (raw < 0) { logf("cam: set WB val%d -> no engine raw (reject)", val); return false; }
             int rb = groupSetChecked(23, raw);
             logf("cam: set WB val%d -> group23 raw%d read-back %d", val, raw, rb);

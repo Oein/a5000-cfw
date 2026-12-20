@@ -145,11 +145,11 @@ public:
                 case ACT_CONFIRM: {
                     MediaEntry e;
                     if (m && m->info(pidx(n), &e) && e.movie)
-                        toStock(app, 110, stockView(m, n) == 2 ? 11 : 10, stockView(m, n));   // View Mode: AVCHD / MP4
+                        toStock(app, m, n, 0, 0, stockView(m, n));   // stock single playback
                     else infoOn_ = !infoOn_;
                     break;
                 }
-                case ACT_ZOOM_T:    if (!stockView(m, n)) toStock(app, 115, 101, 0); break;       // stills only, as in stock
+                case ACT_ZOOM_T:    if (!stockView(m, n)) toStock(app, m, n, 115, 101, 0); break;       // stills only, as in stock
                 case ACT_DELETE:    askDelete(app, m, n); break;
                 case ACT_PLAYBACK: case ACT_MENU: app.popScreen(); break;
                 default: break;
@@ -206,11 +206,14 @@ private:
         return dot && strncasecmp(dot, ".MP4", 4) ? 2 : 1;
     }
 
-    // What this gallery cannot do itself runs in the stock playback screens, by the calls the menu rows
-    // use (menu/0013). They open at the stock browser's own position, not at our selection. The gallery
-    // closes, so the next PLAY lists the card again.
-    void toStock(App &app, int group, int code, int view) {
-        char arg[24]; snprintf(arg, sizeof arg, "%d:%d:%d", group, code, view);
+    void toStock(App &app, Media *m, int n, int group, int code, int view) {
+        int folder = 0, item = 0;
+        if (!m || !m->stockPosition(pidx(n), view, &folder, &item)) {
+            flash(app, "재생 위치를 찾을 수 없습니다");
+            return;
+        }
+        char arg[64];
+        snprintf(arg, sizeof arg, "%d:%d:%d:%d:%d", group, code, view, folder, item);
         MenuActionDesc d; memset(&d, 0, sizeof d);
         d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = arg; d.title = "gallery"; d.group = group;
         char msg[sizeof flash_];
@@ -219,7 +222,7 @@ private:
     }
 
     void askDelete(App &app, Media *m, int n) {
-        if (!app.opt().allowWrite) { toStock(app, 109, 0, stockView(m, n)); return; }   // stock multi-select
+        if (!app.opt().allowWrite) { toStock(app, m, n, 109, 0, stockView(m, n)); return; }   // stock multi-select
         modal_ = true; modalDelete_ = false;                              // default focus = cancel (safe)
     }
 

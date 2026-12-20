@@ -659,6 +659,10 @@ private:
         }
     }
 
+    static bool hasDetailMarks(const CameraState &s) {
+        return s.autoFramed || s.focusMagnifier || s.imageDatabaseError;
+    }
+
     // The settings the stock's all-info display shows besides the two rows every display has. Text = the menu row's
     // own value, read once a second while this display is up.
     void drawDisplayDetails(Canvas &c, const Gfx &g, const CameraState &s, App &app, long now) {
@@ -681,8 +685,14 @@ private:
             if (!info_[i] || (i >= 10 && s.movieState != MOVIE_IDLE)) continue;
             const bool right = i >= LEFT, off = !strcmp(info_[i], "끔");
             const bool named = kInfo[i].name && (off || strcmp(kInfo[i].key, "dro-hdr"));   // "DRO 끔", but "D-R 최적화: 자동"
-            snprintf(t, sizeof t, "%s%s%s", named ? kInfo[i].name : "", named ? " " : "", info_[i]);
-            const int y = 150 + i % LEFT * 28;
+            if (i == LEFT) {
+                char ab[16] = {}, gm[16] = {};
+                if (s.whiteBalanceAB != 0) snprintf(ab, sizeof ab, " AB%+d", s.whiteBalanceAB);
+                if (s.whiteBalanceGM != 0) snprintf(gm, sizeof gm, " GM%+d", s.whiteBalanceGM);
+                if (s.whiteBalanceKelvin > 0) snprintf(t, sizeof t, "%dK%s%s", s.whiteBalanceKelvin, ab, gm);
+                else snprintf(t, sizeof t, "%s%s%s", info_[i], ab, gm);
+            } else snprintf(t, sizeof t, "%s%s%s", named ? kInfo[i].name : "", named ? " " : "", info_[i]);
+            const int y = (hasDetailMarks(s) ? 174 : 150) + i % LEFT * 28;
             g.text(c, GF_UI_20, right ? PANEL_W - dp(10) - g.textWidth(GF_UI_20, t) : left, y, t, kWhite);
         }
     }
@@ -1014,6 +1024,16 @@ private:
             }
         }
         drawCardSession(c, g, s);
+        const int right = PANEL_W - dp(10);
+        if (s.imageDatabaseError && now / 625 % 2 == 0)
+            g.text(c, GF_OSD_16, right - g.textWidth(GF_OSD_16, "IMAGE DB"), 144, "IMAGE DB", rgb(255, 196, 0));
+        int markX = s.smile.sensitivity >= 0 ? 72 : 20;
+        if (s.autoFramed) {
+            g.text(c, GF_OSD_16, markX, 144, "AUTO FRAME", kWhite);
+            markX += g.textWidth(GF_OSD_16, "AUTO FRAME") + 12;
+        }
+        if (s.focusMagnifier)
+            g.text(c, GF_OSD_16, markX, 144, "FOCUS MAG", kWhite);
     }
 
     // Second row during a movie: file format, record setting, and the microphone or wind mark as on the stock screen.

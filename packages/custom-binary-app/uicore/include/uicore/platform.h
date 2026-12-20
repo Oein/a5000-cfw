@@ -184,6 +184,8 @@ public:
     virtual bool remove(int /*i*/) { return false; }
     // Re-read the card listing (pictures taken since the last scan). Called when the gallery opens.
     virtual void refresh() {}
+    // One-based indexes in the camera’s native playback database.
+    virtual bool stockPosition(int, int, int *, int *) { return false; }
 };
 
 // ---- Wi-Fi ---------------------------------------------------------------

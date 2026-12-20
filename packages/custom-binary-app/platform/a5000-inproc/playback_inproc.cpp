@@ -335,6 +335,56 @@ public:
         return true;
     }
 
+    bool stockPosition(int i, int mode, int *group, int *item) {
+        if (i < 0 || i >= n_) return false;
+        const Entry &e = ent_[i];
+        struct stat st;
+        if (stat(e.path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+        if (mode == 2) return a5kinproc::avchdPosition(e.path, group, item);
+
+        char folder[sizeof e.path];
+        snprintf(folder, sizeof folder, "%s", e.path);
+        char *slash = strrchr(folder, '/');
+        if (!slash || !e.folderNo || e.fileNo < 1 || e.fileNo > 9999) return false;
+        *slash = 0;
+        const char *name = strrchr(folder, '/');
+        if (!name) return false;
+        char parent[sizeof e.path];
+        snprintf(parent, sizeof parent, "%.*s", (int)(name - folder), folder);
+        const char *kind = strrchr(parent, '/');
+        if (!kind || strcmp(kind + 1, mode == 1 ? "MP_ROOT" : "DCIM")) return false;
+        DIR *d = opendir(parent);
+        if (!d) return false;
+        *group = 1;
+        for (dirent *de; (de = readdir(d));) {
+            int no;
+            if (!isDcfFolder(de->d_name, &no) || no >= e.folderNo) continue;
+            char path[sizeof parent + 256];
+            snprintf(path, sizeof path, "%s/%s", parent, de->d_name);
+            if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ++*group;
+        }
+        closedir(d);
+
+        d = opendir(folder);
+        if (!d) return false;
+        bool seen[10000] = {};
+        *item = 1;
+        for (dirent *de; (de = readdir(d));) {
+            const char *f = de->d_name;
+            if (mode == 1 ? !hasExt(f, ".MP4") :
+                !(hasExt(f, ".ARW") || hasExt(f, ".JPG") || hasExt(f, ".JPEG"))) continue;
+            int no = fileNoOf(f);
+            if (no < 1 || no >= e.fileNo || seen[no]) continue;
+            char path[sizeof folder + 256];
+            snprintf(path, sizeof path, "%s/%s", folder, f);
+            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            seen[no] = true;
+            ++*item;
+        }
+        closedir(d);
+        return true;
+    }
+
     // thumb = the 160x120 EXIF thumbnail; otherwise the 1920x1080 preview, or the thumbnail when the
     // file has none. An MP4 has its picture in the .THM file beside it, an AVCHD clip in the AV index.
     bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
@@ -420,7 +470,7 @@ private:
 
     // ---- enumeration ------------------------------------------------------
     static bool isDcfFolder(const char *d, int *folderNo) {
-        if (!isdigit((unsigned char)d[0]) || !isdigit((unsigned char)d[1]) || !isdigit((unsigned char)d[2])) return false;
+        if (strlen(d) < 3 || !isdigit((unsigned char)d[0]) || !isdigit((unsigned char)d[1]) || !isdigit((unsigned char)d[2])) return false;
         *folderNo = (d[0] - '0') * 100 + (d[1] - '0') * 10 + (d[2] - '0');
         return true;
     }
@@ -433,7 +483,10 @@ private:
     static int fileNoOf(const char *name) {
         const char *dot = strrchr(name, '.'); int end = dot ? (int)(dot - name) : (int)strlen(name);
         int i = end; while (i > 0 && isdigit((unsigned char)name[i - 1])) i--;
-        int v = 0; for (int k = i; k < end; k++) v = v * 10 + (name[k] - '0');
+        int v = 0; for (int k = i; k < end; k++) {
+            if (v > 99999) return 0;
+            v = v * 10 + (name[k] - '0');
+        }
         return v;
     }
     // filename stem (name without the final extension), lower-cased, for dedup

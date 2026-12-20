@@ -192,7 +192,16 @@ public:
     // selector is a small int group number (§16.2). Returns false if unread.
     bool readModelParam(const char *model, unsigned long selector,
                         unsigned int paramId, int *valOut) {
-        if (!ok_) return false;
+        int value = 0;
+        if (!readModelParams(model, selector, &paramId, &value, 1)) return false;
+        if (valOut) *valOut = value;
+        return true;
+    }
+
+    // Read one selector snapshot. Preserve the caller's defaults for absent parameters.
+    int readModelParams(const char *model, unsigned long selector,
+                        const unsigned int *paramIds, int *values, int count) {
+        if (!ok_) return 0;
         typedef void *(*pl_ctor)(void *);
         typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
         typedef void *(*pl_get)(void *, unsigned int);
@@ -203,11 +212,15 @@ public:
         memset(storage, 0, sizeof storage);
         ctor(storage);
         int ret = g(model, selector, storage, 0, 0);
-        if (ret == 0) return false;
-        void *p = get(storage, paramId);
-        if (!p) return false;
-        if (valOut) *valOut = *(int *)((char *)p + 12);
-        return true;
+        if (ret == 0) return 0;
+        int found = 0;
+        for (int i = 0; i < count; ++i) {
+            void *p = get(storage, paramIds[i]);
+            if (!p) continue;
+            values[i] = *(int *)((char *)p + 12);
+            ++found;
+        }
+        return found;
     }
 
     // ---- 2-STEP READ: getModelInfo WITH an input ParamList ------------------

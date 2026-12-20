@@ -42,6 +42,16 @@ public:
         return true;
     }
 
+    bool stockPosition(int i, int mode, int *group, int *item) {
+        if (i < 0 || i >= n_ || mode != (id_[i] == 5 ? 1 : 0)) return false;
+        *group = 1;
+        *item = 1;
+        for (int j = 0; j < i; ++j) {
+            if ((id_[j] == 5) == (mode == 1)) ++*item;
+        }
+        return true;
+    }
+
     bool load(int i, int maxW, int maxH, bool /*thumb*/, MediaImage *out) {
         MediaEntry e;
         if (!info(i, &e) || maxW < 8 || maxH < 8) return false;

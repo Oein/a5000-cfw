@@ -1527,8 +1527,18 @@ bool handToStock_active() { return g_hts.active != 0; }
 // react to g_hts.active) and release input to stock immediately. Snapshot the
 // current-view global for the resume poll. RAM-only, reversible, brick-0.
 unsigned lastKeyPressed();   // input_createevent.cpp
+static int g_htsGroup, g_htsItem;
+static long g_htsPositionAfter;
+
+void handToStock_expectPosition(int group, int item) {
+    g_htsGroup = group;
+    g_htsItem = item;
+}
+
 void handToStock_begin(Engine *eng, HandoffExit exit) {
     if (!eng || !eng->ok()) { uicore::logf("hts: begin skipped (engine unresolved)"); return; }
+    g_htsGroup = g_htsItem = 0;
+    g_htsPositionAfter = 0;
     g_hts.eng         = eng;
     g_hts.curViewAddr = eng->libObj() + OFF_g_currentView;
     g_hts.preOpen     = *(volatile unsigned *)g_hts.curViewAddr;
@@ -1574,6 +1584,20 @@ bool handToStock_poll() {
     if (g_htsWatch.saw && !sawBefore)
         uicore::logf("hts: stock view up (funcMode %d, view %s, cur %s)", m,
                      funcModeIsStockView(m) || native == 0 ? "stock" : "native", cur != g_hts.preOpen ? "moved" : "same");
+    // Let the view finish its initial database reads before comparing the opened file.
+    if (g_htsWatch.saw && !sawBefore) g_htsPositionAfter = now + 500;
+    if (g_htsGroup && g_htsPositionAfter && now >= g_htsPositionAfter && r == HandoffWatch::WAIT && g_hts.eng) {
+        typedef int (*ReadPosition)(int *);
+        int pos[2] = {};
+        unsigned long base = g_hts.eng->libObj();
+        void *wrapper = *(void **)(base + 0xEED024);
+        if (wrapper && ((ReadPosition)((base + 0x2E8348) | 1))(pos) == 0 && pos[0] > 0 && pos[1] > 0) {
+            uicore::logf("hts: gallery position %d/%d wanted %d/%d (%s)",
+                         pos[0], pos[1], g_htsGroup, g_htsItem,
+                         pos[0] == g_htsGroup && pos[1] == g_htsItem ? "matched" : "different");
+            g_htsGroup = 0;
+        }
+    }
     {   // state-change trace of the resume inputs (one line per change, not per poll)
         static int lastKey = -1;
         int key = ((m & 0xff) << 8) | ((native & 3) << 4) | ((cur == g_hts.preOpen) << 2) |
@@ -1590,6 +1614,10 @@ bool handToStock_poll() {
         }
     }
     if (r != HandoffWatch::WAIT) {
+        if (g_htsGroup) {
+            uicore::logf("hts: gallery position unavailable, wanted %d/%d", g_htsGroup, g_htsItem);
+            g_htsGroup = 0;
+        }
         g_hts.active = 0;
         __sync_synchronize();
         // our UI is back: the stock present stays on until a stock submit carried our buffer again, and is

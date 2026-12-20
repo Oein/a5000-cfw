@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <set>
 
 namespace {
 
@@ -143,9 +144,46 @@ bool findClip(const File &mpl, const char *clip, u32 *mark, u32 *marks, u32 *ms)
     return found;
 }
 
+// Date playback merges folder fragments from the same day. The clip's recording
+// timestamp is in the first unit of its index entry (playback/0008).
+bool clipPosition(const File &inp, const Entry &clip, int *group, int *item) {
+    const u32 time = be32(clip.u0 + HEAD + 16), day = time / 86400;
+    const u32 parent = be32(clip.u0 + HEAD + 10);
+    Entry folder(inp, parent);
+    Entry avchd(inp, folder.ok ? be32(folder.u0 + HEAD + 10) : 0);
+    if (!time || !avchd.ok || avchd.type() != 2 || avchd.code() != 0x103) return false;
+    std::set<u32> earlierDays;
+    bool found = false;
+    *item = 1;
+    u32 folderUnit;
+    int folders = avchd.list(24, 0x101, 2, 0, &folderUnit);
+    if (folders <= 0) return false;
+    for (int f = 0; f < folders; ++f) {
+        if (avchd.list(24, 0x101, 2, f, &folderUnit) != folders) return false;
+        Entry dates(inp, folderUnit);
+        if (!dates.ok || dates.type() != 2) return false;
+        u32 unit;
+        int clips = dates.list(24, 0x101, 0x12, 0, &unit);
+        if (clips < 0) return false;
+        for (int j = 0; j < clips; ++j) {
+            if (dates.list(24, 0x101, 0x12, j, &unit) != clips) return false;
+            Entry other(inp, unit);
+            if (!other.ok || (other.type() & 0xff) != 0x12) return false;
+            if (unit == clip.first) { found = true; continue; }
+            u32 otherTime = be32(other.u0 + HEAD + 16), otherDay = otherTime / 86400;
+            if (!otherTime || otherTime == time) return false;
+            if (otherDay < day) earlierDays.insert(otherDay);
+            if (otherDay == day && otherTime < time) ++*item;
+        }
+    }
+    *group = (int)earlierDays.size() + 1;
+    return found;
+}
+
 }  // namespace
 
-int a5kinproc::avchdThumb(const char *mts, unsigned char *buf) {
+static int resolveClip(const char *mts, unsigned char *buf, int *group, int *item) {
+    using a5kinproc::AVCHD_THUMB_MAX;
     static const char kStream[] = "/PRIVATE/AVCHD/BDMV/STREAM/";
     const char *s = strstr(mts, kStream);
     char card[256];
@@ -184,6 +222,7 @@ int a5kinproc::avchdThumb(const char *mts, unsigned char *buf) {
         Entry c(inp, clipUnit);
         if (!c.ok || (c.type() & 0xFF) != 0x12 || c.list(76, 0x103, -1, 0, &back) < 1 || back != listUnit) return 0;
         u32 slot = be32(c.u0 + 1), dur = be32(c.u0 + HEAD + 32);
+        if (!buf) return clipPosition(inp, c, group, item);
         if (!(c.u0[9] & 2) || !slot || slot > 0x10000) return 0;
         if (ms && (dur > ms + 2 || ms > dur + 2)) return 0;
 
@@ -193,4 +232,13 @@ int a5kinproc::avchdThumb(const char *mts, unsigned char *buf) {
         return buf[0] == 0xFF && buf[1] == 0xD8 ? (int)len - 4 : 0;
     }
     return 0;
+}
+
+
+int a5kinproc::avchdThumb(const char *mts, unsigned char *buf) {
+    return buf ? resolveClip(mts, buf, 0, 0) : 0;
+}
+
+bool a5kinproc::avchdPosition(const char *mts, int *group, int *item) {
+    return resolveClip(mts, 0, group, item) != 0;
 }

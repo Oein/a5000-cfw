@@ -1,0 +1,94 @@
+// Link with the host libuicore.a. Uses the built-in font so no camera assets are needed.
+#include "uicore/app.h"
+#include "uicore/canvas.h"
+#include "uicore/screen.h"
+
+#include <cassert>
+#include <cstring>
+
+using namespace uicore;
+
+namespace {
+
+class TestClock : public Clock {
+public:
+    long ms;
+    TestClock() : ms(1250) {}
+    long nowMs() { return ms; }
+};
+
+class TestCamera : public CameraControl {
+public:
+    CameraState state;
+
+    bool connect() { return true; }
+    void disconnect() {}
+    bool connected() const { return true; }
+    bool dryrun() const { return false; }
+    int readInfo(int *, int *, int) { return 0; }
+    bool readState(CameraState *out) { *out = state; return true; }
+    int readSettingOption(int) { return 0; }
+};
+
+void checkLabel(const Canvas &actual, const Gfx &gfx, int font, int x, int baseline,
+                const char *label, Color color, bool visible) {
+    Canvas expected;
+    expected.clear(rgba(0, 0, 0, 0));
+    gfx.text(expected, font, x, baseline, label, color);
+    int glyphPixels = 0;
+    for (int offset = 0; offset < PANEL_W * PANEL_H * 4; offset += 4) {
+        if (expected.pixels()[offset + 3] == 0) continue;
+        ++glyphPixels;
+        if (visible) assert(!std::memcmp(actual.pixels() + offset, expected.pixels() + offset, 4));
+        else assert(actual.pixels()[offset + 3] == 0);
+    }
+    assert(glyphPixels > 0);
+}
+
+} // namespace
+
+int main() {
+    TestCamera camera;
+    TestClock clock;
+    Platform platform = Platform();
+    platform.camera = &camera;
+    platform.clock = &clock;
+    Options options = Options();
+    App app;
+    assert(app.init(options, platform));
+
+    camera.state.monitorDisplayMask = (1u << DISP_GRAPHIC) | (1u << DISP_ALL_INFO);
+    camera.state.autoFramed = camera.state.focusMagnifier = camera.state.imageDatabaseError = true;
+    camera.state.scene = SCENE_LANDSCAPE;
+    camera.state.whiteBalanceKelvin = 4000;
+    camera.state.whiteBalanceAB = 2;
+    camera.state.whiteBalanceGM = -3;
+    assert(app.model().refresh());
+
+    Screen *screen = createShootingScreen();
+    Canvas canvas;
+    screen->draw(canvas, app);
+    const Gfx &gfx = app.gfx();
+    const int focusX = 20 + gfx.textWidth(GF_OSD_16, "AUTO FRAME") + 12;
+    const int dbX = PANEL_W - 17 - gfx.textWidth(GF_OSD_16, "IMAGE DB");
+    checkLabel(canvas, gfx, GF_OSD_16, 20, 144, "AUTO FRAME", rgb(255, 255, 255), true);
+    checkLabel(canvas, gfx, GF_OSD_16, focusX, 144, "FOCUS MAG", rgb(255, 255, 255), true);
+    checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), true);
+
+    clock.ms += 625;
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), false);
+
+    screen->onAction(ACT_DELETE, 1, app);
+    screen->draw(canvas, app);
+    const char *wb = "4000K AB+2 GM-3";
+    const int wbX = PANEL_W - 17 - gfx.textWidth(GF_UI_20, wb);
+    checkLabel(canvas, gfx, GF_UI_20, wbX, 174, wb, rgb(255, 255, 255), true);
+
+    camera.state.whiteBalanceAB = camera.state.whiteBalanceGM = 0;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    const int wbCentered = PANEL_W - 17 - gfx.textWidth(GF_UI_20, "4000K");
+    checkLabel(canvas, gfx, GF_UI_20, wbCentered, 174, "4000K", rgb(255, 255, 255), true);
+    delete screen;
+}
