@@ -114,7 +114,7 @@
 <text x="28" y="958" fill="#58a6ff" font-size="14" font-weight="700" letter-spacing="0.4">LATEST VERIFICATION  ·  EMULATOR</text>
 <line x1="28" y1="965" x2="912" y2="965" stroke="#30363d"/>
 <text x="28" y="987" fill="#3fb950" font-size="12">CFW / emuNAND</text>
-<text x="181" y="987" fill="#e6edf3" font-size="12">Cold reboot restores card settings · USB mode persisted before strict card release</text>
+<text x="181" y="987" fill="#e6edf3" font-size="12">Cold settings restored · PC Remote retained · unsafe saved Auto corrected to MTP</text>
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · 16 JPEGs and 14 ARWs verified · 5 stock HOT wakes · 0 regression failures</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
@@ -122,8 +122,8 @@
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effect processing · movie · flash · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1071" fill="#e6edf3" font-size="12">Native model context and OSD completion verified · cold LCD channel remains unprogrammed</text>
-<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0025, 0029 · usb/0002 · playback/0003 · display/0011, 0016 · replacement spec §7.49.86</text>
+<text x="181" y="1071" fill="#e6edf3" font-size="12">Independent cold LCD output verified · native live-view and pin connection open</text>
+<text x="181" y="1088" fill="#8b949e" font-size="11">Evidence: boot/0025, 0029 · usb/0002 · playback/0003 · display/0011, 0016 · replacement spec §7.49.86–87</text>
 <text x="28" y="1102" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1107" width="12" height="12" rx="3" fill="#3fb950"/>
 <text x="45" y="1116" fill="#8b949e" font-size="11">verified / near-complete</text>
