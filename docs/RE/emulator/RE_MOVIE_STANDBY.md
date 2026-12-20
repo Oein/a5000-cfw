@@ -627,3 +627,38 @@ transfer still needs a source for SPICA selector 1 and the Movie
 APL frame-plane production, byte layout and completion behavior.
 The observed APL destination alone does not justify writing a
 full frame there from the existing still bars source.
+
+### 6.16 Movie SPICA geometry and selector-1 control
+
+A disposable stock replay traced physical selection of Movie P,
+the REC start and stop keys, and the lever through native suspend.
+Read-only probes at `0x438DAD68` and `0x438DC3B0` captured 56 complete
+SPICA setup pairs. Both endpoint descriptors carried width `0x5A0`
+and height `0x438` (1440 × 1080). The IIB initializer `0x43ABC822`
+received selector 1 from `0x438DCBE7` for global AIF `0x2D` and
+selector 2 from `0x438DCC4B` for `0x2F`. For both endpoints the
+firmware supplied `0x2F7600` bytes, calculated as width × height × 2.
+The trace gives the stream size and its dimensions. It does not
+establish the luma and chroma order within the stream.
+
+Before the physical mode selection, 43 still-view starts on
+`0xF30A1000` channel 1 wrote selector 1 and 43 starts on
+`0xF3041000` channel 0 read it. That active producer and consumer
+both selected slot 3 in Movie P. The resize input read
+`0x1A690000` or `0x1A814400` with 0x5C0-byte lines, identifying the
+two APL auxiliary destinations in §6.15 as the resize inputs for
+the detector path. The Movie interval had SPICA reads on selector 1
+and no corresponding AIF write to that selector. The still interval
+provides a positive control for detecting such an AIF writer.
+
+The native RC submission at `0x438CB054` from `0x43771E63`
+also confirmed the separate Movie DRAM destination. It used
+CPU addresses `0x93D00000` and `0x93FB0800`, with geometry
+`0x600` bytes by 1018 rows. The `0xF3881000` channel 1 starts used
+bus addresses `0x13D00000` and `0x13FB0800` for those allocations.
+The RC output and the APL-fed detector branch therefore do not
+account for a selector-1 write at their observed AIF endpoints.
+The remaining upstream question is which path supplies the
+1440 × 1080 stream to selector 1 in Movie.
+
+Artifacts are in `packages/emulator/state/recovery/goal-movie-iib1/`.
