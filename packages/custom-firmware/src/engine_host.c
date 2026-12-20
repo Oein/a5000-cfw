@@ -36,8 +36,12 @@
  * Build: glibc ARM (hosts the native /usr/lib engine libs), a5k-cross toolchain:
  *   arm-linux-gnueabi-gcc -O2 -o engine_host engine_host.c -ldl
  *   -DOSAL_ENGINE_THREAD runs --go on a native worker (SPEC §7.49.88).
+ *   -DGS_INIT starts the native WindowServer (SPEC §7.49.90).
  *   -DPUSHEV_TEST with -DAPPFW_INIT reports native model state and needs -lrt.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +132,9 @@ static const init_step_t kInit[] = {
     { "input_servant_init",   "/usr/lib/libInputServant.so",   "input servant" },
     { "uxengine_init",        "/usr/lib/libObj.so",            "ux engine" },
     { "grm_init",             "/usr/lib/libObj.so",            "graphics resource mgr (in libObj @0x556adc, not a libgrm.so)" },
+#ifdef GS_INIT
+    { "gs_init",              "/usr/lib/libObj.so",            "stock graphics server (after grm_init)" },
+#endif
     { "DDSUserInit",          "/usr/lib/libObj.so",            "DDS" },
     { "udate_init",           "/usr/lib/libObj.so",            "date" },
     { "ScalarDaemon_Init",    "/usr/lib/libScalarDaemon.so",   "SDCom daemon; ABT_reg_resource(0x1540432)" },
@@ -285,6 +292,39 @@ static void report_native_config(void) {
                     "event_manager=%p utility_event=%p aliases=%s\n",
             app, model, app_model, utility, model_utility,
             event_manager, utility_event, matches ? "match" : "incomplete");
+}
+#endif
+
+#if defined(OSAL_ENGINE_THREAD) && defined(APPFW_INIT) && defined(STLREC_TEST)
+static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn freem,
+                             unsigned char *msg) {
+    Dl_info info;
+    uintptr_t entry = (uintptr_t)open_view & ~(uintptr_t)1;
+    if (!dladdr(open_view, &info) || entry - (uintptr_t)info.dli_fbase != 0x394a1c) {
+        fprintf(stderr, "  [stlrec] unsupported libObj view-manager layout\n");
+        return 0;
+    }
+    const uint16_t *code = (const uint16_t *)entry;
+    if (code[0] != 0xb580 || code[1] != 0xaf00 || code[2] != 0xf7ff || code[3] != 0xff90) {
+        fprintf(stderr, "  [stlrec] unsupported libObj openView entry\n");
+        return 0;
+    }
+
+    /* Firmware 1.10 openView follows the published ViewManager to its EventManager. */
+    void *volatile *view_manager = (void *volatile *)((char *)info.dli_fbase + 0xeeddd8);
+    int i;
+    for (i = 0; i < 150; i++) {
+        void *manager = *view_manager;
+        if (manager && *(void *volatile *)((char *)manager + 0x10)) {
+            fprintf(stderr, "  [stlrec] native ViewManager ready\n");
+            return 1;
+        }
+        if (access("/android/a5k/stop", F_OK) == 0) break;
+        if (rcv(LAUNCHER_Q, msg, 100) == 0 && freem) freem(msg);
+        usleep(100000);
+    }
+    fprintf(stderr, "  [stlrec] native ViewManager unavailable, skipping view request\n");
+    return 0;
 }
 #endif
 
@@ -530,9 +570,13 @@ static int run_engine(int go) {
              * Do NOT force Diadem here (that would skip the very model-request path we want to run). */
             typedef int (*openview_fn)(const char *name, int variant);
             openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
+#ifdef OSAL_ENGINE_THREAD
+            if (ov && wait_view_manager((void *)ov, rcv, freem, mbuf)) {
+#else
             if (ov) {
-                const char *vn = STLREC_TEST;   /* e.g. "view/STLREC" (ViewStlrec owns model/STILL_REC) */
                 sleep(3);  /* let the appFw settle its boot view + the engine tasks come up */
+#endif
+                const char *vn = STLREC_TEST;   /* e.g. "view/STLREC" (ViewStlrec owns model/STILL_REC) */
 #ifdef STLREC_DIADEM
                 {   /* §7.49.5 test: the §7.49.4 stall is the SET_A deferral — the engine-view activation is
                      * STASHED pending EE_START, so FUN_003325dc (obj-create driver) is never invoked. Force
@@ -546,7 +590,7 @@ static int run_engine(int go) {
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */
-            } else fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
+            } else if (!ov) fprintf(stderr, "  [stlrec] openView symbol unresolved\n");
         }
 #endif
 #ifdef REQEXEC_TEST
