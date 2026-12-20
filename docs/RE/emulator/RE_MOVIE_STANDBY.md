@@ -302,7 +302,7 @@ the same trap with a very fast card; that was not tested.
 | Stock regression (`a5k_regress.sh -n 1 -c`, default options) | 0 failed checks |
 
 **The magenta band** (about 27 lines, top of the live view) is a separate effect. It is not tied to failed recordings: it also showed in
-complete ones. It is the diagnostic option `cxd90014-aif.spica-output-marker=on`, which fills an 88,000 byte output buffer with `0x5A`.
+complete ones. It is the diagnostic option `cxd90014-aif.spica-output-marker=on`, which writes `0x5A` into an 88,000-byte SPICA input span. See §6.14.
 
 - Our YC layout turns `0x5A` bytes into exactly the colour on the screen, `#D800F9`. [D, O]
 - 88,000 bytes are 61 lines of 1,440 pixels at one byte per pixel, or 27 panel lines. [D]
@@ -524,20 +524,53 @@ and the same descriptor geometry. The still P control used 0xD80 bytes
 by 516 rows. Movie used 0xE28 bytes by 1018 rows. RC local channel 1
 used the 0x600-byte output width throughout those Movie samples.
 
-SPICA's two IIB readers used slots 1 and 2, separate from the CamCore
+SPICA's IIB descriptors selected slots 1 and 2, separate from CamCore
 slot 0. The trace showed 33 local channel 2 starts at `0x10A9A980`,
 all with a contiguous 0x157C0-byte descriptor and zero stride/count
 fields. VPH channel 51 sampled `0x9D400000`. All 715 MDMA copies
-in that window went to RC MMIO registers. No traced AIF or MDMA
-destination in that window overlapped the VPH surface.
+in that window went to RC MMIO registers. See §6.14 for the direction
+of each SPICA descriptor and the implication for the panel writer.
 
-[Earlier native REC traces](../movie/0003.%20record-dataflow-and-playback-paths.md#native-spica-job-production-after-movie-starts)
-found other SPICA jobs that targeted the same pool of type-0x295
-surfaces used by the panel. Even where the addresses match, the
-observed SPICA transfer spans 88,000 bytes and the VPH descriptor
-covers 1,589,760 bytes. The overlap establishes a shared allocation
-for those jobs. It leaves the full Movie plane writer and data layout
-unresolved. A known-scene device trace would need to correlate the
-same frame's RC output, SPICA job and full VPH buffer around their
-completion and handoff. The QEMU capture retained here provides those
-descriptor addresses and dimensions for comparison.
+### 6.14 Movie SPICA DMA direction and the missing panel handoff
+
+The direction byte of the native AIF table at `0x43B278D4` is zero
+for memory or IIB reads and one for writes. For the same firmware,
+RC `0x1A` is a write to the known still scanout surface, RC `0x17`
+reads the CamCore stream, and VPH `0x33` reads the panel surface.
+The Movie trace uses the following SPICA unit 0 entries.
+
+| Global AIF channel | Local channel | Descriptor | Direction |
+| --- | --- | --- | --- |
+| `0x2D` | 0 | `0xF3811200`, IIB selector 1 (`0x10803`) | read |
+| `0x2F` | 1 | `0xF3811280`, IIB selector 2 (`0x20803`) | write |
+| `0x2E` | 2 | `0xF3811300`, DRAM (`0x3`) | read |
+
+The driver `0x43896374` packs the IIB selector from parameter byte
+4, sets control bit 11 and writes the IIB bus address `0x60000000`
+when parameter byte 5 is 3. A one-slot match accounts for the
+known CamCore-to-RC case, but the selector alone does not identify the
+Movie sink. A direction-aware census of the prior active REC
+window found 33 starts on both ends of slots 0 and 3. Slot 1
+had 33 SPICA reads and no observed AIF writer, while slot 2 had
+33 SPICA writes and no observed AIF reader.
+
+On a fresh disposable stock replay, Movie P ran and physical REC
+reached a panel descriptor at `0x9DA00000` (0x5C0 × 1080).
+A read-only function trace caught 45 calls from the SPICA path-B
+programmer `0x43ABC35E` (return site `0x43ABC4E0`) into
+`0x438DCB78`, which programs global channel `0x2E` with the
+caller-supplied DRAM address and byte count. Of these calls,
+44 selected `0x90A9A980` and one selected `0x9DA00000`.
+All requested 0x157C0 bytes. The retained active REC sample showed
+the `0x10A9A980` bus alias on channel 2 while the panel sampled
+`0x9DA00000`. Physical lever OFF reached native suspend.
+
+The earlier panel/encoder-address overlap therefore identifies
+shared input allocation for some jobs. It cannot identify SPICA as
+a DRAM writer at that address. The old marker diagnostic made those
+bytes visible by writing to an input span. It did not exercise the
+hardware output route. The outstanding Movie route is the consumer
+of the SPICA channel-1 output and its handoff to the 1080-row panel
+surface. Neither that transfer nor its pixel transform was observed.
+Read-only artifacts are in
+`packages/emulator/state/recovery/goal-movie-plane-descriptors/`.

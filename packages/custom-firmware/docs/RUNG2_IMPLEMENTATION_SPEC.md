@@ -7219,7 +7219,9 @@ and the overlay flush marker was clear.
 
 The passive traces do not identify the producer of the
 Movie panel plane. The RC and VPH buffers differ in both
-address and geometry. See
+address and geometry. The later AIF table cross-check identifies
+SPICA local channel 2 as a DRAM input, and channel 1 as an IIB
+output. Its downstream panel handoff remains open. See
 [Movie standby §6.13](../../../docs/RE/emulator/RE_MOVIE_STANDBY.md#613-the-native-movie-p-panel-buffer)
 for the sampled descriptors and trace evidence. Local
 artifacts are in `state/recovery/goal-rung2-native-movie-route-stock/`
