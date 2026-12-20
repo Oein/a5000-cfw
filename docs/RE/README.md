@@ -10,6 +10,7 @@ stock capture and guarded launch checks. The [live-view OPD experiment](emulator
 measures the stock exposure response to synthetic statistics. The [RTC report](emulator/RE_RTC.md#10-reapplying-the-cards-area-offset-and-summer-time-after-backup-reload)
 identifies the stock write path for refreshing the live zone after a card Backup reload.
 The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback.
+The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#7-a-separate-guest-process-wrote-one-prewarmed-panel-frame) verifies that a separate guest process can write and restore pixels with the stock UI stopped.
 
 ## Categories
 
