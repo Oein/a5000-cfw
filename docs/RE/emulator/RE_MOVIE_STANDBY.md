@@ -376,3 +376,40 @@ priority and manual exposure.
 
 Local panel, OPD and Backup evidence is in `goal-s31-exposure/` under
 emulator recovery.
+
+### 6.11 S32 native MP4 with Audio Recording On and Off
+
+The paired replay used QEMU `225ab747…`, Manual exposure,
+Movie Button Always and the native 1440 × 1080 MP4 profile.
+The tested AVC/SA3 model uses a test picture and a 1 kHz
+AudioIp capture source. The guarded side used ARM release
+`1f82aeb` (UI `75a5900c…`, resync `8f72be8f…`),
+launcher `a2e6b4a` and typed guard `0bf0f92`.
+
+Both sides physically confirmed Audio Recording On, then
+used the Movie button to start and stop a clip. They
+reopened Audio Recording, highlighted Off and confirmed it
+before recording a second clip. The full Backup comparison
+matched only `0x01070789 01 → 00`, without exclusions.
+Read-only snapshots of the active native SA3 start command
+`0x41` supplied the recording-side check. Its mute word at
+`+0x14` was zero in On and one in Off on both sides.
+
+All four MP4 files passed strict H.264 and AAC decode. Both
+On clips carried the nonzero 1 kHz model signal. Both Off
+clips retained 48 kHz stereo AAC, with 191,488 decoded
+stereo frames of exact silence in each and matching PCM
+hashes. The two Off clips each had 120 H.264 frames and
+187 AAC frames. The stock and guarded On clips ran for
+different durations, yielding 135 and 105 H.264 frames.
+The common 105 On frames and all 120 Off frames matched
+at corresponding video frame numbers. Both FAT32 copies
+matched per card and all four original stills were unchanged.
+
+Both machines reached lever suspend. The guarded overlay was
+clean with `01070789=00`. Its suspend and quit NAND hashes
+matched. The guard-up launcher completed, and the shell
+session ended before writing the initial NAND hash, so this
+paired run establishes the media and settings result and
+the suspend-to-quit NAND interval. Logs and media audits
+are under `gallery-focus-integration/part2c-s32-audio/` in emulator recovery.
