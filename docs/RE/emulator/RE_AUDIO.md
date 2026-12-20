@@ -155,7 +155,7 @@ UI (im.elf / libObj.so)
       AdfCmdSystemSoundCtrl (vtable 0x43E79888) ─▶ AdfSystemSoundRequest:
           REQ BIZ  @0x43566AB4  (APP-type beeps, data in the SDS system-sound table)
           REQ PIN  @0x43566938  (PIN-type beeps: shutter KA/SHA/KASHA, focus lock)
-      ─▶ AudioIp playback ring (ch2 [?]) ─▶ internal DAC ─▶ speaker
+      ─▶ AudioIp PIN sample window for AF lock (§4.6) ─▶ output stage [?]
 ```
 * Boot (seen in the emulator):
   * libObj: `ObjSystemSound_Create`, `InitParam`, `onStarting`, `AvbbcFileReader FileEnd`.
@@ -424,6 +424,41 @@ FAT32 copies matched, and all six media files, including the MP4
 and its thumbnail, matched the staged inputs. The clean guarded
 overlay retained the Volume Settings byte `03`. Evidence is
 under `gallery-focus-integration/part2c-s80-volume/` in emulator recovery.
+
+### 4.6 AF-lock sample reaches a dedicated AudioIp window
+
+Stock firmware on QEMU `8928368` (binary SHA-256 `d5c3b1c30a85e09e…`)
+ran two held half presses with the contrast-peak fixture. Physical keys
+selected AF-S (`010700AF = 02`) and Audio Signals read On
+(`01070026 = 01 00 00 00`). The native green frames and confirmation
+dot appeared. A passive instruction probe correlated PIN request ID 4 and
+its AudioIp command path with 32-bit stores to the AudioIp MMIO window.
+Boot-time AudioIp stores provided a positive control for the memory probe.
+
+| Order | AudioIp offset | Value observed on the first lock |
+|---|---:|---:|
+| Volume apply | `+0x3904` | `0x00104010` |
+| PIN configuration | `+0x1c30` | `0x000000f1` |
+| Sample window | `+0x1c00`, `+0x1c04` | `0x8fe55800`, `0x00007300` |
+| Sample bounds | `+0x1c0c`, `+0x1c18` | `0x8fe55800`, `0x8fe56680` |
+| PIN request | `+0x1c2c`, `+0x1c60` | `0x00000001`, `0x00000001` |
+| Follow-up | `+0x1c60` | `0x00010001` |
+
+The second lock programmed the same sample bounds and wrote
+`0x00010001` on the initial `+0x1c60` store because bit 16 was already
+set. The 3,712 bytes at physical `0x8fe55800` up to the exclusive end
+matched the installed FocusLock sound asset byte for byte (SHA-256
+`691ead99b542…`). No writes to the channel-1 or channel-2 ring windows
+were observed during this boot and focus trial. The existing channel-2 tap
+reported zero PCM frames, consistent with the separate PIN transfer. The
+stock run reached native lever suspension. The six original media
+payloads and both FAT32 mirrors matched.
+
+The PIN sample format and rate still need confirmation before the
+emulator can produce this sound. The generic AudioIp register file
+currently retains the PIN writes. Neither existing PCM backend consumes
+the PIN window. Evidence and the passive probe are under
+`state/recovery/goal-s81-actual-aip-writes/`.
 
 ## 5. Open questions
 1. Which additional playback profiles select ch1 or ch2? The stock MP4 route
