@@ -1020,6 +1020,15 @@ public:
             }
         } else setV(out, SET_WB, 0);                              // default auto
 
+        // Stock All Info reads the three signed Creative Style axes from this selector.
+        const unsigned int styleParams[] = { 0x184, 0x187, 0x18A };
+        const int unavailable = CameraState::STYLE_AXIS_UNAVAILABLE;
+        int styleValues[] = { unavailable, unavailable, unavailable };
+        eng_->readModelParams("@M00B", 40, styleParams, styleValues, 3);
+        out->styleContrast = styleValues[0] >= -3 && styleValues[0] <= 3 ? styleValues[0] : unavailable;
+        out->styleSaturation = styleValues[1] >= -3 && styleValues[1] <= 3 ? styleValues[1] : unavailable;
+        out->styleSharpness = styleValues[2] >= -3 && styleValues[2] <= 3 ? styleValues[2] : unavailable;
+
         // --- drive / self-timer: PATH B eventId 7 (LIVE; raw==menu value PROVEN) --
         int drvRaw = -1, drvUi = 0, stUi = 0;
         if (eng_->cvpdmGroupRead(EV_DRIVE, &drvRaw)) { driveRawToUi(drvRaw, &drvUi, &stUi); out->driveRaw = drvRaw; }

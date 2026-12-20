@@ -683,7 +683,7 @@ private:
         g.text(c, valueFont, valueLeft + (align > 0 ? align : 0), base, value, kWhite);
     }
 
-    enum { INFO_ROWS = 7, DETAIL_PANELS = 2 };
+    enum { INFO_ROWS = 8, DETAIL_PANELS = 2, STYLE_AXES_ROW = 4 };
 
     static void fitDetailValue(const Gfx &g, int font, char *value, int width) {
         if (g.textWidth(font, value) <= width) return;
@@ -706,7 +706,7 @@ private:
              { "pre-af", "사전 AF" }, { "af-illuminator", "AF 보조광" }, { "flash-mode", "플래시" },
              { "flash-comp", "플래시 보정" }},
             {{ "metering", "측광" }, { "white-balance", "WB" }, { "dro-hdr", "DRO/HDR" },
-             { "creative-style", "스타일" }, { "picture-effect", "효과" }, { "movie-format", "영상 형식" },
+             { "creative-style", "스타일" }, { 0, 0 }, { "picture-effect", "효과" }, { "movie-format", "영상 형식" },
              { "movie-rec", "영상 화질" }},
         };
         static const char *const titles[DETAIL_PANELS] = { "초점 / 플래시", "이미지 / 영상" };
@@ -714,6 +714,7 @@ private:
             infoAt_ = now;
             for (int p = 0; p < DETAIL_PANELS; ++p) {
                 for (int i = 0; i < INFO_ROWS; ++i) {
+                    if (!fields[p][i].key) continue;
                     const int item = menuItemIndex(fields[p][i].key);
                     const int option = app.model().readOption(item);
                     info_[p][i] = item >= 0 && option >= 0 && option < kMenuItems[item].nOpts
@@ -735,7 +736,18 @@ private:
                     if (s.whiteBalanceKelvin > 0)
                         snprintf(value, sizeof value, "%dK%s%s", s.whiteBalanceKelvin, ab, gm);
                     else snprintf(value, sizeof value, "%s%s%s", option, ab, gm);
-                } else if (option && !(p == 1 && i >= 5 && s.movieState != MOVIE_IDLE)) {
+                } else if (p == 1 && i == STYLE_AXES_ROW) {
+                    static const char *const labels[] = { "대비", "채도", "선명" };
+                    static const char *const fallback[] = { "Ctr", "Sat", "Shp" };
+                    const int axes[] = { s.styleContrast, s.styleSaturation, s.styleSharpness };
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if (axes[axis] < -3 || axes[axis] > 3) continue;
+                        const char *name = g.hasFonts() ? labels[axis] : fallback[axis];
+                        char part[24];
+                        snprintf(part, sizeof part, "%s%s%+d", value[0] ? " " : "", name, axes[axis]);
+                        strncat(value, part, sizeof value - strlen(value) - 1);
+                    }
+                } else if (option && !(p == 1 && i >= 6 && s.movieState != MOVIE_IDLE)) {
                     snprintf(value, sizeof value, "%s", option);
                 }
                 if (value[0]) ++rows;
@@ -753,9 +765,9 @@ private:
                 char *value = values[i];
                 if (!value[0]) continue;
                 const char *label = fields[p][i].label;
-                const int room = right - x - INSET - g.textWidth(FONT, label) - 8;
+                const int room = right - x - INSET - (label ? g.textWidth(FONT, label) + 8 : 0);
                 fitDetailValue(g, FONT, value, room);
-                g.text(c, FONT, x + INSET, y, label, rgb(190, 201, 214), false);
+                if (label) g.text(c, FONT, x + INSET, y, label, rgb(190, 201, 214), false);
                 g.text(c, FONT, right - g.textWidth(FONT, value), y, value, kWhite, false);
                 y += ROW_H;
             }

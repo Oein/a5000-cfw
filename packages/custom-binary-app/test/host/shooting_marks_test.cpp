@@ -95,10 +95,10 @@ int main() {
     const char *wb = "4000K AB+2 GM-3";
     const int wbX = PANEL_W - 26 - gfx.textWidth(GF_UI_19, wb);
     const int wbBaseline = 228;
-    auto checkDetail = [&](const char *value, int x) {
+    auto checkDetail = [&](const char *value, int x, int baseline) {
         Canvas expected;
         expected.clear(rgba(0, 0, 0, 0));
-        gfx.text(expected, GF_UI_19, x, wbBaseline, value, rgb(255, 255, 255), false);
+        gfx.text(expected, GF_UI_19, x, baseline, value, rgb(255, 255, 255), false);
         int pixels = 0;
         for (int i = 0; i < PANEL_W * PANEL_H * 4; i += 4) {
             if (expected.pixels()[i + 3] != 255) continue;
@@ -107,11 +107,38 @@ int main() {
         }
         assert(pixels > 0);
     };
-    checkDetail(wb, wbX);
+    checkDetail(wb, wbX, wbBaseline);
     auto alphaAt = [&](int x, int y) { return canvas.pixels()[(y * PANEL_W + x) * 4 + 3]; };
     assert(alphaAt(18, 157) >= 235);
     assert(alphaAt(320, 157) == 0);
     assert(alphaAt(PANEL_W - 17, 157) >= 235);
+
+    const int styleAxisBaseline = 155 + 49 + 4 * 24;
+    Canvas withoutAxes;
+    std::memcpy(withoutAxes.pixels(), canvas.pixels(), PANEL_W * PANEL_H * 4);
+    camera.state.styleContrast = 2;
+    camera.state.styleSaturation = -1;
+    camera.state.styleSharpness = 3;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    const char *axes = gfx.hasFonts() ? "대비+2 채도-1 선명+3" : "Ctr+2 Sat-1 Shp+3";
+    const int axesX = PANEL_W - 26 - gfx.textWidth(GF_UI_19, axes);
+    assert(axesX >= PANEL_W - 218);
+    checkDetail(axes, axesX, styleAxisBaseline);
+    assert(alphaAt(320, styleAxisBaseline) == 0);
+
+    camera.state.styleContrast = 4;
+    camera.state.styleSharpness = CameraState::STYLE_AXIS_UNAVAILABLE;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    const char *saturationOnly = gfx.hasFonts() ? "채도-1" : "Sat-1";
+    checkDetail(saturationOnly, PANEL_W - 26 - gfx.textWidth(GF_UI_19, saturationOnly), styleAxisBaseline);
+    camera.state.styleSaturation = -4;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    assert(!std::memcmp(canvas.pixels(), withoutAxes.pixels(), PANEL_W * PANEL_H * 4));
+    camera.state.styleContrast = camera.state.styleSaturation =
+        camera.state.styleSharpness = CameraState::STYLE_AXIS_UNAVAILABLE;
 
     camera.state.smile.sensitivity = 1;
     app.model().refreshAfFrames();
@@ -125,7 +152,7 @@ int main() {
     assert(app.model().refresh());
     screen->draw(canvas, app);
     const int wbCentered = PANEL_W - 26 - gfx.textWidth(GF_UI_19, "4000K");
-    checkDetail("4000K", wbCentered);
+    checkDetail("4000K", wbCentered, wbBaseline);
     camera.state.has[SET_EXPOSURE_MODE] = true;
     camera.state.v[SET_EXPOSURE_MODE] = 16;
     assert(app.model().refresh());
