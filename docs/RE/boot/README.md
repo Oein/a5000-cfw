@@ -36,8 +36,8 @@
 - [0029. Card CFW final acceptance in the emulator](<0029. card-cfw-final-acceptance-emulator.md>) records
   the pinned QEMU regressions and guarded cycle. The slot-A candidate passed a release CFW smoke trial
   with selected AVCHD playback, a single-drive still and cold retention. The full stock-menu check remains open.
-  Latest physical checks cover S02–S04 and the S88/S93 card ownership rules. The separate S101 wizard
-  probe reached the stock screen with the guard active and left the reset behavior open.
+  Latest physical checks cover S02–S08 and the S88/S93 card ownership rules. The release S101
+  wizard now opens automatically from the guarded reset overlay and commits the chosen clock.
 
 ## Open items
 - emuNAND ([0006]/[0007]): ✅ oracle (physical-write counter) · ✅ guard spec (Ghidra) · ✅ loop offset tool (X5) done. Remaining: implement `a5k_nandguard.ko` + emulator insmod verification, FAT/exFAT parser, cold-boot SD userland switch, whether a bootloader dump exists

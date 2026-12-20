@@ -740,6 +740,14 @@ void repairClockZone(Engine *eng, ResyncLog log) {
 }
 }  // namespace
 
+bool guardedInitialClockPending(Engine *eng) {
+    if (access(RESYNC_RELOAD_MARKER, F_OK) != 0 ||
+        access(RESYNC_DONE_MARKER, F_OK) != 0 || !guardIsUp()) return false;
+    return bkRead1(eng, 0x0090000D) == 1 &&    // initial clock setup pending
+           bkRead1(eng, 0x00900010) == 0 &&    // stock date-set flag cleared
+           bkRead1(eng, 0x01070140) == 1;      // CLOCK_FORCE_SETTLED
+}
+
 int resyncWatch(Engine *eng, ResyncLog log, char *why, int whyLen, int maxFails, bool wstate) {
     if (!log) log = nolog;
     if (!resyncPending()) return -1;

@@ -57,6 +57,7 @@
 #include "uicore/types.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "resync.h"
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
@@ -1848,6 +1849,24 @@ void funcModeTick() {
 #endif
     static int pdAtGate = 0;              // stock present-disable state when the gate engaged
     if (captureHoldTick(e, m, stockView, now, &pdAtGate)) return;
+    static bool clockSetupRequested = false;
+    static long lastClockSetupCheck = 0;
+    if (!clockSetupRequested && !stockView && !g_hts.active &&
+        resyncFuncModeAllowed(m) && now - lastClockSetupCheck >= 1000) {
+        lastClockSetupCheck = now;
+        if (guardedInitialClockPending(e)) {
+            // ModelClock started from the NAND clock before the card reload. Ask it to enter
+            // CLOCK_FORCE_SETTLED so the native wizard can submit its initial settings.
+            if (e->modelExec0("@M018", 11) == 0) {
+                clockSetupRequested = true;
+                handToStock_begin(e, EXIT_MENU);
+                const int opened = e->openStockView("view/INITIAL_SETTING");
+                uicore::logf("clock setup: pending guarded Initialize, native wizard dispatch rc=%d", opened);
+                if (opened != 0) handToStock_cancel();
+                return;
+            }
+        }
+    }
     if (stockView && !g_hts.active) {
         g_hts.autoStock = 1;
         __sync_synchronize();

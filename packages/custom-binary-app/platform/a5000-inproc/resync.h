@@ -52,6 +52,9 @@ bool resyncFuncModeAllowed(int funcMode);
 // hold the boot-time (NAND) values, and a setting write would store them back (settings/0005 §3).
 bool resyncPending();
 
+// The guarded card's reloaded store requests the native clock setup wizard.
+bool guardedInitialClockPending(Engine *eng);
+
 // Watch loop (settings/0006 §6): while resyncPending(), attempt the resync whenever the camera
 // shows a shooting screen; wait (no time limit) while it does not -- Android app, playback, stock
 // menu, dialogs -- and re-arm when the shooting screen returns. A FAIL is retried with a back-off,

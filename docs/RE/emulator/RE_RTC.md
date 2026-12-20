@@ -314,16 +314,24 @@ the Finish path at `+0x3183C`. Its first submission uses `+0x3164C` to send
 offset `0x108` and Boolean DST `0x109`. A later submission can take the
 date-only command 4 path. The matching ModelClock first-run action is
 `libObj.so+0x406F2C`, which calls the date writer at `+0x4050C4`.
-The guarded debug trace hit the case-32 handler, the first-submit helper
-and the command-2 submission with a non-null parameter list. The helper
-returned zero. The trace did not reach the ModelClock action, date-only
-action or RTC writer. The missing transition is between the submitted
-view request and execution of its ModelClock action. [Guarded replay](<../boot/0029. card-cfw-final-acceptance-emulator.md#initialize-wizard-probe>)
-
 The view submits event `0x11004003` with its view ID. EventManager's push
 returns zero independently of later execution. The ModelManager handler
 at `libObj.so+0x70859C` looks up the model and either dispatches its action
 event or queues deferred event `0x11004004`. These are separate from the
 stock root's pre-stable Initial Setting action at
-`viewUnified2.so+0x163BCC`. The native transition that makes the guarded
-first-run request executable has not been verified.
+`viewUnified2.so+0x163BCC`.
+
+The TCG stock lost-clock control and guarded replay both delivered commands
+5 and 2 through ModelManager to the ModelClock FSM at `libObj.so+0x70461C`.
+The stock control entered with state 4 (CLOCK_UNSETTLED). Reloading the
+card's Backup in the guarded replay left the model in state 2 (normal),
+where the FSM ignores command 2.
+
+The native parameterless `@M018` command 11 takes state 2 to state 3
+(CLOCK_FORCE_SETTLED) and runs ForceSetOnlyBackup at `libObj.so+0x4080E4`.
+With the model in state 3, the stock wizard's command 2 dispatches
+ActionSetInitialSetting and returns the model to state 2. The guarded
+wizard replay changed the RTC with Adelaide (+570 minutes) and DST (+60
+minutes). Both `0x01070140` and `0x0090000D` cleared in the committed SD
+overlay, with one NAND hash across guard-up, suspend and quit.
+[Guarded replay](<../boot/0029. card-cfw-final-acceptance-emulator.md#initialize-wizard-probe>)
