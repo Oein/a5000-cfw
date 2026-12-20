@@ -1428,3 +1428,52 @@ JPEG sort regenerates a synthetic image. These boundaries explain
 why the current data cannot verify successful blending. The native
 meaning of failure code 2 remains unknown. Evidence is under
 `gallery-focus-integration/part2c-s20-hdr-sensor/` in emulator recovery.
+
+### CamCore prepass descriptor comparison
+
+On the same pinned build, the stock RAW+JPEG Single-drive control
+saved an ARW/JPEG pair. A cold restart of its disposable card then
+ran the stock Fine S HDR 2.0 EV path. QEMU's built-in MMIO write
+trace captured the CamCore unit-1 programming without modifying
+the device model. Both sessions reached lever suspend, and the
+final card had matching FAT32 copies. Both HDR JPEGs decoded and
+the second retained the native `HDR image (fail 2)` marker. Channel values were reconstructed at the start
+write, keyed to the independent AIF start and completion events.
+
+The normal still developed three RAW windows with widths
+`0x8A0`, `0x8E0` and `0x500` bytes. The programmed row skips
+were `0xCE0`, `0xCA0` and `0x1080`, making all three source
+pitches `0x1580` over 3,656 rows. Ch4 emitted 3,632 rows into
+IIB `0x60000000` under control `0x10803` with line widths
+`0x10A0`, `0x10A0` and `0x980`. The RC then delivered the
+three strips to the full-resolution grayscale DDR atlas.
+
+The HDR prepass ch0 and ch4 both started with control `0x3`,
+`0x1580` bytes per line, zero skip, row count `0xE47` (3,656
+rows) and zero higher offset/count pairs and alternate addresses.
+The programmed payload for each channel was therefore 20,122,624
+bytes. Ch0 read `0x92000000` and ch4 wrote `0x94800000`. The
+prepass set `0xF3100118` and `0xF3100178` to `0x200` and
+`0xF3110008` to zero. After both channels armed, the guest wrote
+`0x11000` to `0xF310001C` and toggled `0xF3110004` from
+zero to one before the AIF `0x11` completion. The full-frame
+IIB pass immediately afterward set `0xF3100118/0xF3100178`
+to `1` and `0xF3110008` to `1`. Its ch4 used control
+`0x803`, twice the byte width (`0x2B00`) and 3,656 rows.
+The normal RAW atlas route also used the `1` setting for
+`0xF3100118/0xF3100178`.
+
+The generic AIF layout identifies addressing and counts. Its ctrl
+bit 0 requests a start, while bit 11 and bits 16–19 distinguish an
+IIB transfer and its slot. The RAW source packing and the RC's
+packed luma transport are established at their respective endpoints.
+The CamPig and catch-all `io-f0` implementations only store the
+prepass mode words. These mappings leave the prepass sample format
+and pixel operator unknown. Equal geometry leaves identity and
+same-size transforms possible. A hardware oracle would
+capture the `0x200` job's input before start and its output at ch4
+completion before buffer reuse, with a spatially varying RAW frame
+and repeat exposure. Those samples would distinguish a byte copy
+from repacking or a filter and could be checked against the known
+ARW2 representation. Evidence is under `gallery-focus-integration/part2c-s20-hdr-geometry/`
+in emulator recovery.
