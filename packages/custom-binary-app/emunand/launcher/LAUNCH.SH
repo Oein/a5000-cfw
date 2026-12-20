@@ -160,7 +160,7 @@ usbmode() {
     case "$v" in *[![:space:]0-9]*) return 1 ;; esac
     set -- $v
     [ $# -eq 1 ] || return 1
-    printf '%s\n' "$1"
+    echo "$1"                  # Stock ash has echo but no printf.
 }
 
 # ---- 0. single instance ------------------------------------------------------------------
