@@ -6685,3 +6685,29 @@ byte-identical to their prior verified profiles (MD5
 `afea84ea14b4f4a85a2f8e431b824306`). The stock action and typed
 parameter interface are documented in [RE_SD_MEDIA_SERVICE §6](../../../docs/RE/emulator/RE_SD_MEDIA_SERVICE.md#6-native-autorepair-dispatch-and-fresh-card-confirmation).
 Evidence is in `state/recovery/goal-rung2-auto-repair-trigger/final-*`.
+
+#### 7.49.136 — Guarded replacement refuses a different SD card
+
+The exact §7.49.135 enrollment build (ARM MD5
+`0fad36f6ff5db443d46731a8e2e15c1b`) started on the enrolled
+card with no ordinary media database. Its native creation
+confirmation was open with no user approval. From clean
+`UP` with the watcher active, physical SD eject produced
+`AWAY` and actual disk deletion.
+
+A different prepared 4 GiB card had valid guard headers, the
+same protected extents and an existing media catalogue. Inserting
+it produced `DETACHED` with the native guard's different-card
+reason. The guard did not verify a return or flush pending rows
+to that card (`away=1 back=0 vtok=0 vok=0`). The regular watcher
+exited after the terminal detachment. Ejecting the different
+card and reinserting the original left the same process in
+`DETACHED`, and pending rows stayed in RAM. The user must start
+a new guarded session to use a card again.
+
+The different card was byte-identical through QEMU quit, as
+was the physical NAND. Both cards retained valid headers,
+matching FAT copies and a clear overlay marker. The original
+card still had no database because its creation was never
+approved. USB and Format stayed idle. The replay uses
+`state/recovery/goal-rung2-native-foreign-card/`.
