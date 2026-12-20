@@ -5099,3 +5099,24 @@ NAND and SD matched their before-run hashes after both sole-owner
 clones quit. Retained trace families are `stock-mount-origin-{queue,
 parent,factory}` and `sole-mount-origin-{queue,factory}` under
 `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.100 Letting appFw select its boot view still leaves the card unregistered (2026-12-20)
+
+The 8928368 sole-owner test reused the mount-first native startup
+and the seeded SD from §7.49.98, with STLREC_TEST omitted. The guest
+verified ARM MD5 `c184410221c1e573f05dd863acf00ad1` on tmpfs. It
+started the live engine, ran Application_System_Init and serviced
+the launcher queue. AppConfig, ModelConfig, UtilityManager and
+EventManager aliases agreed, and the native ViewManager interface
+and its dispatch pointer were populated.
+
+The six settled samples still showed scenario substate 0 and state
+0x0a with empty pending pointers. Physical MENU and half-shutter
+events through QEMU left the scenario and frame unchanged.
+`/dev/mmca` returned ENXIO before and after those inputs. No SDHCI
+commands were observed. Both complete panel frames matched the
+black scanout reference, with unprogrammed ch53. The disposable
+NAND and SD hashes matched through quit. This isolates the
+missing stock mount sequence from the experimental explicit
+STLREC open used in the earlier controls. Evidence is under
+`state/recovery/goal-rung2-native-boot-view/`.
