@@ -1,4 +1,130 @@
-# HANDOFF — 2026-12-20
+# HANDOFF — 2026-12-20, second
+
+The owner asked for this update and for a stop. No VM, build or agent of this
+session is running. The real camera was not used. The goal "emuNAND + CFW
+complete" is **not met yet**. Everything is committed and pushed; the last work
+commit is `c209c28`. The working tree is clean. Older handoffs follow below as
+history; where they differ, this section is current.
+
+Definition of done (owner): the CFW boots, and every stock menu item works
+through our UI in the emulator with the same result as stock, with the guarded
+NAND unchanged.
+
+## State in short
+
+| Area | State |
+|---|---|
+| emuNAND guard | NAND equal at guard-up, suspend and quit in the two sessions that ran the check since the last handoff (ST5, ST8) |
+| Shooting modes and menu pages | All 20 modes compared with stock, now with Movie A and Movie S |
+| Wheel | Steps are no longer lost on our side (`156c26b`). The shown shutter can still be old for up to 30 s, on stock too: an emulator fault, see step 3 |
+| Shoot Mode menu row | Opens our own mode grid (`65003f0`) |
+| Hand-off rows, Smile Shutter, AVCHD thumbnails | Done (`42692a2`) |
+| Marks on our shooting screen | Most of the 25 missing stock marks added (`5301a5f`). Some were seen only in the host simulator. See display/0016 §7 |
+| Stills in single drive | Emulator fixed, on by default (`3a98ecb`). **Not yet tried from our UI on the CFW** |
+| Gallery: open the stock player at the chosen file | Method known and tested with a probe (playback/0003). **Not in the CFW** |
+| Final integrated acceptance | Not run |
+
+## Resume here
+
+Local paths are relative to `packages/emulator/state/recovery/` (not in git).
+
+1. **Open the stock screens at the file chosen in our gallery.** The report is
+   `docs/RE/playback/0003`. It has the call order, the structs, the index rules and
+   the conditions. In short:
+   - Set the position with `libmpr.so` `0x21C014` after `browserPrepare` and before the
+     open. Look the manager up again for every call; a stale one crashed the guest.
+   - Open movies with `openView("view/SINGLEPB")`, not `110:10` or `110:11`.
+   - Compare the position once the screen is up. Within about 9 s after a capture
+     the stock can override it.
+   - Then update the "Limits" in menu/0013 §10.
+   - Probe source and a card with two folders: `stock-focus-probe/`.
+2. **Stills on the CFW.** Use `qemu.st2`, our UI and the release payload. Take one
+   still in every mode and check the files and the gallery. On this build the stock side
+   saved a still in 14 modes. Not tried on it: Sunset, Sweep Panorama and Movie stills,
+   A, S, M and the two autos in single drive, RAW only, other sizes, a real scene,
+   the flash, and the regression under host load.
+3. **Stale shutter notice (`0x2014`), emulator.** The sender works only on frame
+   numbers that divide by 12, and the model's 50 ms strobe drifts against the frames,
+   so it misses them for about 16 s of guest time. See
+   `docs/RE/emulator/RE_SUBMICRO_LINK.md` §7. A fix is written; it compiled once and
+   never ran: `emu-track/vcom/slot-b-per-slot-a.patch`. That it cures the fault, and its
+   1 ms delay, are guesses. To test it, from the repository root:
+
+   ```
+   git apply packages/emulator/state/recovery/emu-track/vcom/slot-b-per-slot-a.patch
+   cd packages/emulator/state/recovery/emu-track/still2
+   ./rebuild.sh && cp ../build/qemu-system-arm ../qemu.vc1
+   ./wheel.sh $(realpath ../qemu.vc1) vc1 30 -d plugin,guest_errors -plugin $PWD/../../../../tools/liba5ktrace.so,ts=1,fn=$PWD/fn.txt,fncap=2000000,rdvaddr=0x43d87254:20
+   grep -a A5KF /dev/shm/a5k-emu/still/q.log > ev/vc1.trace
+   python3 -I ana.py ev/vc1.trace 120
+   ./battery.sh ../qemu.vc1 vc1
+   ```
+
+   Pass: about 0 "dup" and "missing" per 120 frames (now 40 and 40), and a clean
+   battery. Before committing, change the file name `RE_VCOM_CADENCE.md` in the patch's
+   comment to RE_SUBMICRO_LINK §7; that file does not exist.
+4. **Marks still missing:** card and error states, white balance temperature and shift,
+   the rare rows 19 to 25 of display/0016. The temperature tag, SteadyShot "on", the
+   scene names and the blinking counters have not been seen on the camera panel.
+5. **Final acceptance** (TODO): new pinned emulator build, full regression, guarded
+   CFW run with the release payload, then `STATUS.md` and the progress picture.
+6. **Other open items** are in `docs/AI_DOCS/0002.TODO.md`: slow or wrong pictures of
+   S28, flash, panorama cases, HDMI, the power-off stall after wake, and checks on the
+   real camera. Those need an explicit go from the owner.
+
+## Watch for
+
+An im.elf abort was seen **once**, on entering Movie P from Superior Auto. The UI
+had been replaced six times in that session. Our teardown leaked one screen plane
+per replacement; that is fixed and checked. That the leak caused the abort is **not
+proved**: it was not reproduced. 13 entries in a session without replacements were
+fine. If it happens again, read display/0015 §6 first. Evidence: `cfw-movie-entry-abort/`.
+The guest looks frozen, but the kernel log in memory has the reason:
+`memsave 0x40380000 0x200000 "FILE"` in the QEMU monitor.
+
+## Run a session
+
+From the repository root. `W=packages/emulator/state/recovery/part2c-menu-walk`.
+
+- CFW: `A5K_EMU=qemu.st2 bash $W/up.sh NAME [debug]`. Stock: `up-stock.sh NAME`. Wait for
+  `UP_DONE` before any key. My sessions used `qemu.mg12`; the walk pair has not
+  been run on `st2` yet.
+- Ports: stock 57811 monitor, 57812 shell; CFW 57821 and 57822.
+- Keys: `$W/walk.py stock|cfw TOKENS`. `m` menu, `ret` center, `delete` the ? key,
+  `t` and `w` zoom. `.NAME` saves the frame. End with `bash $W/off-check.sh NAME`.
+- Replace the UI in a running session: `bash $W/swap-ui.sh NAME build-debug`. The panel
+  keeps the stock picture until you press MENU a few times. `walk.py` right after a
+  swap can miss keys.
+- AVCHD clips: set `A5K_AVCHD=IMAGE` for `up.sh`. Nine clips:
+  `avin-thumbnail/nine-clips.img.zst` (decompress first).
+- Autofocus, iris and metering work with `-global a5k-lens.autofocus=on
+  -global cxd90014-opd.live-metering=80 -global a5k-lens.aperture=350
+  -global a5k-lens.focal-length=16` in `cfw/extra-args` and `stock/extra-args`. They are
+  not set now.
+- Zoom needs Quality Fine or Standard; with RAW the camera refuses it.
+- Debug channel (debug build): write a command to `/android/a5k/dbgcmd`, read
+  `/android/a5k/dbgout`. `mi MODEL SEL PID...` reads model values, `apply KEY OPT` sets a
+  menu value, `menu KEY` shows one. `$W/tools/mi.sh` and `mk.py` (picture sheets)
+  wrap this.
+- `/dev/shm/a5k-walk` is lost at a reboot. See "Rebuild the walk pair" below.
+
+## Binaries
+
+| File | What it is |
+|---|---|
+| `emu-track/qemu.st2` (sha256 `e9ad987a...`) | the committed emulator overlay (`3a98ecb`). One regression run: 0 failed checks. 40 of 40 stills in P single |
+| `emu-track/qemu.mg12` (sha256 `a48e4479...`) | the overlay before the still fix |
+| `a5kinproc.so` md5 `a1dbe96f...`, `a5kresync.so` md5 `4049e3b9...` | CFW release payload of `5301a5f`. The release build itself was not run; its debug twin was |
+
+## Clean up when the work is finished
+
+`emu-track/`: `play/`, `mp4play/`, `movmode/`, `scnstill/`, `still2/`, `qemu.st1`, `qemu.mg11`.
+Also `/dev/shm/a5k-emu`, `/dev/shm/a5k-walk` and the decompile output on windev under
+`C:\a5000`. `/` has about 159 GB free.
+
+---
+
+# Previous handoff — 2026-12-20, first
 
 The owner asked for this update and for a stop. No VM, build or agent of this
 session is running. The real camera was not used. The goal "emuNAND + CFW
