@@ -936,6 +936,9 @@ static int   (*ks_lld_mutex)(int lock);
 static volatile u32 g_cs = CS_AWAY, g_card_err, g_susp, g_wgo;
 enum { FORMAT_IDLE, FORMAT_WAITING, FORMAT_READY, FORMAT_FAILED };
 static volatile u32 g_format_state;                 /* queued by proc; completed by the SD worker */
+enum { DRAIN_NONE, DRAIN_FORMAT, DRAIN_USB };
+static volatile u32 g_drain_owner, g_usb_state;
+static u32 g_usb_seq, g_usb_invalidated;            /* accepted USB request, under sds_lock */
 static volatile u32 g_bio_timed_out;                 /* a leaked BIO may still finish */
 static u32 g_drop_pending;                           /* handles being dropped outside sds_lock */
 static u32  g_cref;                                /* card I/O in flight outside sds_lock */
@@ -988,6 +991,7 @@ static u32  g_mdirty[NROWS / 32];                  /* mirror newer than the card
 static u8  *g_om;                                  /* overlay mirror, g_lovl_nsect * 512 */
 static u32 *g_odirty;                              /* overlay sectors newer than the card */
 static u32  g_ondirty;
+static u32  g_omark, g_omarks;                     /* flush marker on the card now / times set */
 static volatile u32 g_olk;
 static void *g_wtask;
 static void (*ks_wake)(void *);
@@ -1010,6 +1014,7 @@ static const char *g_latch_why = "";
  * takes a few root-only commands (mode 0644):
  *   detach <why>   M1: DETACHED now (the launcher / UI do this before anything hands the card away)
  *   format-detach  queue a strict drain before formatting; poll the format= field
+ *   usb-detach <nonce> <seq>  queue an independent drain; poll usb= and usb_seq=
  *   hold <why>     the card is handed to someone else (USB mass storage): go AWAY, no return attempt
  *   release        that hand-over ended: return attempts resume (with every check below)
  *   verified <n>   the file-system ownership check of return token <n> passed (see g_vreq)
@@ -1137,17 +1142,18 @@ static void go_away(const char *why)
  * persisted from here on; a power cycle returns to the stock NAND / the card's state. Only a write
  * RAM cannot take (every slot dirty) or a read of an evicted row still latches (fail-closed).
  * Worker context, neither lock held. */
-static int detach_card(const char *why, int for_format)
+static int detach_card(const char *why, int purpose)
 {
     void *bd; u32 tot, k, clean = 0;
     olock(); sds_lock();
     if (g_cs == CS_DET || g_overflow ||
-        (for_format && (g_cs != CS_UP || !g_sds_bdev || g_req_det || g_susp || g_hold ||
+        (purpose && (g_cs != CS_UP || !g_sds_bdev || g_req_det || g_susp || g_hold ||
                         g_back_verify || g_vreq || g_card_err || g_bio_timed_out ||
-                        g_drop_pending || g_ncardonly || g_mndirty || g_ondirty))) {
+                        g_drop_pending || g_ncardonly || g_mndirty || g_ondirty)) ||
+        (purpose == DRAIN_USB && (g_usb_state != FORMAT_WAITING || g_usb_invalidated || g_omark))) {
         sds_unlock(); ounlock(); return 0;
     }
-    if (for_format) g_req_det = 1;
+    if (purpose) g_req_det = 1;
     bd = g_sds_bdev;
     g_cs = CS_DET; g_sds_bdev = 0; g_det_why = why;
     tot = g_mnch * MIR_CH;
@@ -1340,7 +1346,6 @@ static u32 g_lovl_tap;
 #define OHDR_MARK 0x20                             /* overlay header: flush-in-progress marker offset */
 static u8   g_ohdr[512];                           /* overlay header sector as read at load */
 static u8  *g_ohbuf;                               /* vmalloc bounce for header writes */
-static u32  g_omark, g_omarks;                     /* flush marker on the card now / times set */
 #define LOVL_BUS2VA 0x40000000u   /* sg dma_address is the bus address; lowmem VA = bus - 0x40000000 (as in sg_stream) */
 /* Serve / capture the covered part of a request from / into the RAM mirror of the image.
  * Writes go through to the card while UP (g_olk held across the bio, so overlay card writes are
@@ -1749,18 +1754,22 @@ static void bdo_sample(void *bd)
 }
 /* The worker runs this between its own operations, so every prior local
  * card open is closed before it can acknowledge the terminal transition. */
-static void format_detach(void)
+static void strict_detach(int purpose)
 {
-    int detached = detach_card("explicit Format detach", 1);
+    int usb = purpose == DRAIN_USB;
+    volatile u32 *state = usb ? &g_usb_state : &g_format_state;
+    int detached = detach_card(usb ? "explicit USB detach" : "explicit Format detach", purpose);
+    int ready;
     sds_lock();
-    if (detached && g_cs == CS_DET && !g_overflow && !g_susp &&
-        !g_bio_timed_out && !g_cref && !g_drop_pending && !g_sds_bdev)
-        g_format_state = FORMAT_READY;
-    else
-        g_format_state = FORMAT_FAILED;
+    ready = detached && g_cs == CS_DET && !g_overflow && !g_susp &&
+            !g_bio_timed_out && !g_cref && !g_drop_pending && !g_sds_bdev;
+    if (usb)
+        ready = ready && !g_usb_invalidated && !g_omark && !g_mndirty && !g_ondirty;
+    *state = ready ? FORMAT_READY : FORMAT_FAILED;
     sds_unlock();
-    printk("a5k_nandguard: Format drain %s (detached=%d, timed-out bio=%u)\n",
-           g_format_state == FORMAT_READY ? "ready" : "failed", detached, g_bio_timed_out);
+    __sync_lock_release(&g_drain_owner);
+    printk("a5k_nandguard: %s drain %s (detached=%d, timed-out bio=%u)\n",
+           usb ? "USB" : "Format", ready ? "ready" : "failed", detached, g_bio_timed_out);
 }
 
 int sds_worker(void *arg);
@@ -1769,7 +1778,8 @@ int sds_worker(void *arg)
     (void)arg;
     for (;;) {
         u32 nap = 200;
-        if (g_format_state == FORMAT_WAITING) { format_detach(); continue; }
+        if (g_format_state == FORMAT_WAITING) { strict_detach(DRAIN_FORMAT); continue; }
+        if (g_usb_state == FORMAT_WAITING) { strict_detach(DRAIN_USB); continue; }
         if (g_overflow) {                              /* LATCHED: give the card back to the camera, idle */
             if (g_sds_bdev) go_away("latched");
             ks_msleep(1000); continue;
@@ -1954,10 +1964,25 @@ static int proc_line(char *b, u32 n)
     const char *sub = g_overflow || g_cs == CS_DET ? "-" : g_hold ? "hold" : g_vreq ? "verify" : g_back_verify ? "flush" : "-";
     const char *why = g_overflow ? g_latch_why : g_cs == CS_DET ? g_det_why : g_hold ? g_hold_why : g_cs == CS_AWAY ? g_away_why : "";
     int w = g_pinged ? (int)((now_ms() - g_ping_ms) / 1000u) : -1;
+    const char *usb = "idle";
+    u32 usb_seq = 0;
+    if (g_usb_state != FORMAT_IDLE) {
+        sds_lock();
+        usb_seq = g_usb_seq;
+        usb = "failed";
+        if (!g_usb_invalidated && g_usb_state == FORMAT_WAITING)
+            usb = "waiting";
+        if (!g_usb_invalidated && g_usb_state == FORMAT_READY &&
+            g_cs == CS_DET && !g_susp && !g_overflow && !g_bio_timed_out &&
+            !g_cref && !g_drop_pending && !g_sds_bdev && !g_omark && !g_mndirty && !g_ondirty)
+            usb = "ready";
+        sds_unlock();
+    }
     return ks_snprintf(b, n, "state=%s sub=%s away=%u back=%u dirty=%u odirty=%u wr=%u rd=%u hdrchk=%u vtok=%u vok=%u hold=%u watch=%d "
-                       "opn=%d base=%d prb=%d awayms=%u nonce=%08x%08x format=%s why=%s\n",
+                       "opn=%d base=%d prb=%d awayms=%u nonce=%08x%08x usb=%s usb_seq=%08x format=%s why=%s\n",
                        cs_name(), sub, g_n_away, g_n_back, g_mndirty, g_ondirty, g_sds_wr, g_sds_rd, g_hdrchk, g_vtok, g_vok, g_hold, w,
-                       g_bdo, g_bdo_base, bdo_allow(), g_cs == CS_AWAY ? g_away_ms : 0, g_nonce[0], g_nonce[1], format_status(), why ? why : "");
+                       g_bdo, g_bdo_base, bdo_allow(), g_cs == CS_AWAY ? g_away_ms : 0,
+                       g_nonce[0], g_nonce[1], usb, usb_seq, format_status(), why ? why : "");
 }
 int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos);
 int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos)
@@ -1980,6 +2005,49 @@ static int pwait(int (*cond)(void), u32 tmo)
 { u32 t = 0; while (!cond() && t < tmo) { wkick(); ks_msleep(50); t += 50; } return cond(); }
 static int c_det(void)  { return g_cs == CS_DET || g_overflow; }
 static int c_off(void)  { return g_cs != CS_UP || g_overflow; }
+static int parse_hex8(const char *s, u32 *value)
+{
+    u32 i, v = 0;
+    for (i = 0; i < 8; i++) {
+        unsigned c = s[i];
+        if (c >= '0' && c <= '9') c -= '0';
+        else if (c >= 'a' && c <= 'f') c = c - 'a' + 10;
+        else return 0;
+        v = (v << 4) | c;
+    }
+    *value = v;
+    return 1;
+}
+
+/* The acknowledgement covers the guard's SD references only. It cannot
+ * authorize export or attest to settings persistence or checker exit. */
+static int request_usb_detach(const char *b, u32 n)
+{
+    u32 nonce[2], seq;
+    int rc;
+    if ((n != 36 && (n != 37 || b[36] != '\n')) ||
+        b[10] != ' ' || b[27] != ' ' ||
+        !parse_hex8(b + 11, &nonce[0]) || !parse_hex8(b + 19, &nonce[1]) ||
+        !parse_hex8(b + 28, &seq) || !seq)
+        return -22;
+    if (nonce[0] != g_nonce[0] || nonce[1] != g_nonce[1]) return -22;
+    if (!__sync_bool_compare_and_swap(&g_drain_owner, DRAIN_NONE, DRAIN_USB)) return -16;
+    sds_lock();
+    if (g_overflow || g_bio_timed_out) rc = -5;
+    else if (seq <= g_usb_seq || g_cs != CS_UP || g_susp || g_usb_state == FORMAT_READY)
+        rc = -16;
+    else {
+        g_usb_seq = seq;
+        g_usb_invalidated = 0;
+        g_usb_state = FORMAT_WAITING;
+        rc = (int)n;
+    }
+    sds_unlock();
+    if (rc < 0) __sync_lock_release(&g_drain_owner);
+    else wkick();
+    return rc;
+}
+
 int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos);
 int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
 {
@@ -1987,6 +2055,7 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
     (void)f; (void)pos;
     if (ks_copy_from_user(b, ubuf, k)) return -14;
     b[k] = 0;
+    if (pfx(b, "usb-detach")) return request_usb_detach(b, n);
     while (k && (b[k - 1] == '\n' || b[k - 1] == ' ' || b[k - 1] == '\r')) b[--k] = 0;
     if (pfx(b, "ping")) { g_ping_ms = now_ms(); g_pinged = 1; return (int)n; }
     if (pfx(b, "probe end")) { g_probe_ms = 0; return (int)n; }
@@ -2000,8 +2069,12 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
             (g_cs != CS_UP || g_susp || *(volatile u32 *)&g_mndirty ||
              *(volatile u32 *)&g_ondirty)) return -16;
         if ((previous != FORMAT_IDLE && previous != FORMAT_FAILED) ||
-            !__sync_bool_compare_and_swap(&g_format_state, previous, FORMAT_WAITING))
+            !__sync_bool_compare_and_swap(&g_drain_owner, DRAIN_NONE, DRAIN_FORMAT))
             return -16;
+        if (!__sync_bool_compare_and_swap(&g_format_state, previous, FORMAT_WAITING)) {
+            __sync_lock_release(&g_drain_owner);
+            return -16;
+        }
         wkick();
         return (int)n;
     }
@@ -2138,7 +2211,10 @@ int sdgate_suspend(void *dev, int ch, void *data)
     /* the card is still powered (mmc_drv suspends right after us): persist the overlay backlog.
      * DETACHED: nothing to do (no handle, the card is not touched again); go_away() keeps the state. */
     for (k = 0; k < 64 && g_ondirty && g_cs == CS_UP && !g_card_err && !g_overflow; k++) flush_ovl(3, TMO_LEAF);
-    sds_lock(); g_susp = 1; sds_unlock();          /* the worker stops re-acquiring from here on */
+    sds_lock();
+    g_susp = 1;                                   /* the worker stops re-acquiring from here on */
+    if (g_usb_state != FORMAT_IDLE) g_usb_invalidated = 1;
+    sds_unlock();
     go_away("warm power-off");                     /* waits for the worker's in-flight bio, puts the handle */
     g_gate_susp++;
     printk("a5k_nandguard: SDGATE suspend #%u (%s): NAND users done, card handle dropped (bios wr=%u rd=%u ioerr=%u lovl w=%u r=%u, rows dirty %u kept in RAM, overlay dirty %u, latched=%u)\n",
