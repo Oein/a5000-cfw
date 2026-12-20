@@ -7045,3 +7045,32 @@ pre-boot at suspend and quit, all twelve original media
 files remained byte-identical, both FAT copies matched,
 and the guard headers and empty overlay marker validated.
 Evidence is in `state/recovery/goal-rung2-native-mode-switch/`.
+
+#### 7.49.144 — Record from the native movie P and M modes
+
+The current combined shutdown host (ARM MD5
+`9f218b8f1a9c6a07ad0aab42d7d37dc7`) used a pre-enrolled
+copy of the §7.49.121 card and the shipped guarded staging
+command. It booted in still Program Auto. Physical controls
+opened the custom shooting-mode grid and selected Movie P.
+The native model entered function mode 14, and the panel
+displayed Movie P and MP4 standby. The physical MOVIE key
+started and stopped recording, creating `MAH06492.MP4` and
+its THM on the card.
+
+Without restarting the host, physical keys selected Movie M
+from the same grid. The native model entered function mode 17
+and its manual shutter indication was visible. The physical
+MOVIE key created `MAH06493.MP4` and its THM. Strict offline
+decode yielded 75 1440×1080 H.264 frames and 117 AAC frames in
+the first clip, and 90 H.264 and 140 AAC frames in the second.
+The previews in the native movie modes had a black background
+with an active OSD. The file checks cover the modeled stream
+and the native mode/record transitions.
+
+Physical lever OFF reached QEMU suspension with the guard
+clean. NAND matched its pre-boot hash at suspend and quit.
+The 12 original media files remained byte-identical, both FAT
+copies and guard headers validated, and the overlay flush
+marker was clear. Evidence is in
+`state/recovery/goal-rung2-native-movie-programs/`.
