@@ -79,7 +79,7 @@ saved a pair and suspended on both APL routes.
 | [RE_INPUT_I2C_POWER.md](RE_INPUT_I2C_POWER.md) | Input / indicator / IR / I2C / sensors / NFC / RTC / power / backup modules |
 | [RE_MODE_DIAL.md](RE_MODE_DIAL.md) | Shooting-mode "dial" and changing the mode in the emulator |
 | [RE_WHEEL_ZOOM_DATE.md](RE_WHEEL_ZOOM_DATE.md) | Control-wheel rotation, zoom T/W mapping, blank Date/Time row |
-| [RE_RTC.md](RE_RTC.md) | RTC and the stock zone-only write path (§10). The guarded Initialize wizard commits its clock through the native ModelClock force-settled state (§11). Stock and guarded S91 supply the edited day to Date Form and JPEG Exif (§12). |
+| [RE_RTC.md](RE_RTC.md) | RTC and the stock zone-only write path (§10). The guarded Initialize wizard commits its clock through the native ModelClock force-settled state (§11). Stock and guarded S91 supply the edited day to Date Form and JPEG Exif (§12). S92 changes the local date in the native map and JPEG Exif through cold recall (§13). |
 | [RE_HWTIMER.md](RE_HWTIMER.md) | `hwtimer_on` counter/expire warnings in the emulator |
 | [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md) | E-mount command and timing model. Section 17 verifies the optional class-2 transport, S54 menu parity and guarded cold recall on the integrated candidate. |
 | [RE_AUDIO.md](RE_AUDIO.md) | Microphone, speaker, operation beep and S80 playback volume. S81 matched the native focus-confirmation beep dispatch gate on stock and protected CFW. The emulator WAV sink has no native system-sound samples. |

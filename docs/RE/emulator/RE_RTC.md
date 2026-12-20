@@ -376,3 +376,44 @@ and each card's FAT32 copies matched. The guarded card saved a clean
 `0x01070021 = 01` overlay. The NAND SHA-256 matched at guard-up, suspend
 and quit (`b79ba103267ab77c115958f78950eaf04e081dfa4bec76a9afd88f0ba69e5801`).
 Local evidence is in `goal-s91-date-dcf/` under emulator recovery.
+
+## 13. S92 Area Setting changes the local date in the map and JPEG Exif
+
+Stock and guarded CFW used matching disposable NAND and media fixtures
+on QEMU `8928368` (SHA-256 prefix `d5c3b1c3`). They started on
+2026-12-20 at 15:25 UTC. The guarded run built the current release
+from `1f82aeb` with UI SHA-256 prefix `75a5900c` and resync
+`8f72be8f`. Both fixtures used P, RAW+JPEG and Standard Folder Name.
+
+Ordinary keys opened Tokyo/Seoul at GMT+9 in S92. One left press selected
+Hong Kong/Singapore/Beijing at GMT+8. The native map went from
+2026-12-21 00:25 to 2026-12-20 23:25, and the latter time remained
+after confirming and reopening. The full native map screenshots matched
+pixel for pixel on stock and guarded CFW before selection, during
+selection, after reopen, and after the subsequent cold boot.
+Backup `0x00900001` changed from `1C02` to `E001`. DST
+`0x00900000` stayed `0000`. The kernel clock record and the sub-micro
+logs placed the UTC date and time at 2026-12-20 15:25 throughout setup.
+
+| Capture | Stock JPEG Exif DateTimeOriginal | Guarded JPEG Exif DateTimeOriginal |
+|---|---|---|
+| Tokyo/Seoul, before S92 | 2026-12-21 00:25:20 | 2026-12-21 00:25:35 |
+| Hong Kong/Singapore/Beijing, after S92 | 2026-12-20 23:25:37 | 2026-12-20 23:25:52 |
+| Same card after cold boot | 2026-12-20 23:25:28 and 23:25:29 | 2026-12-20 23:25:42 |
+
+Each capture produced two JPEG/ARW pairs. Both runs used the same
+`DCIM/100MSDCF/_DSC6488–6493` sequence. All original and warm media
+retained their hashes after the cold capture, and both FAT32 mirrors
+matched on each card. The Exif values adjusted by the observed offset
+yield 2026-12-20 15:25 UTC on both sides.
+
+The guarded cold launch reused the same card with `enroll=0`.
+Resync applied the stock clock-zone setter, which returned 0 and
+read back +480 minutes with zero DST. The overlay audited
+`00900001=E001`, `00900000=0000` and `00900010=00` after both
+guarded shutdowns. Each NAND matched its own guard-up hash at lever
+suspend and quit. The warm hash was
+`c6c1d7a781c170e89babaf318f73fa44bf594a0f30414a5005dd99f21c0b4f81`
+and the cold hash was
+`d0551b8a1eed2861672e8fc57ca724ed8b94ae3fc97436d6f491c3a532f75027`.
+Local evidence is in `goal-s92-area-setting/` under emulator recovery.

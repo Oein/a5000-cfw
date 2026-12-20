@@ -10,6 +10,7 @@ stock capture and guarded launch checks. The [live-view OPD experiment](emulator
 measures the stock exposure response to synthetic statistics. The [RTC report](emulator/RE_RTC.md#10-reapplying-the-cards-area-offset-and-summer-time-after-backup-reload)
 identifies the stock write path for refreshing the live zone after a card Backup reload.
 The [S91 Date/Time test](emulator/RE_RTC.md#12-s91-datetime-setup-changes-the-date-in-new-jpegs-and-folders) verifies the edited date in both the folder name and captured JPEG Exif.
+The [S92 Area Setting test](emulator/RE_RTC.md#13-s92-area-setting-changes-the-local-date-in-the-map-and-jpeg-exif) verifies the local-date change in the native map and JPEG Exif through cold recall.
 The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback.
 The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#7-a-separate-guest-process-wrote-one-prewarmed-panel-frame) verifies that a separate guest process can write and restore pixels with the stock UI stopped.
 The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#8-reset-state-qemu-panel-scanout) verifies QEMU register-to-pixel scanout before guest execution and from a Linux process on a boot without im.elf.
