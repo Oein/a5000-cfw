@@ -6370,7 +6370,7 @@ Evidence is in
 `state/recovery/goal-rung2-continue-replacement-verified/`.
 
 The same tracked staging and continuation commands completed on a
-fresh default-mode clone after §7.49.131's late-UI update. The rebuilt
+fresh default-mode clone after §7.49.132's late-UI update. The rebuilt
 ARM host matched `94a4bf816de78b2079c2245518f939b9`; the early guard
 and UI payloads were unchanged. The CLI returned success with a
 regular watcher, clean UP, no away/return, matching opener counts
