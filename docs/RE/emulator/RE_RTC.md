@@ -279,3 +279,39 @@ showed Adelaide/Darwin, GMT +9.5, and summer time On. The Date/Time Setting scre
 showed summer time On, and the post-reload Backup snapshot held `3a02` and `3c00`.
 After the second power-off, QEMU reported `paused (suspended)` and bytewise comparison
 matched NAND to the session 2 guard-up snapshot as well.
+
+## 11. Clock state after guarded Initialize
+
+After both stock Initialize confirmations in a guarded release session,
+the factor-12 power cycle left `0x0090000D = 01` and
+`0x00900010 = 00` in the committed SD overlay. The flag survived the
+next kernel boot and the launcher reloaded it without re-enrollment.
+The live clock retained valid UTC state, so the native setup did not
+appear on that cold launch.
+
+The native `udate_resume_clock` path forwards its input to
+`udate_init_clock`. The resume record has the zone type at offset
+`+14` and the force-unset word at `+16`. A nonzero zone type keeps
+the Backup-loaded zone. A nonzero force word enters the lost-clock
+branch when the boot handoff does not already request it. With
+`0x00900010 = 00` the cached date enters flag 2, UNSET. The ordinary
+userland date setter does not accept flag 2 as an input date.
+
+An isolated one-shot module checked the expected symbols and code on
+QEMU before calling the native resume path with the guard UP and the
+reset flags present. The native resume notification returned zero
+and the cached date read UNSET. The Sony shooting screen remained
+visible after CFW teardown. An additional debug run opened
+`view/INITIAL_SETTING` explicitly from that state. The wizard showed
+Date/Time as unset and accepted editor navigation. Completing it did
+not change the native time base, zone or pending flag, and the trace
+contained no sub-micro RTC set. Cancel returned from the wizard with
+the pending flag still set. [Guard and raw-overlay evidence](<../boot/0029. card-cfw-final-acceptance-emulator.md#initialize-wizard-probe>)
+
+In the stock wizard, the case-32 event in `viewUnified6.so+0x32E14` calls
+the Finish path at `+0x3183C`. Its first submission uses `+0x3164C` to send
+`@M018` command 2. It supplies the date fields `0x101`–`0x106`, area
+offset `0x108` and Boolean DST `0x109`. A later submission can take the
+date-only command 4 path. The matching ModelClock first-run action is
+`libObj.so+0x406F2C`, which calls the date writer at `+0x4050C4`.
+The guarded trial has yet to show where its Finish stops in this chain.
