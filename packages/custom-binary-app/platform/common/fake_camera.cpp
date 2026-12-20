@@ -62,6 +62,8 @@ public:
         set(o, SET_FOCUS_MODE, focusMode_); set(o, SET_AF_MODE, afMode_); set(o, SET_FOCUS_AREA, focusArea_);
         set(o, SET_METERING, metering_); set(o, SET_WB, wb_); set(o, SET_STORAGE_FMT, storageFmt_); set(o, SET_AE_LOCK, aeLock_ || getenv("A5K_FAKE_AEL") ? 1 : 0);
         o->apertureX100 = kAp[apIdx_];
+        o->apertureMinX100 = kAp[0];
+        o->apertureMaxX100 = kAp[kNAp - 1];
         o->shutterNum = kSS[ssIdx_].n; o->shutterDen = kSS[ssIdx_].d;
         // Golden-comparison fakes (host only): A5K_FAKE_APERTURE=0 hides F (fixed-lens-less body shot),
         // A5K_FAKE_SS="30/1" pins the displayed shutter.

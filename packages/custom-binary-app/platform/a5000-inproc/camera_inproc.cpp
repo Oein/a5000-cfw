@@ -955,16 +955,20 @@ public:
         // --- aperture: PATH A sel 52 / 0x1B5 F*100, guarded by 0x27E valid --
         // Format is decompile-PROVEN (osd_model_params §2.7); only trusted when the
         // engine flags it valid (AE-active). Emulator has no lens -> usually invalid.
-        int apVal = -1, apValid = 0;
-        bool apOk = eng_->readModelParam("model/CAMERA", SEL_APERTURE, 0x1B5, &apVal);
-        eng_->readModelParam("model/CAMERA", SEL_APERTURE, 0x27E, &apValid);
+        const unsigned int apParams[] = { 0x1B5, 0x1B6, 0x1B7, 0x27E };
+        int apValues[] = { -1, 0, 0, 0 };
+        eng_->readModelParams("model/CAMERA", SEL_APERTURE, apParams, apValues, 4);
+        const int apVal = apValues[0], apMin = apValues[1], apMax = apValues[2], apValid = apValues[3];
         // DEVICE FINDING (2026-11-17): the 0x27E "valid" flag reads 0 on the real device
         // even when 0x1B5 carries a live, sane aperture (ap=180=F1.8 with the f/1.8 lens).
         // The valid selector/paramId is unconfirmed, so it is NOT trusted as the gate;
         // instead the sane F-number range F1.0..F63.9 (100..6399, x100) is the gate. apValid
         // is still read and logged for the eventual valid-paramId RE. Out of range -> placeholder.
-        if (apOk && apVal >= 100 && apVal < 6400) out->apertureX100 = apVal;   // LIVE (sane-range gated)
-        else out->apertureX100 = 0;           // unknown -> the OSD leaves it blank (no fake F-number, menu/0012)
+        if (apVal >= 100 && apVal < 6400) out->apertureX100 = apVal;
+        if (apMin >= 100 && apMin < apMax && apMax < 6400 && apVal >= apMin && apVal <= apMax) {
+            out->apertureMinX100 = apMin;
+            out->apertureMaxX100 = apMax;
+        }
 
         // --- shutter: PATH A sel 53 / 0x1B8 num + 0x1B9 den, guarded by 0x27F -
         // Decode-PROVEN (WrapperShutterSpeed 0x2243E8 + formatter 0x194BCC): display
@@ -1089,12 +1093,13 @@ public:
                  evRaw, out->v[SET_AE_LOCK]);
             logf("cam: LIVE drive raw%d->drv%d/st%d | wb raw%d->ui%d | ap=%d(valid%d) | ss %d/%d(valid%d)->%d/%d"
                  " | bat sel0-0x105=%d ->0x10C=%d(ok%d)->%d%% || iso raw%d->wrap%d resId%d num%d(autoMin%d,Max%d)"
-                 " iso-set=%d media-valid%d shots=%d",
+                 " iso-set=%d media-valid%d shots=%d | ap-range=%d..%d",
                  drvRaw, drvUi, stUi, wbRaw, out->has[SET_WB] ? out->v[SET_WB] : -1,
                  apVal, apValid, ssNum, ssDen, ssValid, out->shutterNum, out->shutterDen,
                  batLvl, batP, batOk ? 1 : 0, out->batteryPct,
                  isoRaw, isoWrap, isoRes, isoNum, isoAutoMin, isoAutoMax,
-                 out->has[SET_ISO] ? out->v[SET_ISO] : -1, shotsOk, out->shotsRemaining);
+                 out->has[SET_ISO] ? out->v[SET_ISO] : -1, shotsOk, out->shotsRemaining,
+                 apMin, apMax);
             // Issue 2/3 instrument: capture the stock view state so the shooting-only OSD gating and
             // the "READING CAMERA" (model/CAMERA readable only when shooting is current-view) can be
             // pinned on device across modes (shooting / playback / stock-menu / app). camModelReadable

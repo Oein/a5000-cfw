@@ -648,15 +648,20 @@ private:
             char label[24];
             fmtShutter(s, label, sizeof label);
             const double speed = double(s.shutterDen) / s.shutterNum;
-            drawExposureBar(c, g, 294, "1/4", "1/4000",
-                            exposureScale(speed, 0.25, 4000), label);
+            drawExposureBar(c, g, 294, "30\"", "1/4000",
+                            exposureScale(speed, 1.0 / 30, 4000), label);
         }
         if (s.apertureX100 > 0) {
             char label[24];
-            const double aperture = s.apertureX100 / 100.0;
             fmtAperture(s.apertureX100, label, sizeof label);
-            drawExposureBar(c, g, 326, "F1.4", "F22",
-                            exposureScale(aperture, 1.4, 22), label);
+            const int low = s.apertureMinX100, high = s.apertureMaxX100;
+            if (low > 0 && high > low && s.apertureX100 >= low && s.apertureX100 <= high) {
+                char lowLabel[16], highLabel[16];
+                fmtAperture(low, lowLabel, sizeof lowLabel);
+                fmtAperture(high, highLabel, sizeof highLabel);
+                drawExposureBar(c, g, 326, lowLabel, highLabel,
+                                exposureScale(s.apertureX100, low, high), label);
+            }
         }
     }
 

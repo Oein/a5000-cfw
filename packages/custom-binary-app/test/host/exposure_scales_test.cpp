@@ -92,6 +92,8 @@ int main(int argc, char **argv) {
     camera.state.shutterNum = 30;
     camera.state.shutterDen = 1;
     camera.state.apertureX100 = 100;
+    camera.state.apertureMinX100 = 100;
+    camera.state.apertureMaxX100 = 2200;
     assert(app.model().refresh());
     screen->draw(both, app);
     if (argc > 2) assert(both.writePPM(argv[2]));
@@ -134,5 +136,28 @@ int main(int argc, char **argv) {
     assert(trackEdge(both, kApertureY, false) == left && trackEdge(both, kApertureY, true) == right - 1);
     assert(marker(both, kShutterY) > left && marker(both, kShutterY) < right);
     assert(marker(both, kApertureY) > left && marker(both, kApertureY) < right);
+
+    camera.state.shutterDen = 2;
+    camera.state.apertureX100 = 350;
+    camera.state.apertureMinX100 = 350;
+    camera.state.apertureMaxX100 = 3600;
+    assert(app.model().refresh());
+    screen->draw(both, app);
+    assert(marker(both, kShutterY) > left);
+    assert(marker(both, kApertureY) == left);
+    checkValue(both, app.gfx(), kApertureY, "F3.5");
+
+    camera.state.apertureMaxX100 = 0;
+    assert(app.model().refresh());
+    screen->draw(single, app);
+    sameLane(both, single, kShutterY);
+    assert(marker(single, kApertureY) == -1);
+    assert(trackEdge(single, kApertureY, false) == -1);
+
+    camera.state.apertureMaxX100 = 3600;
+    camera.state.apertureX100 = 100;
+    assert(app.model().refresh());
+    screen->draw(single, app);
+    assert(marker(single, kApertureY) == -1);
     delete screen;
 }
