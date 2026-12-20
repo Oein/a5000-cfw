@@ -4808,3 +4808,46 @@ stock activation request’s staging and renderer creation.
 
 The trace and native guest logs are in
 `state/recovery/goal-rung2-bind-now/native-osal-worker-live-ready*`.
+
+#### 7.49.92 Stock media-model activation and a seeded-card sole-owner control (2026-12-20)
+
+A fresh visible stock 8928368 trace located the caller of the first
+activation command in §7.49.87. After the two setup events, the stock
+call at libObj RVA `0x30b598` enters wrapper `0x31ea28` with node
+`0x0a`, action `0x41` and the prepared descriptor. The native packing
+helper `0x301fd8` combines the two identifiers with `0x12000000`;
+the observed dispatcher command is `0x1200a041`.
+
+The caller belongs to the function at `0x30b3d0`. Its Thumb pointer
+occupies virtual slot 22 in the vtable headed by ModelMedia RTTI,
+and the same method is shared by ModelMediaBgm, ModelMediaDemoMovie,
+ModelMediaExtDvd and ModelMediaExtStorage. The function reads the
+child count at +0x98 and requires an empty existing-array pointer at
++0x94 before allocation. It builds the descriptor and only then calls
+the activation wrapper. This locates the first stock command in
+native media-model preparation.
+
+For the sole-owner control, the same ready-gated live OSAL worker
+from §7.49.91 ran with an independent copy of the stock reference's
+seeded SD image. All 17 probes resolved. QEMU reported the image
+attached, and card detect read `0x0c010000`, the inserted-card bits.
+The sole-owner guest loaded mcmn_drv, ms_drv and mmc_drv. At 107
+guest seconds it still listed only NAND partitions, mmc_drv's
+use count was zero and the Android card path was absent. A subsequent
+read-only open of `/dev/mmca` returned ENXIO. The visible stock
+control used the same vendor modules with mmc_drv use count three,
+reported `mmca10:p1` and mounted FuFsys.
+
+The worker received the same setup events as §7.49.91 and held a
+nonempty framework context with an empty scenario pending vector.
+The trace had zero hits at the media-model preparation, activation
+or GetPin probes. ch53 and the captured frame stayed black. The
+NAND backing SHA-256 matched its pre-launch value during the settled
+run and after QEMU exit. Artifacts and logs were staged on tmpfs.
+The card-present signal and attached image establish the input side
+of the test. Native vendor media registration needs to reach the
+point where the media partition becomes visible before testing the
+media-model activation hypothesis.
+
+Evidence is in `state/recovery/goal-rung2-bind-now/` under
+`stock-sender*` and `sole-sd-ready*`.
