@@ -344,3 +344,35 @@ starts in state 4 and uses the factory date. On genuine stock Initialize,
 Finish took commands 5 and 2 in the same order as the guarded wizard.
 Adelaide and DST On produced the same Backup values and cleared both
 reset flags.
+
+## 12. S91 Date/Time Setup changes the date in new JPEGs and folders
+
+Stock and guarded CFW ran one at a time on disposable copies of the same
+NAND and two seeded JPEG/ARW pairs. The 8928368 candidate emulator
+(SHA-256 prefix `d5c3b1c3`) started the RTC at 2026-12-20 08:00 UTC.
+The guarded card used release UI `f80e8e81`, resync `f964a37e`, and the
+USB mode-verifying launcher from `a2e6b4a` (MD5 `8a2f34d7…`). It reached
+guard UP and completed resync.
+
+Physical menu keys selected Date Form through S97 (`0x01070021 = 01`).
+The ordinary S91 Date/Time Setup screen was then opened through the
+stock menu or the CFW hand-off. In each native editor the operator
+changed the day from 20 to 21, leaving the displayed time and +540
+minute zone in place. The elapsed time before opening the editor was
+about one minute longer on the guarded path. The sub-micro RTC write
+and the kernel RTC record agreed on the submitted UTC date and time
+on both sides.
+
+| Run | Native UTC setter | New folder | JPEG Exif DateTimeOriginal |
+| --- | --- | --- | --- |
+| Stock | 2026-12-21 08:00:00 | `10161221` | 17:00:04 and 17:00:05 on 2026-12-21 |
+| Guarded CFW | 2026-12-21 08:01:00 | `10161221` | 17:01:15 on 2026-12-21 |
+
+The next physical shutter release generated the date-form folder under
+DCIM. Offline Exif tag `0x9003` holds the edited day and that run's local
+clock time. Stock saved three pairs and guarded CFW saved two in the
+continuous drive fixture. Both original pairs retained their hashes,
+and each card's FAT32 copies matched. The guarded card saved a clean
+`0x01070021 = 01` overlay. The NAND SHA-256 matched at guard-up, suspend
+and quit (`b79ba103267ab77c115958f78950eaf04e081dfa4bec76a9afd88f0ba69e5801`).
+Local evidence is in `goal-s91-date-dcf/` under emulator recovery.
