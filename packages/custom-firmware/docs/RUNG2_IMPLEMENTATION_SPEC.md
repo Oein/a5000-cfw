@@ -4936,3 +4936,36 @@ check with one start per initializer.
 The NAND SHA-256 `ae17d6a7c418…` matched before boot, during the
 settled run and after exit. The disposable SD matched its input
 byte-for-byte. Evidence is in `state/recovery/goal-rung2-media-fsys/`.
+
+#### 7.49.95 Stock removable-media construction registers the SD notification receiver (2026-12-20)
+
+Two disposable 8928368 stock runs used the seeded card and P-mode
+fixture of §7.49.92. The kernel trace first saw the front-media callback
+from LIRO task 48 on the documented 0x28017c route. Its first seven
+bytes were `02 00 00 07 02 00 00`. A later RMCMND-UIPC task registered
+the user queue and queried inserted-media status. A second run used
+early address probes and confirmed the same module bases in the guest.
+That run also recorded the preceding userspace calls and return value.
+
+The stock MediaDetect RM constructor at ELF RVA `0xe960` allocates
+two OSAL IDs. It stores the reply ID at object +0xb0 and the notification
+ID at +0x98, registers a callback on +0x98, and calls
+`SetOsalIdForMediaNotify` at `0xea18`. The callback used the dynamically
+allocated ID `0x00af60c7` in this run. The e654 initializer passed a
+type-3, kind-1, length-4 request to the cb44 transport, with reply ID
+`0x00af60c6` and the notification ID as its payload. The transport
+uses destination queue `0xd9016e`. Kernel registration consumed
+that payload, and the userspace initializer observed result 0.
+The existing kernel analysis in RE_ENGINE_TICK §9 explains the
+cached front-state resend at registration.
+
+The stock RM Update then called `CheckInsertedMedia` at ELF RVA
+`0xdc48`. Its type-2 request on the same transport carried argument
+`0x101`, also seen at kernel `mcmnd_core_checkinsertedmedia`.
+The guest subsequently logged `mmca10:p1`, mounted
+`fuse.FuFsys` at `/android/mnt/sdcard`, and programmed ch53.
+The observed queue IDs identify this instance. The stock constructor
+obtains them through OSAL, so the native initialization and callback
+registration are the relevant comparison points for the sole-owner
+host. Logs and the exact early probe addresses are in
+`state/recovery/goal-rung2-bind-now/stock-notify-*`.
