@@ -1039,6 +1039,38 @@ decoded at 5456 × 3064 (JPEG) and unpacked at 5504 × 3656
 (ARW). The test leaves the cause of the missed post-wake
 release open.
 
+#### Stock readiness replay with an extended panel timeout
+
+An immutable copy of the current harness ran stock `8928368`
+(QEMU SHA-256 `d5c3b1c30a85…`) with deterministic SMP, M mode,
+the electronic kit lens, the clean NAND clone and the same
+indexed card. It requested one APO cycle and a 600-second
+panel window (`-b 600`). The shell answered at +11 host
+seconds. Screen dumps were unavailable at +87 and +111.
+Two readable lit panel samples passed the gate at +171,
+160 seconds after the shell. Both MENU transitions passed
+at +207. The separate bracketed jiffies/real check failed
+at +190 with a range of 1.352791–1.596510, against
+the 0.80–1.02 acceptance band.
+
+The harness verified the native ten-second APO setting before
+waiting for suspend. Its late sample at +339 still showed
+lens BL state `05`, with sequencer target `0000` and
+actual `0c00` at module `0x0c`. The stock guest later reached
+factor-8 warm power-off. The board log recorded
+`sus_error=0`, DDR retained, and the HOT vector
+`0x800523cc` when HMP woke the machine at +460. The guest
+uptime went backward at +465. The board subsequently logged
+cold off data (factor 0). Guest continuity failed and the
+cause of the uptime change remains unresolved.
+
+The native five-minute APO setting was restored. The
+ordinary SD insert/eject checks and final shell probe
+passed. The USB client and capture stages were omitted.
+The harness finished with two failed checks in 524 host
+seconds and quit QEMU through HMP. Local logs are under
+`emulator-re-readiness-live/`.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean

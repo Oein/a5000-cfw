@@ -34,6 +34,9 @@ saved a pair and suspended on both APL routes.
 | [RE_EMULATOR_FIDELITY.md](RE_EMULATOR_FIDELITY.md) | Timing fidelity: lost ticks (jiffies 0.63 → 1.00), deterministic SMP mode (recommended, `A5K_DET=1`, now with `rr-irq-hold`), off stall = backwards virtual clock (fixed), HOT/SS/COLD, USB model fixes + stress, lens-line regression; §17: card insert = harness (fixed), USB → playback not a stall (replug hold 1.5 s); USB after a power-save wake = GIC trigger types lost at the HOT power-on (fixed, §17.1); off-sequence stall = PREEMPT_RT `sync_unplug` hot-unplug race widened by IPIs seen before they were sent (fixed by `rr-irq-hold`, §17.3); acceptance: mixed session 12/12, a5k_regress 3/3 green (§17.5); §19.3 records load-delayed boot and two genuine mechanical HOT wakes, with saved stills after the first |
 | [RE_ENGINE_START.md](RE_ENGINE_START.md) | Lens stays attached: caps 02/03/04, 05/06 sync replies, IRQ 126 edge, power-off 0A/16; sub-micro CAIF release handshake modelled (payload room rule, burst ordering; the 1-in-3 "stall" was a guest oops), IDT frame-end IRQ, develop passes complete; SPICA + SA0 JPEG HLE → full press writes DSC0xxxx.JPG/.ARW; gdb misses CPU2/3 breakpoints |
 
+The [stock readiness replay](RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
+verified both MENU transitions and recorded guest uptime going backward after the board entered HOT.
+
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |
 |---|---|
