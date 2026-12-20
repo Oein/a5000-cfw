@@ -4636,6 +4636,15 @@ used a mismatched entry address and does not establish a failure of
 the exported initializer. The settled scenario probe and monitor
 readbacks are in `state/recovery/goal-rung2-bind-now/`.
 
+The optional `PUSHEV_TEST` build now reports the native pointer aliases
+through `getConfig`, `getModelConfig` and `g_pEvtMgr` after 15 seconds of
+launcher queue service. It uses the stock application's current object
+graph. Build the parked variant with `-DPREAPPFW_INIT -DAPPFW_INIT
+-DPUSHEV_TEST -DSTLREC_TEST='"view/STLREC"'` and link `-ldl -lrt`. A
+disposable sole-owner boot of ARM MD5 `0d041096f5925f9590ea7a2f0b43d4f3`
+logged `aliases=match`, also confirmed by an independent guest memory
+read. The captured state is in `native-config-parked-settled.log`.
+
 #### 7.49.87 Stock startup stages the model through the native activation dispatcher (2026-12-20)
 
 The 8928368 stock control used a cloned P-mode recording fixture with the

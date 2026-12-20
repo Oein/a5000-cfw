@@ -43,60 +43,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <stdint.h>
-#include <pthread.h>
-#include <fcntl.h>
-#include <dirent.h>
-#include <ucontext.h>
-
-/* §7.49.62 fault catcher: iter14 showed initializeModelConfig does not hang — it CRASHES (a SIGSEGV in the
- * watchdog thread took the whole process down before the 5s dump). Install a SA_SIGINFO handler to log the
- * faulting user PC (minus libObj base = the exact crash offset) + fault address, so the crash site is named. */
-static unsigned long g_sig_base = 0;
-static void bs_sig_handler(int sig, siginfo_t *si, void *uc) {
-    ucontext_t *u = (ucontext_t *)uc;
-    unsigned long pc = (unsigned long)u->uc_mcontext.arm_pc;
-    unsigned long lr = (unsigned long)u->uc_mcontext.arm_lr;
-    unsigned long fa = (unsigned long)si->si_addr;
-    char b[256];
-    int n = snprintf(b, sizeof b,
-        "  [SIG] sig=%d fault=0x%lx pc=0x%lx(libObj+0x%lx) lr=0x%lx(libObj+0x%lx)\n",
-        sig, fa, pc, pc - g_sig_base, lr, lr - g_sig_base);
-    write(2, b, n);
-    _exit(42);
-}
-static void bs_install_fault_catcher(unsigned long base) {
-    g_sig_base = base;
-    struct sigaction sa; memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = bs_sig_handler; sa.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGILL, &sa, 0); sigaction(SIGABRT, &sa, 0);
-}
-
-/* §7.49.61 bootstrap watchdog: run a (possibly-hanging) init in a thread and, if it does not
- * return within a timeout, dump every thread's /proc state so the block point is pinpointed.
- * /proc/<tid>/syscall ends with "... SP PC" (user PC) and, for futex, arg0 = the lock address. */
-static volatile int g_bs_done = 0;
-static void (*g_bs_fn)(void) = 0;
-static void *bs_thread(void *a) { (void)a; if (g_bs_fn) g_bs_fn(); g_bs_done = 1; return 0; }
-static void bs_dump_threads(unsigned long base) {
-    DIR *d = opendir("/proc/self/task");
-    if (!d) { fprintf(stderr, "  [boot]   (no /proc/self/task)\n"); return; }
-    struct dirent *e; char path[160];
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.') continue;
-        char comm[64] = {0}, sc[256] = {0}, wc[128] = {0};
-        int fd, n;
-        snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
-        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, comm, sizeof comm - 1); if (n > 0 && comm[n-1]=='\n') comm[n-1]=0; close(fd); }
-        snprintf(path, sizeof path, "/proc/self/task/%s/syscall", e->d_name);
-        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, sc, sizeof sc - 1); if (n > 0) { sc[n]=0; if (sc[n-1]=='\n') sc[n-1]=0; } close(fd); }
-        snprintf(path, sizeof path, "/proc/self/task/%s/wchan", e->d_name);
-        fd = open(path, O_RDONLY); if (fd >= 0) { n = read(fd, wc, sizeof wc - 1); if (n > 0) wc[n]=0; close(fd); }
-        fprintf(stderr, "  [boot]   tid %s comm=%-16s wchan=%-20s syscall=[%s]\n", e->d_name, comm, wc, sc);
-    }
-    closedir(d);
-    fprintf(stderr, "  [boot]   (libObj base=0x%lx; user-PC in syscall minus base = libObj offset; futex arg0 = lock addr)\n", base);
-    fflush(stderr);
-}
+#include <time.h>
 
 /* Launcher OSAL command queue id — CONFIRMED 0x94016a (static recovery, no runtime trace).
  * im.elf main disasm: `ldr r0,[0x9dd0]=0x0094016a` precedes both osal_reg_sync_msg_queue_cb
@@ -308,6 +255,36 @@ static void *open_dep(const char *path, int global) {
     else    fprintf(stderr, "  [dep] ok     %s\n", path);
     return h;
 }
+
+#if defined(APPFW_INIT) && defined(PUSHEV_TEST)
+static void report_native_config(void) {
+    const char *lib = "/usr/lib/libObj.so";
+    typedef void *(*get_config_fn)(void);
+    get_config_fn get_app_config = (get_config_fn)resolve_sym(lib, "getConfig");
+    get_config_fn get_model_config = (get_config_fn)resolve_sym(lib, "getModelConfig");
+    void **event_manager_slot = (void **)resolve_sym(lib, "g_pEvtMgr");
+    if (!get_app_config || !get_model_config || !event_manager_slot) {
+        fprintf(stderr, "  [native-config] required libObj symbols unavailable\n");
+        return;
+    }
+
+    void *app = get_app_config();
+    void *model = get_model_config();
+    void *app_model = app ? *(void **)((char *)app + 0x08) : NULL;
+    void *utility = app ? *(void **)((char *)app + 0x10) : NULL;
+    void *model_utility = model ? *(void **)((char *)model + 0x04) : NULL;
+    void *event_manager = *event_manager_slot;
+    void *utility_event = utility ? *(void **)((char *)utility + 0x04) : NULL;
+    int matches = model && model == app_model && utility &&
+                  utility == model_utility && event_manager &&
+                  event_manager == utility_event && utility != event_manager;
+
+    fprintf(stderr, "  [native-config] app=%p model=%p app_model=%p utility=%p model_utility=%p "
+                    "event_manager=%p utility_event=%p aliases=%s\n",
+            app, model, app_model, utility, model_utility,
+            event_manager, utility_event, matches ? "match" : "incomplete");
+}
+#endif
 
 int main(int argc, char **argv) {
     int go = 0, i;
@@ -617,165 +594,6 @@ int main(int argc, char **argv) {
             } else fprintf(stderr, "  [reqexec] requestModelExecute symbol unresolved\n");
         }
 #endif
-#ifdef PUSHEV_TEST
-        {   /* SPEC §7.49.27-41: EVENT REPLAY. The object-create scenario (utility 0x80) is created+registered and
-             * the delivery path works (FUN_003a0cc8 broadcast + scn_sm fire, §7.49.35), but the orchestration
-             * never posts the create->connect->start LIFECYCLE events (§7.49.39), so object-create (and ch53) never
-             * run. Inject that lifecycle directly: read the global event manager g_pEvtMgr (libObj+0xF13B1C, the
-             * broadcast front, §7.49.40/41), construct each lifecycle Event (Event::Event(id,size,flag) @0x7042d5)
-             * and deliver it via AbstractUtilityManager::pushEvent (@0x702849). Event id <-> case: case N == id
-             * N+0x16060005 (§7.49.39) => 0x16060006 create (case1 -> objmgr_tick FUN_003099b0), 0x16060008 connect
-             * (case3), 0x1606000a start (case5). Diadem forced (dword_F13D84=0) so the pump dispatches (§7.49.16),
-             * not deletes. First-attempt caveats (to read against the trace): pushEvent's `this` may be g_pEvtMgr or
-             * hold the utilmgr at an offset; create (case1) no-ops unless the scenario sub-state *(scn+8)==1 and its
-             * pending list (+0x6c) is staged by the two 0x17001001 setup events engine_host does receive (§7.49.36).
-             * brick-0: wrong `this` only crashes this emulator boot. */
-            void *aisym5 = resolve_sym("/usr/lib/libObj.so", "Application_System_Init");
-            typedef void (*evtctor_fn)(void *self, unsigned long id, unsigned char sz, unsigned char fl);
-            /* §7.49.43 fix: pushEvent(utilmgr,ev) is just EventManager::push(*(utilmgr+4),ev,true). g_pEvtMgr IS the
-             * EventManager, so call EventManager::push(g_pEvtMgr, ev, true) DIRECTLY (my earlier pushEvent(g_pEvtMgr)
-             * mis-read *(g_pEvtMgr+4) as the EventManager and delivered nowhere). */
-            typedef void (*empush_fn)(void *evtmgr, void *evt, int broadcast);
-            evtctor_fn evctor = (evtctor_fn)resolve_sym("/usr/lib/libObj.so", "_ZN5EventC1Emhh");
-            empush_fn  empush = (empush_fn) resolve_sym("/usr/lib/libObj.so", "_ZN12EventManager4pushEP5Eventb");
-            if (aisym5 && evctor && empush) {
-                sleep(15); /* §7.49.51: the natural scenario setup reaches state 0xa only ~12.6s in (iter8: my
-                            * 0x1606000b still landed ~3.6s BEFORE the natural 0x17000004). Wait past that. */
-                /* resolve_sym returns the Thumb-bit-set address (odd); MASK it before offsetting, else
-                 * base is off-by-1 and base+OFF reads are misaligned (g_pEvtMgr came back 0xbb4 garbage). */
-                uintptr_t base = ((uintptr_t)aisym5 & ~(uintptr_t)1) - 0x7029e8;
-                volatile unsigned int *gate = (volatile unsigned int *)(base + 0xF13D84);
-                *gate = 0;  /* Diadem: pump dispatches queued events (does not delete) */
-                void *evtmgr = *(void **)(base + 0xF13B1C);  /* g_pEvtMgr (EventManager) */
-                /* §7.49.47: the broadcast path (0xefdddc) was dead — that viewManagerIf/utilmgr singleton is NULL in
-                 * the re-host (appFw init is incomplete, §7.28). Go back to EventManager::push(g_pEvtMgr,ev,true),
-                 * which iter-4 PROVED delivers to the scenario. The miss was the event CLASS: the classifier is
-                 * FUN_0071405c(ev)=*(uint8*)(ev+9), and Event::Event(id,b2,b3) stores b2 at +8 and b3 at +9 — so my
-                 * Event(id,8,0) made every event CLASS-0, and push's class-0 branch only enqueues (no dispatch/wake),
-                 * leaving them for an appFw pump thread that does not loop in the re-host. Construct them CLASS-1
-                 * (Event(id,8,1) -> ev+9==1): push's class-1 branch, with bool=true, calls the dispatch vtable
-                 * (**(code**)(g_pEvtMgr+4))() IMMEDIATELY (exactly as stock does), delivering synchronously without
-                 * the pump thread. Keep the utilmgr read only as a sanity log. */
-                void *utilmgr = *(void **)(base + 0xefdddc);   /* expected NULL in re-host; logged for the record */
-                fprintf(stderr, "  [pushev] base=%p g_pEvtMgr=%p utilmgr=%p(expect nil) evctor=%p empush=%p (Diadem forced, CLASS-1)\n",
-                        (void*)base, evtmgr, utilmgr, (void*)evctor, (void*)empush);
-                if ((uintptr_t)evtmgr < 0x10000) {   /* guard: EventManager not up -> retry once, do not crash */
-                    fprintf(stderr, "  [pushev] g_pEvtMgr=%p invalid (<0x10000); EventManager not up. Retry read +3s...\n", evtmgr);
-                    sleep(3);
-                    evtmgr = *(void **)(base + 0xF13B1C);
-                    fprintf(stderr, "  [pushev] re-read g_pEvtMgr=%p\n", evtmgr);
-                }
-                if ((uintptr_t)evtmgr >= 0x10000) {
-                    /* §7.49.54 DIRECT WALK: §7.49.53 proved bare events cannot pass case1's keyed-ParamList gate, so
-                     * instead replicate case1's object-create BODY directly (handler FUN_00332d34), bypassing the
-                     * ParamList/sub-state/event machinery entirely. case1 does: scn = *(0xefd56c) (the scenario
-                     * singleton, = *DAT_003325d8); set *(scn+0x10)=0xb; FUN_003320be(scn+0x78, scn+0x6c); then walk
-                     * the vector at scn+0x6c (object ptrs populated by ModelConfig::realize) calling FUN_003099b0
-                     * (objmgr_tick) per entry -> FUN_00308728 (node_realize) = engine object creation. */
-                    typedef void (*tick_fn)(void *obj);
-                    typedef void (*move_fn)(void *dst, void *src);
-                    tick_fn objmgr_tick = (tick_fn)(base + 0x3099b0 + 1);   /* FUN_003099b0 (Thumb) */
-                    move_fn stage       = (move_fn)(base + 0x3320be + 1);   /* FUN_003320be (case1 pre-walk) */
-                    /* §7.49.56 RECON: the scenario-ctrl slot *(0xefd56c) was NULL in iter10. Its ONLY creator is
-                     * FUN_00330dfc (sole caller of the ctor FUN_00330ca8), itself called ONLY from FUN_003122e0 —
-                     * the ModelConfig/IMDB model bring-up, which has NO static xref (vtable-dispatched, §7.28) and
-                     * is the init step the re-host skips. Before risking a call into that 14-sub-init function,
-                     * log the ModelConfig singleton (*(0xf100c0), from getModelConfig) and its +4 framework ctx:
-                     * if ModelConfig is populated, calling FUN_003122e0(ModelConfig) becomes viable (next iter). */
-                    void *modelcfg = *(void **)(base + 0xf100c0);           /* getModelConfig() singleton */
-                    void *mc4 = ((uintptr_t)modelcfg >= 0x10000) ? *(void **)((char*)modelcfg + 4) : (void*)0;
-                    fprintf(stderr, "  [recon] ModelConfig(*0xf100c0)=%p  ModelConfig+4(fwctx)=%p  scn-ctrl slot *(0xefd56c)=%p\n",
-                            modelcfg, mc4, *(void **)(base + 0xefd56c));
-                    /* §7.49.59 BOOTSTRAP: build the model layer the re-host's appFw init skipped (§7.49.57-58).
-                     * initializeModelConfig (@0x312260, exported) creates the ModelConfig singleton at *(0xf100c0);
-                     * wire ModelConfig+4 = g_pEvtMgr (the candidate UtilityManager the pump dispatches through —
-                     * regist stores to this+0x14, §7.49.58); FUN_003122e0 (@0x3122e0) runs the 14 sub-inits +
-                     * FUN_00330dfc (scenario-ctrl create -> UtilityManager::regist(*(scn+4),0x80,scn)) + realize.
-                     * If *(0xefd56c) populates afterwards, the DIRECT WALK below has a real object graph to walk.
-                     * Each step is logged so a fault localizes. brick-0 (a wrong UtilityManager only crashes this boot). */
-                    {
-                        typedef void (*init_mc_fn)(void);
-                        typedef void (*bringup_fn)(void *mc);
-                        init_mc_fn init_mc = (init_mc_fn)(base + 0x312260 + 1);   /* initializeModelConfig (Thumb) */
-                        bringup_fn bringup = (bringup_fn)(base + 0x3122e0 + 1);   /* FUN_003122e0 (Thumb) */
-                        if ((uintptr_t)modelcfg < 0x10000) {
-                            /* §7.49.61: iter13 showed initializeModelConfig HANGS. Run it in a watchdog thread;
-                             * if it does not return in 5s, dump every thread's /proc state to pinpoint the block
-                             * (which thread/lock the init is stuck on, and where the appFw thread is). */
-                            bs_install_fault_catcher((unsigned long)base);  /* §7.49.62: name the crash site */
-                            /* §7.49.63 WARM-UP: iter9's event loop called evctor many times (-> operator_new, PLT
-                             * 0xeb34c, the SAME PLT initializeModelConfig uses) and worked; the DIRECT WALK replaced
-                             * that loop, so now NOTHING exercises evctor before the bootstrap. If the re-host's lazy
-                             * PLT resolver is broken for a symbol the appFw thread never bound, initializeModelConfig's
-                             * operator_new is the FIRST use -> crash. Force-resolve it first by constructing one
-                             * throwaway heap Event (evctor internally does operator_new via 0xeb34c). If this succeeds
-                             * and then step1 succeeds, the lazy PLT was the cause; if this itself crashes, the resolver
-                             * is broken even for evctor now (names the real re-host limit). */
-                            /* §7.49.65 GOT PATCH: iter17 (main thread) showed operator_new's PLT jumps to 0x138368
-                             * (garbage) via its GOT slot — the re-host's lazy PLT resolver never bound it (lr was
-                             * libObj+0x312269 = right after initializeModelConfig's blx operator_new). The PLT stub
-                             * @0xeb34c loads pc from GOT slot base+0xe80320 (the "00e80320" ref). Patch that slot to
-                             * libc malloc (void*(size_t), ABI-identical to `operator new(size_t)`) so libObj's
-                             * operator_new resolves to a working allocator; then initializeModelConfig + FUN_003122e0
-                             * can run. Also patch the sibling ref slot (0xf272d8) if it too holds a non-libObj value. */
-                            {
-                                /* §7.49.66: iter18 showed operator_new GOT (+0xe80320) = base+0xb0f68c = libObj's OWN
-                                 * internal operator_new, which is valid code but crashes mid-execution (it chains into
-                                 * a further-unresolved slot). (+0xf272d8 is unrelated data — do not touch it.) Bypass
-                                 * libObj's internal operator_new entirely: force its GOT slot to engine_host's own
-                                 * malloc (ABI-identical to operator new(size_t)). Every libObj allocation then uses a
-                                 * known-good allocator in the same address space. */
-                                void **got_new = (void **)(base + 0xe80320);
-                                void *old = *got_new;
-                                *got_new = (void *)(uintptr_t)malloc;
-                                fprintf(stderr, "  [gotfix] operator_new GOT +0xe80320: %p (libObj+0x%lx) -> malloc %p\n",
-                                        old, (unsigned long)((uintptr_t)old - (uintptr_t)base), (void*)(uintptr_t)malloc); fflush(stderr);
-                            }
-                            fprintf(stderr, "  [boot] step1: ModelConfig NULL -> initializeModelConfig() on MAIN thread\n"); fflush(stderr);
-                            (void)bs_thread; (void)g_bs_fn; (void)g_bs_done; (void)bs_dump_threads;
-                            init_mc();
-                            modelcfg = *(void **)(base + 0xf100c0);
-                            fprintf(stderr, "  [boot] step1 OK: ModelConfig=%p\n", modelcfg); fflush(stderr);
-                        }
-                        if ((uintptr_t)modelcfg >= 0x10000) {
-                            void *um = *(void **)(base + 0xF13B1C);   /* g_pEvtMgr = candidate UtilityManager */
-                            *(void **)((char*)modelcfg + 4) = um;     /* wire framework ctx (§7.49.58) */
-                            fprintf(stderr, "  [boot] step2 OK: wired ModelConfig+4=g_pEvtMgr=%p\n", um); fflush(stderr);
-                            fprintf(stderr, "  [boot] step3: calling FUN_003122e0(mc)\n"); fflush(stderr);
-                            bringup(modelcfg);
-                            fprintf(stderr, "  [boot] step3 OK: FUN_003122e0 returned; scn-ctrl slot *(0xefd56c)=%p (non-nil => graph up)\n",
-                                    *(void **)(base + 0xefd56c)); fflush(stderr);
-                        } else { fprintf(stderr, "  [boot] step1 FAILED: ModelConfig still NULL; abort bootstrap\n"); fflush(stderr); }
-                    }
-                    void *scn = *(void **)(base + 0xefd56c);                /* scenario singleton (*DAT_003325d8) */
-                    fprintf(stderr, "  [dwalk] scn=%p objmgr_tick=%p stage=%p\n", scn, (void*)objmgr_tick, (void*)stage);
-                    if ((uintptr_t)scn >= 0x10000) {
-                        int **list = (int **)((char*)scn + 0x6c);   /* std::vector<void*>: [0]=begin [1]=end */
-                        char *begin = (char*)list[0], *end = (char*)list[1];
-                        int n = (begin && end && end >= begin) ? (int)((end - begin) >> 2) : -1;
-                        fprintf(stderr, "  [dwalk] pending @scn+0x6c: begin=%p end=%p count=%d\n", (void*)begin, (void*)end, n);
-                        if (n > 0 && n < 256) {
-                            *(volatile int *)((char*)scn + 0x10) = 0xb;      /* case1: scenario state -> 0xb */
-                            stage((char*)scn + 0x78, (char*)scn + 0x6c);     /* case1 pre-walk staging */
-                            begin = (char*)list[0]; end = (char*)list[1];    /* re-read (stage may move it) */
-                            n = (begin && end && end >= begin) ? (int)((end - begin) >> 2) : 0;
-                            fprintf(stderr, "  [dwalk] after stage: count=%d; walking objmgr_tick each\n", n);
-                            int i;
-                            for (i = 0; i < n && i < 256; i++) {
-                                void *obj = ((void **)list[0])[i];
-                                fprintf(stderr, "  [dwalk] objmgr_tick(obj[%d]=%p)\n", i, obj);
-                                if ((uintptr_t)obj >= 0x10000) objmgr_tick(obj);
-                                usleep(100000);
-                            }
-                            fprintf(stderr, "  [dwalk] walk done (%d objects ticked)\n", n);
-                        } else fprintf(stderr, "  [dwalk] pending list empty/insane (n=%d) — realize did not stage it; topology events needed\n", n);
-                    } else fprintf(stderr, "  [dwalk] scenario singleton (*0xefd56c) invalid=%p\n", scn);
-                    (void)evctor; (void)empush;
-                    sleep(3);  /* let node_realize -> Obj*_Create -> ch53 settle */
-                } else fprintf(stderr, "  [dwalk] g_pEvtMgr/libObj still invalid (%p) after retry\n", evtmgr);
-            } else fprintf(stderr, "  [pushev] unresolved ai=%p evctor=%p empush=%p\n", aisym5, (void*)evctor, (void*)empush);
-        }
-#endif
 #elif defined(FIRSTVIEW_KEY)
         {   /* step 9: open the first view (exported symbol; mangled name is mandatory). openView is
              * effectively STATIC — its real ABI is (r0=name, r1=variant), NO `this` (it pushes to the
@@ -794,9 +612,21 @@ int main(int argc, char **argv) {
 #endif
 
         fprintf(stderr, "engine_host: OSAL loop on q=%#x (step 8). stop=/android/a5k/stop\n", (unsigned)LAUNCHER_Q);
+#if defined(APPFW_INIT) && defined(PUSHEV_TEST)
+        /* Read native state after startup without delaying launcher queue service. */
+        struct timespec now;
+        int report_pending = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+        time_t report_at = report_pending ? now.tv_sec + 15 : 0;
+#endif
         for (;;) {
             if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
             if (rcv(LAUNCHER_Q, mbuf, 1000) == 0 && freem) freem(mbuf);   /* 1s tmo; free handled msg */
+#if defined(APPFW_INIT) && defined(PUSHEV_TEST)
+            if (report_pending && clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= report_at) {
+                report_native_config();
+                report_pending = 0;
+            }
+#endif
         }
     } else {
         fprintf(stderr, "engine_host: stack up (--go). OSAL loop skipped (LAUNCHER_Q=0); set -DLAUNCHER_Q=0x94016a.\n");
