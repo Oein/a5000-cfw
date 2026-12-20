@@ -15,9 +15,12 @@
 #      PLAY shows a picture (the display buffer VPH ch51 reads is lit), half press = shooting
 #   and that the guest shell is alive at the end.
 #
-# Usage: tools/a5k_regress.sh [-n CYCLES] [-m mttcg|det] [-q QEMU] [-s SD.img] [-c] [-k]
+# Usage: tools/a5k_regress.sh [-n CYCLES] [-m mttcg|det] [-q QEMU] [-s SD.img] [-b SECONDS] [-c] [-k]
 #   -m det   = deterministic SMP mode, A5K_DET=1 (default; docs/RE/emulator/RE_EMULATOR_FIDELITY.md
 #              section 4); -m mttcg = the multi-threaded TCG mode
+#   -b       = seconds to wait for panel readiness after the first shell response.
+#              Overrides A5K_PANEL_TIMEOUT (default 180). Use a positive
+#              decimal integer up to 999999999.
 #   -k       = keep the work dir (NAND clone, logs, screendumps)
 # Env: MONP / SHP / USBP ports (default 55780 / 55781 / 55782), A5K_FW (firmware dir),
 #      NAND (clean NAND, default state/a5000_clean.nand), PMCA (Sony-PMCA-RE checkout),
@@ -29,8 +32,15 @@
 set -u
 E="$(cd "$(dirname "$0")/.." && pwd)"; R="$(cd "$E/../.." && pwd)"
 N=5; MODE=det; QEMU="${A5K_QEMU:-$E/qemu/build-linux-fid/qemu-system-arm}"; SD=""; KEEP=0; CAP=0
-while getopts "n:m:q:s:ck" o; do case $o in
-  n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; c) CAP=1;; k) KEEP=1;; *) exit 64;; esac; done
+PANEL_TIMEOUT=${A5K_PANEL_TIMEOUT-180}
+while getopts "n:m:q:s:b:ck" o; do case $o in
+  n) N=$OPTARG;; m) MODE=$OPTARG;; q) QEMU=$OPTARG;; s) SD=$OPTARG;; b) PANEL_TIMEOUT=$OPTARG;;
+  c) CAP=1;; k) KEEP=1;; *) exit 64;; esac; done
+if [[ ! "$PANEL_TIMEOUT" =~ ^[0-9]{1,9}$ ]] || (( 10#$PANEL_TIMEOUT == 0 )); then
+  echo "panel timeout (-b or A5K_PANEL_TIMEOUT) must be a positive decimal integer up to 999999999" >&2
+  exit 64
+fi
+PANEL_TIMEOUT=$((10#$PANEL_TIMEOUT))
 [ $CAP = 1 ] && [ -z "$SD" ] && { echo "-c needs -s SD.img"; exit 64; }
 if [ $CAP = 1 ]; then
   export A5K_LENS="${A5K_LENS:-ekit}"
@@ -265,9 +275,11 @@ echo "a5k_regress: mode $MODE, $N APO cycles, qemu $QEMU, work $W"
 if shell_up 300; then ok "boot: shell answers at $(el)s"; else bad "boot: no shell in 300 s"; shell_diag boot; finish; fi
 # Stock boot screens are 0.3–1.6% lit. Require two readable, lit samples
 # five seconds apart before driving keys, with time for a loaded host.
-panel_deadline=$((SECONDS + 180)); panel_ready=0; lit_samples=0
+panel_deadline=$((SECONDS + PANEL_TIMEOUT)); panel_ready=0; lit_samples=0
 last_panel=unavailable
-sleep 40
+panel_grace=$((PANEL_TIMEOUT / 2))
+(( panel_grace > 40 )) && panel_grace=40
+sleep "$panel_grace"
 while (( SECONDS < panel_deadline )); do
   remaining=$((panel_deadline - SECONDS))
   (( remaining > 0 )) || break
@@ -291,7 +303,7 @@ while (( SECONDS < panel_deadline )); do
   (( remaining > 0 )) && sleep "$remaining"
 done
 if [ "$panel_ready" = 0 ]; then
-  bad "boot: panel not ready in 180 s after shell (last readable frame: $last_panel)"
+  bad "boot: panel not ready in $PANEL_TIMEOUT s after shell (last readable frame: $last_panel)"
   finish
 fi
 ok "boot: panel not black ($nz0 lit)"
