@@ -1354,6 +1354,16 @@ JPEG and its embedded thumbnail decoded successfully. Its original
 media, FAT mirrors and guarded NAND hash matched through suspension
 and quit.
 
+The alternate `jpeg-pipeline` source also lacks a verified native
+effect plane. Its APL/VFX path transports a modeled grayscale atlas,
+and `ccnr_still_collect()` exports luma before SPICA. SPICA models job
+completion and interrupts. Its image output is unmodeled. Native
+strip encode uses `+0x34 = 0x65000000` for the SPICA stream, so that
+value cannot be read as a DDR frame pointer. The sort HLE supplies
+its own scan pixels. A rendering test must first identify a capture
+plane with a measured Off versus High Contrast Mono difference
+before JPEG, with a color reference in the Off capture.
+
 The patched binary (`225ab747…`) also completed the stock default-scene
 regression with zero failures in 345 seconds. The run covered a HOT
 wake, MTP, SD removal and reinsertion, two JPEG/ARW pairs and playback.
