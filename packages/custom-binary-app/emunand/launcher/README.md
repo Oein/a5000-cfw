@@ -196,9 +196,11 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    off" message (only possible with a foreign module build).
 5. Mount `/setting` again (now served from the card image) and `insmod` the one-shot reload.
    Success is the `a5k_bkreload: reloaded from file` kernel-log line. The launcher then writes
-   the tmpfs marker `/android/a5k/bkreload.done`. If the reloaded (card) settings hold a USB
-   Connection other than MTP, it writes MTP (`bk.elf w 0107001F 03`; this lands in the card's
-   settings only) and logs it.
+   the tmpfs marker `/android/a5k/bkreload.done` after confirming the reloaded USB Connection
+   is MTP or PC Remote. Other values trigger an MTP write and readback (`bk.elf w 0107001F 03`
+   affects the card-backed settings). The launcher exits 2 if it cannot confirm the correction.
+   Reruns with a resident guard also require a verified MTP or PC Remote setting before
+   continuing to resync and payload loading.
 5b. **Engine resync.** `im.elf` built its setting models from the internal NAND at boot, so after
    the reload the camera still shows the NAND values, and the next setting change (stock menu or
    ours) would store some of them back over the card values (docs/RE/settings/0005 §3). The

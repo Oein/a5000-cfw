@@ -29,8 +29,8 @@
 #   USB (docs/RE/usb/0002): in USB Connection "Mass Storage" or "Auto" the camera hands the card
 #   to a computer as a block device while the guard keeps writing its extents underneath; a
 #   computer that deletes A5K/ files or formats the card makes the guard write over other files.
-#   Part 1 therefore refuses to start unless USB Connection (Backup 0x0107001F) is MTP (03) on the
-#   camera, and after the reload sets it to MTP in the card's settings too (only the card copy).
+#   Part 1 requires MTP (03) or PC Remote (04) in the camera's settings. After reload it keeps
+#   either safe mode, or switches the card-backed settings to MTP before continuing.
 #   5a. ownership checker (docs/RE/boot/0028): `a5kstore watch` is started (it daemonizes) with
 #      the two extents just resolved. Through /proc/a5k_emunand it re-resolves both files through
 #      the card's file system whenever the card comes back (the guard writes nothing until it
@@ -315,7 +315,7 @@ case "$u" in
 03|04) ;;
 *)
     if $BK w 0107001F 03 >/dev/null 2>&1 && [ "$(usbmode)" = 03 ]; then log "USB Connection was '$u' in the card's settings: set to MTP for this session (card copy only)"
-    else log "*** USB Connection is '$u' in the card's settings and could not be set to MTP: do NOT connect a computer during this session ***"; fi
+    else loud "Reloaded USB mode is unsafe or unverified and could not be set to MTP. Disconnect USB and power-cycle"; fi
     ;;
 esac
 PID2=$(imelf) || loud "im.elf vanished"
@@ -388,6 +388,10 @@ resync() {
 
 if [ $DO_EMU = 1 ]; then
     if $B grep -q "^$MOD " /proc/modules 2>/dev/null; then
+        case "$(usbmode)" in
+            03|04) ;;
+            *) loud "Resident guard USB mode is unsafe or unverified. Disconnect USB and power-cycle" ;;
+        esac
         log "emuNAND: guard already loaded -- part 1 skipped"; EMU=already
         [ -f "$RUN/bkreload.done" ] && { [ -f "$RUN/resync.done" ] && RSYNC=ok || resync; }
         T=$RUN/a5kstore; [ -x "$T" ] && watcher
