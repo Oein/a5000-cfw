@@ -7532,6 +7532,37 @@ and media integrity. It records two host timeout outcomes
 under load. Evidence is in
 `state/recovery/goal-rung2-lifecycle-current/`.
 
+#### 7.49.155 — Enlarge the selected still from the replacement Gallery
+
+The combined host `e3fb2ee1d6834e8221156f90b03cd72b` launched with
+the current Gallery UI `bad12c5c60d3…` on the pre-enrolled FAT32
+fixture and QEMU `8928368`. The first staging attempt on `567fceb`
+stopped before the native SD gate and preserved both image hashes.
+On the second boot the UART command timed out after the SD gate.
+Reconnecting found the guard UP with its watcher ready and the
+staged UI running. The NAND hash still matched its pre-boot value.
+
+Physical Gallery controls selected older still `100-6486`, shown at
+6/6 in the custom view across two DCF folders and a movie folder.
+Physical Tele opened native Enlarge at the requested folder/item
+`1/1`, which the handoff independently read back and matched.
+The native checker measured 48 × 32 pixels at entry and 74 × 49
+after the next Tele input. Right and Down moved the corresponding
+edge positions at the same scale. Wide then reduced the spacing
+to 51 × 33 pixels. The retained stock/Card CFW results used
+another still and show the same change of scale and position.
+MENU returned to native single playback of the exact `100-6486`
+file at 1/5. PLAY returned to the shooting controls.
+
+Before power-off the guard had its original nonce, both dirty
+counts at zero and idle USB and Format state. Physical lever
+OFF reached native suspension and the NOHOT DDR drop.
+NAND matched the pre-boot hash at guard-up, suspend and quit.
+All 12 media payloads matched by path, size and SHA-256.
+Both FAT copies and guard headers validated and the overlay
+flush marker was clear. Evidence is in
+`state/recovery/goal-rung2-native-enlarge/`.
+
 #### 7.49.156 — Stock HOT physical-row boundary
 
 A source-matched stock QEMU repeat mapped 15 ordinary p4 rows

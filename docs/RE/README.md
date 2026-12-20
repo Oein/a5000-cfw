@@ -5,6 +5,9 @@ The goal is to replace the a5000's stock UI with a better custom UI while preser
 
 Confidence notation: `observed` (observed on the device) · `derived` (statically derived from binaries) · `inferred` (estimated).
 
+The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
+verifies native zoom and return to the selected earlier still.
+
 The [stock HOT physical-row trace](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
 maps NAND demand before final SD disk registration.
 
