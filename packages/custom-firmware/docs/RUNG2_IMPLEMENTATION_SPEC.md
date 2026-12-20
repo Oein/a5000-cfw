@@ -5291,3 +5291,33 @@ The CaptureID provider was never queried in this sole-owner arm.
 NAND and SD hashes matched their before-run values after sole-owner quit.
 The retained `*-objcntmgr-start` and `*-objcntmgr-captureid` traces are
 under `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.106 InfraDatabase begins before its MprCtrl prerequisite in the sole owner (2026-12-20)
+
+The paired §7.49.105 configuration was traced through
+`InfraDatabase_Init`. Both arms registered the same native provider
+callback `libObj+0x69ea51` on `0x37807c`. The native registration
+returned 0 and both arms constructed InfraDatabaseCore. The first
+observed difference is the core state observed at `+0x69d6ea`. Stock
+returned 1, entered post-init at `+0x69d6fe`, and registered the
+remaining handlers. Sole-owner returned 0 and took the early return.
+Sole-owner still entered the database callback for the native ObjCntMgr
+request before its response lookup returned null.
+
+The core state getter at `+0x686d84` reads the word at core offset
+`+0x10`. The native core constructor checks MprWrap at
+`+0x686c22` and skips the state write at `+0x686c9c` if the wrapper
+state is 0. MprWrap reads the same `MprCtrl::mp_eventSwitcher`
+singleton used by the Salvage constructor (§7.49.103), through the
+getter at `+0x6c87e0`. Its null branch leaves wrapper state 0. Its
+non-null branch registers its instance and callback list and sets
+state 1 at `+0x6c8bf8`. The stock stage-i sequence initializes
+MprCtrl before InfraDatabase. The tested sole-owner host's actual order
+placed InfraDatabase before MprCtrl.
+
+The database callback checks that the subsystem state at
+`libObj+0xef5b90` equals 2 before decoding and dispatching commands.
+The observed registration success therefore does not establish
+availability of the database reply. The paired evidence is retained in
+`*-objcntmgr-db` under `state/recovery/goal-rung2-bind-now/`.
+The sole-owner NAND and SD hashes matched after quit.
