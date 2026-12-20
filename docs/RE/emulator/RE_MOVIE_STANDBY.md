@@ -606,6 +606,21 @@ with value 1 for `0xF3850500`. Physical lever OFF reached native
 suspension. Artifacts are in
 `packages/emulator/state/recovery/goal-movie-apl-route/`.
 
+A paired guarded-replacement standby replay used combined ARM host
+`e3fb2ee1d6834e8221156f90b03cd72b` and confirmed function mode 14.
+The caller's stage wait expired after 150 seconds under host load.
+A subsequent read found native continuation receipt status 0, the
+running UI and an active guard before physical mode selection. The
+filtered trace paired 214 complete APL starts with input type 3,
+selector 2 and the translated destinations `0x1D800000` and
+`0x1DA00000` (107 each). The separate VPH sample in this run still
+referenced the preceding still descriptor. The run verifies the APL
+job route without a new Movie scanout frame. Guard-up, suspend and
+post-quit NAND hashes matched the baseline, all 12 existing media
+payloads were identical, and both FAT copies, guard headers and the
+overlay flush marker passed. Artifacts are in
+`packages/emulator/state/recovery/goal-movie-apl-guarded/`.
+
 This establishes the native Movie APL submission from SPICA's
 selector to the panel/encoder allocation. A complete modeled
 transfer still needs a source for SPICA selector 1 and the Movie
