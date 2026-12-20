@@ -1446,9 +1446,29 @@ seed files matched their sources. `_DSC6488.JPG` (Mono) and
 at 2736 × 1536, with identical RGB and MakerNote `0x200E` values 13
 and 0 respectively. The supplied RGB fixture still feeds the JPEG
 encoder, so this replay establishes selection through capture settings.
-The consumer of the per-shot selector and its output plane remain
+The rendering consumer of the per-shot selector and its output plane remain
 unidentified. Traces, field reads and the offline audit are under
 `state/recovery/goal-s22-native-effect-route/`.
+
+#### Per-shot selector read
+
+One further stock Mono capture on the same `225ab747…` build
+watched ARM reads of the three selector fields. The observer
+recorded menu values through `07` in the template and applied
+state. During a physical shutter release, CPU 2 at `0x4384b9e0`
+read `07` from per-shot field `0x43dbdc68`. In the native
+helper at `0x4384b984`, that load reads input offset `+0xa4`
+and the next instruction copies the word to output `+0x50`.
+The same helper also copies adjacent variant fields into that
+record. This was the only observed read of the per-shot selector
+address in the pass. The copies into that record give a consumer
+boundary; the plane used to render the effect remains open.
+
+The resulting Fine S JPEG decoded strictly at 2736 × 1536 and
+contained MakerNote `0x200E = 13`. The physical lever reached
+factor-7 suspend with DDR retained. The four seeded files matched
+and both FAT32 copies agreed after quit. Local probe, JPEG and
+settings traces are under `state/recovery/goal-emure-s22-artfilter/`.
 
 ## 10. Auto HDR exposure and RAW transport
 
