@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -36,10 +37,15 @@ int readGuardLine(char *line, int size) {
 int watcherPid() {
     FILE *f = fopen("/android/a5k/watch.pid", "r");
     if (!f) return -1;
-    int pid = -1;
-    if (fscanf(f, "%d", &pid) != 1 || pid <= 1) pid = -1;
+    char line[32];
+    bool read = fgets(line, sizeof line, f) && fgetc(f) == EOF && !ferror(f);
     fclose(f);
-    return pid;
+    if (!read || line[0] < '0' || line[0] > '9') return -1;
+    char *end;
+    errno = 0;
+    long pid = strtol(line, &end, 10);
+    if (errno || pid <= 1 || pid > INT_MAX || (*end && strcmp(end, "\n"))) return -1;
+    return (int)pid;
 }
 
 unsigned long nowMs() {
@@ -137,8 +143,11 @@ bool stockFormatReady() {
     char line[512];
     const int rc = readGuardLine(line, sizeof line);
     if (rc == -ENOENT) return !guardLoaded() && access(RESYNC_RELOAD_MARKER, F_OK) != 0;
-    if (rc != 0 || strncmp(line, "state=DETACHED ", 15) ||
-        !strstr(line, " format=ready ")) return false;
+    if (rc != 0 || strncmp(line, "state=DETACHED ", 15) || !strchr(line, '\n')) return false;
+    const char *reason = strstr(line, " why=");
+    const char ready[] = " format=ready";
+    if (!reason || reason - line < (int)(sizeof ready - 1) ||
+        memcmp(reason - (sizeof ready - 1), ready, sizeof ready - 1)) return false;
     const int pid = watcherPid();
     return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH;
 }
