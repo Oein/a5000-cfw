@@ -7793,3 +7793,45 @@ All six still payloads and four AVF_INFO payloads matched their
 preboot paths, sizes and SHA-256 digests. Both FAT mirrors, both
 guard headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-orientation/`.
+
+#### 7.49.164 — Same-card return after a rejected mechanical OFF
+
+Two disposable copies of the §7.49.161 pre-enrolled card and bare
+NAND ran the same ARM host `e3fb2ee1…` and CEC QEMU build. In the
+refusal arm the native block disk departed, the guard entered
+`AWAY`, and actual lever OFF produced the rejected `7/27` request.
+HMP subsequently showed the original SD backing present with the
+tray closed. At 91.582 guest seconds from removal the native
+`mmca10` disk was still absent and the original guard nonce
+still reported `AWAY`, with `back=0 vtok=0 vok=0`.
+
+An ordinary physical lever ON while the VM ran did not recover card
+ownership. About 30 guest seconds later the watcher marked the card
+`DETACHED` with reason `card away longer than the timeout`. The
+panel showed `CARD AWAY` followed by `CARD DETACHED`; neither had an
+active scene beneath the shooting OSD. The VM and shell still
+answered. The test did not send a second OFF, force a mount, or
+manually publish a return token. NAND matched its guard-up and
+preboot digests at quit, and all twelve ordinary media files,
+both FAT copies, both headers and the clear flush marker passed.
+
+In the matched arm no OFF occurred before reinserting the same
+card. The original backing reappeared in HMP, but the shell stopped
+returning commands. After 13 retries over roughly three host
+minutes the VM still ran and its LCD channel had a populated
+descriptor. That establishes no live guard return or permissible
+OFF. HMP quit preserved NAND, all twelve media payloads, both
+FAT copies, both headers and the clear flush marker.
+
+The replacement worker explicitly enters `FAILED` after rejecting
+a launcher-source `INACT` in `ACTIVE`. Registration can only arm
+the worker from `WAITING_FOR_ARM`. Stock UPM's state-18
+`k_upm_off_factor_handler_inacting_im` accepts matching phase-1
+`0x920144` as the next completion. The factor-remove command
+`0x920142` does not leave state 18. The native cancellation
+handshake instead belongs to earlier app-inactivation state 17.
+These are passive ABI observations. The reproduced refusal arm
+never recovered the SD disk and so does not exercise any second
+shutdown request. Artifacts are in
+`state/recovery/goal-rung2-lever-away-return/` and
+`state/recovery/goal-rung2-lever-after-verified-return/`.
