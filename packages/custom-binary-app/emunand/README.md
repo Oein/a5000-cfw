@@ -46,6 +46,7 @@ Static ARM tool that prepares/locates the store extent (boot/0017 §3):
 | `find <part-dev> <path>` | read-only exFAT walk; prints the file's first LBA, size, every extent if fragmented, and `ok=` plus `store_*` for the first extent long enough (1179656 sectors) |
 | `free <part-dev>` | read-only allocation-bitmap view: free clusters and the free runs long enough for the store (fill the small holes with temporary files first if the card is fragmented) |
 | `dump <dev> <lba> <nbytes>` | raw read to stdout (verification) |
+| `dump-direct <dev> <lba> <nbytes>` | read-only raw dump at a 512-byte LBA. Requires `O_DIRECT` and fails on unsupported or incomplete reads. Check the exit status before using the output. |
 | `hdr <file> <abs-lba> [<file-offset> <run-sectors>]` | writes the `A5KEMUNAND01` header through the existing file (never creates it) |
 | `lovl <file> <abs-lba> <file-offset> <start> <nsect>` | writes the `A5KLOVL01` header of a logical-overlay partition image (boot/0019) |
 | `patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>]` | writes the extent's absolute LBA into the module's `A5KCFG01` config word |

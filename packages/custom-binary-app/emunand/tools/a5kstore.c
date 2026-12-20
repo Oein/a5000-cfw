@@ -9,6 +9,7 @@
  *                                           partition, length, contiguity (NoFatChain)
  *   a5kstore dump  <dev> <lba> <nbytes>     raw read to stdout (pipe to md5sum to prove that
  *                                           the LBA really is the file)
+ *   a5kstore dump-direct <dev> <lba> <nbytes>  read-only, O_DIRECT required
  *   a5kstore hdr   <file> <abs-lba>         write the A5KEMUNAND01 header into the FILE's
  *                                           first sector, through the filesystem
  *   a5kstore patch <ko> <abs-lba>           set the A5KCFG01 config word in a .ko copy
@@ -189,14 +190,28 @@ static int cmd_free(const char *dev)
     printf("clusters=%u free=%u longest_free_run=%u need_clusters=%u cluster_bytes=%u\n", nclus, freec, longest, need_cl, spc_bytes);
     return 0;
 }
-static int cmd_dump(const char *dev, uint64_t lba, uint64_t n)
+static int cmd_dump(const char *dev, uint64_t lba, uint64_t n, int uncached)
 {
     static uint8_t b[65536];
-    if ((fd = open(dev, O_RDONLY)) < 0) { perror(dev); return 1; }
+    if ((fd = open(dev, O_RDONLY | (uncached ? O_DIRECT : 0))) < 0) { perror(dev); return 1; }
+    direct = uncached;
     while (n) { size_t k = n > sizeof b ? sizeof b : (size_t)n;
         if (rd(lba * 512, b, k)) { perror("read"); return 1; }
         if (write(1, b, k) != (ssize_t)k) return 1; lba += k / 512; n -= k; }
     return 0;
+}
+static int cmd_dump_direct(const char *dev, const char *sector, const char *length)
+{
+    char *end;
+    uint64_t lba, n;
+    errno = 0;
+    if (*sector < '0' || *sector > '9') return 64;
+    lba = strtoull(sector, &end, 0);
+    if (errno || *end || lba > (INT64_MAX / 512)) return 64;
+    if (*length < '0' || *length > '9') return 64;
+    n = strtoull(length, &end, 0);
+    if (errno || *end || !n || n > INT64_MAX - 511 - lba * 512) return 64;
+    return cmd_dump(dev, lba, n, 1);
 }
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static int cmd_hdr(const char *file, uint32_t lba, uint64_t off, uint32_t run_sect)
@@ -672,7 +687,8 @@ int main(int c, char **v)
     if (c == 6 && !strcmp(v[1], "fput"))
         return cmd_fput(v[2], strtoull(v[3], 0, 0), v[4], strtoull(v[5], 0, 0));
     if (c == 4 && !strcmp(v[1], "find"))  return cmd_find(v[2], v[3]);
-    if (c == 5 && !strcmp(v[1], "dump"))  return cmd_dump(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0));
+    if (c == 5 && !strcmp(v[1], "dump"))  return cmd_dump(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0), 0);
+    if (c == 5 && !strcmp(v[1], "dump-direct")) return cmd_dump_direct(v[2], v[3], v[4]);
     if (c == 3 && !strcmp(v[1], "free"))  return cmd_free(v[2]);
     if ((c == 4 || c == 6) && !strcmp(v[1], "hdr"))
         return cmd_hdr(v[2], (uint32_t)strtoul(v[3], 0, 0), c == 6 ? strtoull(v[4], 0, 0) : 0, c == 6 ? (uint32_t)strtoul(v[5], 0, 0) : 0);
@@ -681,6 +697,6 @@ int main(int c, char **v)
         return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 1, (uint32_t)strtoul(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
     if (c == 7 && !strcmp(v[1], "lovl"))
         return cmd_lovl(v[2], (uint32_t)strtoul(v[3], 0, 0), strtoull(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
+    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | dump-direct <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
     return 64;
 }
