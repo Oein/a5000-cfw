@@ -27,7 +27,7 @@
  *   a5kstore vhdr <dev> <abs-lba> lovl <start> <nsect>     verify the A5KLOVL01 header
  *                                           exit 0 valid, 3 no magic (absent), 1 mismatch/error
  *   a5kstore usb-backup <disk> <nonce> <store-lba> <store-sectors> <image-lba> <image-sectors>
- *                                           read the USB Connection byte from a verified FAT32 card
+ *                                           read the USB Connection byte from a verified FAT32 or exFAT card
  *   a5kstore vimg <dev> <abs-lba> <src> <nsect>            raw sectors == first nsect of src?
  *                                           exit 0 identical, 1 different/error
  *   a5kstore fput <file> <file-offset> <src> <nbytes>      copy nbytes of src INTO an existing
@@ -640,6 +640,212 @@ static int usb_extent(const char *path, uint32_t lba, uint32_t sectors)
            r.lba == lba && r.sectors == sectors;
 }
 
+/* The verified SDXC layout has one FAT, a one-cluster root and bitmap,
+ * and NoFatChain streams for A5K and both files. */
+struct usb_exfat {
+    uint64_t base;
+    uint32_t fat, heap, clusters, root, spc;
+};
+
+static uint32_t exfat_rotate_add(uint32_t sum, uint8_t byte)
+{
+    return ((sum >> 1) | (sum << 31)) + byte;
+}
+
+static int usb_exfat_boot(struct usb_exfat *vol, uint32_t part_sectors)
+{
+    uint8_t primary[12 * 512], copy[12 * 512];
+    const uint8_t *region;
+    uint64_t total;
+    unsigned n, i;
+    if (rd(vol->base, primary, sizeof primary) || rd(vol->base + sizeof primary, copy, sizeof copy) ||
+        memcmp(primary + 64, copy + 64, 42))
+        return 0;
+    for (n = 0; n < 2; n++) {
+        uint32_t sum = 0;
+        region = n ? copy : primary;
+        if (memcmp(region + 3, "EXFAT   ", 8) || le16(region + 510) != 0xaa55 ||
+            le16(region + 104) != 0x100 || (le16(region + 106) & 5) ||
+            region[108] != 9 || region[109] > 8 || region[110] != 1)
+            return 0;
+        for (i = 0; i < 11 * 512; i++)
+            if (i != 106 && i != 107 && i != 112) sum = exfat_rotate_add(sum, region[i]);
+        for (; i < 12 * 512; i += 4)
+            if (le32(region + i) != sum) return 0;
+    }
+    if (primary[109] != copy[109] || le64(primary + 64) != vol->base / 512) return 0;
+    total = le64(primary + 72);
+    vol->fat = le32(primary + 80);
+    vol->heap = le32(primary + 88);
+    vol->clusters = le32(primary + 92);
+    vol->root = le32(primary + 96);
+    vol->spc = 1u << primary[109];
+    return total && total <= UINT32_MAX && (!vol->base || total <= part_sectors) &&
+           vol->fat >= 24 && le32(primary + 84) &&
+           (uint64_t)vol->fat + le32(primary + 84) <= vol->heap &&
+           (uint64_t)vol->clusters + 2 <= (uint64_t)le32(primary + 84) * 128 &&
+           (uint64_t)vol->heap + (uint64_t)vol->clusters * vol->spc <= total &&
+           vol->root >= 2 && (uint64_t)vol->root < (uint64_t)vol->clusters + 2;
+}
+
+static uint32_t usb_exfat_lba(const struct usb_exfat *vol, uint32_t cluster)
+{
+    return vol->heap + (cluster - 2) * vol->spc;
+}
+
+static int usb_exfat_eoc(const struct usb_exfat *vol, uint32_t cluster)
+{
+    uint8_t entry[4];
+    return !rd(vol->base + (uint64_t)vol->fat * 512 + (uint64_t)cluster * 4,
+               entry, sizeof entry) && le32(entry) == UINT32_MAX;
+}
+
+static int usb_exfat_set(const uint8_t *entry, const char *name, uint32_t *cluster,
+                         uint64_t *length, int directory)
+{
+    const uint8_t *stream = entry + 32, *chars = entry + 64;
+    unsigned i, count = strlen(name);
+    uint16_t sum = 0, hash = 0;
+    if (entry[1] < 2 || stream[0] != 0xc0 || stream[3] != count || chars[0] != 0xc1) return 0;
+    for (i = 0; i < count; i++) {
+        uint32_t c = le16(chars + 2 + i * 2);
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (c != (unsigned char)name[i]) return 0;
+        hash = (uint16_t)(((hash >> 1) | (hash << 15)) + c);
+        hash = (uint16_t)((hash >> 1) | (hash << 15));
+    }
+    if (entry[1] != 2 || stream[1] != 3 || !!(entry[4] & 0x10) != directory ||
+        le16(stream + 4) != hash || le64(stream + 8) != le64(stream + 24))
+        return -1;
+    for (i = 0; i < 96; i++)
+        if (i != 2 && i != 3) sum = (uint16_t)(((sum >> 1) | (sum << 15)) + entry[i]);
+    if (sum != le16(entry + 2)) return -1;
+    *cluster = le32(stream + 20);
+    *length = le64(stream + 24);
+    return 1;
+}
+
+static int usb_exfat_find(const uint8_t *dir, unsigned bytes, const char *name, int directory,
+                          uint32_t *cluster, uint64_t *length)
+{
+    unsigned at;
+    int found = 0;
+    for (at = 0; at < bytes && dir[at]; at += 32) {
+        const uint8_t *entry = dir + at;
+        if (entry[0] == 0x85) {
+            unsigned size = 32u * (entry[1] + 1);
+            int match;
+            if (size > bytes - at) return 0;
+            match = usb_exfat_set(entry, name, cluster, length, directory);
+            if (match < 0 || (match && found)) return 0;
+            if (match) found = 1;
+            at += size - 32;
+        }
+    }
+    return found;
+}
+
+static int usb_exfat_allocated(const struct usb_exfat *vol, const uint8_t *bitmap,
+                               uint32_t cluster, uint64_t length)
+{
+    uint64_t first, end, i, cluster_bytes = vol->spc * 512;
+    if (cluster < 2 || !length || length > (uint64_t)vol->clusters * cluster_bytes) return 0;
+    first = cluster - 2;
+    end = first + (length + cluster_bytes - 1) / cluster_bytes;
+    if (end > vol->clusters) return 0;
+    for (i = first; i < end; i++)
+        if (!(bitmap[i / 8] & (1u << (i % 8)))) return 0;
+    return 1;
+}
+
+static int usb_exfat_extents(struct usb_exfat *vol, uint32_t partition, const uint32_t *pos)
+{
+    static const char *const names[] = {"EMUNAND.BIN", "SETTING.IMG"};
+    uint8_t *dir = NULL, *bitmap = NULL;
+    uint32_t dir_size, a5k, bit_cluster = 0, upcase = 0, i, sum = 0;
+    uint64_t length, bit_length = 0, upcase_length = 0;
+    int ok = 0;
+    if (!usb_exfat_boot(vol, partition) || !usb_exfat_eoc(vol, vol->root)) return 0;
+    dir_size = vol->spc * 512;
+    dir = malloc(dir_size);
+    if (!dir || rd(vol->base + (uint64_t)usb_exfat_lba(vol, vol->root) * 512, dir, dir_size))
+        goto out;
+    for (i = 0; i < dir_size && dir[i]; i += 32) {
+        const uint8_t *e = dir + i;
+        if (e[0] == 0x82) {
+            if (upcase_length || le32(e + 4) != 0xe619d30du) goto out;
+            upcase = le32(e + 20);
+            upcase_length = le64(e + 24);
+            if (upcase_length != 5836 || upcase_length > dir_size ||
+                upcase < 2 || (uint64_t)upcase >= (uint64_t)vol->clusters + 2 ||
+                !usb_exfat_eoc(vol, upcase)) goto out;
+            continue;
+        }
+        if (e[0] != 0x81) continue;
+        if (bit_length || e[1]) goto out;
+        bit_cluster = le32(e + 20);
+        bit_length = le64(e + 24);
+        if (bit_length != ((uint64_t)vol->clusters + 7) / 8 || bit_length > dir_size ||
+            bit_cluster < 2 || (uint64_t)bit_cluster >= (uint64_t)vol->clusters + 2 ||
+            bit_cluster == vol->root || !usb_exfat_eoc(vol, bit_cluster)) goto out;
+    }
+    if (!bit_length || !upcase_length || upcase == vol->root || upcase == bit_cluster ||
+        !usb_exfat_find(dir, dir_size, "A5K", 1, &a5k, &length) ||
+        length != dir_size || a5k == vol->root || a5k == bit_cluster || a5k == upcase)
+        goto out;
+    if (rd(vol->base + (uint64_t)usb_exfat_lba(vol, upcase) * 512, dir, upcase_length)) goto out;
+    for (i = 0; i < upcase_length; i++) sum = exfat_rotate_add(sum, dir[i]);
+    if (sum != 0xe619d30du) goto out;
+    bitmap = malloc(bit_length);
+    if (!bitmap || rd(vol->base + (uint64_t)usb_exfat_lba(vol, bit_cluster) * 512, bitmap, bit_length) ||
+        !usb_exfat_allocated(vol, bitmap, vol->root, dir_size) ||
+        !usb_exfat_allocated(vol, bitmap, bit_cluster, dir_size) ||
+        !usb_exfat_allocated(vol, bitmap, upcase, dir_size) ||
+        !usb_exfat_allocated(vol, bitmap, a5k, dir_size) ||
+        rd(vol->base + (uint64_t)usb_exfat_lba(vol, a5k) * 512, dir, dir_size))
+        goto out;
+    for (i = 0; i < 2; i++) {
+        uint32_t cluster, occupied[4], j;
+        uint64_t start, end;
+        if (!usb_exfat_find(dir, dir_size, names[i], 0, &cluster, &length) ||
+            length != (uint64_t)pos[i * 2 + 1] * 512 ||
+            !usb_exfat_allocated(vol, bitmap, cluster, length))
+            goto out;
+        start = vol->base / 512 + usb_exfat_lba(vol, cluster);
+        if (start != pos[i * 2]) goto out;
+        end = (uint64_t)cluster + (length + dir_size - 1) / dir_size;
+        occupied[0] = vol->root;
+        occupied[1] = bit_cluster;
+        occupied[2] = a5k;
+        occupied[3] = upcase;
+        for (j = 0; j < 4; j++) if (occupied[j] >= cluster && occupied[j] < end) goto out;
+    }
+    ok = 1;
+out:
+    free(bitmap);
+    free(dir);
+    return ok;
+}
+
+static int usb_extents(const uint32_t *pos)
+{
+    struct usb_exfat vol = {0};
+    uint8_t boot[512];
+    uint32_t partition = 0;
+    pbase = rcache_on = 0;
+    if (rd(0, boot, sizeof boot)) return 0;
+    if (memcmp(boot + 3, "EXFAT   ", 8) && memcmp(boot + 82, "FAT32   ", 8) &&
+        le16(boot + 510) == 0xaa55 && boot[450] == 7) {
+        vol.base = (uint64_t)le32(boot + 454) * 512;
+        partition = le32(boot + 458);
+        if (!vol.base || !partition || rd(vol.base, boot, sizeof boot)) return 0;
+    }
+    if (!memcmp(boot + 3, "EXFAT   ", 8)) return usb_exfat_extents(&vol, partition, pos);
+    rcache_on = 1;
+    return usb_extent("A5K/EMUNAND.BIN", pos[0], pos[1]) &&
+           usb_extent("A5K/SETTING.IMG", pos[2], pos[3]);
+}
+
 static int usb_headers(uint32_t store, uint32_t store_sectors, uint32_t image, const char *nonce)
 {
     uint8_t h[512];
@@ -676,18 +882,15 @@ static int cmd_usb_backup(char **args)
         return 64;
     fd = open(args[0], O_RDONLY | O_DIRECT);
     if (fd < 0) { perror(args[0]); return 1; }
-    direct = rcache_on = 1;
-    if (!usb_extent("A5K/EMUNAND.BIN", pos[0], pos[1]) ||
-        !usb_extent("A5K/SETTING.IMG", pos[2], pos[3])) goto out;
+    direct = 1;
+    if (!usb_extents(pos)) goto out;
     pbase = rcache_on = 0;
     if (!usb_headers(pos[0], pos[1], pos[2], nonce)) goto out;
     file = usb_backup_file(((uint64_t)pos[2] + 8) * 512, &length);
     if (!file) goto out;
     mode = usb_backup_mode(file, length);
     free(file);
-    rcache_on = 1;
-    if (!usb_extent("A5K/EMUNAND.BIN", pos[0], pos[1]) ||
-        !usb_extent("A5K/SETTING.IMG", pos[2], pos[3])) mode = 0;
+    if (!usb_extents(pos)) mode = 0;
     pbase = rcache_on = 0;
     if (!usb_headers(pos[0], pos[1], pos[2], nonce)) mode = 0;
 out:
