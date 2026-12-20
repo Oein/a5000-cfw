@@ -42,6 +42,7 @@
   The [S07/S08 release replay](<0029. card-cfw-final-acceptance-emulator.md#part-2c-s07-and-s08-release-replay>) matched all Backup property changes through warning acknowledgement.
   The [S09/S16 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-timed-still-and-exposure-compensation-on-the-current-release>) saved one timed still per side with matching Exif at +1.0 EV.
   The [S17/S18 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-saved-iso-and-spot-metering>) matched saved ISO and the shutter change from Multi to Spot.
+  The [S19/S20 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-saved-daylight-white-balance-and-dro-metadata>) matched Sony Daylight and DRO Lv1/Off MakerNote fields.
   The release S101 wizard opens automatically from the guarded reset overlay and commits the chosen clock.
 
 ## Open items
