@@ -4569,3 +4569,36 @@ one prerequisite open. The sole-owner host needs to initialize the model
 database, model services and scenario factories in the order that lets
 EE_START create and connect ObjRenderer. That sequence is the remaining
 emulator implementation work for native live-view scanout.
+
+#### 7.49.85 Eager binding and ModelConfig boundary on 8928368 (2026-12-20)
+
+Disposable sole-owner boots used the §7.49.84 emulator and
+`engine_host_media` binary. With the host's ordinary lazy bindings,
+`openView("view/STLREC")` completed and ViewStlRec actions ran. A read-only
+guest probe found a nonzero EventManager with a callback in libObj. The
+ModelConfig, scenario-controller and ViewManager UtilityManager slots
+all read zero. This snapshot establishes a live EventManager alongside
+the absent model context. ModelConfig's UtilityManager dependency still
+needs a lifecycle and registration proof.
+
+| Loader inputs | Earliest observed failure |
+| --- | --- |
+| `LD_BIND_NOW=1`, ordinary host library order | `libusb.so` requires `PTPT_fin`, so libObj fails to load. ScalarDaemon then cannot resolve libObj's `ux::core::ID::ZERO`. |
+| Eager binding with stock OSAL, dataflowInfraFramework and libInfraPtpControl preloaded | The loader reaches libInfraPtpControl and fails on the MWF `ParamArray_Template` destructor before the host starts. |
+| Add stock libbackup and libMWF | libInfraPtpControl proceeds to the missing `ExtBkCom_Utf16ToUtf8` symbol. |
+| Also add the stock libSysDef, libInfraExtBackupCommunicator, libUsbControl and libusb | The loader exits with status 127 at libUsbControl's `Fsys_Open` reference. |
+
+The extracted runtime exports `Fsys_Open` from libInfraFsys, whose
+DT_NEEDED list includes libInfraMediaCommon. libUsbControl also imports
+`PhyKeyConfigAlloc` from libObj, which in turn directly lists libUsbControl
+in its DT_NEEDED entries. Counting the tested preloads together with the
+host's direct libraries gives 34 vendor DSOs through DT_NEEDED. Adding
+unique in-directory providers for their unresolved global imports expands
+that estimate to 39. The scan covers exports in the unpacked vendor library
+directory. It cannot model providers from the executable or the full
+runtime link map.
+
+The eager variants stopped at loader dependencies before ModelConfig could
+run. Further eager preloading needs the stock loader's global library
+scope as well as the order in which the model services initialize.
+The local emulator evidence is in `state/recovery/goal-rung2-bind-now/`.
