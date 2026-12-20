@@ -187,7 +187,8 @@ def main():
         command(guest, "busybox rm /tmp/stage-replacement.gz")
         if args.launch:
             ui = "A5K_REPLACEMENT_UI=/android/a5k/ui.so " if args.ui else ""
-            command(guest, f"{ui}sh /tmp/prepare-replacement.sh", timeout=45)
+            command(guest, f"{ui}sh /tmp/prepare-replacement.sh",
+                    timeout=args.wait_seconds or 45)
             print(wait_for_native_sd(guest, args.wait_seconds or 110), end="", flush=True)
             if args.continue_guard:
                 timeout = args.wait_seconds or (210 if args.enroll else 150)
