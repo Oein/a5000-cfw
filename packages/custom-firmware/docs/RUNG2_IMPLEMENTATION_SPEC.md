@@ -7074,3 +7074,31 @@ The 12 original media files remained byte-identical, both FAT
 copies and guard headers validated, and the overlay flush
 marker was clear. Evidence is in
 `state/recovery/goal-rung2-native-movie-programs/`.
+
+#### 7.49.145 — HDMI hot plug and LCD return in the guarded replacement
+
+The combined build `9f218b8f1a9c6a07ad0aab42d7d37dc7` ran through
+the tracked staging and guard continuation on QEMU `8928368`. The
+pre-enrolled FAT32 fixture began on the 640 × 480 LCD with the
+shooting OSD and modeled color bars. HDMI hot plug set TX status
+`0x06`, selected AVI VIC `0x10`, and programmed `0x04380780` in the
+VPH size register at `0xF3440454`.
+
+The external VPH console independently captured a 1920 × 1080 MP4
+thumbnail and its native playback controls. A physical MENU press
+opened the native menu on the same external console. Removing HDMI
+returned that menu to the 640 × 480 LCD. Physical shutter
+half-press restored the shooting OSD and the modeled color bars.
+The same session repeated HDMI attach and detach. One OK press on
+the external MP4 thumbnail left the sampled frames unchanged, so
+the test verified gallery and menu scanout but did not establish
+moving HDMI playback.
+
+USB and Format stayed idle. The guard retained its original
+nonce, had no departure, and finished clean with the watcher
+active. Physical lever OFF reached QEMU suspension and the board
+reported the expected NOHOT DDR drop. NAND matched its pre-boot
+hash at guard activation, suspend and quit. All 12 original media
+files matched exactly, both headers and both FATs validated, and
+the overlay flush marker was clear.
+Artifacts are in `state/recovery/goal-rung2-native-hdmi/`.

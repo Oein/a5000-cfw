@@ -13,6 +13,8 @@ The [S91 Date/Time test](emulator/RE_RTC.md#12-s91-datetime-setup-changes-the-da
 The [S92 Area Setting test](emulator/RE_RTC.md#13-s92-area-setting-changes-the-local-date-in-the-map-and-jpeg-exif) verifies the local-date change in the native map and JPEG Exif through cold recall.
 The [S91 Summer Time and Date Format test](emulator/RE_RTC.md#14-s91-summer-time-and-date-format-in-the-native-editor) verifies the midnight crossing in JPEG Exif and the retained date field order in the native editor.
 The [S87 HDMI control report](emulator/RE_HDMI.md#7-ctrl-for-hdmi-s87) verifies the virtual-TV Right key in stock and guarded native playback.
+The [replacement HDMI replay](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749145--hdmi-hot-plug-and-lcd-return-in-the-guarded-replacement)
+captures the 1080p gallery and native menu, then verifies LCD return after unplug.
 The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#7-a-separate-guest-process-wrote-one-prewarmed-panel-frame) verifies that a separate guest process can write and restore pixels with the stock UI stopped.
 The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#8-reset-state-qemu-panel-scanout) verifies QEMU register-to-pixel scanout before guest execution and from a Linux process on a boot without im.elf.
 The [native OSD trace comparison](display/0011.%20avcam-vdf-runtime-binding-resolved.md#9-native-submit-and-ch53-comparison) matches submit and completion entries between stock and the parked sole owner, with different settled ch53 state.

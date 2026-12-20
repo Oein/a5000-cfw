@@ -1,5 +1,8 @@
 # display — Panel/OSD Output RE
 
+The [guarded replacement HDMI replay](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749145--hdmi-hot-plug-and-lcd-return-in-the-guarded-replacement)
+captures the 1080p gallery and menu and the 640 × 480 LCD return.
+
 The key point of this category is that the panel is output by the VPH compositing two planes, video (ch51) and OSD (ch53), and that the OSD source is the single register `+0x20`. The stock UX OSD is drawn into a tiled buffer with GLES2, moved to the linear panel buffer via PPF, and submitted through VDF (0007; corrects the "CPU raster" description in 0001/0002). The output of a separate-process Rigel client does not reach the panel during live view. So route-b reaches the panel through the in-proc detour-swap and the single-buffer in-place present. The remaining performance limit is currently the strongly-ordered mapping of `/dev/mem`, and the fix is to switch to the `/dev/stream` (non-cached write-buffered) mapping that Sony uses (0006; not cached/dcache clean). Most of the investigation in this category is emulator-based.
 
 | No. | Title | One-line verdict |
