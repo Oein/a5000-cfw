@@ -4780,3 +4780,31 @@ graphics server while reproducing the unprogrammed panel outcome.
 The native renderer activation and OSD pin negotiation remain
 outside this verification. Logs, scripts and frame hashes are in
 `state/recovery/goal-rung2-graphics/`.
+
+#### 7.49.91 Ready-gated STLREC reaches scenario setup before the stock activation boundary (2026-12-20)
+
+The instrumented 8928368 run used the live native OSAL worker with the
+bounded STLREC readiness check, guest ARM MD5
+`25e5e2d5075b06cb98babbbb24bf0f41`. The harness verified the libObj
+build and mounted tmpfs before deploying the host and logs. All 15
+function probes resolved. The native registration store at `0x394836`
+published the ViewManager pointer. The openView dispatch at
+`0x3949f4` subsequently loaded that same nonzero pointer and sent event
+`0x11012001`. An independent read found the matching pointer and its
+nonzero EventManager field. The guest logged native ViewManager readiness
+and `openView("view/STLREC")=0`, then ran native ViewStlRec actions and
+reported `aliases=match`, with `im.elf` absent. This run passed the
+same openView callsite that faulted in §7.49.89.
+
+The sole-owner scenario received two `0x17001001` setup events and
+then `0x17000004`. The stock trace in §7.49.87 called the activation
+dispatcher with `0x1200a041` following the two setup events. Over
+the verified live-worker observation window, the activation wrapper,
+dispatcher, renderer-create and GetPin probes had zero hits.
+Six native reads found substate 0, state 0x0a and an empty pending
+vector. ch53 remained zero and the settled 640 × 480 frame had zero
+non-black pixels. The measurable divergence is now before the first
+stock activation request’s staging and renderer creation.
+
+The trace and native guest logs are in
+`state/recovery/goal-rung2-bind-now/native-osal-worker-live-ready*`.
