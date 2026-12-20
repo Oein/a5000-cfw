@@ -142,9 +142,23 @@ static const init_step_t kInit[] = {
 };
 
 typedef void (*init_fn)(void);
-typedef int (*osal_reg_sync_fn)(unsigned q, void *buf, void *cb, void *cookie);
-typedef int (*osal_rcv_fn)(unsigned q, void *buf, int tmo);
-typedef int (*osal_free_fn)(void *msg);
+typedef int (*osal_sync_callback_fn)(const void *msg);
+typedef int (*osal_reg_sync_fn)(unsigned q, void *buf, osal_sync_callback_fn cb, void *cookie);
+typedef int (*osal_rcv_fn)(unsigned q, void **msg, int tmo);
+typedef int (*osal_free_fn)(unsigned q, void *msg);
+
+static void receive_launcher_message(osal_rcv_fn receive, osal_free_fn release, int timeout) {
+    void *msg = NULL;
+    if (receive(LAUNCHER_Q, &msg, timeout) == 0 && msg) {
+#ifdef LAUNCHER_TRACE
+        fprintf(stderr, "  [launcher] async command %#x\n", *(const unsigned *)msg);
+        int rc = release(LAUNCHER_Q, msg);
+        if (rc) fprintf(stderr, "  [launcher] OSAL message release failed (%d)\n", rc);
+#else
+        release(LAUNCHER_Q, msg);
+#endif
+    }
+}
 
 static void *resolve_sym(const char *lib, const char *sym) {
     void *h = dlopen(lib, RTLD_LAZY | RTLD_GLOBAL);
@@ -153,7 +167,22 @@ static void *resolve_sym(const char *lib, const char *sym) {
 
 /* Minimal sync-msg-queue callback: subsystems/0007 §b step 2 only requires that SOME cb is
  * registered for the launcher queue before arbiter PRXY_init / libMWF / most libInfra inits. */
-static int launcher_sync_cb(int result) { (void)result; return 0; }
+static int launcher_sync_cb(const void *msg) {
+#ifdef LAUNCHER_TRACE
+    if (msg) {
+        unsigned command = *(const unsigned *)msg;
+        if (command == 0x940021 || command == 0x940022) {
+            unsigned member = *(const uint16_t *)((const char *)msg + 4);
+            fprintf(stderr, "  [launcher] sync command %#x member %#x\n", command, member);
+        } else {
+            fprintf(stderr, "  [launcher] sync command %#x\n", command);
+        }
+    }
+#else
+    (void)msg;
+#endif
+    return 0;
+}
 
 #ifdef VDF_CONNECT
 /* ===== step 10: VDF live-view CONNECT/CONFIGURE (SPEC §7.16/§7.18, display/0010 §4) =====
@@ -296,8 +325,7 @@ static void report_native_config(void) {
 #endif
 
 #if defined(OSAL_ENGINE_THREAD) && defined(APPFW_INIT) && defined(STLREC_TEST)
-static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn freem,
-                             unsigned char *msg) {
+static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn freem) {
     Dl_info info;
     uintptr_t entry = (uintptr_t)open_view & ~(uintptr_t)1;
     if (!dladdr(open_view, &info) || entry - (uintptr_t)info.dli_fbase != 0x394a1c) {
@@ -320,7 +348,7 @@ static int wait_view_manager(void *open_view, osal_rcv_fn rcv, osal_free_fn free
             return 1;
         }
         if (access("/android/a5k/stop", F_OK) == 0) break;
-        if (rcv(LAUNCHER_Q, msg, 100) == 0 && freem) freem(msg);
+        receive_launcher_message(rcv, freem, 100);
         usleep(100000);
     }
     fprintf(stderr, "  [stlrec] native ViewManager unavailable, skipping view request\n");
@@ -343,7 +371,7 @@ static int run_engine(int go) {
     if (go && LAUNCHER_Q) {
         static unsigned char qbuf[512];
         osal_reg_sync_fn reg = (osal_reg_sync_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_reg_sync_msg_queue_cb");
-        if (reg) { int rc = reg(LAUNCHER_Q, qbuf, (void *)launcher_sync_cb, (void *)(size_t)LAUNCHER_Q);
+        if (reg) { int rc = reg(LAUNCHER_Q, qbuf, launcher_sync_cb, (void *)(size_t)LAUNCHER_Q);
                    fprintf(stderr, "  [step2] osal_reg_sync_msg_queue_cb(q=%#x) = %d\n", (unsigned)LAUNCHER_Q, rc); }
         else fprintf(stderr, "  [step2] osal_reg_sync_msg_queue_cb unresolved\n");
     } else if (go) {
@@ -418,10 +446,9 @@ static int run_engine(int go) {
      * inside libObj). First-view engine target = modelId 2 (SCALAR_CAMERA). s_postEventFunc (sub_38D14C)
      * is already installed by the ScalarBase ctor at step 6 — do NOT re-register it. (subsystems/0008) */
     if (LAUNCHER_Q) {
-        static unsigned char mbuf[512];
         osal_rcv_fn  rcv  = (osal_rcv_fn) resolve_sym("/usr/lib/libosal_uipc.so", "osal_rcv_msg_tmo");
         osal_free_fn freem = (osal_free_fn)resolve_sym("/usr/lib/libosal_uipc.so", "osal_free_msg");
-        if (!rcv) { fprintf(stderr, "engine_host: osal_rcv_msg_tmo unresolved — cannot run OSAL loop.\n"); return 1; }
+        if (!rcv || !freem) { fprintf(stderr, "engine_host: launcher receive or free API unresolved\n"); return 1; }
 
 #ifdef PREAPPFW_INIT
         {   /* SPEC §7.49.8: the IMDB golden order (recovered from libIMDB) runs several infra inits BEFORE
@@ -527,7 +554,7 @@ static int run_engine(int go) {
             typedef int (*openview_fn)(const char *name, int variant);
             openview_fn ov = (openview_fn)resolve_sym("/usr/lib/libObj.so", "_ZN13viewManagerIf8openViewEPKci");
 #ifdef OSAL_ENGINE_THREAD
-            if (ov && wait_view_manager((void *)ov, rcv, freem, mbuf)) {
+            if (ov && wait_view_manager((void *)ov, rcv, freem)) {
 #else
             if (ov) {
                 sleep(3);  /* let the appFw settle its boot view + the engine tasks come up */
@@ -605,7 +632,7 @@ static int run_engine(int go) {
 #endif
         for (;;) {
             if (access("/android/a5k/stop", F_OK) == 0) { fprintf(stderr, "engine_host: stop file seen, exiting loop.\n"); break; }
-            if (rcv(LAUNCHER_Q, mbuf, 1000) == 0 && freem) freem(mbuf);   /* 1s tmo; free handled msg */
+            receive_launcher_message(rcv, freem, 1000);
 #if defined(APPFW_INIT) && defined(PUSHEV_TEST)
             if (report_pending && clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= report_at) {
                 report_native_config();

@@ -5170,3 +5170,29 @@ after the relevant comparison clones quit. Evidence is retained in
 the `*-mount-origin-lifecycle-owner` and
 `*-mount-origin-readiness*` trace families under
 `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.102 Launcher receive and release use the native OSAL ABI (2026-12-20)
+
+The stock im.elf receive call at 0x9eaa passes a pointer-to-pointer.
+Its free call at 0x9eba passes the launcher queue in r0 and the
+received payload pointer in r1. The host now uses that ABI during
+both startup polling and steady queue service. It also declares
+the sync callback's first argument as its native message pointer.
+Optional LAUNCHER_TRACE reports received command IDs and release
+errors for the emulator diagnostic.
+
+On the 8928368 sole-owner build (ARM MD5
+`95d798a258a162fe8e8662c279e0fab5`), the worker entered the launcher
+loop, opened STLREC and reported matching model aliases. A separate
+guest test process allocated and sent four inert diagnostic messages
+on the owned queue. The host received all four payloads and reported
+no error from releasing them. NAND and SD hashes matched through
+quit and ch53 remained zero.
+
+The trace also observed a real synchronous command 0x940021 with
+member 0x128. The firmware IMDB entry identifies CameraOnDemandSaver.so
+and cam_ondemand_saver_init. The host's experimental callback still
+does not implement on-demand loading. This identifies an unresolved
+ordinary library request without establishing a relationship to the
+ModelMedia startup gate. Captures are in
+`state/recovery/goal-rung2-launcher-member/`.
