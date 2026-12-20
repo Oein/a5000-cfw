@@ -925,7 +925,7 @@ private:
         }
         if (movie) {
             if (s.movieState == MOVIE_REC) { char t[16]; fmtTime(s.movieSec, t, sizeof t); snprintf(buf, sizeof buf, "REC %s", t); }
-            else snprintf(buf, sizeof buf, s.movieState == MOVIE_STARTING ? "REC ..." : "STBY ...");
+            else snprintf(buf, sizeof buf, s.movieState == MOVIE_STARTING ? "REC ..." : "STBY");
             int w = g.textWidth(GF_OSD_24, buf);
             g.text(c, GF_OSD_24, rx - w, rowCy + 7, buf, rgb(255, 48, 48));
         }
