@@ -4708,3 +4708,37 @@ memory read agreed. The parked scenario still held substate 0,
 state 0x0a and an empty pending list. ch53 was unprogrammed and the
 frame was black. A released LIRO trial is needed to measure native
 scenario activation and pin negotiation.
+
+#### 7.49.89 Live OSAL worker reaches STLREC and exposes an instrumented startup race (2026-12-20)
+
+The sole-owner worker with SELF_GATE used ARM MD5
+`a18227a8ccc4679ac813439e575e3f16` on QEMU 8928368. The harness mounted
+and verified tmpfs at `/tmp` before payload or log writes. The worker
+reported subsystem 0x94 with `im.elf` absent. It released LIRO, and
+the guest recorded the start and end of av-cam `entry_main` at
+26.46–26.48 seconds. `openView("view/STLREC")` returned 0, native
+ViewStlRec actions ran, and the delayed diagnostic reported
+`aliases=match`. Six independent samples retained scenario substate 0,
+state 0x0a and zero pending-list pointers. The settled ch53 source and
+geometry remained zero, and the 640 × 480 HMP frame contained zero
+non-black pixels.
+
+On a fresh matching instrumented boot, the trace resolved libObj and
+13 probes for activation and renderer pin negotiation. The native
+EngineHost worker took a fault at libObj RVA `0x70a776`, before a
+successful STLREC capture. Thumb disassembly and the register dump show
+the exact precondition. `openView` follows GOT slot `0xe7412c` to the
+local singleton slot `0xeeddd8`. Its call at `0x3949f4` passed a null
+singleton in r0. The callee tried to read r0+0x10 and faulted at
+address 0x10. The publisher at `0x394836` copies UtilityManager+0x0c
+into the slot. The public `getCurrentFuncEventMode` uses the same
+singleton and dereferences it unconditionally. The stock vendor
+libObj SHA-256 is
+`66068c34998629aa1a6a406bd288a4f5aa1ef738281a6103980b269290d12af6`.
+
+The ordinary live run establishes successful worker and LIRO bring-up.
+The faulted trace leaves renderer entry and pin negotiation unmeasured
+under this startup timing. The next trace needs a readiness check on
+the published singleton and its event-dispatch field before opening
+STLREC. Local logs, the register record and the exact probe list are in
+`state/recovery/goal-rung2-bind-now/`.
