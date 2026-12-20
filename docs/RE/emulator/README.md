@@ -92,7 +92,7 @@ A focused repeat recorded 388 watchdog feeds during native power-off preparation
 ## Storage, USB, network and guest access
 | Report | One-line status |
 |---|---|
-| [RE_STORAGE_USB.md](RE_STORAGE_USB.md) | Removable storage (SD / MS / SDIO Wi-Fi) and USB: static RE |
+| [RE_STORAGE_USB.md](RE_STORAGE_USB.md) | Removable storage (SD / MS / SDIO Wi-Fi) and USB. Section 2.2 traces the active-high SD tab through native write and erase refusal. |
 | [RE_SD_MEDIA_SERVICE.md](RE_SD_MEDIA_SERVICE.md) | SD card: §6 identifies the native AUTOREPAIR gate and confirms the unaccepted stock fresh-card prompt. §11 covers run-time insert, confirmation and return to shooting. §12 identifies the stock Android sender upstream of ScalarBoot and the interruption recovery view. |
 | [RE_USB.md](RE_USB.md) | USB device side: controller, connection sequence, modelling plan |
 | [RE_USB_DEVICE_CONTROLLER.md](RE_USB_DEVICE_CONTROLLER.md) | F_USB20HDC, HDMAC and VBUS glue: register-level device-mode spec |

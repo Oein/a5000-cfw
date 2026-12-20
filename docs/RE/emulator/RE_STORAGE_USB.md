@@ -68,12 +68,36 @@ Combo-slot decision, `mcmnd_core_checkinsertedmedia @ 0x8c4`, normal branch (`rm
 | 0 | 1 | 1 | MS |
 | 0 | 1 | 0 | UNKNOWN |
 
-So the pins are active-low. **SD inserted and writable: bit16 = 1, bit24 = 0, bit25 = 0.** Empty slot: bit16 = 1, bit24 = 1.
-The SD write-protect switch is read only through this bit (`mcmnd_core_getwpsw @ 0x1548` is reached from `mmc_hwconf_chk_protect_sw @ 0x589c`).
-1 = protected: writes and erases then fail with -1032. SDHCI PRESENT_STATE bit19 is consulted only on the eMMC/MMC path
-(`mmc_hw_get_protect_state @ 0x7eac`). Recommended value for 0xF2915010: **0x0C010000** (SD present, RW; mmc1 CD/WP
-"high"). In the current `cxd90014-sysctl` model, offset 0x10 is plain storage that reads 0. That reads as UNKNOWN, so it must
-be preset.
+MSIN and SD card detect are active-low. The MMC0 write-protect pin is
+active-high. With no Memory Stick and an inserted SD card, bit 25 has
+no effect on the MMC classification.
+
+`mmc_hwconf_chk_protect_sw @ 0x589c` calls `mcmnd_api_getwpsw`
+at `0x58c4` and sets the one-byte protected result only when the
+switch data equals 1. The call in `mmc_mmcp_write` at `0xfe58`
+loads error `-1032` from `0xfeb8` when protected. The call in
+`mmc_mmcp_erase` at `0xf894` loads the same error from
+`0xfbe4`. The protect-info path at `0x10150` uses the same
+query. `mmc_hw_get_protect_state @ 0x7eac` reads SDHCI
+PRESENT_STATE bit 19 on the separate eMMC path.
+
+The existing sysctl model initializes the register to
+`0x0c010000` for writable SD present or `0x0d010000` for
+empty, and updates bit 24 on its card switch. A locked SD
+insert should read `0x0e010000`. The empty-slot WP level has
+no recorded board measurement. Retaining the emulator's
+empty value and applying the configured tab level when a
+card is present preserves the existing empty behavior on
+removal and lets stock see the same tab setting on reinsert.
+The model should apply the same combination after reset.
+
+This tab is a sensor on the host socket. It has no SD
+protocol lock or CSD write-protect effect. For runtime
+verification, use the ordinary writable SD backend on a
+disposable clone, check native read and protected write
+behavior, and compare the locked clone with its original
+after exit. Native warning text and transition timing
+require observation on the running firmware.
 
 Media-change events are not interrupt driven here. mcmn registers an OSAL queue callback,
 `mcmnd_rm_callbackpoint_frontmedianotify @ 0x2fcc` (queue 0x28017C, 7-byte payload with "hold" bits). Another agent sends
