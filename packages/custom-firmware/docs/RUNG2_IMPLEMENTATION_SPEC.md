@@ -7459,6 +7459,51 @@ both FAT32 copies and both guard headers validated, and
 the overlay flush marker was clear. Evidence is in
 `state/recovery/goal-rung2-native-panorama-playback/`.
 
+#### 7.49.154 — Current replacement enrollment, capture and guarded reentry
+
+The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
+the current custom Gallery UI `bad12c5c60d3…` ran on QEMU
+`8928368` with a newly prepared 4 GiB FAT32 clone. The UI
+file on the card and the copy in the guest matched the same
+digest. The original NAND reference was `ae17d6a7c418…`.
+
+With a blank ordinary FAT root, the native database confirmation
+appeared and the card listed only A5K. Physical OK created the
+four AVF_INFO entries and PRIVATE/AVCHD, showed Complete and
+returned to native shooting after dismissal. One physical
+full shutter produced two JPEG/ARW pairs in 100MSDCF. The
+JPEGs decoded at 5456 × 3064 and LibRaw unpacked both ARWs
+at 5504 × 3656. Physical lever OFF reached native suspend.
+QEMU logged the NOHOT DDR drop. Both FAT32 mirrors matched
+over 1,023 sectors and both store headers and the flush marker
+passed at suspension.
+
+Physical lever ON in the same QEMU cleared DDR and IRAM and
+ran the stock cold loader. The bare guest restored its original
+`/dev/nflasha2 /setting` mount with the guard, im.elf and
+engine_host absent. The same replacement profile then reopened
+the pre-enrolled card, registered a fresh guard nonce
+(`9cb38714be818ad5` → `9dcdbcce8ed8d394`), and displayed the
+two-picture Gallery on physical PLAY. A second lever OFF
+reached native suspend with the protected card intact. NAND
+matched the original at both guard activations, the bare
+cold mount, both suspensions and exit. The two captured pairs
+matched byte for byte across both suspensions and exit. Both
+store headers, the FAT32 mirrors and clear flush marker also
+passed after the reentry.
+
+The first staged command timed out waiting for UART return from
+the continuation. Reconnecting independently verified that the
+exact UI, clean guard and native prompt had started. The second
+staged command timed out in its wait for the native SD gate.
+Reconnecting showed the gate and original settings mount with
+the guard absent. Running the verified, already staged
+continuation from that boundary with a longer UART timeout
+completed normally. This replay verifies the native lifecycle
+and media integrity. It records two host timeout outcomes
+under load. Evidence is in
+`state/recovery/goal-rung2-lifecycle-current/`.
+
 #### 7.49.156 — Stock HOT physical-row boundary
 
 A source-matched stock QEMU repeat mapped 15 ordinary p4 rows
