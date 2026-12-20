@@ -5258,3 +5258,36 @@ original hashes after quit. Both runs staged their guest files
 in verified tmpfs. Evidence is in
 `state/recovery/goal-rung2-native-media-status/` and
 `state/recovery/goal-rung2-native-mprctrl/`.
+
+#### 7.49.105 ObjCntMgr startup stops at a missing database reply parameter (2026-12-20)
+
+Paired read-only instrumentation on emulator `8928368` used the same
+seeded SD and the MprCtrl-before-Salvage host from §7.49.104, with
+guest-verified MD5 `286bfe20d978c5aebb4a064592ec5382` and temporary
+deployment on guest tmpfs. Both arms created ObjCntMgr, entered
+`onStarting` at `libObj+0x762734`, and sent database command `0x1102`
+through `SendDbCommand` at `+0x75f9f4`. The native EventWrapper send to
+`0x37807c` returned 0 in both arms.
+
+Stock's response contained parameter `0x1001`; its status decoded to
+0 at `+0x75fa50`. The starting method took the success branch at
+`+0x762ae4` and requested the CaptureID table for media key `0x1000`
+from `0x0004015e`. Stock allocated the reply queue and packet,
+successfully sent and received, and validated the reply. It mapped the
+returned physical address `0x82d90000` through `/dev/mem` with length
+`0xc40`. The assignment at `+0x75e520` published the returned virtual
+pointer at ObjCntMgr instance offset `+0x1160`. The same instance later
+handled `ObjCommand_TemperatureRangeNormal` and passed that pointer to
+the store at `+0x743998`.
+
+Sole-owner's lookup of response parameter `0x1001` returned null at
+`+0x75fa48`, before the status getter. `SendDbCommand` returned 2,
+so `onStarting` exited before the CaptureID request and assignment.
+Native readiness and ModelMedia selector 8 still occurred. The later
+temperature action followed the same positive `MprCtrl::IsCaptureIdTable`
+gate as stock and reached `+0x743998` with a null table pointer.
+The first observed difference is the database response payload.
+The CaptureID provider was never queried in this sole-owner arm.
+NAND and SD hashes matched their before-run values after sole-owner quit.
+The retained `*-objcntmgr-start` and `*-objcntmgr-captureid` traces are
+under `state/recovery/goal-rung2-bind-now/`.
