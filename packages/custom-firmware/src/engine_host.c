@@ -648,6 +648,11 @@ static int run_engine(int go) {
                                   fprintf(stderr, "  [stlrec] force Diadem gate@%p was=%u -> 0 (skip SET_A deferral)\n", (void*)g, *g); *g = 0; }
                 }
 #endif
+#ifdef ROOT_POWER_VIEW_TEST
+                int root_rc = ov("view/ROOT_POWER_SW", 0);
+                fprintf(stderr, "[power-test] native ROOT_POWER_SW open returned %d\n", root_rc);
+                sleep(2);
+#endif
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);
                 sleep(4);  /* give the model-realize + EE_START scenario time to run before the OSAL loop */

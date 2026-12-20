@@ -5677,3 +5677,42 @@ route turns the lever transition into ModelRoot selector 11.
 Both SD hashes matched after quit. Both disposable NAND hashes
 changed. Logs, probe lists, monitor results and hash comparisons
 are under `state/recovery/goal-rung2-power/`.
+
+#### 7.49.117 The native power-switch root restores the UPM off request (2026-12-20)
+
+On the mature stock shooting screen, the physical lever event
+`0x15010012` reached ViewManager and then the `AlwaysExec` and
+`StableExec` action maps in viewUnified2. The power-switch view's
+`+0x15a4b0` called `ViewBase::requestModelExecute` for `@M001`,
+command 2, with parameter `0x105=14`. The resulting ModelRoot
+selector 11 issued the native off request. Stock completed suspend.
+
+The CameraBackground-enabled replacement control (ARM MD5
+`506dc2fbde53b4ed619d6ff69b186fe3`) delivered the same physical
+event to ViewManager, which dispatched it to `ViewStlrec`
+(viewUnified2 vtable `+0x410908`). No power-switch view or
+ModelRoot off request was observed. The opt-in `ROOT_POWER_VIEW_TEST`
+arm opens the registered native `view/ROOT_POWER_SW` before the
+existing STLREC call. The validated ARM MD5
+`6bf06a005ac789a89f27858794d29158` drew the native shooting OSD
+and model bars with channel 51 programmed. The test uses the
+normal physical input path and the native view factory.
+
+ViewManager in that arm delivered the OFF event to both the
+power-switch view (vtable `+0x413540`) and shooting view.
+ModelRoot called UPM with `0x920141,7,26,31` and the kernel
+`add_off_factor` received those four words. Its return address
+was `upm+0x1017c`, from the init handler at `+0xff2c`.
+Stock called it from the active handler (return address
+`upm+0xedd0`). The candidate remained running without the
+sub-micro receiving factor 7. The UPM init path requires
+readiness event `0x92016e` for both the app wrapper queue
+`0x920168` and the launcher lifecycle queue `0x920169` to
+enter state 81. Restoring the view advances the boundary to
+launcher lifecycle readiness. It does not implement that owner.
+
+The QEMU controls used the same options and seeded card as in
+§7.49.116. The replacement staged files on verified tmpfs and
+ran without a NAND guard. SD hashes matched after quit. The NAND
+clones changed. Evidence is retained under
+`state/recovery/goal-rung2-power/{third,fourth}/`.
