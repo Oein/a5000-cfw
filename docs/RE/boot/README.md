@@ -39,6 +39,7 @@
   The [typed-guard release replay](<0029. card-cfw-final-acceptance-emulator.md#integrated-still-gallery-and-cold-settings-reload>)
   retained Single drive and the captured pair across a cold launch, with native Enlarge at the chosen still.
   Latest physical checks cover S02–S08, S88 PC Remote and the S93 Format drain.
+  The [S07/S08 release replay](<0029. card-cfw-final-acceptance-emulator.md#part-2c-s07-and-s08-release-replay>) matched all Backup property changes through warning acknowledgement.
   The release S101 wizard opens automatically from the guarded reset overlay and commits the chosen clock.
 
 ## Open items
