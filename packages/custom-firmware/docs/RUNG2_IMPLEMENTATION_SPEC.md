@@ -5420,3 +5420,33 @@ The seeded SD clone hash matched after quit. The live menu arm
 changed its disposable NAND. RAM-guard and FUSE options were off
 for this one-variable comparison. Local evidence is in
 `state/recovery/goal-rung2-input-menu/`.
+
+#### 7.49.110 Combined native menu and SD mount under the RAM guard (2026-12-20)
+
+The combined host includes OSAL EngineHost, self-gate, pre-appFw and
+appFw startup, the native STLREC test, the media/salvage and FuFsys
+services, and the Lanc initializer. The ARM MD5 was
+`cd5ea958a67c439bad85ebbe1ed47119`. The exact cross-build flags were:
+
+```sh
+arm-linux-gnueabi-gcc -O2 -Wall -Wextra \
+  -DLAUNCHER_TRACE -DOSAL_ENGINE_THREAD -DSELF_GATE -DPREAPPFW_INIT \
+  -DAPPFW_INIT -DPUSHEV_TEST -DMEDIA_STACK -DMEDIA_SALVAGE_TEST \
+  -DMEDIA_FUSE_TEST -DINFRA_LANC_STARTUP '-DSTLREC_TEST="view/STLREC"' \
+  src/engine_host.c -o build/engine_host-native-combined -ldl -lrt
+```
+
+The bare Linux fixture provided `/tmp` and `/android` as tmpfs and
+created `/android/mnt/sdcard` before startup. The strict RAM guard
+validated and hooked 16 NAND leaves before the host started.
+At guest second 127, im.elf was absent, the replacement was running,
+and `FuFsys` was mounted over the detected card. Two physical MENU
+presses opened the native six-tile menu, then restored the byte-identical
+shooting OSD. Physical PLAY left that same OSD in the sampled frames.
+QEMU had the AIF test bars enabled. Channel 51 remained unprogrammed
+and the bars were absent from the panel.
+
+NAND and SD bytes matched the guard-up hashes after quit. The guard
+reported one shadowed page and zero overflow. The card-backed NAND
+overlay remains a separate startup integration item. Evidence is in
+`state/recovery/goal-rung2-native-combined/`.
