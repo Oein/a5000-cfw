@@ -26,6 +26,8 @@
  *   a5kstore vhdr <dev> <abs-lba> emu <file-sectors>       verify the A5KEMUNAND01 header
  *   a5kstore vhdr <dev> <abs-lba> lovl <start> <nsect>     verify the A5KLOVL01 header
  *                                           exit 0 valid, 3 no magic (absent), 1 mismatch/error
+ *   a5kstore usb-backup <disk> <nonce> <store-lba> <store-sectors> <image-lba> <image-sectors>
+ *                                           read the USB Connection byte from a verified FAT32 card
  *   a5kstore vimg <dev> <abs-lba> <src> <nsect>            raw sectors == first nsect of src?
  *                                           exit 0 identical, 1 different/error
  *   a5kstore fput <file> <file-offset> <src> <nbytes>      copy nbytes of src INTO an existing
@@ -68,6 +70,7 @@ static int rd(uint64_t off, void *buf, size_t n)
     return (lseek64(fd, (off64_t)off, SEEK_SET) == (off64_t)-1 || read(fd, buf, n) != (ssize_t)n) ? -1 : 0;
 }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static uint64_t le64(const uint8_t *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
 static uint64_t clus_off(uint32_t c) { return (uint64_t)heap_off * bps + (uint64_t)(c - 2) * spc_bytes; }
 static uint32_t fat_next(uint32_t c)
@@ -279,15 +282,26 @@ static int open_raw(const char *dev)
 
 struct ent32 { uint32_t clus; uint64_t len; int isdir, found; };
 static uint32_t fat32_next(uint32_t c) { return fat_next(c) & 0x0fffffffu; }
+static int fat32_link(uint32_t table, uint32_t cluster, uint32_t *next)
+{
+    uint8_t raw[4];
+    if (rd((uint64_t)table * bps + (uint64_t)cluster * 4, raw, sizeof raw)) return 0;
+    *next = le32(raw) & 0x0fffffffu;
+    return 1;
+}
 
 /* FAT32 directory search: long (VFAT) name or 8.3 short name, case-insensitive */
-static struct ent32 lookup32(uint32_t c, const char *name)
+static struct ent32 lookup32(uint32_t c, const char *name, uint32_t mirror)
 {
     struct ent32 r; uint8_t *buf = malloc(spc_bytes); char lfn[261], sfn[13]; int lfn_ok = 0, guard = 0;
     uint8_t lfn_sum = 0;
     memset(&r, 0, sizeof r); memset(lfn, 0, sizeof lfn);
     while (buf && c >= 2 && c < nclus + 2 && guard++ < 65536) {
-        uint32_t i;
+        uint32_t i, next = 0, copy;
+        if (mirror && (!fat32_link(fat_off, c, &next) ||
+                       !fat32_link(fat_off + mirror, c, &copy) || next != copy ||
+                       (next < 0x0ffffff8u && (next < 2 || next >= nclus + 2))))
+            break;
         if (rd(clus_off(c), buf, spc_bytes)) break;
         for (i = 0; i < spc_bytes; i += 32) {
             uint8_t *e = buf + i; int k, n = 0;
@@ -314,13 +328,17 @@ static struct ent32 lookup32(uint32_t c, const char *name)
                 if (s != lfn_sum) lfn_ok = 0;
             }
             if ((lfn_ok && !strcasecmp(lfn, name)) || !strcasecmp(sfn, name)) {
-                r.clus = (uint32_t)(e[20] | e[21] << 8) << 16 | (uint32_t)(e[26] | e[27] << 8);
-                r.len = le32(e + 28); r.isdir = (e[11] & 0x10) != 0; r.found = 1; goto out;
+                if (mirror && (r.found || strcasecmp(sfn, name))) { r.found = 0; goto out; }
+                r.clus = le16(e + 20) << 16 | le16(e + 26);
+                r.len = le32(e + 28); r.isdir = (e[11] & 0x10) != 0; r.found = 1;
+                if (!mirror) goto out;
             }
             lfn_ok = 0;
         }
-        c = fat32_next(c);
+        if (mirror && next >= 0x0ffffff8u) goto out;
+        c = mirror ? next : fat32_next(c);
     }
+    if (mirror) r.found = 0;
 out:
     free(buf); return r;
 }
@@ -330,29 +348,44 @@ out:
  * cluster of the file used (bitmap_ok 1 / 0; -1 = not applicable). Only `watch` uses that, as a
  * change from its first reading (not verified on a camera-formatted exFAT card yet). */
 struct res { int fat32; uint64_t lba, len, sectors; uint32_t extents, c0, ncl, volid; int bitmap_ok; };
+/* A null device reuses a direct-open descriptor for the USB Backup reader. */
 static int resolve_core(const char *dev, const char *path, struct res *out, char *err, size_t errn)
 {
     uint8_t b[512]; char p[512], *tok, *save = 0; int fat32 = 0;
-    uint32_t c0, root, ncl, i, c, extents = 0; uint64_t len; int nochain = 0;
+    uint32_t c0, root, ncl, i, c, extents = 0, fat_size = 0, part_sectors = 0;
+    uint64_t len; int nochain = 0;
     memset(out, 0, sizeof *out); out->bitmap_ok = -1;
-    if (open_raw(dev)) { snprintf(err, errn, "cannot open %s", dev); return 1; }
+    if (dev && open_raw(dev)) { snprintf(err, errn, "cannot open %s", dev); return 1; }
+    pbase = 0;
+    rc_base = (uint64_t)-1;
     if (rd(0, b, 512)) { snprintf(err, errn, "read error"); return 1; }
     if (memcmp(b + 3, "EXFAT   ", 8) && memcmp(b + 82, "FAT32   ", 8)) {        /* not a VBR: MBR */
         uint32_t s = le32(b + 446 + 8);
         if (b[510] != 0x55 || b[511] != 0xAA || !b[446 + 4] || !s) { snprintf(err, errn, "no MBR partition 1"); return 1; }
         pbase = (uint64_t)s * 512;
+        part_sectors = le32(b + 446 + 12);
         if (rd(0, b, 512)) { snprintf(err, errn, "read error"); return 1; }
     }
     if (!memcmp(b + 3, "EXFAT   ", 8)) {
+        if (!dev) { snprintf(err, errn, "USB Backup reader requires FAT32"); return 1; }
         fat_off = le32(b + 80); heap_off = le32(b + 88); nclus = le32(b + 92); c0 = le32(b + 96);
         bps = 1u << b[108]; spc_bytes = bps << b[109];
         out->volid = le32(b + 100);                  /* VolumeSerialNumber */
     } else if (!memcmp(b + 82, "FAT32   ", 8) && b[510] == 0x55 && b[511] == 0xAA) {
         uint32_t rsc = b[14] | b[15] << 8, nf = b[16], sf = le32(b + 36), tot = le32(b + 32);
+        if (!dev && (nf != 2 || !rsc || !sf || (uint64_t)rsc + 2ull * sf >= tot ||
+                     (pbase && (!part_sectors || tot > part_sectors)) ||
+                     !b[13] || b[13] > 128 || (b[13] & (b[13] - 1)) || (b[40] & 0x80))) {
+            snprintf(err, errn, "invalid FAT32 geometry or disabled mirroring"); return 1;
+        }
         out->volid = le32(b + 67);                   /* BS_VolID */
         fat32 = 1; bps = b[11] | b[12] << 8; spc_bytes = bps * b[13];
         fat_off = rsc; heap_off = rsc + nf * sf; c0 = le32(b + 44);
         nclus = b[13] ? (tot - heap_off) / b[13] : 0;
+        if (!dev && ((uint64_t)nclus + 2 > (uint64_t)sf * 128 || nclus > 0x0ffffff5u)) {
+            snprintf(err, errn, "FAT32 cluster table too small"); return 1;
+        }
+        fat_size = sf;
     } else { snprintf(err, errn, "neither exFAT nor FAT32"); return 1; }
     if (bps != 512 || !spc_bytes || !nclus) { snprintf(err, errn, "unsupported geometry (bps %u)", bps); return 1; }
     root = c0;
@@ -363,7 +396,7 @@ static int resolve_core(const char *dev, const char *path, struct res *out, char
         for (tok = strtok_r(p, "/", &save); tok; tok = strtok_r(0, "/", &save)) {
             if (!isdir) { snprintf(err, errn, "not a directory before %s", tok); return 1; }
             if (fat32) {
-                struct ent32 e = lookup32(c0, tok);
+                struct ent32 e = lookup32(c0, tok, dev ? 0 : fat_size);
                 if (!e.found) { snprintf(err, errn, "%s: not found", tok); return 1; }
                 c0 = e.clus; len = e.len; isdir = e.isdir; nochain = 0;
             } else {
@@ -382,6 +415,18 @@ static int resolve_core(const char *dev, const char *path, struct res *out, char
         if (n < 2 || n >= nclus + 2) { snprintf(err, errn, "bad FAT link %u after cluster %u", n, c); return 1; }
         if (n != c + 1) extents++;
         c = n;
+    }
+    if (!dev) {
+        uint32_t last;
+        if (extents != 1 || len % 512 || !fat32_link(fat_off, c, &last) || last < 0x0ffffff8u) {
+            snprintf(err, errn, "invalid contiguous FAT32 extent"); return 1;
+        }
+        for (i = 0; i < ncl; i++) {
+            uint32_t next;
+            if (!fat32_link(fat_off + fat_size, c0 + i, &next) ||
+                next != (i + 1 == ncl ? last : c0 + i + 1)) break;
+        }
+        if (i != ncl) { snprintf(err, errn, "FAT32 extent mirrors disagree"); return 1; }
     }
     if (!fat32 && nochain) {                         /* exFAT contiguous file: the bitmap must mark it used */
         uint8_t *buf = malloc(spc_bytes); uint32_t bc = 0, cc; uint64_t blen = 0;
@@ -465,6 +510,191 @@ static int cmd_vimg(const char *dev, uint32_t lba, const char *src, uint32_t nse
         done += k;
     }
     printf("vimg=identical sectors=%u\n", nsect); return 0;
+}
+
+/* Read the canonical short entry from the stock FAT12 settings image. */
+#define USB_SETTINGS_SECTORS 26624u
+#define USB_SETTINGS_START 12800u
+#define USB_BACKUP_LIMIT (1u << 20)
+
+static int usb_backup_long_name(const uint8_t *entry)
+{
+    static const uint8_t slots[] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24};
+    static const char name[] = "BACKUP.BIN";
+    size_t i;
+    if (entry[0] != 0x41) return 0;
+    for (i = 0; i < sizeof name; i++) {
+        uint32_t c = le16(entry + slots[i]);
+        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (c != (unsigned char)name[i]) return 0;
+    }
+    return 1;
+}
+
+static uint8_t *usb_backup_file(uint64_t base, uint32_t *length)
+{
+    uint8_t boot[512], dir[512], *fat = NULL, *file = NULL;
+    uint32_t spc, reserved, fat_sectors, roots, root_sector, data_sector, clusters;
+    uint32_t sector, i, entry = 0, size = 0, cluster = 0, done = 0;
+    int long_backup = 0;
+    if (rd(base, boot, sizeof boot) || le16(boot + 510) != 0xaa55 ||
+        memcmp(boot + 54, "FAT12   ", 8) || le16(boot + 11) != 512 ||
+        boot[16] != 1 || boot[21] != 0xf8 ||
+        le16(boot + 19) != USB_SETTINGS_SECTORS || le32(boot + 32))
+        return NULL;
+    spc = boot[13];
+    reserved = le16(boot + 14);
+    roots = le16(boot + 17);
+    fat_sectors = le16(boot + 22);
+    root_sector = reserved + fat_sectors;
+    data_sector = root_sector + (roots + 15) / 16;
+    if (!spc || spc > 128 || (spc & (spc - 1)) || !reserved || !roots ||
+        !fat_sectors || fat_sectors > 16 || data_sector >= USB_SETTINGS_SECTORS)
+        return NULL;
+    clusters = (USB_SETTINGS_SECTORS - data_sector) / spc;
+    if (!clusters || clusters >= 4085 || (clusters + 2) * 3 > fat_sectors * 1024)
+        return NULL;
+    for (sector = root_sector; entry < roots; sector++) {
+        if (rd(base + (uint64_t)sector * 512, dir, sizeof dir)) return NULL;
+        for (i = 0; i < sizeof dir && entry < roots; i += 32, entry++) {
+            const uint8_t *e = dir + i;
+            if (long_backup && memcmp(e, "BACKUP  BIN", 11)) return NULL;
+            long_backup = 0;
+            if (!e[0]) goto found;
+            if (e[0] == 0xe5) continue;
+            if ((e[11] & 0x3f) == 0x0f) { long_backup = usb_backup_long_name(e); continue; }
+            if (memcmp(e, "BACKUP  BIN", 11)) continue;
+            if (size || (e[11] & 0x18) || le16(e + 20)) return NULL;
+            cluster = le16(e + 26);
+            size = le32(e + 28);
+            if (!size || size > USB_BACKUP_LIMIT) return NULL;
+        }
+    }
+found:
+    if (!size || long_backup) return NULL;
+    fat = malloc(fat_sectors * 512);
+    file = malloc(size);
+    if (!fat || !file || rd(base + (uint64_t)reserved * 512, fat, fat_sectors * 512) ||
+        fat[0] != boot[21] || fat[1] != 0xff || fat[2] != 0xff)
+        goto fail;
+    while (done < size) {
+        uint32_t bytes = size - done, next;
+        if (cluster < 2 || cluster >= clusters + 2 || cluster >= 0xff0) goto fail;
+        if (bytes > spc * 512) bytes = spc * 512;
+        if (rd(base + ((uint64_t)data_sector + (cluster - 2) * spc) * 512, file + done, bytes))
+            goto fail;
+        next = le16(fat + cluster * 3 / 2);
+        cluster = cluster & 1 ? next >> 4 : next & 0xfff;
+        done += bytes;
+    }
+    if (cluster < 0xff8) goto fail;
+    free(fat);
+    *length = size;
+    return file;
+fail:
+    free(fat);
+    free(file);
+    return NULL;
+}
+
+/* Narrow port of the repository BackupFile layout and checksum checks.
+ * Only the fixed, one-byte USB Connection property is supported. */
+static unsigned usb_backup_mode(const uint8_t *file, uint32_t size)
+{
+    const uint32_t sid = 0x107, index = 0x1f, header = 256, sub_size = 6;
+    uint32_t subs, props, data, entry_size, prop_table, target, offset, i, sum = 0;
+    const uint8_t *sub;
+    if (size < header || le32(file) != 0x82ec0000u || le32(file + 4) != 0xaaaaaaaau ||
+        le32(file + 8) != 1 || memcmp(file + 12, "BK4", 4)) return 0;
+    entry_size = 6;
+    subs = le32(file + 16);
+    props = le32(file + 20);
+    data = le32(file + 24);
+    if (subs <= sid || data > size || le32(file + 28) != size - data ||
+        (uint64_t)header + (uint64_t)subs * sub_size + (uint64_t)props * entry_size > data)
+        return 0;
+    for (i = 0; i < size; i++) if (i < 32 || i >= 36) sum += file[i];
+    if (sum != le32(file + 32)) return 0;
+    sub = file + header + sid * sub_size;
+    if (le16(sub) <= index || (uint64_t)le32(sub + 2) + le16(sub) > props) return 0;
+    target = le32(sub + 2) + index;
+    for (i = 0; i < subs; i++) {
+        uint32_t first = le32(file + header + i * sub_size + 2);
+        uint32_t count = le16(file + header + i * sub_size);
+        if (count && ((uint64_t)first + count > props ||
+                      (i != sid && target >= first && target - first < count)))
+            return 0;
+    }
+    prop_table = header + subs * sub_size;
+    offset = le32(file + prop_table + target * entry_size + entry_size - 4);
+    if (offset >> 24 != 1) return 0;
+    offset &= 0xffffffu;
+    return offset >= data && offset < size && file[offset] <= 4 ? file[offset] : 0;
+}
+
+static int usb_extent(const char *path, uint32_t lba, uint32_t sectors)
+{
+    struct res r;
+    char msg[120];
+    return !resolve_core(NULL, path, &r, msg, sizeof msg) &&
+           r.lba == lba && r.sectors == sectors;
+}
+
+static int usb_headers(uint32_t store, uint32_t store_sectors, uint32_t image, const char *nonce)
+{
+    uint8_t h[512];
+    char actual[17];
+    if (rd((uint64_t)store * 512, h, sizeof h) || memcmp(h, "A5KEMUNAND01", 12) ||
+        le32(h + 12) != store || le32(h + 16) != store_sectors)
+        return 0;
+    snprintf(actual, sizeof actual, "%08x%08x", le32(h + 32), le32(h + 36));
+    return !strcmp(actual, nonce) &&
+           !rd((uint64_t)image * 512, h, sizeof h) && !memcmp(h, "A5KLOVL01\0\0\0", 12) &&
+           le32(h + 12) == image && le32(h + 16) == USB_SETTINGS_START &&
+           le32(h + 20) == USB_SETTINGS_SECTORS && !le64(h + 32);
+}
+
+static int cmd_usb_backup(char **args)
+{
+    uint32_t pos[4], i, length;
+    unsigned mode = 0;
+    const char *nonce = args[1];
+    uint8_t *file;
+    if (strlen(nonce) != 16 || strspn(nonce, "0123456789abcdef") != 16) return 64;
+    for (i = 0; i < 4; i++) {
+        char *end;
+        uint64_t n;
+        const char *arg = args[i + 2];
+        errno = 0;
+        if (*arg < '0' || *arg > '9') return 64;
+        n = strtoull(arg, &end, 10);
+        if (errno || *end || !n || n > UINT32_MAX) return 64;
+        pos[i] = (uint32_t)n;
+    }
+    if (pos[1] < NEED_SECT || pos[3] < USB_SETTINGS_SECTORS + 8 ||
+        ((uint64_t)pos[0] + pos[1] > pos[2] && (uint64_t)pos[2] + pos[3] > pos[0]))
+        return 64;
+    fd = open(args[0], O_RDONLY | O_DIRECT);
+    if (fd < 0) { perror(args[0]); return 1; }
+    direct = rcache_on = 1;
+    if (!usb_extent("A5K/EMUNAND.BIN", pos[0], pos[1]) ||
+        !usb_extent("A5K/SETTING.IMG", pos[2], pos[3])) goto out;
+    pbase = rcache_on = 0;
+    if (!usb_headers(pos[0], pos[1], pos[2], nonce)) goto out;
+    file = usb_backup_file(((uint64_t)pos[2] + 8) * 512, &length);
+    if (!file) goto out;
+    mode = usb_backup_mode(file, length);
+    free(file);
+    rcache_on = 1;
+    if (!usb_extent("A5K/EMUNAND.BIN", pos[0], pos[1]) ||
+        !usb_extent("A5K/SETTING.IMG", pos[2], pos[3])) mode = 0;
+    pbase = rcache_on = 0;
+    if (!usb_headers(pos[0], pos[1], pos[2], nonce)) mode = 0;
+out:
+    close(fd);
+    if (!mode) { fprintf(stderr, "USB Backup read failed: unverified extent, guard or settings image\n"); return 1; }
+    printf("usb_mode=%02u nonce=%s\n", mode, nonce);
+    return 0;
 }
 
 static int cmd_fput(const char *file, uint64_t off, const char *src, uint64_t n)
@@ -675,6 +905,7 @@ static int cmd_watch(const char *disk, uint64_t E, uint64_t ES, uint64_t L, uint
 
 int main(int c, char **v)
 {
+    if (c == 8 && !strcmp(v[1], "usb-backup")) return cmd_usb_backup(v + 2);
     if ((c == 7 || c == 8) && !strcmp(v[1], "watch"))
         return cmd_watch(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0), strtoull(v[5], 0, 0), strtoull(v[6], 0, 0), c == 8 ? v[7] : "/android/mnt/sdcard");
     if (c == 4 && !strcmp(v[1], "resolve")) return cmd_resolve(v[2], v[3]);
@@ -697,6 +928,6 @@ int main(int c, char **v)
         return cmd_patch(v[2], (uint32_t)strtoul(v[3], 0, 0), 1, (uint32_t)strtoul(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
     if (c == 7 && !strcmp(v[1], "lovl"))
         return cmd_lovl(v[2], (uint32_t)strtoul(v[3], 0, 0), strtoull(v[4], 0, 0), (uint32_t)strtoul(v[5], 0, 0), (uint32_t)strtoul(v[6], 0, 0));
-    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | dump-direct <dev> <lba> <nbytes> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
+    fprintf(stderr, "usage: a5kstore find <part-dev> <path> | free <part-dev> | dump <dev> <lba> <nbytes> | dump-direct <dev> <lba> <nbytes> | usb-backup <disk> <nonce> <store-lba> <store-sectors> <image-lba> <image-sectors> | hdr <file> <abs-lba> [<file-offset> <run-sectors>] | patch <ko> <abs-lba> [<lovl-lba> <start> <nsect>] | lovl <file> <abs-lba> <file-offset> <start> <nsect> | resolve <disk-dev> <path> | vhdr <dev> <abs-lba> emu <file-sectors> | vhdr <dev> <abs-lba> lovl <start> <nsect> | vimg <dev> <abs-lba> <src> <nsect> | fput <file> <file-offset> <src> <nbytes> | watch <disk-dev> <store-lba> <store-sectors> <image-lba> <image-sectors> [<card-dir>]\n");
     return 64;
 }
