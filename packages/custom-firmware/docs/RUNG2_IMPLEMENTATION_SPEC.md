@@ -6268,3 +6268,55 @@ A repeat staging invocation failed immediately while the first
 replacement owner was alive. The optional UI transfer was not
 used in this check. NAND and SD hashes matched through quit.
 Evidence is in `state/recovery/goal-rung2-stage-replacement/`.
+
+#### 7.49.128 Native ROOT view carries physical OFF to topology suspend (2026-12-20)
+
+The scratch ARM host `78e74403359fb90b183f42006180a2ce` added a
+launcher receiver for the ordinary mechanical warm-off protocol.
+It registered the real queue `0x920169` after the native app and
+strict SD-backed guard with its ownership watcher came up. The
+host announced its queue through the native OSAL API. Its phase
+replies depend on actual module completions and actual returns
+from the mapped callbacks. The test profile used the bare NAND
+and enrolled SD fixture and left Android out of the participant
+roster.
+
+The physical lever sent ordinary app OFF `0x920143` with
+`(7,27,31)`. AppFw's vendor wrapper allocated and pushed
+`0x16030003` with its typed payload. ModelRoot consumed it
+in state 1, ran ActionHandleToPowerOff, and entered state 2
+(HaltingApp). It stayed there across the observation window.
+The launcher never received its own OFF callback.
+
+The paired stock trace shows the view dependency at this phase.
+The native ROOT view called `ViewBase::suspend`, which issued
+`0x11004012` to ModelManager. Its caller and view vtable match
+viewUnified2 `+0x157b30` and `+0x412e20`. Stock then ran
+camera EE stop `0x3007` and notified ModelRoot with
+`0x11004016` and `0x1100400c`. It completed the physical
+OFF/ON cycle and restored the shooting scene.
+
+The only startup change in ARM scratch host
+`ce5c47100696552ba84c31c497c2b2d8` was the ordinary native
+`openView("view/ROOT", 0)` before ROOT_POWER_SW and STLREC,
+with two seconds for view dispatch. Native channel 51 was
+programmed before the lever test. The physical OFF then
+reached viewUnified2's ROOT suspend wrapper, ViewBase,
+ModelManager and camera EE stop. The model emitted both
+completion events, ModelRoot entered state 3 (HaltingIm),
+sent actual app input-invalid completion `0x92014a`, and
+called SuspendTopologyManager.
+
+The replacement topology manager stalled in phase 21.
+A read-only snapshot found exactly two pending lifecycle
+objects, both state 7 (suspending). The IDs `0x003` and
+`0x006` resolve to ObjDisplay and ObjSpeaker in the vendor
+table at libObj `+0xb2bda0`. Topology completion
+`0x16060002`, AppConfig suspend and launcher OFF remained
+absent during the polling window. The VM remained running.
+All three guarded arms kept their NAND guard-up SHA-256 and
+matched FAT mirrors with the overlay flush marker clear.
+
+The launcher receiver and ROOT startup experiment remain
+in scratch. Logs and paired stock traces are under
+`state/recovery/goal-rung2-power/{eleventh,twelfth,thirteenth}/`.
