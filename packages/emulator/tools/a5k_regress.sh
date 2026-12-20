@@ -87,6 +87,19 @@ wake_request(){
   rc=$?
   printf '[%ss] wake %s: HMP exit %s\n%s\n' "$(el)" "$context" "$rc" "$response"
 }
+# Classify only a complete cold-loader sequence within one observed phase.
+apo_boot_event(){
+  awk -v first="$1" -v last="$2" '
+    NR > last { exit }
+    NR <= first { next }
+    /cxd4115-wdt: watchdog expired, SoC reset/ { watchdog = 1 }
+    /sony-a5000: stage 1 \(loader\)/ { loader = 1; watchdog_loader = watchdog; watchdog = 0 }
+    /sony-a5000: stage 2 .*kernel [0-9]+ B.*from NAND/ && loader {
+      print (watchdog_loader ? "watchdog reset and cold loader boot" : "cold loader boot")
+      exit
+    }
+  ' "$W/qemu.log"
+}
 awake(){
   case "$(mon 'info status')" in
     *suspended*)
@@ -348,6 +361,7 @@ ok "keys: MENU open/close changes the frame"
 # 4. APO cycles (stock menu: Setup > page 2 > Power Save Start Time > 10 s; from a clean NAND
 #    MENU opens on the Setup tile, page 4)
 if [ "$N" -gt 0 ]; then
+  before_apo_log=$(wc -l < "$W/qemu.log")
   pu=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
   key menu 300 10; key ok 300 10; key left 300 6; key left 300 6; key ok 300 6
   key down 300 5; key down 300 5; key down 300 5; key ok 300 3
@@ -373,12 +387,32 @@ if [ "$N" -gt 0 ] && [ "$short_apo" = 0a000000 ]; then
       fi
       sleep 2
     done
-    case "$st" in *suspended*) ;; *) bad "apo: cycle $c did not suspend in 600 s"; break;; esac
+    before_wake_log=$(wc -l < "$W/qemu.log")
+    pre_boot=$(apo_boot_event "$before_apo_log" "$before_wake_log")
+    case "$st" in
+      *suspended*)
+        if [ -n "$pre_boot" ]; then bad "apo: cycle $c $pre_boot before observed suspend"; fi
+        ;;
+      *)
+        bad "apo: cycle $c did not suspend in 600 s${pre_boot:+ ($pre_boot during wait)}"
+        break
+        ;;
+    esac
     sleep 2; wake_request "APO cycle $c"
-    if ! shell_up 180; then bad "apo: cycle $c no shell after wake"; shell_diag "apo $c"; break; fi
+    if ! shell_up 180; then
+      post_boot=$(apo_boot_event "$before_wake_log" "$(wc -l < "$W/qemu.log")")
+      bad "apo: cycle $c no shell after wake${post_boot:+ ($post_boot after wake request)}"
+      shell_diag "apo $c"
+      break
+    fi
     u=$(T=10 gsh 'cat /proc/uptime' | cut -d. -f1)
+    before_apo_log=$(wc -l < "$W/qemu.log")
+    post_boot=$(apo_boot_event "$before_wake_log" "$before_apo_log")
+    if [ -n "$post_boot" ]; then bad "apo: cycle $c $post_boot after wake request"; break; fi
+    # The old uptime belongs to a different boot when a reset preceded suspend.
+    if [ -n "$pre_boot" ]; then break; fi
     if [[ ! "$u" =~ ^[0-9]+$ ]]; then bad "apo: cycle $c missing uptime after wake"; break; fi
-    if [ "$u" -lt "$pu" ]; then bad "apo: cycle $c uptime went back (cold boot)"; break; fi
+    if [ "$u" -lt "$pu" ]; then bad "apo: cycle $c uptime went back after wake"; break; fi
     pu=$u; echo "[$(el)s] apo cycle $c: suspended after $(( $(date +%s) - t ))s, HOT resume, uptime $u"
   done
   [ $FAIL = $f0 ] && ok "apo: $N/$N suspend/wake cycles"
