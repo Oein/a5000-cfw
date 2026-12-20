@@ -4742,3 +4742,41 @@ under this startup timing. The next trace needs a readiness check on
 the published singleton and its event-dispatch field before opening
 STLREC. Local logs, the register record and the exact probe list are in
 `state/recovery/goal-rung2-bind-now/`.
+
+#### 7.49.90 Native graphics server starts in the live sole-owner host (2026-12-20)
+
+This isolated comparison used QEMU `d5c3b1c30a85`, a fresh disposable
+sole-owner NAND clone and ARM payload MD5
+`f19c5f9188e12686141bcb9c8dfdbd95`. The payload used the live worker
+recipe in §7.49.89 with the exported stock `gs_init` call added after
+`grm_init`. Before transferring any file or writing a guest log, the
+harness mounted a 16 MiB tmpfs over the stock NAND-backed `/tmp` and
+verified that tmpfs was the visible mount. The guest confirmed the
+binary MD5 and that no `im.elf` process was present.
+
+The OSAL worker reported subsystem `0x94`. The native `gs_init` call
+returned and execution continued through DDS, udate and ScalarDaemon
+initialization (14/14 init symbols). The window server initialized
+640×480 with two buffers, created the `UX_WINDOW_SYSTEM` and
+`UX_DEBUG_CLIENT` queues and started its `UX_WINDOW_SYSTEM` thread.
+The thread reached its OSAL receive loop on queue `0x14b04b3`.
+
+The native LIRO gate accepted `go`, AppFramework returned,
+`openView("view/STLREC")` returned 0, and the host reached its launcher
+OSAL loop. The same sole-owner process was alive at guest uptime
+148.38 s. Its in-process ModelConfig, UtilityManager and EventManager
+alias report matched. Six external read-only snapshots during the
+replay independently saw the native ModelConfig and ScenarioCtrl
+objects and their UtilityManager alias, with scenario substate 0,
+state `0x0a` and an empty pending list.
+
+The early, settled and final 640×480 panel captures had identical
+all-black PPM hashes (`a6087ec5178c` prefix). The four ch53 words
+from `0xF3441320` and pitch at `0xF3441348` were zero while
+the host was still running. The clone NAND SHA-256 matched before
+boot, before launch, at both active checkpoints, before quit and
+after quit (`ae17d6a7c418` prefix). The experiment started the native
+graphics server while reproducing the unprogrammed panel outcome.
+The native renderer activation and OSD pin negotiation remain
+outside this verification. Logs, scripts and frame hashes are in
+`state/recovery/goal-rung2-graphics/`.
