@@ -934,6 +934,10 @@ static int   (*ks_lld_mutex)(int lock);
 #define GD_FLAGS      0x1bc                        /* gendisk.flags          (del_gendisk) */
 #define GENHD_FL_UP   0x10u
 static volatile u32 g_cs = CS_AWAY, g_card_err, g_susp, g_wgo;
+enum { FORMAT_IDLE, FORMAT_WAITING, FORMAT_READY, FORMAT_FAILED };
+static volatile u32 g_format_state;                 /* queued by proc; completed by the SD worker */
+static volatile u32 g_bio_timed_out;                 /* a leaked BIO may still finish */
+static u32 g_drop_pending;                           /* handles being dropped outside sds_lock */
 static u32  g_cref;                                /* card I/O in flight outside sds_lock */
 static u32  g_away_ms, g_settle_ms, g_back_verify, g_n_away, g_n_back;
 static volatile u32 g_away_t0, g_away_j0, g_away_m0; /* away / jiffies / monotonic clock (ms) when the away period started */
@@ -1005,6 +1009,7 @@ static const char *g_latch_why = "";
  * /proc/a5k_emunand (created last at load, see proc_init) reports the card state in one line and
  * takes a few root-only commands (mode 0644):
  *   detach <why>   M1: DETACHED now (the launcher / UI do this before anything hands the card away)
+ *   format-detach  queue a strict drain before formatting; poll the format= field
  *   hold <why>     the card is handed to someone else (USB mass storage): go AWAY, no return attempt
  *   release        that hand-over ended: return attempts resume (with every check below)
  *   verified <n>   the file-system ownership check of return token <n> passed (see g_vreq)
@@ -1081,7 +1086,7 @@ static int cio(int who, void *bd, u32 lba, u32 nsect, u8 *buf, int is_write, u32
         if (!put) { ks_bio_put(bio); g_sds_ioerr++; return -1; }
         ks_submit_bio(is_write ? 1 : 0, bio);
         for (i = 0; i < tmo && !c->done; i++) ks_msleep(1);
-        if (!c->done) { g_sds_ioerr++; return -2; }              /* still in flight: leak it */
+        if (!c->done) { g_bio_timed_out = 1; g_sds_ioerr++; return -2; }              /* still in flight: leak it */
         err = c->err;
         ks_bio_put(bio);
         if (err) { g_sds_ioerr++; return -1; }
@@ -1115,9 +1120,13 @@ static void go_away(const char *why)
     g_cs = CS_AWAY; g_sds_bdev = 0; g_settle_ms = 0; g_away_why = why; g_n_away++;
     if (!g_episode) { g_episode = 1; g_away_ms = 0; g_away_t0 = now_ms(); g_away_j0 = jif_ms(); g_away_m0 = mono_ms(); g_ret_n = g_ret_max = g_ret_last = 0; }   /* a card that keeps failing
                                                        after each return still reaches the timeout */
+    if (bd) g_drop_pending++;
     sds_unlock(); ounlock();
     while (g_cref) ks_msleep(1);
-    if (bd) ks_blkdev_put(bd, 3);
+    if (bd) {
+        ks_blkdev_put(bd, 3);
+        sds_lock(); g_drop_pending--; sds_unlock();
+    }
     printk("a5k_nandguard: CARD AWAY #%u (%s): handle dropped; rows mirrored %u (dirty %u, card-only %u), overlay dirty %u\n",
            g_n_away, why, g_mnch * MIR_CH - g_mnfree, g_mndirty, g_ncardonly, g_ondirty);
 }
@@ -1128,23 +1137,36 @@ static void go_away(const char *why)
  * persisted from here on; a power cycle returns to the stock NAND / the card's state. Only a write
  * RAM cannot take (every slot dirty) or a read of an evicted row still latches (fail-closed).
  * Worker context, neither lock held. */
-static void go_detached(const char *why)
+static int detach_card(const char *why, int for_format)
 {
     void *bd; u32 tot, k, clean = 0;
     olock(); sds_lock();
-    if (g_cs == CS_DET || g_overflow) { sds_unlock(); ounlock(); return; }
+    if (g_cs == CS_DET || g_overflow ||
+        (for_format && (g_cs != CS_UP || !g_sds_bdev || g_req_det || g_susp || g_hold ||
+                        g_back_verify || g_vreq || g_card_err || g_bio_timed_out ||
+                        g_drop_pending || g_ncardonly || g_mndirty || g_ondirty))) {
+        sds_unlock(); ounlock(); return 0;
+    }
+    if (for_format) g_req_det = 1;
     bd = g_sds_bdev;
     g_cs = CS_DET; g_sds_bdev = 0; g_det_why = why;
     tot = g_mnch * MIR_CH;
     for (k = 0; k < tot; k++)                          /* in-use slots that hold a clean (evictable) row */
         if (g_mslot[g_mrow[k]] == k + 1 && !mdirty(g_mrow[k])) clean++;
+    if (bd) g_drop_pending++;
     sds_unlock(); ounlock();
     while (g_cref) ks_msleep(1);
-    if (bd) ks_blkdev_put(bd, 3);
+    if (bd) {
+        ks_blkdev_put(bd, 3);
+        sds_lock(); g_drop_pending--; sds_unlock();
+    }
     printk("a5k_nandguard: *** CARD DETACHED (%s): card given up for this session, changes are NOT being saved; "
            "power-cycle to re-attach. RAM capacity left: %u free rows (+%u clean rows evictable, %u card-only rows "
            "already unreadable); then fail-closed ***\n", why, g_mnfree, clean, g_ncardonly);
+    return 1;
 }
+
+static void go_detached(const char *why) { detach_card(why, 0); }
 
 /* --- row mirror (sds_lock held) --- */
 static void mir_free(u32 row)
@@ -1725,12 +1747,29 @@ static void bdo_sample(void *bd)
     if (!bd || *(u32 *)bd != g_sds_cfg.dev) { g_bdo = -1; return; }
     g_bdo = *(int *)((u8 *)bd + 4); g_bdo_pc = *(int *)((u8 *)bd + 0x54);
 }
+/* The worker runs this between its own operations, so every prior local
+ * card open is closed before it can acknowledge the terminal transition. */
+static void format_detach(void)
+{
+    int detached = detach_card("explicit Format detach", 1);
+    sds_lock();
+    if (detached && g_cs == CS_DET && !g_overflow && !g_susp &&
+        !g_bio_timed_out && !g_cref && !g_drop_pending && !g_sds_bdev)
+        g_format_state = FORMAT_READY;
+    else
+        g_format_state = FORMAT_FAILED;
+    sds_unlock();
+    printk("a5k_nandguard: Format drain %s (detached=%d, timed-out bio=%u)\n",
+           g_format_state == FORMAT_READY ? "ready" : "failed", detached, g_bio_timed_out);
+}
+
 int sds_worker(void *arg);
 int sds_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         u32 nap = 200;
+        if (g_format_state == FORMAT_WAITING) { format_detach(); continue; }
         if (g_overflow) {                              /* LATCHED: give the card back to the camera, idle */
             if (g_sds_bdev) go_away("latched");
             ks_msleep(1000); continue;
@@ -1899,15 +1938,26 @@ static void *g_pfops[32];                          /* struct file_operations (3.
 static u32   g_proc_on;
 static const char *cs_name(void)
 { return g_overflow ? "LATCHED" : g_cs == CS_UP ? "UP" : g_cs == CS_DET ? "DETACHED" : "AWAY"; }
+static const char *format_status(void)
+{
+    u32 state = g_format_state;
+    __sync_synchronize();
+    switch (state) {
+    case FORMAT_WAITING: return "waiting";
+    case FORMAT_READY: return g_cs == CS_DET && !g_overflow && !g_susp ? "ready" : "failed";
+    case FORMAT_FAILED: return "failed";
+    default: return "idle";
+    }
+}
 static int proc_line(char *b, u32 n)
 {
     const char *sub = g_overflow || g_cs == CS_DET ? "-" : g_hold ? "hold" : g_vreq ? "verify" : g_back_verify ? "flush" : "-";
     const char *why = g_overflow ? g_latch_why : g_cs == CS_DET ? g_det_why : g_hold ? g_hold_why : g_cs == CS_AWAY ? g_away_why : "";
     int w = g_pinged ? (int)((now_ms() - g_ping_ms) / 1000u) : -1;
     return ks_snprintf(b, n, "state=%s sub=%s away=%u back=%u dirty=%u odirty=%u wr=%u rd=%u hdrchk=%u vtok=%u vok=%u hold=%u watch=%d "
-                       "opn=%d base=%d prb=%d awayms=%u nonce=%08x%08x why=%s\n",
+                       "opn=%d base=%d prb=%d awayms=%u nonce=%08x%08x format=%s why=%s\n",
                        cs_name(), sub, g_n_away, g_n_back, g_mndirty, g_ondirty, g_sds_wr, g_sds_rd, g_hdrchk, g_vtok, g_vok, g_hold, w,
-                       g_bdo, g_bdo_base, bdo_allow(), g_cs == CS_AWAY ? g_away_ms : 0, g_nonce[0], g_nonce[1], why ? why : "");
+                       g_bdo, g_bdo_base, bdo_allow(), g_cs == CS_AWAY ? g_away_ms : 0, g_nonce[0], g_nonce[1], format_status(), why ? why : "");
 }
 int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos);
 int a5k_proc_read(void *f, char *ubuf, u32 n, long long *pos)
@@ -1941,6 +1991,20 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
     if (pfx(b, "ping")) { g_ping_ms = now_ms(); g_pinged = 1; return (int)n; }
     if (pfx(b, "probe end")) { g_probe_ms = 0; return (int)n; }
     if (pfx(b, "probe")) { u32 t = now_ms(); g_probe_ms = t ? t : 1; return (int)n; }
+    if (k == sizeof("format-detach") - 1 && pfx(b, "format-detach")) {
+        u32 previous = g_format_state;
+        /* The UI submits a request and polls. No storage or NAND lock here.
+         * The worker rechecks these conditions under both locks. */
+        if (g_bio_timed_out || g_overflow) return -5;
+        if (previous == FORMAT_FAILED &&
+            (g_cs != CS_UP || g_susp || *(volatile u32 *)&g_mndirty ||
+             *(volatile u32 *)&g_ondirty)) return -16;
+        if ((previous != FORMAT_IDLE && previous != FORMAT_FAILED) ||
+            !__sync_bool_compare_and_swap(&g_format_state, previous, FORMAT_WAITING))
+            return -16;
+        wkick();
+        return (int)n;
+    }
     if (pfx(b, "detach")) {                            /* M1 */
         a = b[6] == ' ' ? b + 7 : "";
         if (!g_req_det) {
@@ -1948,7 +2012,7 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
             printk("a5k_nandguard: DETACH requested from user space (%s)\n", g_req_why);
             g_req_det = 1;
         }
-        return pwait(c_det, 30000) ? (int)n : -11;    /* returns once no card write can happen any more */
+        return pwait(c_det, 30000) ? (int)n : -11;    /* waits for a terminal state; I/O may still be draining */
     }
     if (pfx(b, "hold")) {
         a = b[4] == ' ' ? b + 5 : "";

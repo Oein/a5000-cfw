@@ -8,6 +8,7 @@
 // UI-side (confirm modal + EXPERIMENTAL gate in menu_actions.cpp); this layer only performs the
 // (RAM-only) hand-off and never second-guesses it into a flash write.
 #include "engine.h"
+#include "emunand_session.h"
 #include "handoff_watch.h"
 #include "resync.h"                 // callOnViewThread
 #include "uicore/platform.h"       // SysAction / SysActionResult
@@ -266,6 +267,10 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
             int g = arg ? atoi(arg) : -1;
             if (!eng || !eng->ok() || g < 0 || g > 0xE3) return SA_UNSUPPORTED;
+            if (g == 145 && !stockFormatReady()) {
+                logf("action: Format waiting for the guard and ownership checker to release the card");
+                return SA_NOT_AVAILABLE;
+            }
             // Send to Computer, View on TV and Focus Magnifier close to shooting. The full-screen pickers
             // do so when a value is confirmed (measured in stock, menu/0012 s8).
             const bool picker = g == 193 /*Shoot Mode*/ || g == 7 /*Drive*/ || g == 187 /*Focus Area*/ ||
@@ -287,6 +292,8 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             if (!called || r == 0) { handToStock_cancel(); return called ? SA_NOT_AVAILABLE : SA_UNSUPPORTED; }
             return SA_DONE;
         }
+        case uicore::SYS_END_CARD_SESSION:
+            return requestFormatDetach() ? SA_DONE : SA_NOT_AVAILABLE;
         case SYS_STOCK_PB: {
             // Menu rows supply group:code. A gallery request appends mode:group:item.
             int g = -1, code = -1, mode = -1, folder = 0, item = 0;

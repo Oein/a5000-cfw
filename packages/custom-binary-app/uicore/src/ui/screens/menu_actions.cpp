@@ -30,11 +30,11 @@ bool menuActionGateEnabled() {
 }
 
 const char *menuCardBlock(int group, int value, int cardSession) {
+    if (group == 145 && value < 0 && (cardSession == CARD_AWAY || cardSession == CARD_LATCHED))
+        return "카드 상태를 확인한 뒤 포맷하세요.";
     if (cardSession != CARD_UP && cardSession != CARD_AWAY) return 0;
     if (group == 138 && value >= 0 && value != 2 && value != 3)
         return "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98 \xec\xa4\x91: MTP / PC \xec\x9b\x90\xea\xb2\xa9\xeb\xa7\x8c \xec\x82\xac\xec\x9a\xa9";   // Card session: use MTP or PC Remote.
-    if (group == 145 && value < 0)
-        return "\xec\xb9\xb4\xeb\x93\x9c \xec\x84\xb8\xec\x85\x98 \xec\xa4\x91\xec\x97\x90\xeb\x8a\x94 \xed\x8f\xac\xeb\xa7\xb7 \xeb\xb6\x88\xea\xb0\x80";   // "카드 세션 중에는 포맷 불가"
     return 0;   // Recover Image DB / Delete act on the image DB (DCIM, PRIVATE), never on A5K/
 }
 

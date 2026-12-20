@@ -69,9 +69,10 @@ enum SysAction {
     SYS_STOCK_ITEM,      // run a stock menu item exactly as the stock menu does when it is pressed
                          // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
                          // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
-    SYS_STOCK_PB         // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
+    SYS_STOCK_PB,        // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
                          // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting, 101 = Enlarge).
                          // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
+    SYS_END_CARD_SESSION // request guard detachment before the user separately selects Format
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform

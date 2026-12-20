@@ -65,7 +65,8 @@ Write (root; mode 0644 on a root-only system), one command per write:
 
 | command | effect |
 |---|---|
-| `detach [why]` | M1: forces `DETACHED` (no card write for the rest of the session); returns once no card write can happen any more (`-EAGAIN` after 30 s) |
+| `detach [why]` | M1: requests terminal detachment and waits for `DETACHED` or `LATCHED` (`-EAGAIN` after 30 s). An in-flight operation or handle drop can outlast that state transition. |
+| `format-detach` | Queues a strict drain from a clean `UP` state. A later read reports `format=waiting`, `format=ready` or `format=failed`. The worker reports ready after dropping its card handles and draining references. A timed-out BIO disables this path for the session. The NAND guard stays active. |
 | `hold [why]` / `release` | stop card writes (state `AWAY`, the away timeout runs) / end a user-space hold (a hand-over hold ends by itself when the extra opener is gone) |
 | `verified <token>` | the ownership check of return `<token>` passed (`-EINVAL` for a stale token); valid 15 s |
 | `ping` | the checker is alive |

@@ -18,8 +18,8 @@ exit 5, card state and the Mass Storage defence: [docs/RE/boot/0028](<../../docs
 - **USB: MTP or PC Remote.** Select either mode under MENU > Setup >
   USB Connection. The launcher and custom UI refuse Auto or Mass Storage
   while starting or running a protected session. The CFW's USB management
-  channel uses MTP. The custom UI refuses Format while the card is owned
-  by the guard. If the card is exported as Mass Storage anyway, the guard stops writing the card at
+  channel uses MTP. Format requires ending the card session before the
+  native Format confirmation. If the card is exported as Mass Storage anyway, the guard stops writing the card at
   once and, if the computer changed the `A5K` files or formatted the card, ends the card part of
   the session (`DETACHED`, shown as "CARD DETACHED"): the camera goes on, but settings changed
   from then on are not saved.

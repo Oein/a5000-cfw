@@ -28,4 +28,7 @@ struct SessionInfo {
 void emunandSession(SessionInfo *out);
 const char *sessionStateName(int s);
 
+bool requestFormatDetach();
+bool stockFormatReady();
+
 }  // namespace a5kinproc

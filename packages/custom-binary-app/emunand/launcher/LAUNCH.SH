@@ -170,12 +170,18 @@ watcher() {
     [ -f /proc/a5k_emunand ] || { log "*** WATCH: /proc/a5k_emunand absent (module without the state node): card returns cannot be verified, a card removal ends in DETACHED ***"; return 0; }
     for p in $($B pidof a5kstore 2>/dev/null); do
         # argv is NUL-separated; busybox grep matches inside it (the camera's busybox has no tr)
-        $B grep -q "watch" "/proc/$p/cmdline" 2>/dev/null && { log "WATCH: ownership checker already running (pid $p)"; return 0; }
+        if $B grep -q "watch" "/proc/$p/cmdline" 2>/dev/null; then
+            echo "$p" > "$RUN/watch.pid"
+            log "WATCH: ownership checker already running (pid $p)"
+            return 0
+        fi
     done
     set -- $(cat "$RUN/extents" 2>/dev/null)
     [ $# = 4 ] || { log "*** WATCH: no extents recorded in $RUN/extents: ownership checker NOT started (a card removal ends in DETACHED) ***"; return 0; }
     o=$("$RUN/a5kstore" watch "$DISK" $1 $2 $3 $4 "$CARD" 2>&1)
-    case "$o" in watch=started*) log "WATCH: ownership checker started ($o; log $RUN/watch.log)" ;;
+    case "$o" in watch=started\ pid=*)
+            echo "${o#watch=started pid=}" > "$RUN/watch.pid"
+            log "WATCH: ownership checker started ($o; log $RUN/watch.log)" ;;
         *) log "*** WATCH: ownership checker did not start ($o): a card removal ends in DETACHED ***" ;; esac
     $B sleep 1
     l=; read l < /proc/a5k_emunand; log "  guard: ${l%% why=*}"

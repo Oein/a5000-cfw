@@ -99,7 +99,23 @@ through the cable session. The CFW's USB management channel uses MTP.
 - After the settings reload, the launcher retains MTP or PC Remote.
   Other restored values fall back to MTP in the card's settings.
 - The custom UI refuses Auto and Mass Storage while the guard owns the
-  card. It also refuses Format during card ownership.
+  card.
+
+## Format during a session
+
+Select Format to open a prompt to end the card session. If you confirm,
+the guard drains its SD operations and gives up its card files while
+keeping NAND protected. Settings changed after detachment stay in RAM.
+Select Format again after detachment to open the camera's own Format
+confirmation. Cancelling that dialog preserves the card and leaves the
+session detached. Confirming formats the card, including the CFW files
+on it.
+
+The launcher records the ownership checker PID in tmpfs. The CFW opens
+the native Format view after a fresh `format=ready` acknowledgement
+and after the checker exits.
+
+## USB handover defence
 
 The defence when Mass Storage happens anyway (stock menu with the UI stopped, or an older UI),
 since boot/0028 [emu]:

@@ -550,7 +550,18 @@ public:
     // and run only when BOTH the user confirms AND menuActionGateEnabled() (CLAUDE.md s1 brick-0).
     void startAction(App &app, const MenuActionDesc &d) {
         actDesc_ = d;
-        if (const char *no = menuActionCardBlock(d, app.model().state().cardSession)) {   // boot/0028
+        const int cardSession = app.model().state().cardSession;
+        if (d.group == 145 && cardSession == CARD_UP) {
+            actDesc_.kind = MAK_END_CARD_SESSION;
+            actDesc_.sysAction = SYS_END_CARD_SESSION;
+            actDesc_.arg = 0;
+            actDesc_.confirm = "카드 세션을 종료합니다.";
+            confirmSel_ = 0;
+            actModal_ = AMK_CONFIRM;
+            dirty_ = true;
+            return;
+        }
+        if (const char *no = menuActionCardBlock(d, cardSession)) {
             snprintf(toast_, sizeof toast_, "%s", no);
             logf("menu-action: %s refused: card session (%s)", d.arg ? d.arg : "?", no);
             actModal_ = AMK_TOAST;
@@ -591,8 +602,14 @@ public:
         switch (a) {
             case ACT_NAV_UP: case ACT_NAV_DOWN: confirmSel_ ^= 1; dirty_ = true; break;
             case ACT_CONFIRM:
-                if (confirmSel_ == 1) { runMenuAction(app, actDesc_, toast_, sizeof toast_); actModal_ = AMK_TOAST; }
-                else                 { actModal_ = AMK_NONE; }
+                if (confirmSel_ == 1) {
+                    int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
+                    if (actDesc_.kind == MAK_END_CARD_SESSION && r == SA_DONE)
+                        snprintf(toast_, sizeof toast_, "%s", "종료 후 포맷을 다시 선택하세요.");
+                    actModal_ = AMK_TOAST;
+                } else {
+                    actModal_ = AMK_NONE;
+                }
                 dirty_ = true;
                 break;
             case ACT_NAV_LEFT: case ACT_BACK: case ACT_MENU: actModal_ = AMK_NONE; dirty_ = true; break;
@@ -909,9 +926,10 @@ public:
         textL(c, g, GF_UI_27, x0 + 31, top + 43, title, kWhite);
         if (confirm) {
             if (actDesc_.confirm) textL(c, g, GF_UI_24, x0 + 31, top + 80, actDesc_.confirm, kDim);
-            // warning line (brick-0: this is a destructive, EXPERIMENTAL-gated action)
-            textL(c, g, GF_UI_20, x0 + 31, top + 108,
-                  "\xec\x8b\xa4\xed\x97\x98 \xeb\xaa\xa8\xeb\x93\x9c\xec\x97\x90\xec\x84\x9c\xeb\xa7\x8c \xec\x8b\xa4\xed\x96\x89\xeb\x90\xa9\xeb\x8b\x88\xeb\x8b\xa4.", kAccent);   // "실험 모드에서만 실행됩니다."
+            const char *warning = actDesc_.kind == MAK_END_CARD_SESSION
+                ? "이후 설정 변경은 카드에 저장되지 않습니다."
+                : "실험 모드에서만 실행됩니다.";
+            textL(c, g, GF_UI_20, x0 + 31, top + 108, warning, kAccent);
             const char *opts[2] = { "\xec\x95\x84\xeb\x8b\x88\xec\x98\xa4(\xec\xb7\xa8\xec\x86\x8c)", "\xec\x98\x88(\xec\x8b\xa4\xed\x96\x89)" };  // "아니오(취소)" / "예(실행)"
             for (int i = 0; i < 2; i++) {
                 int ry = top + 130 + i * 48;

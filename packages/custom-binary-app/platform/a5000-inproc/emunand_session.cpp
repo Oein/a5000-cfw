@@ -2,7 +2,10 @@
 #include "emunand_session.h"
 #include "resync.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +23,24 @@ unsigned long g_lastMs = 0;
 bool g_have = false;
 int  g_sticky = SS_NONE;          // DETACHED / LATCHED seen once: terminal for the session
 char g_stickyWhy[64] = "";
+const char guardNode[] = "/proc/a5k_emunand";
+
+int readGuardLine(char *line, int size) {
+    FILE *f = fopen(guardNode, "r");
+    if (!f) return -errno;
+    bool read = fgets(line, size, f) != 0;
+    fclose(f);
+    return read ? 0 : -EIO;
+}
+
+int watcherPid() {
+    FILE *f = fopen("/android/a5k/watch.pid", "r");
+    if (!f) return -1;
+    int pid = -1;
+    if (fscanf(f, "%d", &pid) != 1 || pid <= 1) pid = -1;
+    fclose(f);
+    return pid;
+}
 
 unsigned long nowMs() {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
@@ -36,12 +57,8 @@ int stateFromWord(const char *w) {
 
 // 1. the proposed /proc node. Returns the state or -1 when the node is absent / unparsable.
 int readProcNode(char *why, int whyLen) {
-    FILE *f = fopen("/proc/a5k_emunand", "r");
-    if (!f) return -1;
     char line[512] = "";               // the node's line is ~250 bytes + the reason
-    char *ok = fgets(line, sizeof line, f);
-    fclose(f);
-    if (!ok) return -1;
+    if (readGuardLine(line, sizeof line) != 0) return -1;
     const char *s = strstr(line, "state=");
     if (!s) return -1;
     int st = stateFromWord(s + 6);
@@ -105,6 +122,26 @@ int readKernelLog(char *why, int whyLen) {
 }
 
 }  // namespace
+
+bool requestFormatDetach() {
+    if (watcherPid() < 0 || resyncPending()) return false;
+    int fd = open(guardNode, O_WRONLY);
+    if (fd < 0) return false;
+    const char request[] = "format-detach";
+    const bool accepted = write(fd, request, sizeof request - 1) == sizeof request - 1;
+    close(fd);
+    return accepted;
+}
+
+bool stockFormatReady() {
+    char line[512];
+    const int rc = readGuardLine(line, sizeof line);
+    if (rc == -ENOENT) return !guardLoaded() && access(RESYNC_RELOAD_MARKER, F_OK) != 0;
+    if (rc != 0 || strncmp(line, "state=DETACHED ", 15) ||
+        !strstr(line, " format=ready ")) return false;
+    const int pid = watcherPid();
+    return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH;
+}
 
 const char *sessionStateName(int s) {
     switch (s) {
