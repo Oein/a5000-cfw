@@ -32,7 +32,8 @@ public:
     UsbSettingLock() { pthread_mutex_lock(&g_usbSettingMu); }
     ~UsbSettingLock() { pthread_mutex_unlock(&g_usbSettingMu); }
 };
-SessionInfo g_cache = { SS_NONE, false, 0, "" };
+SessionInfo g_cache = { SS_NONE, false, false, 0, "" };
+int (*g_readOffRefused)(void) = 0;
 unsigned long g_lastMs = 0;
 bool g_have = false;
 int  g_sticky = SS_NONE;          // DETACHED / LATCHED seen once: terminal for the session
@@ -421,6 +422,15 @@ void emunandSession(SessionInfo *out) {
         g_cache = s; g_lastMs = t; g_have = true;
     }
     *out = g_cache;
+    out->mechanicalOffRefused = g_readOffRefused && g_readOffRefused() == 1;
+    pthread_mutex_unlock(&g_mu);
+}
+
+// The replacement host binds its reporting callback before starting the UI.
+extern "C" __attribute__((visibility("default")))
+void a5k_ui_set_shutdown_status_v1(int (*readOffRefused)(void)) {
+    pthread_mutex_lock(&g_mu);
+    g_readOffRefused = readOffRefused;
     pthread_mutex_unlock(&g_mu);
 }
 

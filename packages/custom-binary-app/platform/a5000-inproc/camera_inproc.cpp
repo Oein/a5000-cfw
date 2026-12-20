@@ -863,6 +863,7 @@ public:
             a5kinproc::emunandSession(&si);
             out->cardSession = si.state;               // SessionState == uicore::CardSession by value
             out->settingsSyncPending = si.resyncPending;
+            out->mechanicalOffRefused = si.mechanicalOffRefused;
             if (si.state != sessLogged_) {
                 logf("cam: card session %s (source %d)%s%s", a5kinproc::sessionStateName(si.state), si.source,
                      si.why[0] ? ": " : "", si.why);

@@ -113,6 +113,7 @@ struct CameraState {
     int  nfcState;                     // NfcState (NFS_OFF when there is no NFC backend)
     int  cardSession;                  // CardSession
     bool settingsSyncPending;          // card settings reloaded, engine not yet re-synced (writes refused)
+    bool mechanicalOffRefused;         // the host rejected a physical OFF request
     unsigned monitorDisplayMask;       // enabled Monitor DISP modes, zero when unavailable
     MonitorGrid monitorGrid;
     bool superiorAuto;
@@ -154,7 +155,8 @@ struct CameraState {
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;
-        wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;
+        wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false;
+        mechanicalOffRefused = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;
     }
     bool get(int id, int *out) const {
         if (id <= SET_NONE || id >= SET_COUNT || !has[id]) return false;

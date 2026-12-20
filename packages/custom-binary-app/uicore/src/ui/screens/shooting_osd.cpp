@@ -560,6 +560,8 @@ public:
         if (cd > 0) drawCountdown(c, g, cd);
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
         if (modal_ != MOD_NONE) drawModal(c, g, s); // mode / drive picker card
+        if (s.mechanicalOffRefused)
+            drawCardStatusTag(c, g, "POWER OFF BLOCKED", rgb(255, 48, 48), 102);
     }
 
 private:
@@ -1179,11 +1181,14 @@ private:
             case CARD_AWAY:     t = "CARD AWAY";     col = rgb(255, 196, 0); break;
             default: if (s.cardSession == CARD_UP && s.settingsSyncPending) { t = "CARD SYNC..."; col = rgb(255, 196, 0); } break;
         }
-        if (!t) return;
-        int w = g.textWidth(GF_OSD_21, t);
-        int x = PANEL_W - dp(10) - w - 8, y = 70;
+        if (t) drawCardStatusTag(c, g, t, col, 70);
+    }
+
+    static void drawCardStatusTag(Canvas &c, const Gfx &g, const char *text, Color col, int y) {
+        int w = g.textWidth(GF_OSD_21, text);
+        int x = PANEL_W - dp(10) - w - 8;
         c.rectOutline(x - 6, y, w + 12, 28, col);
-        g.text(c, GF_OSD_21, x, y + 21, t, col);
+        g.text(c, GF_OSD_21, x, y + 21, text, col);
     }
 
     // Wi-Fi status icon (own design): dot + 3 concentric arcs (+-48 deg), white with the OSD shadow.

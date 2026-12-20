@@ -437,6 +437,9 @@ static void start_replacement_ui(const char *path) {
     if (start)
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
     {
+        void (*set_shutdown_status)(int (*)(void)) =
+            (void (*)(int (*)(void)))dlsym(ui, "a5k_ui_set_shutdown_status_v1");
+        if (set_shutdown_status) set_shutdown_status(native_shutdown_mechanical_refused);
         int rc = start();
         fprintf(stderr, "  [ui] start returned %d\n", rc);
         shutdown_ui_ready = rc == 0;

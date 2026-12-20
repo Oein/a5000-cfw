@@ -7852,3 +7852,67 @@ The alternate proves ordinary shutdown after a verified return
 in that fixture. The contribution of the QEMU, EDID and dwell
 differences to the earlier control's UART loss is unresolved.
 Evidence is in `state/recovery/goal-rung2-lever-after-verified-return-dwell/`.
+
+#### 7.49.165 — Report a rejected physical OFF in the replacement UI
+
+The replacement host publishes a process-lifetime OFF refusal through
+an optional UI ABI. The replacement shutdown worker sets the flag
+when the active owner refuses a physical factor-7, type-27
+request received from the native launcher. The ordinary card-state reader reports UP, AWAY, DETACHED
+and LATCHED independently. The shooting screen keeps its card badge
+and adds `POWER OFF BLOCKED` for a reported refusal. The menu
+footer reports the OFF refusal alongside the missing-card or
+unsaved-changes detail when applicable. The message is informational.
+Card CFW and replacement hosts which do not supply the callback
+keep the original card notices.
+
+QEMU `8928368` used the pre-enrolled FAT32 fixture from §7.49.164.
+The replacement host SHA-256 was
+`6baf9ae80170b1f22e9dd13ce3d8ad556719186e358620d0bdb645cb21aaedcc`
+and the ARM UI SHA-256 was
+`1c06323614d493aafb8c0ca3f32626d14058ee07d59d8bf1e8276b1e35ba753e`.
+The tracked staging command verified the native SD gate, watcher and
+UI. An independent host UI build also passed.
+
+At clean UP the ordinary card-session menu notice was visible.
+Physical ejection removed the native disk and showed only
+`CARD AWAY`. The shutdown worker then refused a physical 7/27 OFF
+request while the original nonce still reported AWAY. The next shooting
+capture showed a red `POWER OFF BLOCKED` badge below the original
+amber media badge. A MENU input after OFF left the displayed
+shooting frame byte-identical. At the natural watcher timeout the
+media badge became `CARD DETACHED` and the red warning retained
+the same glyph and border pixels. The guest continued running
+without an admitted OFF or a native sleep call. The NAND digest
+matched preboot, guard-up, before quit and after quit. All twelve
+media payloads, both guard headers, both FAT mirrors and the clear
+flush marker passed. Captures and traces are under
+`state/recovery/goal-rung2-off-refused-ui/`.
+
+A second replay kept the custom menu open before card removal and
+used the final ARM UI build
+`f92e41e94e4621df53742109d9d38ff24acf4ecd9c7dddabaa1c3cfbd0d3b067`.
+In the open menu, AWAY showed the original amber reinsertion
+notice. The real OFF refusal replaced it with red
+`카드 없음 / 전원 끄기 거부됨` (card absent / power off refused).
+The warning occupied x24–212 and y453–469 on the 640 × 480 panel.
+After the native timeout the same menu showed
+`변경 저장 안 됨 / 전원 끄기 거부됨` (changes unsaved / power off
+refused), at x25–251 and y453–469. The navigation footer's RGB
+pixels matched across all four card and refusal states. The
+guard nonce stayed the same and the guest remained running. The
+preboot NAND digest matched at guard-up, before quit and after
+quit. All twelve media payloads, both FAT copies, both guard
+headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-off-refused-menu-final/`.
+
+The same enrollment and shutdown host (`28bea7b9…` MD5) also
+loaded the pre-existing UI (`932f80e3…` MD5) with `start returned 0`
+through the original startup hook. A stable `UP` guard with its original
+nonce and live watcher admitted the physical `7/27/31` request.
+Both native inactivation members (`0xf8`, `0x102`) and both
+`0x920144` phases completed. QEMU suspended and logged the NOHOT
+DDR drop. NAND SHA-256 matched before boot, at guard-up, at suspend
+and after quit. The twelve original media payloads, both FAT copies,
+both guard headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-off-status-old-ui/`.

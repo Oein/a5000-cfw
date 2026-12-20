@@ -272,7 +272,7 @@ class MenuScreen : public Screen {
 public:
     explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true),
-                   actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false) {
+                   actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
             strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
             avail_[i] = AV_UNKNOWN;
@@ -637,8 +637,10 @@ public:
         refreshModelRows(app);
         {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints
             const CameraState &cs = app.model().state();
-            if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_) dirty_ = true;
+            if (cs.cardSession != cardSess_ || cs.settingsSyncPending != cardSync_ ||
+                cs.mechanicalOffRefused != offRefused_) dirty_ = true;
             cardSess_ = cs.cardSession; cardSync_ = cs.settingsSyncPending;
+            offRefused_ = cs.mechanicalOffRefused;
         }
         if (handoff_) { handoff_ = false; dirty_ = true; }    // first frame back from a stock screen
         if (!synced_) { syncFromModel(app); synced_ = true; dirty_ = true; }
@@ -751,6 +753,17 @@ public:
         const char *h = "\xe2\x96\xb6 \xec\x95\x88\xec\x9c\xbc\xeb\xa1\x9c   \xe2\x97\x80 \xec\x9d\xb4\xec\xa0\x84   \xe2\x97\x8f \xec\x84\xa0\xed\x83\x9d   MENU \xeb\x8b\xab\xea\xb8\xb0";
         int w = g.textWidth(GF_UI_20, h);
         g.text(c, GF_UI_20, LX(821) - w + 1, 468, h, kDim, false);
+        if (offRefused_) {
+            const char *notice = "전원 끄기 거부됨";
+            switch (cardSess_) {
+                case CARD_AWAY:     notice = "카드 없음 / 전원 끄기 거부됨"; break;
+                case CARD_DETACHED:
+                case CARD_LATCHED:  notice = "변경 저장 안 됨 / 전원 끄기 거부됨"; break;
+                default: break;
+            }
+            g.text(c, GF_UI_20, LX(31), 468, notice, rgb(255, 48, 48), false);
+            return;
+        }
         // Card session (emuNAND): the settings live on the card for this power-on only (boot/0025).
         const char *n = 0; Color nc = kDim;
         switch (cardSess_) {
@@ -991,6 +1004,7 @@ private:
     int  confirmSel_;              // AMK_CONFIRM: 0 = cancel, 1 = run
     int  cardSess_;                                    // CameraState::cardSession at the last draw
     bool cardSync_;                                    // CameraState::settingsSyncPending at the last draw
+    bool offRefused_;                                  // CameraState::mechanicalOffRefused at the last draw
     MenuActionDesc actDesc_;
     char toast_[96];
 };

@@ -19,6 +19,7 @@ enum SessionState { SS_NONE = 0, SS_UP, SS_AWAY, SS_DETACHED, SS_LATCHED };
 struct SessionInfo {
     int  state;            // SessionState; SS_NONE = stock NAND boot (no card session)
     bool resyncPending;    // the store was reloaded but the engine still holds the boot values
+    bool mechanicalOffRefused; // the replacement host refused a physical OFF request
     int  source;           // 0 none, 1 /proc/a5k_emunand, 2 kernel log, 3 module + marker only
     char why[64];          // DETACHED / LATCHED reason when known
 };

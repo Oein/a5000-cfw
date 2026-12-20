@@ -76,8 +76,15 @@ static struct {
     void (*camera_inact)(void);
 } shutdown;
 
+/* Read by the UI worker. The refused owner cannot rearm in this process. */
+static int mechanical_refused;
+
 void native_shutdown_set_nonce(const char *nonce) {
     snprintf(shutdown.nonce_token, sizeof shutdown.nonce_token, " nonce=%.16s ", nonce);
+}
+
+int native_shutdown_mechanical_refused(void) {
+    return __sync_val_compare_and_swap(&mechanical_refused, 0, 0);
 }
 
 static int verified_guard(void) {
@@ -244,6 +251,8 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
         if (!admitted_factor || type != 27 || !verified_guard()) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);
             shutdown.phase = FAILED;
+            if (factor == 7 && type == 27)
+                __sync_lock_test_and_set(&mechanical_refused, 1);
             return;
         }
         fprintf(stderr, "[shutdown] native off request %u/%u/%u\n", factor, type, next_boot);
