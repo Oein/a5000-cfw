@@ -460,6 +460,43 @@ currently retains the PIN writes. Neither existing PCM backend consumes
 the PIN window. Evidence and the passive probe are under
 `state/recovery/goal-s81-actual-aip-writes/`.
 
+### 4.7 Firmware dispatch of AF-lock and electronic shutter PIN sounds
+
+A stock P/AF-S replay with Audio Signals On correlated an ordinary
+half press with a PIN request for `FOCUSLOCK` (ID 4). In the
+native trace, the dispatcher at `0x439b40f8` called the volume
+setup for ID 4 and submitted AudioIp operation `0x127`. The
+operation buffer has the opcode at `+0` and the incoming
+dispatcher word at `+8`, measured as 3 in this run. Volume setup
+uses operation `0x112`. Its first argument byte was also 3.
+The AudioIp command method is slot `+0x20` of vtable
+`0x43e8df48`. Its Thumb entry `0x43ab176e` dispatches the two
+operations to `0x43ab0fe2` and `0x43ab0b22`, respectively.
+The volume route converges on the three-bit field at
+`0xf3423904[14:12]`.
+
+The `0x127` handler calls `0x438ba3d0`. This arms a deferred
+AudioIp callback while the PIN service is idle. The callback
+at `0x438ba440` reaches `0x438ba1b8` in its playing phase.
+Its second argument contained four words at `+8`, `+0x0c`,
+`+0x10` and `+0x14`. The native replay followed these words
+into writes of `0x8fe55800`, `0x7300`, `0x8fe55800` and
+`0x8fe56680` at `0xf3421c00`, `0xf3421c04`, `0xf3421c0c`
+and `0xf3421c18`. The same callback path selected `0xf1` at
+`0xf3421c30` and set bit 0 at `0xf3421c2c` then
+`0xf3421c60`. This hardware handoff uses a dedicated register
+window alongside the channel-1 and channel-2 PCM rings.
+
+The descriptor span is 3,712 bytes. A read-only physical
+memory snapshot of that span matched the archived
+`Dslr_Emnt_FocusLock.bin` byte for byte (SHA-256
+`691ead99b542…`). This ties the asset named by the native
+beep table to the actual hardware trigger. The encoding of
+the asset and the converter's PCM output remain unverified.
+The independent stock trace and checks are in
+`goal-s81-native-pin-chain/` in local recovery.
+
+---------------------------------------------------------------------------------------------------
 ## 5. Open questions
 1. Which additional playback profiles select ch1 or ch2? The stock MP4 route
    exercises ch1 and the capture model uses ch0 with a compatible ch1 mirror.
