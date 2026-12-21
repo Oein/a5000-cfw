@@ -647,6 +647,51 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    the four original stills and both FAT32 copies.
    The clean SD overlay retained the 10-second setting.
 
+   <a id="auto-review-explicit-still-scene"></a>
+
+   With an explicit PGM source and `jpeg-scene=on`, the stock
+   `574d554` control saved two populated MPF previews and later
+   displayed their scene in PLAY. Its Auto Review output remained
+   byte-identical to the default checker's 589,824 active luma
+   bytes. At 32 sample positions, Auto Review differed from either
+   MPF by a mean absolute luma error of 53.375 and a maximum of
+   160. Default-source Auto Review and scene-on PLAY each matched
+   their saved MPF at the same positions with a maximum error of 0.
+   See `goal-s39-shared-scene-review/{off,on}/` in recovery.
+
+   The revised model passes SA0's validated direct JPEG scene to
+   the RC device through its existing `sweep-aif` link at realize.
+   It shares the encoder's source-coordinate mapping and supplies
+   luma or packed YC according to the native RC codec registers.
+   The direct-scene branch remains separate from `jpeg-pipeline`
+   and explicit `lv-source` overrides the Auto Review injector.
+   The original checker remains the default when no scene is
+   configured. The existing RC descriptor checks are retained.
+
+   Two stock P/electronic-kit cold boots on private QEMU revision
+   `5bfd1c1` used native 10-second Auto Review and 16:9 RAW+JPEG
+   with the PGM and an independent RGB PPM source. Each physical
+   full press produced two 1024 × 576 RC writes before SA0 made
+   the two saved MPFs. The packed-color run enabled `yc-codec`
+   and read back bypass 0 and 1024 bytes on the live RC plane.
+   At 32 positions, the first LCD review frame matched the input
+   grayscale values exactly and the color channels within 1.
+   All eight 576-row frames per run matched a decoded 1920 × 1080
+   MPF preview at the same positions, with maximum RGB error 0
+   for grayscale and 2 for packed color. Both runs saved two
+   strictly decoded 5456 × 3064 JPEGs and two 5504 × 3656 ARWs,
+   preserved all four seed files and both FAT32 copies, and
+   completed native factor-7 suspension.
+
+   Both displays returned to 516-row shooting scanout. Some
+   grayscale and all sampled packed-color image areas still held
+   review pixels in this interval. The old scene-on control also
+   intermittently retained checker pixels after the 516-row
+   transition. The new review mapping leaves that pre-existing
+   buffer lifecycle gap open. The traced live RC input used
+   control `0x52803`, while the current review clear path expects
+   `0x2803`. See `goal-s39-review-scene/{gray,color}/` in recovery.
+
    The broader `66ac86f` three-wake regression passed boot,
    menu input, all HOT resumes, timer restoration, MTP, and
    SD removal/reinsertion. Its shutter attempt after those

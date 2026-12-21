@@ -1207,12 +1207,10 @@ static int zj_scene_sample(const ZjScene *scene, unsigned x, unsigned y,
         return source->pixels[sy * scene->luma_pitch +
                               sx * source->components + component] - 128;
     }
-    unsigned sx = (sensor_width - scene->crop_width) / 2 +
-                  MIN(x, scene->width - 1) * scene->crop_width / scene->width;
-    unsigned sy = (sensor_height - scene->crop_height) / 2 +
-                  MIN(y, scene->height - 1) * scene->crop_height / scene->height;
-    sx = sx * source->width / sensor_width;
-    sy = sy * source->height / sensor_height;
+    unsigned sx = cxd_aif_scene_axis(x, scene->width, scene->crop_width,
+                                     sensor_width, source->width);
+    unsigned sy = cxd_aif_scene_axis(y, scene->height, scene->crop_height,
+                                     sensor_height, source->height);
     const uint8_t *p = source->pixels +
         (sy * source->width + sx) * source->components;
     if (source->components == 1) {
@@ -3167,6 +3165,10 @@ static void sa_realize(DeviceState *dev, Error **errp)
     if (s->jpeg_scene && !cxd_aif_still_scene(s->still_aif, &scene)) {
         error_setg(errp, "cxd90014-sa: jpeg-scene requires a still AIF raw-source");
         return;
+    }
+    /* Native 0x16 MPF previews use SA index 0 and the same RC group. */
+    if (s->index == 0 && s->sweep_aif && s->jpeg_scene && !s->jpeg_pipeline) {
+        cxd_aif_set_review_scene(s->sweep_aif, &scene);
     }
 
     /* One-shot runtime self-check of the embedded compute model (sa_procmodel,

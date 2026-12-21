@@ -17,6 +17,20 @@ void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code);
 
 /* Borrow the still-scene pixels configured on the AIF device. */
 bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene);
+/* Borrow the validated still-scene pixels for one-shot review output. */
+void cxd_aif_set_review_scene(DeviceState *dev, const CxdAifScene *scene);
+
+/* Map a centered crop in the sensor grid into the declared scene. */
+static inline unsigned cxd_aif_scene_axis(unsigned position, unsigned extent,
+                                          unsigned crop, unsigned grid,
+                                          unsigned source)
+{
+    unsigned sensor = (grid - crop) / 2 + MIN(position, extent - 1) *
+                      crop / extent;
+
+    return sensor * source / grid;
+}
+
 /* The last still that the development pipeline fed to the encoder. */
 bool cxd_aif_pipeline_still(DeviceState *dev, CxdAifScene *scene);
 bool cxd_aif_sweep_rgb(DeviceState *dev);

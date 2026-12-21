@@ -146,6 +146,7 @@ struct AifState {
     bool movie_layer;               /* decoded movie picture to the layer */
     bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
     uint32_t review_buffers[4];
+    CxdAifScene review_scene;        /* direct synthetic still JPEG input */
     uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
     uint32_t rot_wait;              /* delays waited for the channel pair */
     MemoryRegion ld_mr;             /* rot unit +0x9000 strip loader window */
@@ -174,6 +175,11 @@ bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene)
         .components = s->scene_components,
     };
     return true;
+}
+
+void cxd_aif_set_review_scene(DeviceState *dev, const CxdAifScene *scene)
+{
+    CXD_AIF(dev)->review_scene = *scene;
 }
 
 bool cxd_aif_sweep_rgb(DeviceState *dev)
@@ -336,6 +342,11 @@ static void lv_sample_rgb(AifState *s, uint32_t x, uint32_t y,
     memset(rgb, lv_sample(s, x, y, w, h), 3);
 }
 
+static uint8_t aif_rgb_luma(const uint8_t p[3])
+{
+    return (77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8;
+}
+
 uint8_t cxd_aif_lv_luma(DeviceState *dev, unsigned x, unsigned y,
                         unsigned w, unsigned h)
 {
@@ -349,7 +360,19 @@ uint8_t cxd_aif_lv_luma(DeviceState *dev, unsigned x, unsigned y,
         return lv_sample(s, 2 * x + 1, y, 2 * w, h);
     }
     lv_sample_rgb(s, x, y, w, h, p);
-    return (77 * p[0] + 150 * p[1] + 29 * p[2] + 128) >> 8;
+    return aif_rgb_luma(p);
+}
+
+static void aif_rgb_pair_yc(const uint8_t a[3], const uint8_t b[3],
+                            uint8_t out[4])
+{
+    int r = a[0] + b[0], g = a[1] + b[1], bl = a[2] + b[2];
+
+    /* Full-range BT.601, the inverse of the panel model's matrix. */
+    out[0] = CLAMP(128 + ((-43 * r - 85 * g + 128 * bl + 256) >> 9), 0, 255);
+    out[1] = aif_rgb_luma(a);
+    out[2] = CLAMP(128 + ((128 * r - 107 * g - 21 * bl + 256) >> 9), 0, 255);
+    out[3] = aif_rgb_luma(b);
 }
 
 /* One compressed output row of @pixels from the live-view scene. */
@@ -364,16 +387,7 @@ static void lv_row_ycc(AifState *s, uint32_t y, uint32_t pixels,
 
             lv_sample_rgb(s, MIN(x + i, pixels - 1), y, pixels, lines, a);
             lv_sample_rgb(s, MIN(x + i + 1, pixels - 1), y, pixels, lines, b);
-            int r = a[0] + b[0], g = a[1] + b[1], bl = a[2] + b[2];
-
-            /* full-range BT.601, the inverse of the panel model's matrix */
-            px[2 * i] = CLAMP(128 + ((-43 * r - 85 * g + 128 * bl + 256) >> 9),
-                              0, 255);
-            px[2 * i + 1] = (77 * a[0] + 150 * a[1] + 29 * a[2] + 128) >> 8;
-            px[2 * i + 2] = CLAMP(128 +
-                                  ((128 * r - 107 * g - 21 * bl + 256) >> 9),
-                                  0, 255);
-            px[2 * i + 3] = (77 * b[0] + 150 * b[1] + 29 * b[2] + 128) >> 8;
+            aif_rgb_pair_yc(a, b, px + 2 * i);
         }
         cxd_ycc_pack(px, out + x);
     }
@@ -737,9 +751,54 @@ static void aif_rc_photo_move(AifState *s)
     aif_rc_photo_strip(next[1], next[6], next[2], ip, op, next[17], next[18],
                        next[13], next[14], next[15], next[16]);
 }
+static void aif_review_scene_row(const CxdAifScene *scene,
+                                 unsigned preview_width, unsigned rows,
+                                 unsigned y, bool ycc, uint8_t *out)
+{
+    const unsigned preview_height = 1080;
+    const unsigned crop_w = MIN(AIF_RAW_WIDTH,
+                                AIF_RAW_HEIGHT * preview_width /
+                                preview_height);
+    const unsigned crop_h = MIN(AIF_RAW_HEIGHT, AIF_RAW_WIDTH * preview_height /
+                                preview_width);
+    const unsigned sy = cxd_aif_scene_axis(y * preview_height / rows,
+                                          preview_height, crop_h,
+                                          AIF_RAW_HEIGHT, scene->height);
+    uint8_t rgb[1024][3];
+    const uint8_t *src = scene->pixels +
+        (size_t)sy * scene->width * scene->components;
+
+    for (unsigned x = 0; x < ARRAY_SIZE(rgb); x++) {
+        unsigned sx = cxd_aif_scene_axis(x * preview_width / ARRAY_SIZE(rgb),
+                                         preview_width, crop_w,
+                                         AIF_RAW_WIDTH, scene->width);
+        const uint8_t *p = src + sx * scene->components;
+
+        if (scene->components == 3) {
+            memcpy(rgb[x], p, sizeof(rgb[x]));
+        } else {
+            memset(rgb[x], *p, sizeof(rgb[x]));
+        }
+    }
+    if (ycc) {
+        for (unsigned x = 0; x < ARRAY_SIZE(rgb); x += CXD_YCC_PIXELS) {
+            uint8_t px[2 * CXD_YCC_PIXELS];
+
+            for (unsigned i = 0; i < CXD_YCC_PIXELS; i += 2) {
+                aif_rgb_pair_yc(rgb[x + i], rgb[x + i + 1], px + 2 * i);
+            }
+            cxd_ycc_pack(px, out + x);
+        }
+    } else {
+        for (unsigned x = 0; x < ARRAY_SIZE(rgb); x++) {
+            out[x] = aif_rgb_luma(rgb[x]);
+        }
+    }
+}
+
 /*
- * In default synthetic mode SA produces a still preview without an RC
- * input surface. Supply its luma to the measured one-shot RC output and
+ * The synthetic still preview from SA has no RC input surface. Supply the
+ * matching scene or default pattern to the measured one-shot RC output and
  * clear the same destination when ordinary live view reuses it.
  */
 static void aif_review_output(AifState *s)
@@ -791,9 +850,13 @@ static void aif_review_output(AifState *s)
 
     uint8_t row[1024] = { 0 };
     bool ycc = aif_rc_ycc(s, sizeof(row));
+    bool scene = preview_width && s->review_scene.pixels;
     trace_cxd_aif_inject(s->base, 3, bus, sizeof(row), rows);
     for (uint32_t y = 0; y < rows; y++) {
-        if (preview_width) {
+        if (scene) {
+            aif_review_scene_row(&s->review_scene, preview_width, rows,
+                                 y, ycc, row);
+        } else if (preview_width) {
             const unsigned mcu_y = y * 1080 / rows / 8;
 
             for (uint32_t x = 0; x < sizeof(row); x++) {
@@ -803,7 +866,7 @@ static void aif_review_output(AifState *s)
                                                       preview_width / 16);
             }
         }
-        if (ycc && preview_width) {
+        if (!scene && ycc && preview_width) {
             for (uint32_t x = 0; x < sizeof(row); x += CXD_YCC_PIXELS) {
                 uint8_t px[2 * CXD_YCC_PIXELS];
 
