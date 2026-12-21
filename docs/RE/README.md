@@ -65,7 +65,7 @@ published and played the scene with both field parities in stock and guarded rep
 reduced the rate enough for stock and guarded sessions to publish and play the moving ramp recording.
 The [24p FH preview](<movie/0005. avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface>) fills the stock panel.
 [24p encoder diagnostics](<movie/0005. avchd-encoder-request-and-field-pictures.md#24p-scene-encoding-with-a-start-deadline-diagnostic>) confirm full progressive output from the 648-row surface. Native start timing and clip publication remain open.
-The deadline trace covers both 24p FH and FX. After native Stop, the camera pin callback still runs past the final V and the encoder picture entry stays idle.
+The deadline trace covers both 24p FH and FX. A slower 24p V-clock diagnostic reproduced the same miss. After native Stop, the camera pin callback runs past the final V while the encoder picture entry remains idle.
 [Live 60i AVCHD interruption](<movie/0008. interrupted-mp4-card-return.md#removal-during-live-avchd-publication>) identifies a recoverable prefix in the published partial file before native recovery removes it in stock and guarded replacement sessions.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
