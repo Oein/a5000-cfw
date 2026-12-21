@@ -41,8 +41,8 @@
 <text x="912" y="339" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">77%</text>
 <text x="28" y="369" fill="#e6edf3" font-size="12.5">Display  ·  compositing (Rigel/VDF)  ·  OSD</text>
 <rect x="458" y="358" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="358" width="320" height="14" rx="7" fill="#56d364"/>
-<text x="912" y="369" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">80%</text>
+<rect x="458" y="358" width="324" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="369" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">81%</text>
 <text x="28" y="399" fill="#e6edf3" font-size="12.5">Memory  ·  DMM dispatch and 20 configured extents verified</text>
 <rect x="458" y="388" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="388" width="272" height="14" rx="7" fill="#56d364"/>
@@ -118,7 +118,7 @@
 <text x="28" y="1008" fill="#3fb950" font-size="12">Still capture</text>
 <text x="181" y="1008" fill="#e6edf3" font-size="12">15 ordinary CFW modes · selected REC folder cold recall · repeat folder creation with 15 pairs</text>
 <text x="28" y="1029" fill="#3fb950" font-size="12">Display / playback</text>
-<text x="181" y="1029" fill="#e6edf3" font-size="12">Aligned exposure scales · Creative Style details · near-full movie warning · gallery orientation</text>
+<text x="181" y="1029" fill="#e6edf3" font-size="12">Aligned exposure scales · BULB · Creative Style details · near-full movie warning · gallery orientation</text>
 <text x="28" y="1050" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1050" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1071" fill="#d29922" font-size="12">Replacement CFW</text>
