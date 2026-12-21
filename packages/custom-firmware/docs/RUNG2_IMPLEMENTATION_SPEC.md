@@ -7950,3 +7950,41 @@ validated the twelve existing media files, both FAT32 copies,
 both guard headers and the clear flush marker. The guard's FAT12
 Backup chain retained Standard and the six zero axis bytes.
 Evidence is in `state/recovery/goal-rung2-native-style-hud/`.
+
+#### 7.49.168 — MP4 file publication in a bounded recording window
+
+QEMU `8928368`, the combined host `28bea7b91066…` and an ARM
+UI built from `23c8ff7` (SHA-256 `566be2ddf895bebc…`) used the
+pre-enrolled FAT32 movie fixture from §7.49.140. The tracked
+stager verified native SD readiness, the guard and the UI.
+In Movie P, a physical MOVIE input entered native record state
+2 at guest uptime 2:37.431. The last active panel read
+`REC 0:10` for MP4 1440 × 1080.
+
+Independent read-only FAT inspections during 334 native AVC input
+submissions found only the original movie and thumbnail. All 234
+SD write requests observed before the last inspection stayed
+inside the emuNAND backing extent. None addressed the ordinary
+FAT copies or movie directories. The trace reports SD write
+requests, and the direct FAT reads separately checked file exposure.
+The host time bound expired after about 162 seconds of polling.
+The test kept the card inserted because no partially published
+movie was available to test through native recovery.
+
+One physical MOVIE input stopped recording and reached native state 3
+at guest uptime 2:48.543, 11.112 guest seconds after state 2.
+Subsequent sector writes reached both FAT copies, the native movie
+directory and the cluster chains of the new MP4 and THM.
+`MAH06492.MP4` held 495,689 bytes in complete `ftyp`, `uuid`,
+`mdat` and `moov` boxes. Strict decode returned 360 H.264 frames
+at 1440 × 1080 and 563 AAC frames. The accompanying THM held
+1,682 bytes. This measures normal publication in this window
+and leaves the behavior of longer recordings and native interrupted
+file salvage open.
+
+The guard retained its nonce and returned to clean UP after the
+recording. Physical OFF reached native suspend and the NOHOT DDR
+drop. NAND matched its preboot SHA-256 at guard-up, suspend and
+quit. All twelve original media payloads, both FAT copies, both
+guard headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-native-movie-late-eject/`.

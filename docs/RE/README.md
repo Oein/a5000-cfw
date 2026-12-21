@@ -42,6 +42,8 @@ matched stock and guarded lock masks on both external HDMI and LCD.
 
 The [stock ScalarBoot sender trace](emulator/RE_SD_MEDIA_SERVICE.md#12-stock-sender-for-the-scalarboot-completion)
 identifies the Android command and native worker path upstream of the interrupted-recording recovery view.
+The [guarded MP4 publication trace](emulator/RE_SD_MEDIA_SERVICE.md#13-mp4-file-publication-on-stop)
+records a bounded live recording with no partial file and a playable clip after physical Stop.
 
 The [stock readiness replay](emulator/RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
 verified the panel and MENU gates and identified a watchdog reset before the first APO could suspend.

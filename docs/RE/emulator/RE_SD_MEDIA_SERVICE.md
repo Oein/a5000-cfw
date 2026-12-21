@@ -445,3 +445,17 @@ requests salvage. No recovery action, FORMAT confirmation, or
 boot completion message was invoked in these probes.
 
 Artifacts are under `state/recovery/goal-rung2-root-motion-{caller,aq0411,android-sender}/`.
+
+## 13. MP4 file publication on Stop
+
+A guarded replacement QEMU run reached `REC 0:10` on the
+pre-enrolled MP4 fixture and submitted 334 native AVC inputs.
+The direct FAT32 inventory still showed only the original movie
+and thumbnail. The passive SD write trace reached the emuNAND
+backing extent, while the ordinary movie directory and FAT
+copies received writes after physical Stop. The new MP4 and
+thumbnail then appeared on the card, and the clip decoded with
+360 H.264 frames and 563 AAC frames. The test kept the card
+inserted because the sampled window exposed no partial file.
+Build details and the final SD/NAND audit are in
+[replacement §7.49.168](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window).
