@@ -9,6 +9,8 @@ The [guarded recorded-MP4 MENU replay](<playback/0009. guarded-recorded-mp4-menu
 
 The [replacement Gallery replay](<playback/0003. stock-browser-position.md#host-decoder-controls>) verified visible video and PCM for MP4 and field-picture AVCHD on separate guarded cards without DCIM. With the host decoder tools available, the current UI also reproduced the archived mixed-card AVCHD waveform byte for byte.
 
+The [interrupted MP4 replay](<movie/0008. interrupted-mp4-card-return.md>) reproduced the stock recovery confirmation and the replacement Format prompt after ejecting during an active recording. The replacement guard verified the same-card return and preserved NAND through quit.
+
 The [S28 guarded repeats](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) associated stale pictures with the alternate F31A resize. Its new data path passed a focused MMIO test, and a guarded run matched all 24 decoded JPEGs to the stock references, including a native F31A wide pass.
 
 The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
