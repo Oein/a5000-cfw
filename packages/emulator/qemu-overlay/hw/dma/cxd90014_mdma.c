@@ -32,12 +32,14 @@
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
 #include "hw/irq.h"
+#include "hw/qdev-properties.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qom/object.h"
 #include "system/address-spaces.h"
 #include "qemu/timer.h"
 #include "hw/dma/cxd90014_mdma.h"
+#include "hw/dma/cxd90014_aif.h"
 #include "trace.h"
 
 #define TYPE_CXD_MDMA "cxd90014-mdma"
@@ -49,6 +51,7 @@ struct MdmaState {
     uint32_t reg[0x1000 / 4];
     uint32_t status, err;
     qemu_irq irq[8];
+    DeviceState *movie_rc;
     /* peripheral-paced mode */
     uint32_t pfifo;
     uint32_t ns_per_byte;
@@ -176,6 +179,9 @@ void cxd90014_mdma_set_periph(DeviceState *dev, uint32_t fifo,
 static void mdma_run(MdmaState *s, int k)
 {
     uint32_t *c = mdma_ch(s, k);
+    bool rc_movie = s->movie_rc && k == 0 &&
+                    c[1] == 0xf3886018 && (c[3] & 0xfff) == 1;
+    int item_limit = rc_movie ? 127 : 64;
 
     for (int n = 0; ; n++) {
         uint32_t words = c[3] & 0xfff;
@@ -188,10 +194,18 @@ static void mdma_run(MdmaState *s, int k)
         address_space_write(&address_space_memory, c[1],
                             MEMTXATTRS_UNSPECIFIED, buf, len);
         trace_cxd_mdma_copy(k, c[0], c[1], len);
+        /* Movie RC output 2 marks the last strip by clearing bit 13.
+         * The next link starts the other frame of the native ring. */
+        if (rc_movie && c[1] == 0xf388b000 && len == 0x70) {
+            cxd_aif_movie_strip(s->movie_rc, buf);
+            if (ldl_le_p(buf + 0x14) == 0x10803) {
+                break;
+            }
+        }
         if (!c[2]) {
             break;
         }
-        if (n >= 64 || (c[2] & 3)) {
+        if (n >= item_limit || (c[2] & 3)) {
             qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-mdma: ch%d list item "
                           "0x%08x not followed\n", k, c[2]);
             break;
@@ -290,9 +304,17 @@ static void mdma_init(Object *obj)
     }
 }
 
+static const Property mdma_props[] = {
+    DEFINE_PROP_LINK("movie-rc", MdmaState, movie_rc, "cxd90014-aif",
+                     DeviceState *),
+};
+
 static void mdma_class_init(ObjectClass *klass, const void *data)
 {
-    device_class_set_legacy_reset(DEVICE_CLASS(klass), mdma_reset);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    device_class_set_props(dc, mdma_props);
+    device_class_set_legacy_reset(dc, mdma_reset);
 }
 
 static const TypeInfo mdma_info = {

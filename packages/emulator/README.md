@@ -40,6 +40,13 @@ Machine options, appended to `run.sh` as extra `-M` arguments (e.g. `./run.sh -M
 For `movie-play=on`, `run.sh` checks that `ffmpeg` and `ffprobe`
 can run from the host PATH before starting QEMU.
 
+`-M movie-scene=on,yc-codec=on` enables the modeled 1440 × 1080
+Movie live-view path. Supply the scene with
+`-global cxd90014-aif.lv-source=file:/path/scene.ppm`. This profile
+uses the native RC, SPICA and APL buffers with an identity model for
+the SPICA filter. The recording encoder still uses its existing
+fixture. [Native Movie scene verification](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#modeled-movie-preview)
+
 ### Keys (QEMU window)
 | Host key | Camera button | Emulated hardware path |
 |---|---|---|

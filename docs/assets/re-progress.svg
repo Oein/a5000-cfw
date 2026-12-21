@@ -166,10 +166,10 @@
 <rect x="458" y="1370" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1370" width="332" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1381" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>
-<text x="44" y="1411" fill="#c9d1d9" font-size="12.5">Movie &amp; HDMI  ·  recording / playback / CEC</text>
+<text x="44" y="1411" fill="#c9d1d9" font-size="12.5">Movie &amp; HDMI  ·  scene preview / recording / playback / CEC</text>
 <rect x="458" y="1400" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="1400" width="228" height="14" rx="7" fill="#d29922"/>
-<text x="912" y="1411" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">57%</text>
+<rect x="458" y="1400" width="284" height="14" rx="7" fill="#d29922"/>
+<text x="912" y="1411" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">71%</text>
 <text x="44" y="1441" fill="#c9d1d9" font-size="12.5">Power &amp; recovery  ·  NOHOT / card return / OFF warning</text>
 <rect x="458" y="1430" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1430" width="228" height="14" rx="7" fill="#d29922"/>
@@ -187,7 +187,7 @@
 <text x="28" y="1582" fill="#3fb950" font-size="12">Display / playback</text>
 <text x="181" y="1582" fill="#e6edf3" font-size="12">Brightness menu refresh · Digital Zoom · HDMI 1080i/1080p/Auto · live-view return after Auto Review</text>
 <text x="28" y="1603" fill="#d29922" font-size="12">Open verification</text>
-<text x="181" y="1603" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
+<text x="181" y="1603" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene recording · flash illumination · AF/AE</text>
 <text x="28" y="1624" fill="#d29922" font-size="12">Replacement CFW</text>
 <text x="181" y="1624" fill="#e6edf3" font-size="12">FAT32/exFAT guard · HDMI cold recall · MP4 controls · field-picture AVCHD playback</text>
 <text x="181" y="1641" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · display/0016 · input/0005 · sensor/0001 · movie/0007 · replacement spec</text>

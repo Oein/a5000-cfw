@@ -138,6 +138,14 @@ struct AifState {
     bool apl_pending;
     unsigned apl_bytes, apl_route, apl_rows;
     uint32_t apl_bus, apl_x;            /* bus address after the left trim */
+    AifState *movie_rc;
+    uint8_t *movie_yc;
+    uint8_t *movie_packed;
+    unsigned movie_strip_at;
+    bool movie_source_ready;
+    bool movie_source_cached;
+    bool movie_output_cached;
+    uint32_t movie_destination;
     uint8_t *still_luma;        /* the frame the still encoder was fed */
     unsigned still_prefix, still_develop, ccnr_develop;
 
@@ -381,6 +389,67 @@ static void aif_rgb_pair_yc(const uint8_t a[3], const uint8_t b[3],
     out[1] = aif_rgb_luma(a);
     out[2] = CLAMP(128 + ((128 * r - 107 * g - 21 * bl + 256) >> 9), 0, 255);
     out[3] = aif_rgb_luma(b);
+}
+
+enum {
+    MOVIE_WIDTH = 1440,
+    MOVIE_HEIGHT = 1080,
+    MOVIE_YC_PITCH = 2 * MOVIE_WIDTH,
+    MOVIE_YCC_PITCH = 1472,
+    MOVIE_YC_SIZE = MOVIE_YC_PITCH * MOVIE_HEIGHT,
+    MOVIE_YCC_SIZE = MOVIE_YCC_PITCH * MOVIE_HEIGHT,
+};
+
+/* The native RC output-2 strips cover selector 1 in Cb Y Cr Y pairs.
+ * The scene is the modeled sensor source. RC optical processing and
+ * SPICA filtering are represented by an identity transform here. */
+void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *desc)
+{
+    AifState *s = CXD_AIF(dev);
+    uint32_t ctrl = ldl_le_p(desc + 0x14);
+    uint32_t addr = ldl_le_p(desc + 0x18);
+    uint32_t bytes = ldl_le_p(desc + 0x1c);
+    uint32_t skip = ldl_le_p(desc + 0x20);
+    uint32_t rows = ldl_le_p(desc + 0x24);
+    unsigned offset = addr - 0x60000000;
+    bool last = ctrl == 0x10803;
+
+    if (!offset) {
+        s->movie_strip_at = 0;
+        s->movie_source_ready = false;
+    }
+    if (s->base != 0xf3881000 || s->lv_mode == LV_NONE ||
+        s->lv_mode == LV_SWEEP || (!last && ctrl != 0x12803) ||
+        offset != s->movie_strip_at || offset >= MOVIE_YC_PITCH ||
+        !bytes || ((offset | bytes) & 3) || bytes > MOVIE_YC_PITCH - offset ||
+        skip != MOVIE_YC_PITCH - bytes || rows != MOVIE_HEIGHT - 1 ||
+        last != (offset + bytes == MOVIE_YC_PITCH)) {
+        s->movie_strip_at = UINT_MAX;
+        s->movie_source_ready = false;
+        return;
+    }
+    if (!s->movie_yc) {
+        s->movie_yc = g_malloc(MOVIE_YC_SIZE);
+    }
+    if (!s->movie_source_cached) {
+        for (unsigned y = 0; y < MOVIE_HEIGHT; y++) {
+            uint8_t *row = s->movie_yc + y * MOVIE_YC_PITCH;
+
+            for (unsigned x = offset; x < offset + bytes; x += 4) {
+                uint8_t a[3], b[3];
+
+                lv_sample_rgb(s, x / 2, y, MOVIE_WIDTH, MOVIE_HEIGHT, a);
+                lv_sample_rgb(s, x / 2 + 1, y, MOVIE_WIDTH, MOVIE_HEIGHT, b);
+                aif_rgb_pair_yc(a, b, row + x);
+            }
+        }
+    }
+    s->movie_strip_at += bytes;
+    if (last) {
+        s->movie_source_ready = true;
+        s->movie_source_cached = s->lv_mode != LV_RAMP;
+        s->lv_frame++;
+    }
 }
 
 /* One compressed output row of @pixels from the live-view scene. */
@@ -1359,11 +1428,26 @@ static void apl_start_write(void *opaque, hwaddr off, uint64_t value,
 
     if (!value) {
         s->apl_pending = false;
+        s->movie_destination = 0;
     } else if (value == 1 && s->apl_start == 0) {
         const unsigned width = aif_bus_rd(0xf3850024);
         const uint32_t output = aif_bus_rd(0xf38504a4);
 
         s->apl_rows = aif_bus_rd(0xf3850028);
+        if (s->movie_rc && aif_bus_rd(0xf3850400) == 0x62000000 &&
+            width == MOVIE_WIDTH && s->apl_rows == MOVIE_HEIGHT &&
+            output >= 0x100000 && output <= 0x20000000 - MOVIE_YCC_SIZE &&
+            !(output & 0x1fffff) &&
+            aif_ycc_output(s, 0xf3852000, MOVIE_YCC_PITCH) &&
+            aif_bus_rd(0xf385202c) == MOVIE_HEIGHT) {
+            s->movie_destination = output;
+            s->apl_start = value;
+            return;
+        }
+        if (!s->ccnr_iib_identity) {
+            s->apl_start = value;
+            return;
+        }
         s->apl_bytes = 2 * width;
         s->apl_route = (output >> 24) & 0xf;
         s->apl_bus = aif_bus_rd(0xf38504a0) + 2 * aif_bus_rd(0xf3851818);
@@ -1758,6 +1842,45 @@ static void aif_movie_move(AifState *s)
     }
 }
 
+/* The movie APL is armed before SPICA ends. Publish only after the
+ * matching selector-1 read and selector-2 write have both completed. */
+static void aif_movie_apl_complete(AifState *s)
+{
+    AifState *rc = s->movie_rc;
+
+    if (!rc || !rc->movie_source_ready || R(CH(0)) != 0x10803 ||
+        R(CH(1)) != 0x20803 || R(CH(0) + 0x20) != 0x60000000 ||
+        R(CH(1) + 0x20) != 0x60000000 ||
+        R(CH(0) + 0x24) != MOVIE_YC_SIZE ||
+        R(CH(1) + 0x24) != MOVIE_YC_SIZE) {
+        s->movie_destination = 0;
+        return;
+    }
+    rc->movie_source_ready = false;
+    if (!s->movie_destination) {
+        return;
+    }
+    if (!s->movie_packed) {
+        s->movie_packed = g_malloc0(MOVIE_YCC_SIZE);
+    }
+    if (!s->movie_output_cached) {
+        for (unsigned y = 0; y < MOVIE_HEIGHT; y++) {
+            const uint8_t *in = rc->movie_yc + y * MOVIE_YC_PITCH;
+            uint8_t *out = s->movie_packed + y * MOVIE_YCC_PITCH;
+
+            for (unsigned x = 0; x < MOVIE_WIDTH; x += CXD_YCC_BLOCK) {
+                cxd_ycc_pack(in + 2 * x, out + x);
+            }
+        }
+        s->movie_output_cached = rc->movie_source_cached;
+    }
+    cpu_physical_memory_write(0x80000000ull + s->movie_destination,
+                              s->movie_packed, MOVIE_YCC_SIZE);
+    trace_cxd_aif_inject(s->base, 1, s->movie_destination, MOVIE_YCC_PITCH,
+                         MOVIE_HEIGHT);
+    s->movie_destination = 0;
+}
+
 static void aif_complete(AifState *s)
 {
     if (!s->busy) {
@@ -1766,6 +1889,9 @@ static void aif_complete(AifState *s)
     bool spica_pair = s->busy == 7 &&
         (s->base == 0xF3811000 || s->base == 0xF3911000);
     trace_cxd_aif_done(s->base, s->busy);
+    if (spica_pair) {
+        aif_movie_apl_complete(s);
+    }
     if (s->spica_output_marker && s->base == 0xF3811000 && (s->busy & 4)) {
         aif_mark_spica_output(s);
     }
@@ -1973,6 +2099,12 @@ static const MemoryRegionOps aif_ops = {
 static void aif_reset(DeviceState *dev)
 {
     AifState *s = CXD_AIF(dev);
+
+    s->movie_strip_at = UINT_MAX;
+    s->movie_source_ready = false;
+    s->movie_source_cached = false;
+    s->movie_output_cached = false;
+    s->movie_destination = 0;
     memset(s->r, 0, sizeof(s->r));
     memset(s->review_buffers, 0, sizeof(s->review_buffers));
     s->busy = 0;
@@ -2150,8 +2282,10 @@ static void aif_realize(DeviceState *dev, Error **errp)
                               s, "f385-apl-diagnostic-start", 4);
         memory_region_init_io(&s->apl_irq_mr, OBJECT(dev), &apl_irq_ops,
                               s, "f385-apl-diagnostic-irq", 8);
-        memory_region_set_enabled(&s->apl_start_mr, s->ccnr_iib_identity);
-        memory_region_set_enabled(&s->apl_irq_mr, s->ccnr_iib_identity);
+        memory_region_set_enabled(&s->apl_start_mr,
+                                  s->ccnr_iib_identity || s->movie_rc);
+        memory_region_set_enabled(&s->apl_irq_mr,
+                                  s->ccnr_iib_identity || s->movie_rc);
         sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->apl_start_mr);
         sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->apl_irq_mr);
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->apl_irq);
@@ -2169,6 +2303,14 @@ static void aif_init(Object *obj)
     s->strip_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ccnr_strip_run, s);
 }
 
+static void aif_finalize(Object *obj)
+{
+    AifState *s = CXD_AIF(obj);
+
+    g_free(s->movie_yc);
+    g_free(s->movie_packed);
+}
+
 static const Property aif_props[] = {
     DEFINE_PROP_UINT64("base", AifState, base, 0),      /* log only */
     DEFINE_PROP_UINT32("nch", AifState, nch, AIF_MAXCH),
@@ -2180,6 +2322,7 @@ static const Property aif_props[] = {
     DEFINE_PROP_STRING("lv-source", AifState, lv_source),
     DEFINE_PROP_STRING("sweep-source", AifState, sweep_source),
     DEFINE_PROP_BOOL("sweep-vertical", AifState, lv_sweep_vertical, false),
+    DEFINE_PROP_LINK("movie-rc", AifState, movie_rc, TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_BOOL("ccnr-iib-identity", AifState, ccnr_iib_identity, false),
     DEFINE_PROP_LINK("ccnr-receiver", AifState, ccnr_receiver,
                      TYPE_CXD_AIF, AifState *),
@@ -2213,6 +2356,7 @@ static const TypeInfo aif_info = {
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(AifState),
     .instance_init = aif_init,
+    .instance_finalize = aif_finalize,
     .class_init = aif_class_init,
 };
 

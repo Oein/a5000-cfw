@@ -41,4 +41,7 @@ bool cxd_aif_sweep_rgb(DeviceState *dev);
 uint8_t cxd_aif_lv_luma(DeviceState *dev, unsigned x, unsigned y,
                         unsigned w, unsigned h);
 
+/* Deliver the RC output-2 descriptor from its memory DMA channel. */
+void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *descriptor);
+
 #endif

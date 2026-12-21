@@ -227,6 +227,7 @@ struct A5KMachineState {
                                      * loaded at runtime; docs/RE/emulator/RE_WARM_RESUME) */
     bool ac_power;
     bool ccnr_gray;
+    bool movie_scene;
     bool yc_codec;                  /* -M yc-codec: colour 1 B/px layers */
     bool movie_play;                /* -M movie-play: decode stock playback */
     bool v60;                       /* -M v60: real 59.94 Hz engine V */
@@ -2987,9 +2988,13 @@ static void a5k_init(MachineState *ms)
                 qdev_prop_set_uint16(still_aif, "raw-exposure-reference",
                                      s->raw_exposure_reference);
             }
+            if (s->movie_scene && base == 0xF3811000) {
+                object_property_set_link(OBJECT(aif[i]), "movie-rc",
+                                         OBJECT(sweep_aif), &error_fatal);
+            }
             sysbus_realize_and_unref(SYS_BUS_DEVICE(aif[i]), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 0, base);
-            if (s->ccnr_gray && aif[i] == ccnr_spica) {
+            if (base == 0xF3811000 && (s->ccnr_gray || s->movie_scene)) {
                 sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, 0xF3850500);
                 sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 2, 0xF3850610);
                 sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), 8, pic[GIC_ID(74)]);
@@ -3165,6 +3170,10 @@ static void a5k_init(MachineState *ms)
     /* av-cam memory DMA, 2 x 8 channels, GIC 173..188 */
     for (int u = 0; u < 2; u++) {
         dev = qdev_new("cxd90014-mdma");
+        if (u == 1 && s->movie_scene) {
+            object_property_set_link(OBJECT(dev), "movie-rc",
+                                     OBJECT(sweep_aif), &error_fatal);
+        }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, 0xF0102000 + u * 0x1000);
         for (int c = 0; c < 8; c++) {
@@ -3671,6 +3680,16 @@ static bool a5k_get_ccnr_gray(Object *o, Error **errp)
     return A5K_MACHINE(o)->ccnr_gray;
 }
 
+static bool a5k_get_movie_scene(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->movie_scene;
+}
+
+static void a5k_set_movie_scene(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->movie_scene = enabled;
+}
+
 static void a5k_set_ccnr_gray(Object *o, bool enabled, Error **errp)
 {
     A5K_MACHINE(o)->ccnr_gray = enabled;
@@ -4097,6 +4116,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "ccnr-gray",
         "CCNR develop path of single-drive stills, luma only (default on); "
         "off = a single-drive still never finishes");
+    object_class_property_add_bool(oc, "movie-scene", a5k_get_movie_scene,
+                                   a5k_set_movie_scene);
+    object_class_property_set_description(oc, "movie-scene",
+        "Model Movie live view from the AIF scene through RC, SPICA and APL "
+        "(requires yc-codec=on, default off)");
     object_class_property_add_bool(oc, "hdmi", a5k_get_hdmi, a5k_set_hdmi);
     object_class_property_set_description(oc, "hdmi",
         "HDMI cable plugged into a virtual 1080p TV (default off = no "
