@@ -76,7 +76,7 @@ void CameraModel::refreshAfFrames() {
 }
 
 int CameraModel::signature() const {
-    if (inFlight_ == AXIS_SHUTTER)  return st_.shutterNum * 100000 + st_.shutterDen;
+    if (inFlight_ == AXIS_SHUTTER)  return st_.shutterBulb ? -1 : st_.shutterNum * 100000 + st_.shutterDen;
     if (inFlight_ == AXIS_APERTURE) return st_.apertureX100;
     if (inFlight_ == AXIS_PROGRAM)  return st_.shutterNum * 100000 + st_.shutterDen + st_.apertureX100 * 7;
     return 0;

@@ -95,6 +95,7 @@ const char *modeText(int v) {
 
 // 1/640, 30", 1.3"
 void fmtShutter(const CameraState &s, char *out, int n) {
+    if (s.shutterBulb) { snprintf(out, n, "BULB"); return; }
     if (s.shutterNum <= 0 || s.shutterDen <= 0) { out[0] = 0; return; }
     if (s.shutterNum >= s.shutterDen) {
         int tenths = (s.shutterNum * 10 + s.shutterDen / 2) / s.shutterDen;
@@ -646,7 +647,7 @@ private:
     }
 
     void drawExposureScales(Canvas &c, const Gfx &g, const CameraState &s) {
-        if (s.shutterNum > 0 && s.shutterDen > 0) {
+        if (!s.shutterBulb && s.shutterNum > 0 && s.shutterDen > 0) {
             char label[24];
             fmtShutter(s, label, sizeof label);
             const double speed = double(s.shutterDen) / s.shutterNum;

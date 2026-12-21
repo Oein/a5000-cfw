@@ -971,31 +971,23 @@ public:
             out->apertureMaxX100 = apMax;
         }
 
-        // --- shutter: PATH A sel 53 / 0x1B8 num + 0x1B9 den, guarded by 0x27F -
-        // Decode-PROVEN (WrapperShutterSpeed 0x2243E8 + formatter 0x194BCC): display
-        // time = num/den seconds (num==0xFFFF -> BULB). uicore fmtShutter is ratio-based
-        // (scale-invariant), so we reduce a fast shutter to 1/x and pass a slow one
-        // through. Only trusted when 0x27F flags it valid (AE-active) -> emulator (no
-        // lens) stays on the representative 1/160 placeholder. Marked [?]: needs device.
-        int ssNum = -1, ssDen = -1, ssValid = 0;
-        bool ssOk = eng_->readModelParam("model/CAMERA", SEL_SHUTTER, 0x1B8, &ssNum)
-                 && eng_->readModelParam("model/CAMERA", SEL_SHUTTER, 0x1B9, &ssDen);
-        eng_->readModelParam("model/CAMERA", SEL_SHUTTER, 0x27F, &ssValid);
-        // DEVICE FINDING (2026-11-17): like 0x27E, the 0x27F shutter "valid" flag reads 0
-        // on device even with a live sane shutter (ss=1/2500). So gate on a sane IMPLIED
-        // time instead of the unconfirmed flag: fast num<den requires den/num <= 16000
-        // (<=1/16000 s floor), slow num>=den requires num/den <= 120 (<=120 s). ssValid
-        // still read+logged for the valid-paramId RE. num==0xFFFF = BULB.
-        bool ssSane = ssOk && ssNum > 0 && ssDen > 0 &&
-                      (ssNum < ssDen ? (ssDen / ssNum) <= 16000 : (ssNum / ssDen) <= 120);
-        if (ssOk && ssNum == 0xFFFF) {                           // BULB: uicore has no bulb glyph
-            out->shutterNum = 0; out->shutterDen = 0;            // blank; raw logged
-        } else if (ssSane) {
+        // The stock formatter (viewUnified2+0x194BCC) handles BULB before testing
+        // the denominator. Read both fields together so a wheel step cannot mix ratios.
+        const unsigned int ssParams[] = { 0x1B8, 0x1B9, 0x27F };
+        int ssValues[] = { -1, -1, 0 };
+        eng_->readModelParams("model/CAMERA", SEL_SHUTTER, ssParams, ssValues, 3);
+        const int ssNum = ssValues[0], ssDen = ssValues[1], ssValid = ssValues[2];
+        // 0x27F was zero with a valid 1/2500 on the device. Gate timed values on
+        // the same existing plausible range and keep the flag for diagnostics.
+        const bool ssSane = ssNum > 0 && ssDen > 0 &&
+                            (ssNum < ssDen ? (ssDen / ssNum) <= 16000 : (ssNum / ssDen) <= 120);
+        out->shutterBulb = ssNum == 0xFFFF;
+        if (!out->shutterBulb && ssSane) {
             if (ssNum < ssDen) {                                  // fast: reduce to 1/x
                 out->shutterNum = 1;
                 out->shutterDen = (ssDen + ssNum / 2) / ssNum;
             } else { out->shutterNum = ssNum; out->shutterDen = ssDen; }   // slow: ratio
-        } else { out->shutterNum = 0; out->shutterDen = 0; }     // unknown -> blank (no fake value, menu/0012)
+        }
 
         // --- white balance: PATH A sel 19 / 0x138 (LIVE; raw==menu value PROVEN) --
         // The shooting model returns preset IDs, which differ from the menu's option IDs.

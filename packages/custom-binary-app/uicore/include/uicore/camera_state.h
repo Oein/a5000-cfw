@@ -74,6 +74,7 @@ struct CameraState {
     int  apertureX100;                 // 0 unknown (e.g. 180 = F1.8)
     int  apertureMinX100, apertureMaxX100; // lens range, 0 unknown
     int  shutterNum, shutterDen;       // 0 unknown (1/640 -> 1, 640)
+    bool shutterBulb;                 // manual exposure held by the shutter button
     int  batteryPct;                   // -1 unknown (no SDCom source known in M1)
     bool mediaAbsent;                  // confirmed empty stock media slots
     int  shotsRemaining;               // -1 unknown
@@ -147,6 +148,7 @@ struct CameraState {
         for (int i = 0; i < SET_COUNT; i++) { has[i] = false; v[i] = 0; }
         apertureX100 = apertureMinX100 = apertureMaxX100 = 0;
         shutterNum = shutterDen = 0;
+        shutterBulb = false;
         mediaAbsent = false;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;

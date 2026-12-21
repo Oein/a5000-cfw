@@ -67,6 +67,27 @@ void checkValue(const Canvas &actual, const Gfx &gfx, int centre, const char *va
     assert(pixels > 0);
 }
 
+bool hasBulbLabel(const Canvas &actual, const Gfx &gfx) {
+    Canvas label;
+    label.clear(rgba(0, 0, 0, 0));
+    const int width = gfx.textWidth(GF_OSD_40, "BULB");
+    gfx.text(label, GF_OSD_40, 2, 462, "BULB", rgb(255, 212, 0));
+    for (int x = 2; x < PANEL_W - width - 4; ++x) {
+        bool match = true;
+        for (int y = 415; match && y < PANEL_H; ++y) {
+            for (int i = 0; i < width + 4; ++i) {
+                const u8 *pixel = label.pixels() + (y * PANEL_W + i) * 4;
+                if (pixel[3] && std::memcmp(pixel, actual.pixels() + (y * PANEL_W + i + x) * 4, 4)) {
+                    match = false;
+                    break;
+                }
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -159,5 +180,23 @@ int main(int argc, char **argv) {
     assert(app.model().refresh());
     screen->draw(single, app);
     assert(marker(single, kApertureY) == -1);
+
+    camera.state.v[SET_EXPOSURE_MODE] = 19; // M
+    camera.state.shutterNum = camera.state.shutterDen = 0;
+    assert(app.model().refresh());
+    screen->draw(single, app);
+    assert(!hasBulbLabel(single, app.gfx()));
+    camera.state.shutterBulb = true;
+    assert(app.model().refresh());
+    screen->draw(both, app);
+    assert(hasBulbLabel(both, app.gfx()));
+    assert(trackEdge(both, kShutterY, false) == -1);
+    camera.state.shutterBulb = false;
+    camera.state.shutterNum = 30;
+    camera.state.shutterDen = 1;
+    assert(app.model().refresh());
+    screen->draw(single, app);
+    assert(!hasBulbLabel(single, app.gfx()));
+    assert(marker(single, kShutterY) == left);
     delete screen;
 }
