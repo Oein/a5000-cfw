@@ -56,6 +56,8 @@
 #include "ui/console.h"
 #include "system/address-spaces.h"
 #include "qom/object.h"
+#include "hw/dma/cxd90014_aif.h"
+#include "hw/display/cxd90014_vph.h"
 
 #define TYPE_CXD_VPH "cxd90014-vph"
 OBJECT_DECLARE_SIMPLE_TYPE(VphState, CXD_VPH)
@@ -75,6 +77,7 @@ struct VphState {
     qemu_irq irq_syshs;
     qemu_irq vd_out;                /* -> evsel engine frame (source 29) */
     QemuConsole *con;
+    DeviceState *review_aif;
     uint32_t w, h;
     QemuConsole *hdmi_con;          /* line output (HDMI) */
     bool hdmi_tmds;
@@ -457,7 +460,32 @@ static uint64_t vph_read(void *opaque, hwaddr off, unsigned size)
 static void vph_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
 {
     VphState *s = opaque;
+    uint32_t previous = R(off);
+
     R(off) = v;
+    if (!s->review_aif) {
+        return;
+    }
+    if (off == 0x144 && (previous & 1) && !(v & 1)) {
+        cxd_aif_review_panel_stop(s->review_aif);
+    }
+    if (off == AIF(0) && v == 3 && (R(0x144) & 1) &&
+        (R(0x144) >> 24) == 1 && R(AIF(0) + 0x24) == 1024 &&
+        R(AIF(0) + 0x28) == 128 && !R(AIF(0) + 0x34) &&
+        !R(AIF(0) + 0x3c) && !R(AIF(0) + 0x44)) {
+        uint32_t rows = R(AIF(0) + 0x2c) + 1;
+
+        /* 438965A0 asserts ch51 start after the descriptor writes. */
+        if ((rows == 516 || rows == 576 || rows == 684) &&
+            R(0x420) == ((rows << 16) | 1024)) {
+            cxd_aif_review_panel_start(s->review_aif, R(AIF(0) + 0x20), rows);
+        }
+    }
+}
+
+void cxd_vph_set_review_aif(DeviceState *dev, DeviceState *rc)
+{
+    CXD_VPH(dev)->review_aif = rc;
 }
 
 static uint64_t sysv_read(void *opaque, hwaddr off, unsigned size)

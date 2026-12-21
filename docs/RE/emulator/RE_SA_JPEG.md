@@ -762,6 +762,45 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    `0x52803` path was exercised by QTest. See
    `goal-s39-oneshot-observer/color/` in recovery.
 
+   <a id="auto-review-516-row-panel-handback"></a>
+
+   QEMU `91e8642` tracks the handback of a synthetic 576-row
+   review bank after the panel has started that review descriptor.
+   The exact slot-five 516-row RC completion records a same-bank
+   live write. The next enabled ch51 start with coherent same-bank
+   516-row geometry clears the active bytes. A staged address or
+   height alone cannot retire the review surface. If the panel
+   starts 516 rows before the RC completion, a subsequent genuine
+   start supplies the second event. New review production, renewed
+   review scanout, and panel layer disable cancel pending readiness.
+   The clear preserves row padding and the old review tail, and
+   leaves intersecting booked surfaces alone. The existing
+   `0x2803` path retains its behavior.
+
+   Paired QTest runs on the old and new executables exercised the
+   two observed orders, the legacy path, invalid and staged
+   descriptors, a never-displayed bank, generation invalidation,
+   and overlapping banks. The old slot-five path retained visible
+   review color. The revised path cleared exactly 528,384 active
+   bytes and rendered neutral black through the actual QEMU VPH
+   console. All row padding and 60 review-tail rows matched the
+   old bytes. Both sets closed through QMP with unchanged test NAND.
+   See `goal-s39-return-qtest/` in recovery.
+
+   A stock P/electronic-kit capture used the same packed PPM and
+   native 10-second review. All eleven captured 576-row frames
+   matched the saved MPF at 32 points with maximum RGB error 2.
+   The reviewed `0x8CE00000` bank received a slot-five 516-row
+   completion and one clear. The last eighteen 516-row samples
+   matched the black pre-capture image at the same points. The
+   first 516-row register sample was paired with a colored
+   screenshot. The monitor commands read geometry after requesting
+   each screenshot, so that transition sample does not establish
+   the image at the first coherent 516-row start. Both JPEG/ARW
+   pairs decoded, all eight seed files and both FAT32 copies
+   matched, and the NAND hash survived native factor-7 suspension
+   and QEMU quit. See `goal-s39-review-return/color/` in recovery.
+
    The broader `66ac86f` three-wake regression passed boot,
    menu input, all HOT resumes, timer restoration, MTP, and
    SD removal/reinsertion. Its shutter attempt after those

@@ -19,6 +19,9 @@ void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code);
 bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene);
 /* Borrow the validated still-scene pixels for one-shot review output. */
 void cxd_aif_set_review_scene(DeviceState *dev, const CxdAifScene *scene);
+/* An enabled panel ch51 start with a verified review/live descriptor. */
+void cxd_aif_review_panel_start(DeviceState *dev, uint32_t pa, uint32_t rows);
+void cxd_aif_review_panel_stop(DeviceState *dev);
 
 /* Map a centered crop in the sensor grid into the declared scene. */
 static inline unsigned cxd_aif_scene_axis(unsigned position, unsigned extent,

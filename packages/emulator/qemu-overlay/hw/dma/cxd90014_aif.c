@@ -91,6 +91,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(AifState, CXD_AIF)
 #define AIF_LD_QUEUE_DEPTH 32
 #define AIF_RC_PHOTO_WORDS 28
 
+typedef struct AifReviewBuffer {
+    uint32_t bus;
+    uint32_t pitch;
+    uint32_t rows;
+    bool panel_seen;
+    bool live_ready;
+} AifReviewBuffer;
+
 struct AifState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
@@ -145,7 +153,7 @@ struct AifState {
     bool lv_c_warned;
     bool movie_layer;               /* decoded movie picture to the layer */
     bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
-    uint32_t review_buffers[4];
+    AifReviewBuffer review_buffers[4];
     CxdAifScene review_scene;        /* direct synthetic still JPEG input */
     uint64_t rot_unit;              /* resize/rotate unit control base, 0 = none */
     uint32_t rot_wait;              /* delays waited for the channel pair */
@@ -796,11 +804,79 @@ static void aif_review_scene_row(const CxdAifScene *scene,
     }
 }
 
-/*
- * The synthetic still preview from SA has no RC input surface. Supply the
- * matching scene or default pattern to the measured one-shot RC output and
- * clear the same destination when ordinary live view reuses it.
- */
+static AifReviewBuffer *aif_review_buffer(AifState *s, uint32_t bus,
+                                         bool create)
+{
+    AifReviewBuffer *free_slot = NULL;
+
+    for (size_t i = 0; i < ARRAY_SIZE(s->review_buffers); i++) {
+        AifReviewBuffer *slot = &s->review_buffers[i];
+
+        if (slot->bus == bus) {
+            return slot;
+        }
+        if (create && !slot->bus && !free_slot) {
+            free_slot = slot;
+        }
+    }
+    return free_slot;
+}
+
+void cxd_aif_review_panel_stop(DeviceState *dev)
+{
+    AifState *s = CXD_AIF(dev);
+
+    for (size_t i = 0; i < ARRAY_SIZE(s->review_buffers); i++) {
+        s->review_buffers[i].live_ready = false;
+    }
+}
+
+void cxd_aif_review_panel_start(DeviceState *dev, uint32_t pa, uint32_t rows)
+{
+    static const uint8_t row[1024];
+    AifState *s = CXD_AIF(dev);
+    const unsigned pitch = 1152;
+    uint32_t bus = pa - 0x80000000u;
+    AifReviewBuffer *slot;
+
+    if (!bus || bus >= 0x20000000) {
+        return;
+    }
+    slot = aif_review_buffer(s, bus, false);
+    if (!slot) {
+        return;
+    }
+    if (rows == 576 || rows == 684) {
+        slot->panel_seen = rows == 576 && slot->rows == rows &&
+                           slot->pitch == pitch;
+        slot->live_ready = false;
+        return;
+    }
+    if (rows != 516 || !slot->panel_seen || !slot->live_ready) {
+        return;
+    }
+
+    /* A different review surface may still be owned by the panel. */
+    for (size_t i = 0; i < ARRAY_SIZE(s->review_buffers); i++) {
+        const AifReviewBuffer *other = &s->review_buffers[i];
+
+        if (other != slot && other->bus &&
+            bus < other->bus + (other->rows - 1) * other->pitch + sizeof(row) &&
+            other->bus < bus + (rows - 1) * pitch + sizeof(row)) {
+            return;
+        }
+    }
+
+    /* The 516-row stock live source has no pixels modeled here. */
+    trace_cxd_aif_inject(s->base, 3, bus, sizeof(row), rows);
+    for (uint32_t y = 0; y < rows; y++) {
+        address_space_write(&address_space_memory, pa + (uint64_t)y * pitch,
+                            MEMTXATTRS_UNSPECIFIED, row, sizeof(row));
+    }
+    *slot = (AifReviewBuffer) { 0 };
+}
+
+/* Supply the scene or default pattern to the measured one-shot RC output. */
 static void aif_review_output(AifState *s)
 {
     const uint32_t input = CH(0);
@@ -810,7 +886,7 @@ static void aif_review_output(AifState *s)
     const uint32_t rows = R(output + 0x2c) + 1;
     const uint32_t pitch = 1024 + R(output + 0x28);
     unsigned preview_width = 0;
-    uint32_t *slot = NULL;
+    AifReviewBuffer *slot;
 
     if (s->lv_mode != LV_NONE || R(input + 0x20) != 0x60000000 ||
         R(output + 0x24) != 1024 ||
@@ -821,11 +897,26 @@ static void aif_review_output(AifState *s)
     }
 
     if (input_ctrl == 0x52803) {
-        /* Stock Auto Review also uses IIB slot 5 for a 576-row one-shot. */
-        if (s->busy != 9 || R(input + 0x24) != 0xaa8 ||
-            R(input + 0x28) || R(input + 0x2c) + 1 != 1242 ||
-            R(output) != 0x10003 || rows != 576 || pitch != 1152 ||
+        if (s->busy != 9 || R(input + 0x28) || pitch != 1152 ||
             R(output + 0x30) || R(output + 0x38) || R(output + 0x40)) {
+            return;
+        }
+        if (R(output) == 3 && rows == 516 && R(input + 0x24) == 0xd80 &&
+            R(input + 0x2c) + 1 == 516) {
+            /*
+             * A same-bank live write can complete before or after VPH
+             * returns to 516 rows. Retire at the next native panel start.
+             * See RE_SA_JPEG.md, Auto Review RC completion and VPH ownership.
+             */
+            slot = aif_review_buffer(s, bus, false);
+            if (slot && slot->panel_seen) {
+                slot->live_ready = true;
+            }
+            return;
+        }
+        /* Stock Auto Review also uses IIB slot 5 for a 576-row one-shot. */
+        if (R(input + 0x24) != 0xaa8 || R(input + 0x2c) + 1 != 1242 ||
+            R(output) != 0x10003 || rows != 576) {
             return;
         }
         preview_width = 1920;
@@ -846,18 +937,8 @@ static void aif_review_output(AifState *s)
         return;
     }
 
-    for (size_t i = 0; i < ARRAY_SIZE(s->review_buffers); i++) {
-        uint32_t *buffer = &s->review_buffers[i];
-
-        if (*buffer == bus) {
-            slot = buffer;
-            break;
-        }
-        if (!slot && !*buffer) {
-            slot = buffer;
-        }
-    }
-    if (!slot || (!preview_width && !*slot)) {
+    slot = aif_review_buffer(s, bus, preview_width != 0);
+    if (!slot) {
         return;
     }
 
@@ -894,7 +975,9 @@ static void aif_review_output(AifState *s)
                             0x80000000ull + bus + (uint64_t)y * pitch,
                             MEMTXATTRS_UNSPECIFIED, row, sizeof(row));
     }
-    *slot = preview_width ? bus : 0;
+    *slot = preview_width ? (AifReviewBuffer) {
+        .bus = bus, .pitch = pitch, .rows = rows,
+    } : (AifReviewBuffer) { 0 };
 }
 
 /* One ARW2 block encodes sixteen samples of the same CFA parity. */

@@ -44,6 +44,7 @@
 #include "hw/misc/unimp.h"
 #include "hw/arm/boot.h"
 #include "hw/dma/cxd90014_aif.h"
+#include "hw/display/cxd90014_vph.h"
 #include "hw/sd/sdhci.h"
 #include "hw/misc/cxd90014_adc.h"
 #include "hw/misc/cxd90014_jog.h"
@@ -2945,6 +2946,7 @@ static void a5k_init(MachineState *ms)
                  * (docs/RE/emulator/RE_LIVEVIEW_IMAGE.md §2.1, §4) */
                 qdev_prop_set_int32(aif[i], "lv-ch", 3);
                 sweep_aif = aif[i];
+                cxd_vph_set_review_aif(vph, sweep_aif);
             }
             if (resize) {
                 /* Both playback resize/rotate instances (RE_SA_JPEG.md). */
