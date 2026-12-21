@@ -21,6 +21,10 @@ The [native key and stock launcher replay](<input/0005. native-keys-and-jog-disp
 verified key and jog delivery through the native view filter and Android evdev.
 The [firmware system-sound replay](emulator/RE_AUDIO.md#47-firmware-dispatch-of-af-lock-and-electronic-shutter-pin-sounds)
 tracked AF-lock and shutter sample spans into the dedicated AudioIp PIN trigger.
+The [PIN timing replay](emulator/RE_AUDIO.md#474-vertical-ticks-in-pin-arbitration-and-completion)
+measured the native delay and completion callbacks in system vertical ticks.
+The [S80 volume replay](emulator/RE_AUDIO.md#24-s80-playback-volume-control)
+verified all 16 slider levels through the native gain table and the speaker codec shadow.
 The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-level-request-ids-and-internal-delivery>)
 verifies both SDCom requests at the native level parser in stock application mode.
 The [stock power-save trace](<boot/0030. stock-power-save-timer-and-shutter-activity.md>)
