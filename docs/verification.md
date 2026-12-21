@@ -67,7 +67,7 @@ proves the behavior described for that configuration.
 | Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
 | Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, native playback controls and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
-| Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
+| Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake including recovery after refused OFF, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb registration and event-dispatcher start/stop | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
 [Replacement implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md) ·
@@ -75,6 +75,7 @@ proves the behavior described for that configuration.
 [MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
 [Card guard alerts](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749169--keep-card-guard-alerts-visible-across-shooting-disp-modes) ·
 [HDMI resolution after card return](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749170--native-hdmi-resolution-after-verified-same-card-return) ·
+[Cold recovery after refused OFF](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749171--move-the-lever-on-before-reinserting-the-same-card-after-refused-off) ·
 [Gallery MP4 pause and resume](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749172--pause-and-resume-a-native-mp4-from-the-replacement-gallery) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20) ·
 [Disconnected USB event teardown](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#34-disconnected-event-dispatcher-lifecycle)
