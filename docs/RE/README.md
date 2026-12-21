@@ -48,6 +48,8 @@ The [RGB APL control](<movie/0007. native-apl-setup-and-completion.md#rgb-scene-
 found that Movie P arms APL before SPICA completes and that the existing still-strip model rejects its DRAM jobs.
 The [Movie scene model](<movie/0007. native-apl-setup-and-completion.md#modeled-movie-preview>)
 reproduced supplied RGB scenes on the native Movie P panel in stock and guarded replacement sessions.
+The [scene-derived MP4 diagnostic](<movie/0007. native-apl-setup-and-completion.md#scene-derived-mp4-diagnostic>)
+verified 90 decoded scene pictures from the native encoder input path.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)

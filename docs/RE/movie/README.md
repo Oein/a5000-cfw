@@ -20,6 +20,8 @@ The [RGB APL control](<0007. native-apl-setup-and-completion.md#rgb-scene-and-th
 matched the scene in still P and traced why the existing still-strip APL model leaves the Movie P preview black.
 The [Movie scene model](<0007. native-apl-setup-and-completion.md#modeled-movie-preview>)
 reproduced the supplied RGB scenes in stock and guarded replacement Movie P and through a stock REC run.
+The [scene-derived MP4 diagnostic](<0007. native-apl-setup-and-completion.md#scene-derived-mp4-diagnostic>)
+encoded the native APL surface and verified the decoded scene in a progressive 1440 × 1080 MP4.
 
 ## Documents
 | # | Title | Contents |

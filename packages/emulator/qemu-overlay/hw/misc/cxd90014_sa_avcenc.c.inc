@@ -440,3 +440,161 @@ static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
     stw_le_p(report + 0x102, slice.reference);
     return true;
 }
+
+enum {
+    SA_SCENE_WIDTH = 1440,
+    SA_SCENE_HEIGHT = 1080,
+    SA_SCENE_PITCH = 1472,
+    SA_SCENE_PIXELS = SA_SCENE_WIDTH * SA_SCENE_HEIGHT,
+    SA_SCENE_SOURCE = SA_SCENE_PITCH * SA_SCENE_HEIGHT,
+};
+
+/* Decode the native packed-YC surface and halve chroma vertically for AVC. */
+static GBytes *sa_avce_encode_scene(const uint8_t *packed)
+{
+    static const char *const args[] = {
+        "ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
+        "-f", "rawvideo", "-pixel_format", "yuv420p", "-color_range", "pc",
+        "-video_size", "1440x1080",
+        "-framerate", "30000/1001", "-i", "@in", "-frames:v", "1",
+        "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
+        "-crf", "16", "-color_range", "pc", "-color_primaries", "smpte170m",
+        "-colorspace", "smpte170m", "-color_trc", "smpte170m",
+        "-x264-params", "keyint=1:repeat-headers=1:aud=1",
+        "-f", "h264", "-y", "@out", NULL,
+    };
+    g_autoptr(GByteArray) planes = g_byte_array_sized_new(SA_SCENE_PIXELS * 3 / 2);
+    gsize length;
+    char *encoded;
+
+    g_byte_array_set_size(planes, SA_SCENE_PIXELS * 3 / 2);
+    for (unsigned y = 0; y < SA_SCENE_HEIGHT; y += 2) {
+        for (unsigned x = 0; x < SA_SCENE_WIDTH; x += CXD_YCC_BLOCK) {
+            uint8_t top[2 * CXD_YCC_BLOCK], bottom[2 * CXD_YCC_BLOCK];
+            unsigned chroma = y / 2 * (SA_SCENE_WIDTH / 2) + x / 2;
+
+            cxd_ycc_unpack(packed + y * SA_SCENE_PITCH + x, top);
+            cxd_ycc_unpack(packed + (y + 1) * SA_SCENE_PITCH + x, bottom);
+            for (unsigned i = 0; i < CXD_YCC_BLOCK; i++) {
+                planes->data[y * SA_SCENE_WIDTH + x + i] = top[2 * i + 1];
+                planes->data[(y + 1) * SA_SCENE_WIDTH + x + i] = bottom[2 * i + 1];
+            }
+            for (unsigned i = 0; i < CXD_YCC_BLOCK / 2; i++) {
+                planes->data[SA_SCENE_PIXELS + chroma + i] =
+                    (top[4 * i] + bottom[4 * i] + 1) / 2;
+                planes->data[5 * SA_SCENE_PIXELS / 4 + chroma + i] =
+                    (top[4 * i + 2] + bottom[4 * i + 2] + 1) / 2;
+            }
+        }
+    }
+    encoded = sa_host_tool(args, planes, &length);
+    return encoded ? g_bytes_new_take(encoded, length) : NULL;
+}
+
+static GBytes *sa_avce_scene_es(CxdSaState *s, uint32_t source)
+{
+    g_autofree uint8_t *input = g_malloc(SA_SCENE_SOURCE);
+    g_autoptr(GBytes) encoded = NULL;
+    bool black;
+
+    cpu_physical_memory_read(zj_pa(source), input, SA_SCENE_SOURCE);
+    black = buffer_is_zero(input, SA_SCENE_SOURCE);
+    if (black && s->avc_scene_black) {
+        return s->avc_scene_black;
+    }
+    if (!black && s->avc_scene_input &&
+        !memcmp(input, g_bytes_get_data(s->avc_scene_input, NULL), SA_SCENE_SOURCE)) {
+        return s->avc_scene_es;
+    }
+    encoded = sa_avce_encode_scene(input);
+    if (!encoded) {
+        return NULL;
+    }
+    if (black) {
+        s->avc_scene_black = g_steal_pointer(&encoded);
+        return s->avc_scene_black;
+    }
+    g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_es, g_bytes_unref);
+    s->avc_scene_input = g_bytes_new_take(g_steal_pointer(&input), SA_SCENE_SOURCE);
+    s->avc_scene_es = g_steal_pointer(&encoded);
+    return s->avc_scene_es;
+}
+
+static const uint8_t *sa_avce_annex_start(const uint8_t *p, const uint8_t *end)
+{
+    while (end - p >= 3) {
+        if (!p[0] && !p[1] && p[2] == 1) {
+            return p;
+        }
+        p++;
+    }
+    return end;
+}
+
+static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
+                          GByteArray *out, uint8_t *report)
+{
+    uint32_t source = sa_rd32(slot);
+    const uint8_t *nal[12] = { 0 };
+    size_t sizes[12] = { 0 };
+    size_t length;
+    unsigned count = 0;
+    GBytes *es;
+
+    if (!s->avc_mp4_spans || sa_rd32(slot + 0x174) != 90 ||
+        sa_rd32(slot + 0x178) != 68 || source < 0x100000 ||
+        source > 0x20000000 - SA_SCENE_SOURCE || (source & 0x1fffff)) {
+        return false;
+    }
+    es = sa_avce_scene_es(s, source);
+    if (!es) {
+        return false;
+    }
+    const uint8_t *data = g_bytes_get_data(es, &length);
+    const uint8_t *end = data + length;
+    const uint8_t *start = sa_avce_annex_start(data, end);
+
+    while (start != end && end - start > 3) {
+        const uint8_t *payload = start + 3;
+        const uint8_t *next = sa_avce_annex_start(payload, end);
+        const uint8_t *last = next;
+        unsigned type = payload[0] & 31;
+
+        while (last > payload && !last[-1]) {
+            last--;
+        }
+        if (type == 5 || type == 7 || type == 8 || type == 9) {
+            if (nal[type] || last == payload) {
+                return false;
+            }
+            nal[type] = payload;
+            sizes[type] = last - payload;
+        }
+        start = next;
+    }
+    /* The native writer takes SPS and PPS from before the delimiter. */
+    static const uint8_t order[] = { 7, 8, 9, 5 };
+    static const uint8_t kind[] = { 0, 1, 4, 3 };
+
+    for (unsigned i = index ? 2 : 0; i < ARRAY_SIZE(order); i++) {
+        unsigned type = order[i];
+        unsigned offset = out->len;
+        uint8_t word[4];
+
+        if (!nal[type]) {
+            return false;
+        }
+        stl_be_p(word, sizes[type]);
+        g_byte_array_append(out, word, sizeof(word));
+        g_byte_array_append(out, nal[type], sizes[type]);
+        stl_le_p(report + 8 + count * 12, offset);
+        stl_le_p(report + 12 + count * 12, (out->len - offset) * 8);
+        stl_le_p(report + 16 + count * 12, kind[i]);
+        count++;
+    }
+    stl_le_p(report + 0xf8, count);
+    stw_le_p(report + 0x100, 1);
+    stw_le_p(report + 0x102, 1);
+    return true;
+}

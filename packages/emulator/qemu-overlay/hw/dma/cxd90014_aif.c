@@ -1843,7 +1843,9 @@ static void aif_movie_move(AifState *s)
 }
 
 /* The movie APL is armed before SPICA ends. Publish only after the
- * matching selector-1 read and selector-2 write have both completed. */
+ * matching selector-1 read and selector-2 write have both completed.
+ * The RC buffer stays valid for another SPICA pass until RC starts
+ * replacing the frame. */
 static void aif_movie_apl_complete(AifState *s)
 {
     AifState *rc = s->movie_rc;
@@ -1856,7 +1858,6 @@ static void aif_movie_apl_complete(AifState *s)
         s->movie_destination = 0;
         return;
     }
-    rc->movie_source_ready = false;
     if (!s->movie_destination) {
         return;
     }

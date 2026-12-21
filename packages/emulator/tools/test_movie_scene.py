@@ -88,7 +88,14 @@ def verify(qtest):
     arm_apl(qtest)
     arm_spica(qtest)
     qtest.command("clock_step 10000000")
-    assert qtest.read_memory(sample, len(empty)) == empty, "stale RC frame"
+    assert qtest.read_memory(sample, len(empty)) != empty, "completed RC frame reread"
+
+    qtest.write_memory(sample, empty)
+    submit_rc(qtest, gap=True)
+    arm_apl(qtest)
+    arm_spica(qtest)
+    qtest.command("clock_step 10000000")
+    assert qtest.read_memory(sample, len(empty)) == empty, "incomplete replacement RC frame"
 
 
 def main():

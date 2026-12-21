@@ -72,6 +72,8 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
+#include "qemu/cutils.h"
+#include "hw/misc/cxd90014_ycc.h"
 #include <math.h>
 #include "qom/object.h"
 #include "exec/cpu-common.h"      /* cpu_physical_memory_read (buffer observation) */
@@ -260,6 +262,10 @@ struct CxdSaState {
     bool avc_parameter_metadata;
     bool avc_mp4_spans;
     bool avc_interlaced_fixture;
+    bool avc_scene;
+    GBytes *avc_scene_input;
+    GBytes *avc_scene_es;
+    GBytes *avc_scene_black;
     SaAvcParams avc_params;         /* of the recorder */
     uint32_t avc_ring_at;           /* its next access unit in the ring */
     bool sa3_install_source_c;
@@ -2897,9 +2903,12 @@ static void sa_publish_avc_picture(CxdSaState *s, uint32_t input,
     g_autoptr(GByteArray) unit = g_byte_array_new();
     uint8_t report[0x120] = { 0 };
 
-    if (!sa_avce_access_unit(s, zj_pa(input) + SA_AVCE_SLOTS +
-                             (index % 8) * SA_AVCE_SLOT_SIZE, unit, report) ||
-        unit->len > capacity) {
+    uint64_t slot = zj_pa(input) + SA_AVCE_SLOTS +
+                    (index % 8) * SA_AVCE_SLOT_SIZE;
+    bool encoded = s->avc_scene ? sa_avce_scene(s, slot, index, unit, report) :
+                                sa_avce_access_unit(s, slot, unit, report);
+
+    if (!encoded || unit->len > capacity) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc picture %u not encoded\n",
                       index);
         return;
@@ -3126,6 +3135,9 @@ static void sa_reset(DeviceState *dev)
     s->avc_program = false;
     s->avc_initialized = false;
     s->avc_report_count = 0;
+    g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_es, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_black, g_bytes_unref);
     s->avc_drained = false;
     s->sa3_aac_shared = 0;
     s->aac_setup = (CxdSaAacSetup) { 0 };
@@ -3209,6 +3221,9 @@ static void sa_finalize(Object *obj)
 {
     CxdSaState *s = CXD_SA(obj);
     g_free(s->mosaic);
+    g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_es, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_black, g_bytes_unref);
     sa_avcd_reset(s);
     sa_aacd_reset(s);
     timer_free(s->avcdec.timer);
@@ -3244,6 +3259,7 @@ static const Property sa_props[] = {
     DEFINE_PROP_BOOL("avc-interlaced-fixture", CxdSaState,
                      avc_interlaced_fixture, false),
     DEFINE_PROP_BOOL("avc-mp4-spans", CxdSaState, avc_mp4_spans, false),
+    DEFINE_PROP_BOOL("x-avc-scene", CxdSaState, avc_scene, false),
     DEFINE_PROP_BOOL("avc-decode", CxdSaState, avc_decode, false),
     DEFINE_PROP_BOOL("aac-decode", CxdSaState, aac_decode, false),
     DEFINE_PROP_BOOL("sa3-install-source-c", CxdSaState,
