@@ -113,6 +113,7 @@ verified full UI startup, still capture, timer recall and guarded automatic shut
 
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
+Two repeats completed the second native dialog with 19 more verified still pairs and unchanged NAND.
 The [stock](<menu/0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>)
 and [guarded S96 folder limit](<menu/0013. playback-items-root-cause-and-wiring.md#guarded-s96-at-the-dcf-folder-limit>)
 replays verify matching folder 999 allocation and native refusal of further allocation.
