@@ -2041,6 +2041,35 @@ across suspend and quit, and the offline card audit preserved the
 four seeded files and both FAT32 tables. Evidence is under
 `goal-s20-hdr-apollo/` in emulator recovery.
 
+#### HME input samples at native dispatch
+
+A stock replay on inner `35297fc` sampled the inputs at
+`0x439544C2` before each native HME dispatch. Both requests retained
+the parameter and result addresses above. For each target, the
+observer read the first 4,096 bytes of rows 0, 1, 24, 128 and 256
+at pitch `0x2B80`. The first target's rows 0 and 1 were entirely
+`0x80`. The later rows had 128, 32 and 2,720 nonzero bytes,
+respectively, all `0x80`. The second target had 2,113–2,157
+nonzero bytes in each sampled row, with a maximum of `0xFE` and
+different row hashes.
+
+At the reference bus address `0x14874000`, the same five offsets
+were accessible and all ten samples were zero. Row 0 starts at the
+known reference base. The four later offsets use the target pitch
+as a sampling interval; the reference pitch is still unknown.
+Both statistics blocks again took classifier mask `0x04`, and the
+second pass returned `[2, 2]`. This localizes a missing input to
+the measured reference surface before the SA statistics completion.
+The prepass sample operator and the SA result calculation remain
+open.
+
+Both JPEGs decoded at 2736 × 1536 to the same raster and
+retained the separate native roles `0 0` and `18 3` in tag
+`0x200A`. The four original files were byte-identical, the
+FAT32 copies agreed, and the NAND hash matched across native
+factor-7 suspend and quit. Evidence is under
+`hdr-apollo-hme-surfaces.c2hNDA/` in emulator recovery.
+
 ## 11. Orientation ADC stimulus
 
 The machine option `orientation-inputs` sets the two inputs of
