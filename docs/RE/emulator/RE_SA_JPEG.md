@@ -1639,6 +1639,15 @@ below the lower threshold (`0x04`), a nonnegative signed word at
 short-circuit the later comparisons. Bits `0x08`, `0x40` and `0x80`
 can indicate a less severe decision 3.
 
+The pairs at `+0x68/+0x6C` and `+0x98/+0x9C` hold signed
+mantissas and exponents. The decision-2 check rejects a nonnegative
+exponent before the `0x43A80AC4` converter is called. The converter
+calculates mantissa times two to the exponent. An exponent of zero,
+as used by the panorama motion model, would take this rejection path
+in Auto HDR. The recorded diagnostic word `0x0049` is for the later
+comparison with statistics `+0x104`. The `+0x30` comparison uses a
+different interpolated threshold from the capture tuning table.
+
 The callback at `0x438514C4` calls `0x438512DC` and reads the first
 response word after the call succeeds. The instructions at
 `0x43851592`–`0x438515A6` store HDR state 0 for response 1, state 2
@@ -1686,14 +1695,71 @@ were byte-identical. The passive probe and card audit are under
 The statistics producer can be traced upstream through the native
 SA start request. `0x43954244` resolves descriptor ID `+0x12` of
 its request via `0x43AD65C8` and supplies the resulting buffer to
-`0x43AD67D8`. `0x43AD6648` translates this buffer into word
+`0x43AD67D8`. `0x43AD6648` translates this parameter buffer into word
 `+0x10` of SA command `0x41`, which the SA manager programs into
-host-to-SA mailbox A word 0. `0x4381A314` resolves the same
-descriptor ID for the CPU classifier. The observed zeros specify
-what the classifier received. The replay did not capture the SA
-program entry or the corresponding mailbox and buffer transition,
-so attribution to a particular engine program still needs that
-correlation. [SA command format](RE_SA_DSP.md#22-message-layouts-observed-in-r1-le-words)
+host-to-SA mailbox A word 0. At descriptor `+0x288`, `0x43954244`
+stores the translated address of a separate result buffer, resolved
+from request resource ID `+0x10`. `0x4381A314` returns the parameter
+and result through `r1` and `r2`, respectively. The caller loads its
+result local at `sp+0x54` into `r7` at `0x43818AAA` and passes it in
+`r2` to the HDR classifier. The two HME input buffer addresses are
+in descriptor `+0x274` and `+0x27C`. The firmware identifies these
+as `HME_BaseTar_Addr` and `HME_BaseRef_Addr`.
+[SA command format](RE_SA_DSP.md#22-message-layouts-observed-in-r1-le-words)
+
+### Apollo statistics request and completion
+
+A focused stock replay on the same `225ab747…` emulator captured
+both HDR passes with instruction probes and the SA and AIF device
+traces. The native backup settings and bracket CA codes matched the
+classifier replay above. Both HME requests used SA command `0x41`
+with function byte `+9 = 1`. Request bytes `+8` were `0x10` and
+`0x13`. The corresponding SA0 starts, numbers 12 and 13, used entry
+`0x11FA0200`, program base `0x80000000` and mailbox words
+`[0x11A4E180, 0x10A1B000, 0, 0]`. A 237,572-byte physical memory
+read at `0x91FA0000` matched `sabin/sa_apollo.bin` byte for byte
+(SHA-256 `1a4b4d42…`). Later SA starts reused the mailboxes with
+different program entries and function byte `0x10`.
+
+| Pass | Parameter VA | Result VA | Target bus address | Reference bus address |
+| --- | --- | --- | --- | --- |
+| 1 | `0x91A4E180` | `0x90A99800` | `0x17000000` | `0x14874000` |
+| 2 | `0x91A4E180` | `0x90A99800` | `0x12000000` | `0x14874000` |
+
+Both parameter blocks had pitch `0x2B80` at `+0x278` and value 4 at
+`+0x324`. Before each HME start, RC AIF group `0xF3891000` channel 1
+programmed the matching target address and width `0x1098`. Channel 0
+received IIB lines of width `0x10A0`, and the pair raised completion
+mask `0x03`. The front end read `0x97000040` and `0x92000040` for
+these two transfers, respectively. The second HME target reuses the
+physical address `0x92000000` after the original sensor RAW transfer.
+The reference address had its own RC channel 1 writes of width `0x80`
+at bus `0x14874000`, inside the earlier CamCore prepass destination
+allocation. These observations trace buffer ownership and transfer
+geometry. The replay did not sample the target and reference pixels
+at the HME start, so the exposure-to-HME signal and pixel layout
+remain open.
+
+For each HME request, the observer read accessible zero words at
+result offsets `+0x04`, `+0x30`, `+0x6C` and `+0x9C` both before
+the SA start and after SA0 raised factor A `0x01` with mask `0xFF`.
+The request returned zero, and the CPU resolved the same result VA
+before the classifier reproduced mask `0x04` and paired result
+`[2, 2]`. The existing opt-in Apollo panorama implementation also
+uses the `0x11FA0200` entry. Its pitch and fixed panorama input
+addresses exclude these HDR jobs, and its motion result uses an
+exponent of zero. The missing HDR behavior is the Apollo statistics
+calculation on both processed HME inputs before completion. The
+observed descriptor and result fields define the handoff, while
+a positive native result or independent program execution is still
+needed to establish the calculation.
+
+The card saved the uncorrected JPEG and an HDR role-3 JPEG. Both
+decoded at 2736 × 1536 with identical rasters. The physical lever
+reached factor-7 suspend with `sus_error=0`, the NAND hash agreed
+across suspend and quit, and the offline card audit preserved the
+four seeded files and both FAT32 tables. Evidence is under
+`goal-s20-hdr-apollo/` in emulator recovery.
 
 ## 11. Orientation ADC stimulus
 
