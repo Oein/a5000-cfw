@@ -8368,3 +8368,60 @@ All twelve original media files, both FAT mirrors, both guard
 headers and the clear flush marker passed the final audit. The
 same three property bytes persisted in the final offline FAT12
 Backup. Evidence is in `state/recovery/goal-rung2-gallery-movie-still/`.
+
+#### 7.49.177 — Play a supported field-picture AVCHD clip in the replacement Gallery
+
+The archived stock-playable `v2` clip from
+[movie/0005](../../../docs/RE/movie/0005.%20avchd-encoder-request-and-field-pictures.md)
+was `00000.MTS`, 393,216 bytes, SHA-256 `f095a610398b…`.
+Strict host decode produced 120 H.264 frames at 1920 × 1080
+and 126 AC-3 frames. All 30 inspected slice headers had
+`field_pic_flag=1`. Before boot, a disposable §7.49.173
+FAT32 graft imported the stock AV files with their native
+modification times. The twelve original media files, full
+protected extents, FAT copies and clear flush marker passed
+preflight. Stock and replacement started from separate copies
+of the identical `2710430250a2…` SD image on QEMU `8928368`
+with M shooting, Movie playback and compressed YC.
+
+The stock Date View showed the native 60i FH thumbnail. Physical
+OK produced moving marker pixels and the native cursor advanced
+from x=101 to x=365. The full EOS panel matched its pre-play
+capture. The 48 kHz stereo WAV contained 206,592 PCM frames
+and 396,570 nonzero 16-bit samples. Native Playback, View Mode
+and AVCHD showed one date item and the expected 1/1 thumbnail.
+The stock lever suspended with DDR kept. Its full card digest
+matched through quit. The disposable stock NAND digest changed
+during the session and matched from suspend through quit.
+Evidence is in `state/recovery/goal-rung2-native-avchd-v2-stock/`.
+
+The replacement host and UI from §7.49.173 opened the custom
+Gallery under a clean guard. Physical keys selected the
+indexed thumbnail at custom item 4/7. The first Play request
+set native mode 2 and submitted focus 1/1 successfully.
+The second preparation call returned `VT_NOT_RUN`, and the
+custom detail remained open. One ordinary Confirm repeated
+the request with the same clean guard. Native SINGLEPB
+independently matched 1/1 and showed the 60i FH clip and
+its four-second duration.
+
+Physical OK started field playback. Sampled marker pixels
+moved while the native slider advanced from x=101 to x=362.
+With no additional transport input, the whole 640 × 480
+panel returned byte-identical to the pre-play capture. The WAV contained
+204,992 stereo PCM frames and 393,528 nonzero 16-bit samples.
+After aligning stock by 1,598 frames, 409,978 of 409,984
+overlapping samples matched. The three differing replacement
+frames were at the start, and the WAV lengths differed.
+Physical PLAY closed the native view and handed input and
+presentation back to the replacement UI. The first OFF precheck
+observed the watcher probe and sent no key. A later clean
+receipt admitted the physical lever and QEMU suspended through
+NOHOT. Physical NAND matched at guard-up, suspend and quit.
+The writable card emuNAND store and settings overlay changed.
+The twelve original media files, nine imported AV paths, both
+FAT copies, both guard headers and the clear marker all passed.
+
+This comparison covers the archived field-picture input.
+The MBAFF clip in §7.49.173 remains unsupported. Replacement
+evidence is in `state/recovery/goal-rung2-native-avchd-v2/`.
