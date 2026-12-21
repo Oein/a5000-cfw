@@ -682,6 +682,50 @@ polls. The hardware sample rate remains unmeasured.
 The read-only trace and parser are in
 `state/recovery/goal-s81-pin-cadence/`.
 
+### 4.7.5 SystemSound output profile and AudioIp gates
+
+AVIO handles the output profile and AudioIp owns the packed PIN
+transfer. Their native vtables resolve to `6Hibiki` at
+`0x43E7B5A0` and `8AbbSysnd` at `0x43E8E048`. The AudioIp
+command dispatcher at `0x43E8DF48` has type `3Abb`. The external
+ABB serial sender has its own entry at `0x438B86B0`.
+
+The ADF prepares AVIO operation 2 at `0x435666AA` with output
+mask `0x08`, named SystemSound in the native output diagnostic.
+`0x4359031C` selects that profile on the Hibiki instance.
+`0x43566444` restores the output mask saved before the request.
+The stock replay observed `SetOutput(0x08)`, a PIN submission
+with selector `0xF1`, and a successful completion at `0x439B4204`
+followed by `SetOutput(0)`. An attached replay captured three
+eight-byte Hibiki profile records queued at `0x4359073E` during
+selection and three more during restoration. Background Hibiki
+SIO submissions were present before, during and after playback.
+Their sampled headers matched across the interval. The trace
+identifies the software profile queue and leaves its physical
+codec transaction unresolved.
+
+The native `ssysmute` and `gsysmute` command table at `0x43ED0F78`
+and `0x43ED0F90` identifies `0xF3423908[0]` as the AudioIp
+system-sound mute bit. The setter at `0x438B4068` reaches
+`0x438BC314`, and the getter at `0x438B4040` reaches `0x438BC33C`.
+The ordinary PIN start clears the same field at `0x438BC326`.
+System-sound power save has a separate gate. ADF operation
+`0x125` maps argument 1 to `0xF3423C0C[0] = 0` and argument 0
+to `1` through `0x43AB31A2`. A stock initialization trace
+confirmed argument 0 and the resulting store of 1.
+
+Physical AF-S half presses produced the same FocusLock route
+once with HDMI disconnected and three times with it connected.
+HMP verified HPD and RSEN, transmitter enable and 1920 × 1080
+line output for the connected runs. A read-only snapshot of the
+submitted 3,712-byte span matched the FocusLock asset byte for
+byte. The sampled ordinary PCM ring starts, external ABB sender
+and HDMI audio pin methods remained idle over the requests. The
+power lever reached native suspension before the VM exited. The
+electrical speaker route and native PIN sample rate remain open.
+Logs and the sample comparison are in
+`state/recovery/goal-s81-pin-sink/`.
+
 ### 4.8 Packed sample fields from independent SHA encodes
 
 Across the 24 installed assets (14 distinct byte strings), the first
