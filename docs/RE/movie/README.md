@@ -22,6 +22,8 @@ The [Movie scene model](<0007. native-apl-setup-and-completion.md#modeled-movie-
 reproduced the supplied RGB scenes in stock and guarded replacement Movie P and through a stock REC run.
 The [scene-derived MP4 diagnostic](<0007. native-apl-setup-and-completion.md#scene-derived-mp4-diagnostic>)
 encoded the native APL surface and verified the decoded scene in a progressive 1440 × 1080 MP4.
+[Native Gallery playback](<0007. native-apl-setup-and-completion.md#native-gallery-playback-of-the-scene-recording>)
+played the scene recording to completion with PCM once the native writer received both IDR and P pictures.
 
 ## Documents
 | # | Title | Contents |

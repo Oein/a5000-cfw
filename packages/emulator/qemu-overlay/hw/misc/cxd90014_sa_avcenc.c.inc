@@ -447,6 +447,7 @@ enum {
     SA_SCENE_PITCH = 1472,
     SA_SCENE_PIXELS = SA_SCENE_WIDTH * SA_SCENE_HEIGHT,
     SA_SCENE_SOURCE = SA_SCENE_PITCH * SA_SCENE_HEIGHT,
+    SA_SCENE_GOP = 30,
 };
 
 /* Decode the native packed-YC surface and halve chroma vertically for AVC. */
@@ -456,11 +457,12 @@ static GBytes *sa_avce_encode_scene(const uint8_t *packed)
         "ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
         "-f", "rawvideo", "-pixel_format", "yuv420p", "-color_range", "pc",
         "-video_size", "1440x1080",
-        "-framerate", "30000/1001", "-i", "@in", "-frames:v", "1",
+        "-framerate", "30000/1001", "-stream_loop", "-1", "-i", "@in",
+        "-frames:v", "30",
         "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
         "-crf", "16", "-color_range", "pc", "-color_primaries", "smpte170m",
         "-colorspace", "smpte170m", "-color_trc", "smpte170m",
-        "-x264-params", "keyint=1:repeat-headers=1:aud=1",
+        "-x264-params", "keyint=30:bframes=0:scenecut=0:cabac=1:repeat-headers=1:aud=1",
         "-f", "h264", "-y", "@out", NULL,
     };
     g_autoptr(GByteArray) planes = g_byte_array_sized_new(SA_SCENE_PIXELS * 3 / 2);
@@ -540,6 +542,7 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
     size_t sizes[12] = { 0 };
     size_t length;
     unsigned count = 0;
+    unsigned picture = 0, selected;
     GBytes *es;
 
     if (!s->avc_mp4_spans || sa_rd32(slot + 0x174) != 90 ||
@@ -551,6 +554,14 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
     if (!es) {
         return false;
     }
+    if (!index || s->avc_scene_group != es || s->avc_scene_picture == SA_SCENE_GOP) {
+        GBytes *next = g_bytes_ref(es);
+
+        g_clear_pointer(&s->avc_scene_group, g_bytes_unref);
+        s->avc_scene_group = next;
+        s->avc_scene_picture = 0;
+    }
+    selected = s->avc_scene_picture;
     const uint8_t *data = g_bytes_get_data(es, &length);
     const uint8_t *end = data + length;
     const uint8_t *start = sa_avce_annex_start(data, end);
@@ -564,12 +575,22 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
         while (last > payload && !last[-1]) {
             last--;
         }
-        if (type == 5 || type == 7 || type == 8 || type == 9) {
+        if (type == 7 || type == 8 || (picture == selected && type == 9)) {
             if (nal[type] || last == payload) {
                 return false;
             }
             nal[type] = payload;
             sizes[type] = last - payload;
+        }
+        if (type == 1 || type == 5) {
+            if (picture++ == selected) {
+                if (type != (selected ? 1 : 5) || last == payload) {
+                    return false;
+                }
+                nal[5] = payload;
+                sizes[5] = last - payload;
+                break;
+            }
         }
         start = next;
     }
@@ -594,7 +615,8 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
         count++;
     }
     stl_le_p(report + 0xf8, count);
-    stw_le_p(report + 0x100, 1);
+    stw_le_p(report + 0x100, selected ? 3 : 1);
     stw_le_p(report + 0x102, 1);
+    s->avc_scene_picture++;
     return true;
 }

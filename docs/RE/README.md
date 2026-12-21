@@ -50,6 +50,8 @@ The [Movie scene model](<movie/0007. native-apl-setup-and-completion.md#modeled-
 reproduced supplied RGB scenes on the native Movie P panel in stock and guarded replacement sessions.
 The [scene-derived MP4 diagnostic](<movie/0007. native-apl-setup-and-completion.md#scene-derived-mp4-diagnostic>)
 verified 90 decoded scene pictures from the native encoder input path.
+[Native Gallery playback of that recording profile](<movie/0007. native-apl-setup-and-completion.md#native-gallery-playback-of-the-scene-recording>)
+verified playback to completion with PCM after the encoder model began reporting IDR and P pictures.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)
