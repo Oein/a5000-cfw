@@ -33,4 +33,5 @@ Raw data such as the full menu node tree dump, constructor traces, and patch lay
 [S70 populated AVCHD View](<0013. playback-items-root-cause-and-wiring.md#13-s70-populated-avchd-view-and-native-playback-2026-12-20>) verified physical selection, matching calendar and clip index, and advancing native playback on stock and guarded CFW.
 
 [S96 native request ownership](<0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>) records the request lifetime fix and three guarded New Folder confirmations with 14 decoded pairs. Two later second-dialog replays saved 19 more decodable pairs and reached NOHOT suspend.
+The 128 GiB exFAT follow-up passed both native New Folder dialogs, started the Reset folder at `_DSC0001` and decoded eleven new pairs.
 [Stock S96](<0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>) and [guarded S96](<0013. playback-items-root-cause-and-wiring.md#guarded-s96-at-the-dcf-folder-limit>) verify the empty still and movie directories at 999, native refusal of the next request, and matching S95 picker state.

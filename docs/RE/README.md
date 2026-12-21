@@ -120,6 +120,7 @@ The [fresh-catalogue replay](<boot/0029. card-cfw-final-acceptance-emulator.md#f
 
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
+The same S96 procedure on 128 GiB exFAT opened both native dialogs and started the Reset folder at `_DSC0001`, with eleven decodable image pairs.
 Two repeats completed the second native dialog with 19 more verified still pairs and unchanged NAND.
 The [stock](<menu/0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>)
 and [guarded S96 folder limit](<menu/0013. playback-items-root-cause-and-wiring.md#guarded-s96-at-the-dcf-folder-limit>)
