@@ -87,11 +87,10 @@ int native_shutdown_mechanical_refused(void) {
     return __sync_val_compare_and_swap(&mechanical_refused, 0, 0);
 }
 
-static int verified_guard(void) {
-    char status[512];
+static int verified_guard_status(char *status, size_t size) {
     FILE *file = fopen("/proc/a5k_emunand", "r");
     if (!file) return 0;
-    int has_status = fgets(status, sizeof status, file) != NULL;
+    int has_status = fgets(status, size, file) != NULL;
     fclose(file);
     if (!has_status) return 0;
     char *reason = strstr(status, " why=");
@@ -110,8 +109,29 @@ static int verified_guard(void) {
                              &heartbeat, &openers, &baseline, &probe) != 4 ||
         heartbeat < 0 || heartbeat > 4 || baseline <= 0 || openers != baseline || probe != 0)
         return 0;
+    return 1;
+}
+
+static int verified_guard(void) {
+    char status[512];
+    if (!verified_guard_status(status, sizeof status))
+        return 0;
     fprintf(stderr, "[shutdown] guard %s\n", status);
     return 1;
+}
+
+unsigned native_shutdown_verified_return(void) {
+    char status[512];
+    if (shutdown.phase != ACTIVE ||
+        !verified_guard_status(status, sizeof status))
+        return 0;
+
+    unsigned token, verified;
+    const char *receipt = strstr(status, " vtok=");
+    if (!receipt || sscanf(receipt, " vtok=%u vok=%u", &token, &verified) != 2 ||
+        token != verified)
+        return 0;
+    return verified;
 }
 
 static int send_message(unsigned target, unsigned source, unsigned opcode,

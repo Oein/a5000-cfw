@@ -7348,6 +7348,12 @@ Local artifacts are under `state/recovery/` in
 `goal-rung2-movie-salvage-route-{stock,guarded}/` and
 `goal-rung2-root-motion-{stock,guarded,natural,stock-provider,stock-uipc}/`.
 
+The combined host later used the verified card return to request
+the native salvage confirmation. The
+[interrupted MP4 replay](../../../docs/RE/movie/0008.%20interrupted-mp4-card-return.md)
+verified both confirmations, recording another clip in the same
+session, and NOHOT suspend with the NAND SHA-256 preserved.
+
 #### 7.49.150 — Self-portrait capture in the native replacement
 
 The combined ARM build `e3fb2ee1d6834e8221156f90b03cd72b` used

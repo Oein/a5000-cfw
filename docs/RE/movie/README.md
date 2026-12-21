@@ -27,7 +27,7 @@ maps Movie RC setup, status readbacks, and the DRAM output's IRQ 40 dispatch.
 | [0005](<0005. avchd-encoder-request-and-field-pictures.md>) | AVCHD encoder request and field pictures | What the firmware asks SA0 for (PAFF, 15-frame GOP, B fields, CABAC), the access unit the model builds, and the checks of a recorded clip |
 | [0006](<0006. recording-state-and-times-on-the-panel.md>) | Recording state and times on the panel | Model `@M0D4`: state, elapsed time, remaining time. Our shooting screen shows them. MOVIE closes every screen |
 | [0007](<0007. native-apl-setup-and-completion.md>) | Native APL setup and completion | Movie P input selector, output-ring record, address registers, compressed YC writer and VPH reader, and separate IRQ path |
-| [0008](<0008. interrupted-mp4-card-return.md>) | Interrupted MP4 card return | Stock recovery confirmation and the replacement Format prompt after a verified same-card return |
+| [0008](<0008. interrupted-mp4-card-return.md>) | Interrupted MP4 card return | Native recovery confirmation after verified card return, same-session recording and NOHOT suspension |
 
 ## One-Line Conclusions (per-feature control id + mechanism + route-b)
 | Feature | control | Engine mechanism | route-b |

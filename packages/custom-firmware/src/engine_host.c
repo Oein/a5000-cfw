@@ -523,7 +523,7 @@ static int read_repair_parameter(const struct native_repair_api *api, const char
     return found;
 }
 
-static int try_native_auto_repair(void) {
+static int try_native_media_repair(unsigned return_token) {
     if (access("/android/mnt/sdcard/A5K/SETTING.IMG", R_OK) != 0)
         return 0;
     static struct native_repair_api api;
@@ -544,8 +544,28 @@ static int try_native_auto_repair(void) {
     int media_read = read_repair_parameter(&api, "model/MEDIA", 0x47, 0x47, REPAIR_PARAM_BOOL, &repair);
     int salvage_read = read_repair_parameter(&api, "model/MEDIA", 0x46, 0x46, REPAIR_PARAM_BOOL, &salvage);
     int root_read = read_repair_parameter(&api, "model/ROOT", 5, 0x103, REPAIR_PARAM_INT, &root);
-    if (!media_read || !salvage_read || !root_read || repair != 1 || salvage != 0 || root == 1)
+    if (!media_read || !salvage_read || !root_read)
         return 0;
+
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+    if (return_token) {
+        int recovering = -1;
+        if (repair != 0 || salvage != 1 || root != 2 ||
+            !read_repair_parameter(&api, "model/MEDIA", 0x45, 0x45, REPAIR_PARAM_BOOL, &recovering) ||
+            recovering != 0 || native_shutdown_verified_return() != return_token)
+            return 0;
+        /* Native root state 1 misses the media event's salvage action. Ask
+         * the firmware to show its confirmation after the owner verifies return. */
+        api.open("view/SALVAGERESTORE", 0);
+        fprintf(stderr, "  [salvage] requested native confirmation for card return %u\n", return_token);
+        return 1;
+    }
+#else
+    (void)return_token;
+#endif
+    if (repair != 1 || salvage != 0 || root == 1)
+        return 0;
+
     int result = api.open("view/AUTOREPAIR", 1);
     fprintf(stderr, "  [auto-repair] requested native confirmation (openView returned %d)\n", result);
     return 1;
@@ -926,6 +946,9 @@ static int run_engine(int go) {
 #endif
 #ifdef SD_GUARD_ENROLL_TEST
         int repair_pending = startup_sd_owner_ready;
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+        unsigned salvage_return_token = 0;
+#endif
         struct timespec repair_started;
         if (repair_pending && clock_gettime(CLOCK_MONOTONIC, &repair_started) != 0) {
             fprintf(stderr, "  [auto-repair] startup timer unavailable\n");
@@ -943,9 +966,15 @@ static int run_engine(int go) {
 #endif
                 receive_launcher_message(rcv, freem, 1000);
 #ifdef SD_GUARD_ENROLL_TEST
+#ifdef NATIVE_MECHANICAL_SHUTDOWN
+            unsigned return_token = native_shutdown_verified_return();
+            if (return_token && return_token != salvage_return_token &&
+                try_native_media_repair(return_token))
+                salvage_return_token = return_token;
+#endif
             if (repair_pending) {
                 struct timespec repair_now;
-                if (try_native_auto_repair()) {
+                if (try_native_media_repair(0)) {
                     repair_pending = 0;
                 } else if (clock_gettime(CLOCK_MONOTONIC, &repair_now) != 0 ||
                            repair_now.tv_sec - repair_started.tv_sec >= 15) {
