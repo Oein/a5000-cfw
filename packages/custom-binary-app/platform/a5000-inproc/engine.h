@@ -178,6 +178,47 @@ inline unsigned long find_base(const char *name, unsigned long *endOut = 0) {
 
 // ---- Engine: resolved handles + typed trampolines -------------------------
 class Engine {
+    // The native lists own their parameters for the duration of a synchronous query.
+    class NumberModelQuery {
+    public:
+        NumberModelQuery(unsigned long libObj, unsigned long vu, const char *model,
+                         unsigned long selector, unsigned long inputId, int input)
+            : destroy_(0), ready_(false) {
+            void *param = ::operator new(0x10, std::nothrow);
+            if (!param) return;
+            typedef void (*ip_ctor)(void *, int);
+            typedef void (*pl_add)(void *, unsigned long, void *);
+            typedef int (*gmi)(const char *, unsigned long, void *, void *, void *);
+            pl_lifetime construct = (pl_lifetime)((libObj + OFF_ParamList_ctor) | 1);
+            destroy_ = (pl_lifetime)((libObj + OFF_ParamList_dtor) | 1);
+            ip_ctor intParam = (ip_ctor)((vu + OFF_IntParam_ctor) | 1);
+            pl_add add = (pl_add)((libObj + OFF_ParamList_add) | 1);
+            gmi query = (gmi)((libObj + OFF_getModelInfo) | 1);
+            construct(in_);
+            construct(out_);
+            intParam(param, input);
+            add(in_, inputId, param);
+            ready_ = query(model, selector, out_, in_, 0) != 0;
+        }
+
+        ~NumberModelQuery() {
+            if (!destroy_) return;
+            destroy_(out_);
+            destroy_(in_);
+        }
+
+        const void *output() const { return ready_ ? out_ : 0; }
+
+    private:
+        typedef void (*pl_lifetime)(void *);
+        pl_lifetime destroy_;
+        bool ready_;
+        uint32_t in_[2], out_[2];
+
+        NumberModelQuery(const NumberModelQuery &);
+        NumberModelQuery &operator=(const NumberModelQuery &);
+    };
+
 public:
     Engine() : libObj_(0), vu_(0), vuEnd_(0), ok_(false),
                gatePatched_(false), gateTarget_(0) {}
@@ -290,40 +331,39 @@ public:
     // Stock caution queries return an active state and a list of flag words.
     bool hasCautionFlags(int caution, unsigned int word, unsigned int mask) {
         if (!ok_) return false;
-        void *param = ::operator new(0x10, std::nothrow);
-        if (!param) return false;
-        typedef void (*pl_lifetime)(void *);
-        typedef void (*ip_ctor)(void *, int);
-        typedef void (*pl_add)(void *, unsigned long, void *);
-        typedef int (*gmi)(const char *, unsigned long, void *, void *, void *);
-        typedef void *(*pl_get)(void *, unsigned int);
+        NumberModelQuery query(libObj_, vu_, "@M096", 2, 0x101, caution);
+        const void *out = query.output();
+        if (!out) return false;
+        const char *state = modelParam(out, OFF_ParamList_get, 0x103);
+        if (!state || *reinterpret_cast<const int *>(state + 12) != 200) return false;
+        typedef void *(*pl_get)(const void *, unsigned long);
         typedef unsigned int (*list_length)(void *);
         typedef unsigned int (*list_number)(void *, unsigned int);
-        pl_lifetime construct = (pl_lifetime)((libObj_ + OFF_ParamList_ctor) | 1);
-        pl_lifetime destroy = (pl_lifetime)((libObj_ + OFF_ParamList_dtor) | 1);
-        ip_ctor intParam = (ip_ctor)((vu_ + OFF_IntParam_ctor) | 1);
-        pl_add add = (pl_add)((libObj_ + OFF_ParamList_add) | 1);
-        gmi query = (gmi)((libObj_ + OFF_getModelInfo) | 1);
-        pl_get intValue = (pl_get)((vu_ + OFF_ParamList_get) | 1);
         pl_get numberList = (pl_get)((libObj_ + OFF_NumberList_get) | 1);
         list_length length = (list_length)((libObj_ + OFF_NumberList_length) | 1);
         list_number number = (list_number)((libObj_ + OFF_NumberList_number) | 1);
-        uint32_t in[2] = {}, out[2] = {};
-        construct(in);
-        construct(out);
-        intParam(param, caution);
-        add(in, 0x101, param);
-        bool active = false;
-        if (query("@M096", 2, out, in, 0)) {
-            const char *state = static_cast<const char *>(intValue(out, 0x103));
-            if (state && *reinterpret_cast<const int *>(state + 12) == 200) {
-                void *flags = numberList(out, 0x104);
-                active = flags && word < length(flags) && (number(flags, word) & mask);
-            }
+        void *flags = numberList(out, 0x104);
+        return flags && word < length(flags) && (number(flags, word) & mask);
+    }
+
+    // The stock widget requests one medium and requires all three states and six flags.
+    bool hasImageDatabaseError(int medium) {
+        if (!ok_) return false;
+        NumberModelQuery query(libObj_, vu_, "@M00A", 85, 0x12000001, medium);
+        const void *out = query.output();
+        if (!out) return false;
+        bool error = false;
+        for (unsigned int id = 0x4B; id <= 0x4D; ++id) {
+            const char *state = modelParam(out, OFF_ParamList_get, id);
+            if (!state) return false;
+            error |= *reinterpret_cast<const int *>(state + 12) == 2;
         }
-        destroy(out);
-        destroy(in);
-        return active;
+        for (unsigned int id = 0x5A; id <= 0x5F; ++id) {
+            const char *flag = modelParam(out, OFF_BoolParam_get, id);
+            if (!flag) return false;
+            error |= flag[12] != 0;
+        }
+        return error;
     }
 
     // ---- SET one int param through the stock enqueue path (§15.B/§16.1) -----
@@ -609,6 +649,12 @@ public:
     bool suppressed() const { return gatePatched_; }
 
 private:
+    const char *modelParam(const void *list, unsigned long getter, unsigned int id) {
+        typedef const char *(*pl_get)(const void *, unsigned int);
+        pl_get get = (pl_get)((vu_ + getter) | 1);
+        return get(list, id);
+    }
+
     unsigned long libObj_, vu_, vuEnd_;
     bool ok_;
     bool gatePatched_;

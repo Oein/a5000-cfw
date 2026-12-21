@@ -710,17 +710,10 @@ public:
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
         out->focusMagnifier = eng_->readModelParam("@M00B", 106, 0x2E5, &v) && (v == 0 || v == 1);
 
-        // The stock image database caution checks three states and six recovery flags (display/0016).
-        const unsigned int databaseParams[] = { 0x4B, 0x4C, 0x4D, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F };
-        int databaseValues[sizeof databaseParams / sizeof databaseParams[0]] = {};
-        const int databaseCount = sizeof databaseValues / sizeof databaseValues[0];
-        eng_->readModelParams("@M00A", 85, databaseParams, databaseValues, databaseCount);
-        for (int i = 0; i < databaseCount; ++i) {
-            if (databaseValues[i] == (i < 3 ? 2 : 1)) {
-                out->imageDatabaseError = true;
-                break;
-            }
-        }
+        unsigned char databaseMedium[4] = {};
+        const int medium = storeRead(0x01070A44, databaseMedium) && databaseMedium[0] <= 1
+            ? 1 + databaseMedium[0] : 0;
+        out->imageDatabaseError = eng_->hasImageDatabaseError(medium);
 
         // Zoom: kind and magnification, and the bar position. With a power zoom lens the stock bar has an optical and an
         // electronic half (0x403 = 0); otherwise the whole bar is electronic zoom.
