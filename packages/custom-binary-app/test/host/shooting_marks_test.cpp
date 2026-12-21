@@ -61,6 +61,20 @@ void checkGridColumns(const Canvas &canvas, std::initializer_list<int> centers) 
     }
 }
 
+void checkBlackGridDiagonal(const Canvas &canvas, int center) {
+    int covered = 0;
+    int totalAlpha = 0;
+    for (int x = center - 3; x <= center + 3; ++x) {
+        const u8 *pixel = canvas.pixels() + (100 * PANEL_W + x) * 4;
+        assert(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0);
+        assert(pixel[3] <= 5 * 17 && pixel[3] % 17 == 0);
+        covered += pixel[3] > 0;
+        totalAlpha += pixel[3] / 17;
+    }
+    assert(covered >= 3 && covered <= 5);
+    assert(totalAlpha >= 13 && totalAlpha <= 15);
+}
+
 } // namespace
 
 int main() {
@@ -284,10 +298,14 @@ int main() {
     assert(app.model().refresh());
     screen->draw(canvas, app);
     checkGridColumns(canvas, {160, 320, 480});
+    checkBlackGridDiagonal(canvas, 133);
+    checkBlackGridDiagonal(canvas, 506);
     camera.state.aspectRaw = 0;  // 3:2, centered 540-pixel picture
     assert(app.model().refresh());
     screen->draw(canvas, app);
     checkGridColumns(canvas, {185, 320, 455});
+    checkBlackGridDiagonal(canvas, 162);
+    checkBlackGridDiagonal(canvas, 477);
     camera.state.monitorGrid = GRID_SQUARE;
     camera.state.aspectRaw = 1;
     assert(app.model().refresh());

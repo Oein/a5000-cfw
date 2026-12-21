@@ -566,10 +566,30 @@ public:
     }
 
 private:
-    static void gridPixel(Canvas &c, int x, int y) {
+    static void gridPixel(Canvas &c, int x, int y, u8 gray = 17, u8 alpha = 136) {
         u8 *p = c.pixels() + (y * c.width() + x) * 4;
-        p[0] = p[1] = p[2] = 17;
-        p[3] = 136;
+        p[0] = p[1] = p[2] = gray;
+        p[3] = alpha;
+    }
+
+    static void drawGridDiagonals(Canvas &c, int x0, int width) {
+        const int subpixel = 16;
+        const int lastY = c.height() - 1;
+        for (int y = 0; y <= lastY; ++y) {
+            const int center = y * width * subpixel / lastY;
+            const int near = center / subpixel;
+            for (int x = near - 2; x <= near + 3; ++x) {
+                if (x < 0 || x >= width) continue;
+                const int delta = x * subpixel - center;
+                const int distance = delta < 0 ? -delta : delta;
+                // Fit the stock black stroke's tapered footprint in RGBA4444 alpha levels.
+                const int coverage = (38 - distance) * 3 / subpixel;
+                if (coverage <= 0) continue;
+                const u8 alpha = (coverage > 5 ? 5 : coverage) * 17;
+                gridPixel(c, x0 + x, y, 0, alpha);
+                gridPixel(c, x0 + width - 1 - x, y, 0, alpha);
+            }
+        }
     }
 
     // x0, width: the picture area. Stock fits the grid to 3:2 stills (x = 50..589), measured.
@@ -578,6 +598,7 @@ private:
         const int height = c.height();
         // The canvas has just been cleared. Write straight RGBA so the panel compositor
         // blends the guide over live view after RGBA4444 conversion.
+        if (mode == GRID_DIAGONAL_SQUARE) drawGridDiagonals(c, x0, width);
         const int rows = mode == GRID_THIRDS ? 3 : 4;
         // The stock diagonal guide divides the picture into four rows and four columns.
         const int columns = mode == GRID_SQUARE ? 6 : rows;
@@ -593,13 +614,6 @@ private:
             for (int x = x0; x < x0 + width; ++x) {
                 gridPixel(c, x, y - 1);
                 gridPixel(c, x, y);
-            }
-        }
-        if (mode == GRID_DIAGONAL_SQUARE) {
-            for (int y = 0; y < height; ++y) {
-                const int x = y * (width - 1) / (height - 1);
-                gridPixel(c, x0 + x, y);
-                gridPixel(c, x0 + width - 1 - x, y);
             }
         }
     }
