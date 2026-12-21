@@ -26,7 +26,7 @@ maps NAND demand before final SD disk registration.
 The [replacement physical OFF refusal](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
 records the native lever request and guarded shutdown check after SD eject.
 The [paired SDHCI replay](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) observed normal SD initialization on return with the lever left ON and no SD commands on return after refused OFF.
-[Refused OFF and card return](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#101-native-media-identification-after-reinsertion>) reached media identification without repowering the native SD bus.
+[Refused OFF and card return](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#102-card-identification-succeeds-after-refused-off>) received a valid SD type reply while the native OFF sequence had disabled slot insertion notification.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.
