@@ -134,10 +134,10 @@
 <rect x="458" y="1119" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1119" width="332" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1130" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>
-<text x="44" y="1160" fill="#c9d1d9" font-size="12.5">Card lifecycle  ·  eject / reinsert / NOHOT</text>
+<text x="44" y="1160" fill="#c9d1d9" font-size="12.5">Card lifecycle  ·  12 same-card returns / NOHOT</text>
 <rect x="458" y="1149" width="400" height="14" rx="7" fill="#21262d"/>
-<rect x="458" y="1149" width="284" height="14" rx="7" fill="#d29922"/>
-<text x="912" y="1160" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">71%</text>
+<rect x="458" y="1149" width="344" height="14" rx="7" fill="#56d364"/>
+<text x="912" y="1160" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">86%</text>
 <text x="44" y="1190" fill="#c9d1d9" font-size="12.5">USB  ·  MTP / PC Remote / USBX</text>
 <rect x="458" y="1179" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1179" width="284" height="14" rx="7" fill="#d29922"/>

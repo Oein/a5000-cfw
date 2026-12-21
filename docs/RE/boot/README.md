@@ -5,6 +5,9 @@ maps the ordinary and compressed NAND reads before final SD disk registration.
 The [replacement physical OFF refusal](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
 verifies the native admission check with the guarded card ejected.
 
+The [Card CFW repeated lifecycle trial](<0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
+verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutdown.
+
 The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-activity.md>)
 links the native timeout request and UPM's APO off message to a measured
 factor-8 suspension.
