@@ -8220,6 +8220,32 @@ changed in 69 sectors across the guarded session. AVCHD
 playback parity remains open on this fixture. Evidence is in
 `state/recovery/goal-rung2-native-avchd/`.
 
+**Stock control of the same AVCHD graft.** A stock NAND copy booted
+with the same pinned QEMU Movie options and an independently prepared
+card whose preboot SHA-256 matched the replacement card exactly.
+Physical PLAY opened the imported AVCHD 60i FH item with a native
+thumbnail in Date View. The ordinary View Mode → AVCHD route also
+listed the imported thumbnail at `1/1`, whereas the replacement
+selector had no item rows in this trial.
+
+The stock OK input entered playback controls and programmed the
+start-code-search registers. Date View playback stayed at `0:00:00`
+on the thumbnail. Playback from the AVCHD-only index likewise stayed
+at `0:00:00`, with five identical sampled black-picture frames and
+no PCM payload in the audio file. `ffmpeg trace_headers` found
+`mb_adaptive_frame_field_flag=1` and `field_pic_flag=0` in the
+sampled source fields. This is the MBAFF source class described in
+[playback/0005](../../../docs/RE/playback/0005.%20avchd-playback-start.md).
+The control verifies stock catalogue admission of the graft while
+leaving a supported-field playback comparison open.
+
+The stock lever reached native suspend with DDR kept. Stock NAND
+changed between boot and suspend and matched through quit. The
+whole card SHA-256 matched preboot through quit, including the
+twelve originals, imported catalogue and MTS, both protected
+extents, both FAT copies and the clear flush marker. Evidence is
+in `state/recovery/goal-rung2-native-avchd-stock-control/`.
+
 #### 7.49.174 — Restore native 1080i after a guarded cold boot
 
 The combined replacement host `28bea7b91066…` and ARM UI
