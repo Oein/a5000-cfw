@@ -1167,6 +1167,54 @@ without sending a shutter or playback key. See
 `goal-emure-hot-still-current/` in recovery for per-wake
 inventory, board and GPIO/CA/SA traces, and the host gate replay.
 
+#### Factor-7 suspend on a shared virtual clock
+
+A follow-up stock M replay used the same current emulator
+overlay and indexed RAW+JPEG fixture. Private instrumentation
+distinguished the CPU0 timer at `0xF2403000` from the SoC
+watchdog at `0xF2402000`. It logged the actual armed deadline
+after watchdog writes, the slot-B power-off ACK and the p0.10
+fall on `QEMU_CLOCK_VIRTUAL`. Both timer models kept their
+existing behavior. The observer executable SHA-256 was
+`59dcba7b3a64d86f7176339bd5e9cd1ef6cc082513bcf4d875d3cbe389b74fb7`.
+
+The cold capture and both native HOT captures produced two
+JPEG/ARW pairs each. The same guest boot ID continued after
+both HOT resumes and uptime advanced from 191.34 to 291.07
+seconds and 372.95 to 431.48 seconds, respectively. Each
+phase observed Mode 2, a running 516-row panel with two fresh
+stock shots/exposure frames and the mounted FuFsys volume.
+The shipped `card_ready` function also accepted the recorded
+monitor and screenshot inputs from all three phases. All six
+JPEG/ARW pairs decoded at 5456 × 3064 and 5504 × 3656
+respectively. The eight seeded files and both FAT32 copies
+matched and the NAND hash was stable across final suspend
+and monitor quit.
+
+| Physical OFF | ACK to p0.10, virtual ms | CPU0 matches / active ACKs / WDT feeds | Largest interval between logged feeds, virtual ms | Final feed to p0.10, virtual ms |
+| --- | ---: | ---: | ---: | ---: |
+| After cold capture | 8527.526 | 853 / 853 / 853 | 10.402 | 4.669 |
+| After first HOT capture | 5981.445 | 598 / 598 / 598 | 10.278 | 3.095 |
+| After second HOT capture | 3110.271 | 311 / 311 / 311 | 10.239 | 5.214 |
+
+The watchdog's native compare interval was 500.500 ms in
+all three windows. CPU0 stopped its ordinary timer 0.209,
+0.209 and 0.105 virtual ms before the corresponding p0.10
+fall. For the last two OFF requests the passive guest trace
+also observed the native mode `0x0D20` commit at `4369D880`,
+the LIRO callback at `4358C548` and kernel suspend entry,
+UDIF prepare, non-boot CPU disable, platform entry and the
+IRAM instruction at `0xC00200C8`. Plugin output was enabled
+after the first OFF. All three factor-7 shutdowns retained
+DDR with `sus_error=0` and reached native suspension.
+
+The prior watchdog failure was outside this instrumented
+replay. Its first missing native checkpoint remains unknown.
+The closer evidence indicates where to compare a future
+expiry on the virtual clock. See `goal-emure-factor7-focus/`
+in recovery, including `analysis-final.log`, the native
+checkpoint trace and per-wake capture checkpoints.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
