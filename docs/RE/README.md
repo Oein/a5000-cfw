@@ -67,6 +67,8 @@ verified twelve returns in one guarded session, a subsequent native capture and 
 
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
+The [stock S96 folder limit](<menu/0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>)
+verifies folder 999 allocation and the native refusal of further allocation after a clean database recovery.
 
 The [S39 Auto Review owner trace](emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership)
 measures the RC completion and panel handback for both live-view banks.
