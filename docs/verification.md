@@ -28,7 +28,7 @@ proves the behavior described for that configuration.
 | --- | --- | --- | --- |
 | Menu parity | 5/6 | Stock inventory audit, availability checks, setting pickers, native action hand-offs, Wi-Fi menu reopen | Integrated stock comparison across all 101 items |
 | Shooting HUD | 5/6 | DISP cycle, aligned exposure scales and BULB, Creative Style and white balance, AF marks, HDMI/LCD comparison with 1080i/1080p/Auto output and corrected grid divisions | Remaining live warning and status marks |
-| Controls | 5/6 | Mode grid, exposure wheel, ISO and EV adjustments, custom key persistence, focus modes | Full accessory-dependent behavior |
+| Controls | 5/6 | Mode grid, exposure wheel, ISO and EV adjustments, custom key persistence, focus modes and native zoom transitions | Full accessory-dependent behavior |
 | Capture | 5/8 | Ordinary still mode matrix, JPEG/ARW saves, timer capture, panorama, Movie recording | Still-effect rendering, native HDR blending, flash illumination |
 | Gallery | 5/6 | JPEG/ARW orientation, selected-file playback, still zoom and pan, native Delete/Protect actions, folder and index views | Full Movie playback parity |
 | Wireless and app views | 3/5 | Send to Computer return, View on TV return, Airplane Mode persistence | Full wireless transfer and application lifecycle |
@@ -37,7 +37,9 @@ proves the behavior described for that configuration.
 [Menu acceptance](RE/menu/0013.%20playback-items-root-cause-and-wiring.md) ·
 [Shooting HUD](RE/display/0016.%20stock-shooting-marks-inventory.md) ·
 [Scene-driven Auto Review in stock QEMU](RE/emulator/RE_SA_JPEG.md#auto-review-explicit-still-scene) ·
-[Auto Review buffer ownership and descriptor replay](RE/emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership)
+[Auto Review buffer ownership and descriptor replay](RE/emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership) ·
+[Return to live view after Auto Review](RE/emulator/RE_SA_JPEG.md#auto-review-516-row-panel-handback) ·
+[Digital Zoom transition](RE/movie/0002.%20steadyshot-and-zoom.md#28-digital-zoom-beyond-the-clear-image-boundary)
 
 ### Card CFW
 
@@ -64,7 +66,7 @@ proves the behavior described for that configuration.
 | SD guard | 5/6 | FAT32 startup, exFAT startup, malformed exFAT rejection, same-card verification, clean guard shutdown | Full filesystem and interruption matrix |
 | Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
-| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, playback across HDMI attach, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
+| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, native playback controls and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
 | Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb registration and event-dispatcher start/stop | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
@@ -72,6 +74,8 @@ proves the behavior described for that configuration.
 [Cold Creative Style recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749167--preserve-native-creative-style-axes-across-a-cold-boot) ·
 [MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
 [Card guard alerts](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749169--keep-card-guard-alerts-visible-across-shooting-disp-modes) ·
+[HDMI resolution after card return](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749170--native-hdmi-resolution-after-verified-same-card-return) ·
+[Gallery MP4 pause and resume](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749172--pause-and-resume-a-native-mp4-from-the-replacement-gallery) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20) ·
 [Disconnected USB event teardown](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#34-disconnected-event-dispatcher-lifecycle)
 
