@@ -14,6 +14,8 @@ The [Movie DMA direction check](../emulator/RE_MOVIE_STANDBY.md#614-movie-spica-
 The [RC strip replay](../emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies the Movie SPICA input producer and traces the two-frame
 MDMA descriptor ring that supplies its 1440 × 1080 stream.
+The [request and IRQ trace](../emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)
+maps Movie RC setup, status readbacks, and the DRAM output's IRQ 40 dispatch.
 
 ## Documents
 | # | Title | Contents |

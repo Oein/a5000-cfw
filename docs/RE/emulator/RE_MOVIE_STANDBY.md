@@ -780,3 +780,57 @@ operation also remain open. The read-only allocator, submission,
 DMA and panel artifacts are in
 `packages/emulator/state/recovery/goal-movie-iib-lease/` and
 `packages/emulator/state/recovery/goal-movie-iib-rc/`.
+
+### 6.18 Movie RC request setup and the separate DRAM interrupt
+
+The Movie RC submitter `0x43ABA5C6` used descriptor object
+`0x43DFFFF4` in 17 cold QEMU submissions. All 17 used the same
+programming order.
+
+| Step | Firmware entry | Register or action |
+| --- | --- | --- |
+| 1 | `0x43AB93BE` | Set `0xF3880040` to `2` |
+| 2 | `0x43AB93E2` | Set `0xF3880044` to `0x2C` |
+| 3 | `0x43AB946C` | Set `0xF3886004` bit 19 |
+| 4 | `0x43AB97FC` | Enable the output channel's interrupt nibble in the RC AIF group |
+| 5 | `0x43AB9776` → `0x43917798` | Start global MDMA channel 8 (unit 1 channel 0) on the native frame list |
+
+The Movie object never called the standalone start writer
+`0x43AB9434`, which writes `1` at the RC sub-bank base. The MDMA
+ring subsequently writes `0xF3880044` as shown in §6.17. The
+RC stop path visits `0x43AB977C` and clears `0xF3880040`.
+In the cold QEMU replay the helper took its already-disabled
+branch, since the existing MDMA model had cleared channel enable.
+
+The trace previously associated IRQ 40 with the Movie RC restart.
+The more selective replay resolved all 46 IRQ 40 waiter dispatches
+in the sampled Movie interval to object `0x43DFFEF4`. Its job
+callback at `0x438D3420` used descriptor `0x43E00514`, whose
+register map identifies the `0xF3883000` RC sub-bank. The Movie
+IIB writer uses the `0xF3886000` and `0xF388B000` sub-banks.
+IRQ 40 observed here services the separate AIF output to DRAM.
+Its callback and status acknowledgement give no interstrip
+ready observation for the IIB writer.
+
+In a warm replay, 25 sets of instruction probes read back
+`2`, `0x2C`, and `0x00080000` immediately after programming
+`0xF3880040`, `0xF3880044`, and `0xF3886004`. The bit-19 helper
+stores the volatile readback to a local stack word and returns.
+It has no conditional wait or separate status read. A later
+stop helper `0x43AB9444` set and read back `0xF3886008` bit 24.
+The firmware's reconfiguration paths `0x438CDB70` and `0x438CEF7C`
+each sampled that bit 73 times for the Movie RC object. Each
+obtained three zero and 70 one results. The six clear-bit cases
+then read `0xF388001C` bits 16–17 and obtained five values of 3
+and one of 0. The callers use bit 24, the comparison to 3 and a
+pending-job predicate to choose immediate or deferred changes.
+
+An active warm REC snapshot showed `0xF3886004 = 0x00080000`,
+`0xF3886008 = 0x01000000`, and `0xF388001C = 0x00030100` alongside
+the native VPH `0x9DA00000` Movie descriptor. The MDMA model
+still had a nonzero ring link and clear channel enable. The
+register echo and the AIF interrupt establish the software
+contract around the mode, while the RC hardware's request
+assertion, request consumption and interstrip ready transition
+remain unobserved. The warm run reached native suspend. Artifacts are in
+`packages/emulator/state/recovery/goal-movie-rc-request/`.
