@@ -6,6 +6,7 @@ The [replacement physical OFF refusal](../../../packages/custom-firmware/docs/RU
 verifies the native admission check with the guarded card ejected.
 The [paired SDHCI replay](<0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) locates the failed same-session return before native disk registration and guard verification.
 A [native identification replay](<0025. emunand-no-hot-resume-after-guarded-session.md#102-card-identification-succeeds-after-refused-off>) confirmed the SD type reply after refused OFF. Native OFF had disabled insertion notification before the launcher guard decision.
+A launcher cancellation probe confirmed the kernel had already passed its cancellation window.
 
 The [Card CFW repeated lifecycle trial](<0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutdown.
