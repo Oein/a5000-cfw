@@ -110,6 +110,7 @@ verified twelve returns in one guarded session, a subsequent native capture and 
 
 The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
 verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
+The [128 GiB exFAT interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) covered the same cut and refusal, then verified explicit re-enrollment and native capture on a separate copy.
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
