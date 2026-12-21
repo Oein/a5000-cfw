@@ -30,6 +30,7 @@ docs/
 카드형 CFW와 `im.elf` 없는 교체형 CFW가 QEMU에서 동작합니다. 검증한 기능과 남은 항목은 [검증 기록](docs/verification.md)에 정리했습니다.
 
 카드형 CFW는 8GiB와 32GiB FAT32 카드에서 최초 등록, 촬영, 콜드 부팅 후 재진입을 검증했습니다. 설정 이미지가 두 구간으로 나뉜 8GiB 카드는 NAND 가드가 시작되기 전에 거부됐습니다. [8GiB 검증 기록](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture) · [32GiB 검증 기록](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture)
+카드 생성 도구의 128GiB exFAT 구성에서도 네이티브 촬영과 콜드 부팅 후 기존 오버레이 재사용을 검증했습니다. [128GiB 검증 기록](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture)
 
 등록된 FAT32 또는 exFAT 카드가 빠진 상태에서 전원 OFF가 거부돼도, 같은 카드를 다시 꽂으면 교체형 CFW에서 기존 emuNAND 세션을 복구할 수 있습니다. emuNAND가 카드의 일치 여부와 파일시스템 소유권을 확인한 뒤 접근을 복구합니다. FAT32에서는 복귀 후 촬영까지 검증했습니다.
 
