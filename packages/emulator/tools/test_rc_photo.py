@@ -63,7 +63,7 @@ class Qtest:
         return bytes.fromhex(value[2:])
 
 
-def job(qtest, words):
+def job(qtest, words, start_word=0):
     input_geometry = (6 << 16) | height
     output_geometry = (8 << 16) | 2 * height
     geometry = [0x800, 0x800, 0, 0, input_geometry, output_geometry]
@@ -78,7 +78,8 @@ def job(qtest, words):
     completion_bits = 0x1001  # bit zero in the channel 0 and 3 nibbles
     qtest.write_words(unit + 0x1000, [completion_bits])
     qtest.write_words(unit + 0x2018, geometry)
-    qtest.write_words(loader, next_strip[:words])
+    qtest.write_words(loader + 4 * start_word,
+                      next_strip[start_word:start_word + words])
     qtest.write_words(channel_base + 0x20, [first_input, 12, 4, height - 1])
     qtest.write_words(channel_base + 0x180 + 0x20, [first_output, 8, 8, 2 * height - 1])
     qtest.write_words(channel_base + 0x180, [1])
@@ -108,6 +109,10 @@ def main():
                 if qtest.read_memory(destination, pitch) != unseen:
                     raise RuntimeError('partial strip descriptor wrote output')
                 print('PASS 27-word transfer leaves the destination empty')
+                job(qtest, 1, start_word=27)
+                if qtest.read_memory(destination, pitch) != unseen:
+                    raise RuntimeError('separate partial jobs combined into one descriptor')
+                print('PASS a later partial job cannot reuse the earlier descriptor words')
                 job(qtest, 28)
                 for row, expected in ((0, top), (2 * height - 1, bottom)):
                     actual = qtest.read_memory(destination + pitch * row, pitch)

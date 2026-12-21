@@ -703,10 +703,13 @@ static void aif_rc_photo_move(AifState *s)
 
     /* RC jobs load 0x70 bytes. The rotate loader uses 0x78 bytes. */
     uint32_t required = (1u << AIF_RC_PHOTO_WORDS) - 1;
-    if ((s->ld_mask & required) != required || !input[1] || !output[1]) {
+    uint32_t loaded = s->ld_mask;
+
+    /* Each completed RC job consumes its own staging, including partial loads. */
+    s->ld_mask = 0;
+    if ((loaded & required) != required || !input[1] || !output[1]) {
         return;
     }
-    s->ld_mask = 0;
     uint32_t unit = 0xf3880000;
     uint32_t in = aif_bus_rd(unit + 0x2028);
     uint32_t out = aif_bus_rd(unit + 0x202c);

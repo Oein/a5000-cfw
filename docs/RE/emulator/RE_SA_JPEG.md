@@ -1301,6 +1301,25 @@ HDMI image all matched the eight saturated reference samples
 within one RGB level. The full settled HDMI frame and DMA
 buffer were byte-identical to `7b4bd4d`.
 
+### RC photo strip staging at the job boundary
+
+The RC photo model previously retained its strip-loader word mask after
+a completed channel-0 and channel-3 job with an incomplete descriptor.
+In QEMU MMIO, a completed job that loaded words 0–26 produced no pixels.
+A second completed job that loaded only word 27 then wrote the output
+using the preceding job's words. The model now consumes the staging
+mask at every such completion. The regression verifies that both partial
+jobs leave the destination empty and that a complete 28-word job still
+renders both strips and the final row. The packed YC P3D suite passed all
+19 checks.
+
+The control and fixed builds ran the stock 4K Still Image Playback action
+with the emulated camera keys and HDMI connected. Both used copies of the
+same card and NAND, loaded exactly 0x70 bytes into `0xF3889000`, and selected
+3840 × 2160 output. The 1080p confirmation and settled 4K screenshots
+matched byte for byte between the two builds. Evidence is in
+`packages/emulator/state/recovery/goal-rc-photo-job-boundary/`.
+
 ## 8. Guarded CFW RAW-only and smaller JPEG captures
 
 A guarded `qemu.vc1` session (SHA-256 `9ee015c4…`) ran the release UI
