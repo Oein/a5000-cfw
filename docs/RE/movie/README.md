@@ -32,6 +32,7 @@ The [native AVCHD mux replay](<0005. avchd-encoder-request-and-field-pictures.md
 saved and played the scene with both field parities. The [plane prediction replay](<0005. avchd-encoder-request-and-field-pictures.md#moving-ramp-with-plane-prediction>)
 also saved and played a moving ramp at a bounded luma error in stock and guarded sessions.
 The [24p FH preview](<0005. avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface>) fills the stock panel in standby and during REC. The 24p recorder still produces an empty clip.
+[Live 60i AVCHD interruption](<0008. interrupted-mp4-card-return.md#removal-during-live-avchd-publication>) leaves a decodable prefix in the bytes read before native recovery removes the partial file in stock and guarded replacement sessions.
 
 ## Documents
 | # | Title | Contents |
