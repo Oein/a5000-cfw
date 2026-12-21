@@ -36,7 +36,8 @@ proves the behavior described for that configuration.
 [Track B status](../packages/custom-binary-app/STATUS.md) ·
 [Menu acceptance](RE/menu/0013.%20playback-items-root-cause-and-wiring.md) ·
 [Shooting HUD](RE/display/0016.%20stock-shooting-marks-inventory.md) ·
-[Scene-driven Auto Review in stock QEMU](RE/emulator/RE_SA_JPEG.md#auto-review-explicit-still-scene)
+[Scene-driven Auto Review in stock QEMU](RE/emulator/RE_SA_JPEG.md#auto-review-explicit-still-scene) ·
+[Auto Review buffer ownership and descriptor replay](RE/emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership)
 
 ### Card CFW
 
@@ -64,13 +65,14 @@ proves the behavior described for that configuration.
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
 | Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, playback across HDMI attach, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
 | Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
-| USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb resource registration and exit | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
+| USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb registration and event-dispatcher start/stop | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
 [Replacement implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md) ·
 [Cold Creative Style recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749167--preserve-native-creative-style-axes-across-a-cold-boot) ·
 [MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
 [Card guard alerts](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749169--keep-card-guard-alerts-visible-across-shooting-disp-modes) ·
-[Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20)
+[Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20) ·
+[Disconnected USB event teardown](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#34-disconnected-event-dispatcher-lifecycle)
 
 ## Verified status · 2026-12-18
 
