@@ -7916,3 +7916,37 @@ DDR drop. NAND SHA-256 matched before boot, at guard-up, at suspend
 and after quit. The twelve original media payloads, both FAT copies,
 both guard headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-off-status-old-ui/`.
+
+#### 7.49.166 — Live Creative Style axes in replacement All Info
+
+The replacement enrollment and shutdown host `28bea7b91066…`
+built from `59e4fb5` and the Card-verified ARM UI `08871b8902b3…`
+started through the tracked pre-enrolled FAT32 continuation on
+QEMU `8928368`. Clean UP retained the same nonce, replacement owner
+and watcher throughout the menu checks. No `im.elf` process ran.
+
+Physical keys opened the native S21 Standard editor. Contrast,
+saturation and sharpness started at zero. The editor accepted
++2, −1 and +3. The six per-axis native Backup bytes read
+`02/FF/03` in both sets, and reopening S21 showed the same values.
+The native S40 Monitor screen enabled All Info. The fixture's
+S52 question-key assignment changed from AF/MF Control Toggle
+to In-Camera Guide, which enabled the custom DISP binding.
+Physical DISP then showed Standard and all three signed values
+in the shooting panel. The native color bars remained visible
+in the center of the frame.
+
+Restoring the three axes in S21 gave zero in the native editor,
+all six live Backup bytes and the All Info panel. The sampled
+center of the original 640 × 480 All Info frames was identical
+before and after restoration. S40 returned to Graphic-only and
+the S52 menu showed AF/MF Control Toggle again before leaving
+the menu. The menu operations used only the emulated buttons.
+
+A physical lever OFF admitted 7/27/31 and suspended the VM. The
+model dropped DDR on the NOHOT path. NAND matched its preboot
+SHA-256 at guard-up, suspend and after quit. The offline SD scan
+validated the twelve existing media files, both FAT32 copies,
+both guard headers and the clear flush marker. The guard's FAT12
+Backup chain retained Standard and the six zero axis bytes.
+Evidence is in `state/recovery/goal-rung2-native-style-hud/`.
