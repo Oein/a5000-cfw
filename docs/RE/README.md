@@ -24,6 +24,7 @@ The [stock HOT physical-row trace](<boot/0025. emunand-no-hot-resume-after-guard
 maps NAND demand before final SD disk registration.
 The [replacement physical OFF refusal](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
 records the native lever request and guarded shutdown check after SD eject.
+The [paired SDHCI replay](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) observed normal SD initialization on return with the lever left ON and no SD commands on return after refused OFF.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.
