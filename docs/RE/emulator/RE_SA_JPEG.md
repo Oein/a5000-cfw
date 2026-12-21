@@ -1489,6 +1489,59 @@ factor-7 suspend with DDR retained. The four seeded files matched
 and both FAT32 copies agreed after quit. Local probe, JPEG and
 settings traces are under `state/recovery/goal-emure-s22-artfilter/`.
 
+#### Native imaging consumers of the per-shot selector
+
+A stock `225ab747…` replay put a read-only memory observer on the
+selector store at `0x4384b9e4` to discover its destination. For both
+the Off and High Contrast Mono shots, the store used `0x9caafe70` in
+the runtime develop context. The same 20 firmware instruction
+addresses read that location with value `00` for Off and `07` for
+Mono. This included the NR setup in `0x4383a060` at `0x4383a0be` and
+`0x4383a176`, and the YAP routines at `0x43848ee8`, `0x43849546` and
+`0x438499e2`. These develop jobs run before the separate MakerNote
+read at `0x4384c11a`. The latter dispatches on selector and variant,
+then writes tag `0x200E` at `0x4384c232` through `0x4376eb4c`.
+
+The two sampled YAP effect branches select special tuning for
+ordinals 1, 4, 5 and 9. Branches `0x43848f96` and `0x43849608`
+handled both Off and Mono in this replay. Toy Camera Normal was a
+positive control. Selector `01` reached effect-specific table loads
+at `0x43848f20` and `0x438495c2`. The probe captured these records
+at both tracked develop passes per shot.
+
+| Native effect | First YAP record at `0x43849268` | Second YAP record at `0x43849b0e` |
+|---|---|---|
+| Off and High Contrast Mono | `2, 16, 24, 0, 2, 16, 24, 0` | `64, 6, 6` |
+| Toy Camera Normal | `2, 16, 24, 0, 2, 16, 24, 0` | `4, 6, 6` |
+
+The callees at those two sites also persist the records in MakerNote
+`0x9405`. The same routines pass their records to serializers
+`0x43ad1b58` and `0x43ad1ac8`, which have setters for words
+`+0x15c30` through `+0x15c4c` and `+0x15c10` through `+0x15c18`
+in the parameter bank respectively. The second serializer call at
+`0x43849ab8` received `64, 6, 6` for Off and `4, 6, 6` for Toy
+Camera Normal.
+
+The apply helper copies its 0x44-byte state to `0x43d7ec10`, so the
+copy includes the selector at `0x43d7ec2c`. A monitor read after
+Toy Camera Normal confirmed `01` there. The observer found no ARM
+reads of that field in the av-cam instruction range during effect
+picker navigation, confirmation, live view or still capture. In both
+archived Off/Mono orders, the ordered CamCore unit 1 (10 starts),
+VFX (178) and still RC (120) AIF sequences agreed after normalizing
+ordinary memory addresses. The live stream selectors appeared under
+both effect values across the two sessions.
+
+The lever reached factor-7 suspend with DDR retained. All five
+2,719,744-byte JPEGs decoded strictly at 2736 × 1536 and had the
+same RGB hash. The Picture Effect MakerNote values were `0, 13,
+13, 0, 16` in capture order. Both FAT copies and all four seeded
+files passed the offline audit. These results put an effect-specific
+coefficient before the stock JPEG metadata path while the supplied
+RGB fixture still feeds the encoder. The render-specific command
+and pixel plane for High Contrast Mono remain open. Local traces
+and audits are under `state/recovery/goal-s22-render-consumer/`.
+
 ## 10. Auto HDR exposure and RAW transport
 
 The paired S20 trial in boot/0029 dispatched shutter codes `19E4`,
