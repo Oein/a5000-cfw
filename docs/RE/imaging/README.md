@@ -1,5 +1,7 @@
 # imaging — Live View / Video Pipeline RE
 
+The [S28 guarded repeat](<0017. face-detector-model-and-framing-crop.md#10-distinguish-a-repeated-strip-from-a-wrong-picture>) records the launch receipts, pre-capture settings mismatch and the UART interruptions during the corrected-seed retries.
+
 A category that traces the entire path along which one live view (monitoring) frame flows **sensor → capture front end (AIF) → ISP/RC resize → VDF YC pin → VPH ch51 → panel**, from sensor to panel. As input to the long-term "lean stack" (minimize Sony cruft) direction, it judges "how much of imaging can we drive ourselves."
 
 **Key verdict**: video generation (sensor P2S sequence, SA DSP firmware, ISP, RC resize) is tied to Sony proprietary tech and factory calibration, so **reimplementation is unrealistic → preserve**. Display plane composition (VPH), OSD, input, and the control plane (SDCom/Backup) have all their registers/interfaces exposed and are **ours to dominate**. Therefore the lean stack upper bound = "keep the Sony imaging core + remove Sony UI/Android", and the route-b model, which leaves the video plane (ch51) as a read-only spectator and puts only the OSD on top of it, is the only safe one.
