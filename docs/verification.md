@@ -44,13 +44,14 @@ proves the behavior described for that configuration.
 | --- | --- | --- | --- |
 | SD launcher | 5/6 | Packaged launch, guarded FAT32 startup, guard failure handling, settings resync, cold relaunch | Full launcher and media compatibility matrix |
 | NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal | Full interrupted-write fault matrix |
-| Settings | 5/6 | Warm write/read, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
+| Settings | 5/6 | Warm write/read including native brightness confirm/cancel, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
 | Card lifecycle | 5/7 | Eject detection, verified same-card return, ownership-loss detach, mechanical NOHOT shutdown, automatic suspend | Guarded HOT and long repeated lifecycle coverage |
 | USB | 5/7 | MTP JPEG, MTP MP4, PC Remote shutter, guarded attach/unplug, USBX channel | Protected Auto and Mass Storage hand-offs |
 | Card tools | 5/6 | REC folder selection, New Folder, DCF Series/Reset, Format after guard drain, image database recovery | Cause of the intermittent second New Folder dialog stall |
 
 [Card CFW acceptance](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md) ·
 [Card ownership and recovery](RE/boot/0028.%20card-cfw-integration-and-acceptance-2.md) ·
+[Manual monitor brightness](RE/settings/0001.%20monitor-brightness-apply.md#guarded-card-cfw-hand-off) ·
 [Guarded USB](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md)
 
 ### Replacement CFW
@@ -62,12 +63,13 @@ proves the behavior described for that configuration.
 | Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
 | Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, playback across HDMI attach, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
-| Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF status | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
+| Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb resource registration and exit | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
 [Replacement implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md) ·
 [Cold Creative Style recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749167--preserve-native-creative-style-axes-across-a-cold-boot) ·
 [MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
+[Card guard alerts](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749169--keep-card-guard-alerts-visible-across-shooting-disp-modes) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20)
 
 ## Verified status · 2026-12-18
