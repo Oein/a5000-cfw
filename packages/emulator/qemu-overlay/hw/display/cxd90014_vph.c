@@ -78,6 +78,10 @@ struct VphState {
     qemu_irq vd_out;                /* -> evsel engine frame (source 29) */
     QemuConsole *con;
     DeviceState *review_aif;
+    struct {
+        uint32_t base;
+        unsigned rows;
+    } movie_preview[8];
     uint32_t w, h;
     QemuConsole *hdmi_con;          /* line output (HDMI) */
     bool hdmi_tmds;
@@ -156,6 +160,21 @@ static void vph_tick(void *opaque)
     qemu_set_irq(s->irq_v102, 1);
     timer_mod(s->lower, now + 200 * SCALE_US);  /* no ack register: pulse */
     timer_mod(s->tick, now + NANOSECONDS_PER_SECOND / 60);
+}
+
+static unsigned vph_movie_slot(uint32_t base)
+{
+    /* Native Movie buffers are in 2 MiB slots. */
+    return (base >> 21) & 7;
+}
+
+void cxd_vph_set_movie_preview_rows(DeviceState *dev, uint32_t base, unsigned rows)
+{
+    VphState *s = CXD_VPH(dev);
+    unsigned slot = vph_movie_slot(base);
+
+    s->movie_preview[slot].base = base;
+    s->movie_preview[slot].rows = rows;
 }
 
 /*
@@ -238,6 +257,16 @@ static void vph_compose(VphState *s, uint32_t *dst, uint32_t W, uint32_t H,
 
             yw = pad < lb ? lb - pad : lb;
             yc = true;
+        }
+
+        /* The configured panel height can exceed the APL preview surface. */
+        if (ky == 0 && packed) {
+            unsigned slot = vph_movie_slot(base);
+
+            if (s->movie_preview[slot].base == base &&
+                s->movie_preview[slot].rows) {
+                lines = MIN(lines, s->movie_preview[slot].rows);
+            }
         }
 
         /* Stock LCD IRE window. The stripe geometry is a test pattern. */
@@ -551,6 +580,7 @@ static void vph_reset(DeviceState *dev)
     VphState *s = CXD_VPH(dev);
     memset(s->vph, 0, sizeof(s->vph));
     memset(s->sysv, 0, sizeof(s->sysv));
+    memset(s->movie_preview, 0, sizeof(s->movie_preview));
     s->frame = 0;
     s->frame_started_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_mod(s->tick, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +

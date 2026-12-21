@@ -61,6 +61,8 @@ The [native AVCHD mux replay](<movie/0005. avchd-encoder-request-and-field-pictu
 published and played the scene with both field parities in stock and guarded replacement sessions.
 [AVCHD plane prediction](<movie/0005. avchd-encoder-request-and-field-pictures.md#moving-ramp-with-plane-prediction>)
 reduced the rate enough for stock and guarded sessions to publish and play the moving ramp recording.
+The [24p FH preview](<movie/0005. avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface>) fills the stock panel.
+24p recording is still open after native AVC open.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)

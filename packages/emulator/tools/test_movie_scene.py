@@ -24,12 +24,13 @@ DESTINATION = 0x9D400000
 WIDTH, HEIGHT, PITCH = 1440, 1080, 1472
 FRAME = (WIDTH, HEIGHT, PITCH)
 FIELD = (1920, 540, 1920)
+FULL_FRAME = (1920, 1080, 1920)
 BOTTOM = DESTINATION + 0xFD400
 
 
 def submit_rc(qtest, geometry=FRAME, *, gap=False):
     width, rows, _ = geometry
-    split = 0xE90 if geometry == FIELD else width
+    split = 0xE90 if width == 1920 else width
 
     def strip(control, offset, length):
         words = [0] * 28
@@ -47,12 +48,14 @@ def submit_rc(qtest, geometry=FRAME, *, gap=False):
     qtest.write_words(MDMA, [SOURCE, 0xF3886018, RING, 1, 1])
 
 
-def arm_apl(qtest, geometry=FRAME, destination=DESTINATION, *, selector=2):
+def arm_apl(qtest, geometry=FRAME, destination=DESTINATION, *, selector=2,
+            output_rows=None):
     width, rows, pitch = geometry
-    qtest.write_words(APL + 0x24, [width, rows])
+    output_rows = rows if output_rows is None else output_rows
+    qtest.write_words(APL + 0x24, [width, rows, width, output_rows])
     qtest.write_words(APL + 0x400, [0x60000000 | selector << 24])
     qtest.write_words(APL + 0x4A4, [destination - 0x80000000])
-    qtest.write_words(APL + 0x2024, [0, pitch, rows])
+    qtest.write_words(APL + 0x2024, [0, pitch, output_rows])
     qtest.write_words(APL + 0x500, [0])
     qtest.write_words(APL + 0x500, [1])
 
@@ -124,6 +127,35 @@ def verify_fields(qtest):
     assert qtest.read_memory(DESTINATION + WIDTH, PITCH - WIDTH) == bytes(PITCH - WIDTH)
 
 
+def verify_full_frame(qtest):
+    empty = bytes(8)
+    qtest.write_memory(BOTTOM, empty)
+    submit_rc(qtest, FULL_FRAME)
+    arm_apl(qtest, FULL_FRAME, BOTTOM)
+    arm_spica(qtest, FULL_FRAME)
+    qtest.command("clock_step 10000000")
+    assert qtest.read_memory(BOTTOM, 8) == empty, "progressive field offset"
+
+    arm_apl(qtest, FULL_FRAME)
+    arm_spica(qtest, FULL_FRAME)
+    qtest.command("clock_step 10000000")
+    for row in (0, 1, 1078, 1079):
+        luma = 173 if row % 2 else 48
+        packed = bytes((luma, luma)) + bytes(6)
+        assert qtest.read_memory(DESTINATION + 1920 * row, 8) == packed
+
+    tail = DESTINATION + 1920 * 648
+    qtest.write_memory(tail, b'\xa5' * 8)
+    arm_apl(qtest, FULL_FRAME, output_rows=648)
+    arm_spica(qtest, FULL_FRAME)
+    qtest.command("clock_step 10000000")
+    for row in (0, 1, 2, 3, 646, 647):
+        luma = 173 if (row * 1080 // 648) % 2 else 48
+        packed = bytes((luma, luma)) + bytes(6)
+        assert qtest.read_memory(DESTINATION + 1920 * row, 8) == packed
+    assert qtest.read_memory(tail, 8) == b'\xa5' * 8
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("qemu", type=Path)
@@ -148,6 +180,7 @@ def main():
                     qtest = Qtest(stream)
                     verify(qtest)
                     verify_fields(qtest)
+                    verify_full_frame(qtest)
             finally:
                 process.terminate()
     print("PASS Movie frame and field scene publication and RC/APL rejection controls")

@@ -44,4 +44,7 @@ uint8_t cxd_aif_lv_luma(DeviceState *dev, unsigned x, unsigned y,
 /* Deliver the RC output-2 descriptor from its memory DMA channel. */
 void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *descriptor);
 
+/* Wire a Movie producer to the panel consuming its packed surface. */
+void cxd_aif_set_movie_panel(DeviceState *dev, DeviceState *vph);
+
 #endif

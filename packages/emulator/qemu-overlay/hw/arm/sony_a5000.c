@@ -2988,6 +2988,10 @@ static void a5k_init(MachineState *ms)
                 qdev_prop_set_uint16(still_aif, "raw-exposure-reference",
                                      s->raw_exposure_reference);
             }
+            if (s->movie_scene && (base == 0xF3811000 ||
+                                   base == 0xF3800000 || base == 0xF3900000)) {
+                cxd_aif_set_movie_panel(aif[i], vph);
+            }
             if (s->movie_scene && base == 0xF3811000) {
                 object_property_set_link(OBJECT(aif[i]), "movie-rc",
                                          OBJECT(sweep_aif), &error_fatal);

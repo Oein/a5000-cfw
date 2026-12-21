@@ -60,6 +60,8 @@ including `avc-interlaced-fixture=on`. The firmware's field headers
 drive the scene encoder. The recorded four-color scene plays in the
 native Gallery. Plane prediction also allows native Stop to publish
 the moving luma ramp. [AVCHD scene capture](../../docs/RE/movie/0005.%20avchd-encoder-request-and-field-pictures.md#field-scenes-through-the-native-mux)
+The 24p FH setting uses the modeled 648-line APL preview surface on the stock LCD.
+The 24p recorder still produces an empty clip. [24p FH preview](../../docs/RE/movie/0005.%20avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface)
 
 ### Keys (QEMU window)
 | Host key | Camera button | Emulated hardware path |
