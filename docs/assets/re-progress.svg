@@ -114,7 +114,7 @@
 <rect x="458" y="958" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="958" width="332" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="969" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>
-<text x="44" y="999" fill="#c9d1d9" font-size="12.5">Wireless &amp; app views  ·  Wi-Fi / Android hand-off</text>
+<text x="44" y="999" fill="#c9d1d9" font-size="12.5">Wireless &amp; app views  ·  DLNA JPEG / app hand-off</text>
 <rect x="458" y="988" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="988" width="240" height="14" rx="7" fill="#d29922"/>
 <text x="912" y="999" fill="#d29922" font-size="12.5" font-weight="700" text-anchor="end">60%</text>
