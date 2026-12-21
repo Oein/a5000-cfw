@@ -116,6 +116,7 @@ int main() {
     const int styleAxisBaseline = 155 + 49 + 4 * 24;
     Canvas withoutAxes;
     std::memcpy(withoutAxes.pixels(), canvas.pixels(), PANEL_W * PANEL_H * 4);
+    camera.state.styleRaw = 1;  // Standard
     camera.state.styleContrast = 2;
     camera.state.styleSaturation = -1;
     camera.state.styleSharpness = 3;
@@ -127,6 +128,19 @@ int main() {
     checkDetail(axes, axesX, styleAxisBaseline);
     assert(alphaAt(320, styleAxisBaseline) == 0);
 
+    camera.state.styleSaturation = 0;
+    camera.state.styleSharpness = -3;
+    const char *neutralAxes = gfx.hasFonts() ? "대비+2 채도+0 선명-3" : "Ctr+2 Sat+0 Shp-3";
+    const char *withoutSaturation = gfx.hasFonts() ? "대비+2 선명-3" : "Ctr+2 Shp-3";
+    const int styles[] = { 6, 14, 13, -1, 1 };
+    for (int style : styles) {
+        camera.state.styleRaw = style;
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        const char *expected = style == 1 ? neutralAxes : withoutSaturation;
+        checkDetail(expected, PANEL_W - 26 - gfx.textWidth(GF_UI_19, expected), styleAxisBaseline);
+    }
+    camera.state.styleSaturation = -1;
     camera.state.styleContrast = 4;
     camera.state.styleSharpness = CameraState::STYLE_AXIS_UNAVAILABLE;
     assert(app.model().refresh());

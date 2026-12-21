@@ -95,6 +95,7 @@ struct CameraState {
     int  whiteBalanceKelvin;           // zero unless the colour-temperature preset has a live value
     int  whiteBalanceAB, whiteBalanceGM;
     enum { STYLE_AXIS_UNAVAILABLE = 0xff };
+    int  styleRaw;                    // stock Creative Style model ID, -1 unknown
     int  styleContrast, styleSaturation, styleSharpness; // signed -3..3 or STYLE_AXIS_UNAVAILABLE
     bool autoFramed, imageDatabaseError, focusMagnifier;
     int  scene;                        // Scene recognised in the auto modes
@@ -155,6 +156,7 @@ struct CameraState {
         steadyShot = imageSize = imageQuality = -1; shakeWarning = hotWarning = nfcMark = false; scene = SCENE_NONE; sceneProcess = 0; zoomKind = 0;
         whiteBalanceKelvin = 0;
         whiteBalanceAB = whiteBalanceGM = 0;
+        styleRaw = -1;
         styleContrast = styleSaturation = styleSharpness = STYLE_AXIS_UNAVAILABLE;
         autoFramed = imageDatabaseError = focusMagnifier = false;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;

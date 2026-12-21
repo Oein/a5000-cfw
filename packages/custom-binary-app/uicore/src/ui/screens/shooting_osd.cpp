@@ -741,7 +741,11 @@ private:
                     static const char *const labels[] = { "대비", "채도", "선명" };
                     static const char *const fallback[] = { "Ctr", "Sat", "Shp" };
                     const int axes[] = { s.styleContrast, s.styleSaturation, s.styleSharpness };
+                    // Stock enables saturation for model IDs 0–12 except B&W (6).
+                    // Sepia (14) also hides saturation while leaving the other axes visible.
+                    const bool saturationVisible = s.styleRaw >= 0 && s.styleRaw <= 12 && s.styleRaw != 6;
                     for (int axis = 0; axis < 3; ++axis) {
+                        if (axis == 1 && !saturationVisible) continue;
                         if (axes[axis] < -3 || axes[axis] > 3) continue;
                         const char *name = g.hasFonts() ? labels[axis] : fallback[axis];
                         char part[24];
