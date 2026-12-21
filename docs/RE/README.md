@@ -103,6 +103,7 @@ verifies a matching saved JPEG/ARW pair and the return to 30 seconds on stock an
 The [SteadyShot HUD replay](<display/0016. stock-shooting-marks-inventory.md#15-steadyshot-on-and-off-while-shooting>)
 compares the live On and Off states on stock and guarded CFW in still P.
 The [DISP warning replay](<display/0016. stock-shooting-marks-inventory.md#16-temperature-and-database-warnings-across-disp-modes>) verified both shared warning marks in the four guarded replacement layouts.
+The [native thermal replay](<display/0016. stock-shooting-marks-inventory.md#17-native-box-temperature-warning>) exercised stock and guarded replacement temperature warning activation and clearing from the emulated ADC.
 
 The [repeated same-card lifecycle trial](<boot/0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verified twelve returns in one guarded session, a subsequent native capture and NAND integrity through NOHOT.

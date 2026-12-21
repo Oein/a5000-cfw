@@ -682,9 +682,17 @@ public:
             if (eng_->readModelParam(rec, 22, 0x158, &v) && eng_->readModelParam(rec, 22, 0x157, &w))
                 out->imageQuality = v == 1 ? 0 : v == 2 ? 1 : w == 1 ? 3 : w == 0 ? 4 : -1;        // menu codes: RAW, RAW+J, Fine, Standard
         }
-        if (eng_->readModelParam("@M007", 0, 0x100, &u) && (u == 1 || u == 2)) {
-            out->hotWarning = (eng_->readModelParam("@M007", 3, 0x10D, &v) && v >= 2 && v <= 4) ||
-                              (eng_->readModelParam("@M007", 4, 0x10D, &w) && w >= 2 && w <= 4);
+        // The stock widget falls back to caution 22 when both power temperatures are clear.
+        if (eng_->readModelParam("@M007", 0, 0x100, &u) &&
+            eng_->readModelParam("@M007", 3, 0x10D, &v) &&
+            eng_->readModelParam("@M007", 4, 0x10D, &w)) {
+            if ((v >= 2 && v <= 4) || (w >= 2 && w <= 4)) {
+                out->hotWarning = u == 1 || u == 2;
+            } else {
+                // Both native temperature flags are stored in word 49.
+                out->hotWarning = eng_->hasCautionFlags(22, 49,
+                    (1u << (1571 % 32)) | (1u << (1572 % 32)));
+            }
         }
         out->nfcMark = eng_->readModelParam("@M0FD", 1, 0x101, &v) && v == 1;
 

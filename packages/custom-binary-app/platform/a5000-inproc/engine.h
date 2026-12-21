@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <new>
 #include "uicore/log.h"   // uicore::logf (SdcomClient diagnostics)
 
 namespace a5kinproc {
@@ -29,6 +30,9 @@ enum {
     OFF_ParamList_ctor     = 0x70912E,  // §13.2 ParamList::ParamList (8 B object)
     OFF_ParamList_dtor     = 0x7091F8,
     OFF_ParamList_add      = 0x7095D6,  // ParamList::add(id, ParamBase*)
+    OFF_NumberList_get     = 0x38CC3C,  // PrmNumberList::GET(list, id)
+    OFF_NumberList_number  = 0x38CC5A,
+    OFF_NumberList_length  = 0x38CC68,
     OFF_drawGate_66D442    = 0x66D442   // §14.3 hook 2b: dirty-count test -> return 0 suppresses stock draw
 };
 // libObj.so -- Rigel WindowClient + ws_hal (di_hal.cpp) in-process backend
@@ -281,6 +285,45 @@ public:
         if (!readModelParamIn(model, selector, inParamId, inValue, outParamId, &value, true)) return false;
         if (valOut) *valOut = value != 0;
         return true;
+    }
+
+    // Stock caution queries return an active state and a list of flag words.
+    bool hasCautionFlags(int caution, unsigned int word, unsigned int mask) {
+        if (!ok_) return false;
+        void *param = ::operator new(0x10, std::nothrow);
+        if (!param) return false;
+        typedef void (*pl_lifetime)(void *);
+        typedef void (*ip_ctor)(void *, int);
+        typedef void (*pl_add)(void *, unsigned long, void *);
+        typedef int (*gmi)(const char *, unsigned long, void *, void *, void *);
+        typedef void *(*pl_get)(void *, unsigned int);
+        typedef unsigned int (*list_length)(void *);
+        typedef unsigned int (*list_number)(void *, unsigned int);
+        pl_lifetime construct = (pl_lifetime)((libObj_ + OFF_ParamList_ctor) | 1);
+        pl_lifetime destroy = (pl_lifetime)((libObj_ + OFF_ParamList_dtor) | 1);
+        ip_ctor intParam = (ip_ctor)((vu_ + OFF_IntParam_ctor) | 1);
+        pl_add add = (pl_add)((libObj_ + OFF_ParamList_add) | 1);
+        gmi query = (gmi)((libObj_ + OFF_getModelInfo) | 1);
+        pl_get intValue = (pl_get)((vu_ + OFF_ParamList_get) | 1);
+        pl_get numberList = (pl_get)((libObj_ + OFF_NumberList_get) | 1);
+        list_length length = (list_length)((libObj_ + OFF_NumberList_length) | 1);
+        list_number number = (list_number)((libObj_ + OFF_NumberList_number) | 1);
+        uint32_t in[2] = {}, out[2] = {};
+        construct(in);
+        construct(out);
+        intParam(param, caution);
+        add(in, 0x101, param);
+        bool active = false;
+        if (query("@M096", 2, out, in, 0)) {
+            const char *state = static_cast<const char *>(intValue(out, 0x103));
+            if (state && *reinterpret_cast<const int *>(state + 12) == 200) {
+                void *flags = numberList(out, 0x104);
+                active = flags && word < length(flags) && (number(flags, word) & mask);
+            }
+        }
+        destroy(out);
+        destroy(in);
+        return active;
     }
 
     // ---- SET one int param through the stock enqueue path (§15.B/§16.1) -----
