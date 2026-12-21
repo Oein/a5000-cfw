@@ -112,6 +112,7 @@ verified guard protection through a cut during partial overlay writes and refusa
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.
+The [32 GiB FAT32 Card CFW replay](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified enrollment, native still capture and cold overlay reuse with matching guarded NAND.
 
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.

@@ -17,6 +17,7 @@ The [release Card CFW interrupted-flush trial](<0026. emunand-nohot-probe-detach
 verified a marked partial FAT12 update and refusal on the following cold launch.
 
 The [8 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified enrollment, still capture, cold reentry and rejection of a fragmented settings image.
+The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified 32 KiB clusters, three decoded JPEG/ARW pairs, guarded cold reentry and matching NAND across both NOHOT shutdowns.
 
 The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-activity.md>)
 links the native timeout request and UPM's APO off message to a measured
