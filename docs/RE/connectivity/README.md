@@ -10,6 +10,7 @@
 | 0003 | [Wi-Fi/streaming infra trio: mDNS, streaming server, NetContUtil](<0003. wifi-streaming-mdns-server-netcontutil.md>) | derived (static Ghidra). mDNS responder + SSHLA streaming server + NetContUtil DB bridge |
 | 0004 | [Wi-Fi remote control + net connection/device-info libs](<0004. wifi-remote-control-net-connection-deviceinfo.md>) | derived (static Ghidra). libInfraRemoteControlNet / NetConnectionManager / NetDeviceInfo — relevant to the mobile-remote protocol |
 | 0005 | [Wi-Fi Direct GO manager + USB host storage](<0005. wifi-direct-go-usb-host-storage.md>) | derived (static Ghidra). libGOConnectionManager (Wi-Fi Direct Group-Owner, AP side of send-to-smartphone) + libInfraUsbHostStorage (USB host mass-storage) |
+| 0006 | [Native open AP registration and renderer discovery](0006.%20native-open-ap-registration-and-discovery.md) | Stock and guarded Card CFW registered a virtual AP and sent DHCP and SSDP. The guarded cold profile lacked the stock registration mark. |
 
 ## Current summary (one line each)
 - **Smartphone control / Smart Remote** = Sony **Camera Remote API** (`orb-server` standalone daemon, TCP **:10000**, endpoints `/sony/camera|guide|system`, live view MJPEG **:60152**). The im.elf WebApiAddon handles the actual camera commands; orb-server is an HTTP↔im.elf bridge. route-b **can launch it directly** (RAM binary).

@@ -31,7 +31,7 @@ proves the behavior described for that configuration.
 | Controls | 5/6 | Mode grid, exposure wheel, ISO and EV adjustments, custom key persistence, focus modes and native zoom transitions | Full accessory-dependent behavior |
 | Capture | 5/8 | Ordinary still mode matrix, JPEG/ARW saves, timer capture, panorama, Movie recording | Still-effect rendering, native HDR blending, flash illumination |
 | Gallery | 5/6 | JPEG/ARW orientation, selected-file playback, still zoom and pan, native Delete/Protect actions, folder and index views | Full Movie playback parity |
-| Wireless and app views | 3/5 | Send to Computer return, View on TV return, Airplane Mode persistence | Full wireless transfer and application lifecycle |
+| Wireless and app views | 3/5 | Send to Computer return, View on TV return, Airplane Mode persistence. Native open AP registration, DHCP and SSDP packets passed on stock and Card CFW. [Virtual AP comparison](RE/connectivity/0006.%20native-open-ap-registration-and-discovery.md) | Guarded cold AP profile, full wireless transfer and application lifecycle |
 
 [Track B status](../packages/custom-binary-app/STATUS.md) ·
 [Menu acceptance](RE/menu/0013.%20playback-items-root-cause-and-wiring.md) ·
