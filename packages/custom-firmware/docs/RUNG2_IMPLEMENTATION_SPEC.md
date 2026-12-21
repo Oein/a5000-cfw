@@ -7951,6 +7951,40 @@ both guard headers and the clear flush marker. The guard's FAT12
 Backup chain retained Standard and the six zero axis bytes.
 Evidence is in `state/recovery/goal-rung2-native-style-hud/`.
 
+#### 7.49.167 — Preserve native Creative Style axes across a cold boot
+
+The §7.49.166 ARM host and UI booted on QEMU `8928368` with the
+same pre-enrolled FAT32 seed. Physical S21 keys changed Standard
+from zero to contrast +2, saturation −1 and sharpness +3. Before
+the first OFF, all six live axis bytes read `02/FF/03` in both
+sets. The mechanical `7/27/31` request reached HMP suspension
+and the NOHOT model dropped DDR. A read-only scan of the
+suspended card verified the FAT12 Backup chain and all six
+nonzero bytes while physical NAND matched its preboot digest.
+
+Physical lever ON began a stock cold boot in the same VM with
+the same SD backing. The stock NAND `/setting` mount was
+readable, but the host staging command was interrupted after
+transferring two payloads. Subsequent UART attempts received
+no command response. HMP still showed the same SD backing and
+a running VM. HMP quit preserved the NAND digest, the original
+media, both FAT copies, both guard headers, the clear flush
+marker and all six nonzero bytes in the card's Backup chain.
+
+The same NAND and SD files then cold-booted on a new VM with no
+intervening image edits. The bare stock receipt showed the
+original NAND `/setting` mount and no replacement owner, watcher
+or guard. The tracked pre-enrolled continuation brought up a
+clean guard. Before any menu input, live Backup read `02/FF/03`
+in both sets. The reopened native S21 Standard editor showed
++2, −1 and +3. Physical edits returned all six bytes and the
+native picker to zero. The following lever OFF reached
+suspension and the offline card retained Standard with all six
+axes zero. NAND matched at every checked boundary. All twelve
+existing media, both FAT32 copies, both headers, the clear
+flush marker and the FAT12 Backup chain passed. Evidence is in
+`state/recovery/goal-rung2-native-style-cold/`.
+
 #### 7.49.168 — MP4 file publication in a bounded recording window
 
 QEMU `8928368`, the combined host `28bea7b91066…` and an ARM
