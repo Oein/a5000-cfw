@@ -8177,6 +8177,49 @@ All twelve original media files, both FAT copies, both guard
 headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-native-movie-pause/`.
 
+#### 7.49.173 — Indexed AVCHD handoff stalls on the imported stock fixture
+
+QEMU `8928368` ran the §7.49.172 replacement host and Gallery
+UI with Movie playback, compressed YC and the AVCHD fixture
+options used by the stock decoder work. A disposable enrolled
+FAT32 copy kept its twelve DCIM and MP_ROOT files. Before
+boot, ordinary FAT file copies added the known stock
+`00000.MTS` and its BDM, CPI, MPL and AVF_INFO files from
+`avchd-complete`. The import preserved file bytes and assigned
+host-side FAT timestamps. Both protected card extents matched
+the enrolled seed byte for byte. The input MTS SHA-256 was
+`824295be4a90…`, and strict host decode passed for its
+1920 × 1080 top-field-first H.264 and AC-3 tracks. The host
+Gallery resolver returned position 1/1 and its 1,172-byte
+indexed thumbnail.
+
+The tracked continuation started a clean UP guard. The custom
+Gallery showed `00000.MTS` at 1/7 with its indexed thumbnail.
+Physical OK opened the file detail and then native SINGLEPB.
+The native AVCHD mode 2 focus call returned 0 at position 1/1,
+and the native view independently read back 1/1. The AVCHD
+screen said Unable to Display before and after a physical OK.
+The live FuFsys path returned the exact imported MTS digest.
+
+Physical MENU opened the native Playback menu. The native
+View Mode selection for AVCHD opened a selector with no item
+rows. Ordinary Center, Down, Play, Menu and half-shutter
+left that selector visible. The guest shell remained responsive
+while `engine_host` entered process state T and the watcher
+heartbeat aged with the original guard nonce. No picture,
+transport progress or audio payload was observed. The stale
+watcher precluded native guarded OFF. HMP quit closed the
+disposable without attempting to resume the native process.
+
+The physical NAND hash matched at guard-up, before quit and
+after quit. Both FAT copies, both guard headers and the clear
+flush marker passed. All twelve original media files and every
+imported AV file were byte-identical. The settings overlay
+extent stayed identical. The writable card emuNAND store
+changed in 69 sectors across the guarded session. AVCHD
+playback parity remains open on this fixture. Evidence is in
+`state/recovery/goal-rung2-native-avchd/`.
+
 #### 7.49.175 — Movie capacity and elapsed time on the replacement panel
 
 The shooting UI formats remaining capacity in whole hours and minutes
