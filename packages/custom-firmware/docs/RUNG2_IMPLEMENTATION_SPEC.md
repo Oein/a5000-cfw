@@ -8123,6 +8123,25 @@ before quit and after quit, and all twelve original media payloads,
 both FAT copies, both guard headers and the clear flush marker passed.
 Evidence is in `state/recovery/goal-rung2-refusal-prompt-on/`.
 
+A separate cold QEMU session reopened the same NAND and the same
+card backing. Their digests matched the live experiment's final
+input receipts. The original FAT32 continuation used the same
+ARM binaries and verified clean `UP` with a distinct nonce, an
+active watcher and a new mechanical shutdown owner. Physical
+PLAY opened the existing Gallery at `MAH06491.MP4` with six
+indexed entries. PLAY returned to shooting. The pre-refusal
+shooting frame, fresh startup frame and post-Gallery shooting
+frame matched byte for byte.
+
+The first physical OFF of the fresh session admitted `7/27/31`.
+QEMU reached native suspend and logged the NOHOT DDR drop. NAND
+SHA-256 matched at cold input, guard-up, suspend and quit. All
+twelve original media files, both FAT mirrors, both guard headers
+and the clear flush marker passed. This verifies card reuse after
+an orderly emulator quit and a fresh session. Same-session
+recovery after the rejected OFF remains unverified. Evidence is
+in `state/recovery/goal-rung2-refusal-prompt-on-cold/`.
+
 #### 7.49.172 — Pause and resume a native MP4 from the replacement Gallery
 
 The combined ARM host `28bea7b91066…` and Gallery UI
