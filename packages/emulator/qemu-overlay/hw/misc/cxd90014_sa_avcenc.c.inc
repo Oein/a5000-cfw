@@ -261,24 +261,30 @@ static void sa_cabac_terminate(SaCabac *c, unsigned bin)
 typedef enum SaAvceMb { SA_MB_NONE, SA_MB_SKIP, SA_MB_PCM, SA_MB_INTRA } SaAvceMb;
 
 enum {
-    SA_FIELD_WIDTH = 1920,
+    SA_AVCHD_WIDTH = 1920,
     SA_FIELD_ROWS = 540,
     SA_FIELD_CODED_ROWS = 544,
-    SA_FIELD_PITCH = 1920,
-    SA_FIELD_SLOT_SIZE = 0x200000,
+    SA_FRAME_ROWS = 1080,
+    SA_FRAME_CODED_ROWS = 1088,
+    SA_24P_SOURCE_ROWS = 648,
+    SA_AVCHD_PITCH = 1920,
+    SA_AVCHD_SLOT_SIZE = 0x200000,
     SA_FIELD_BOTTOM_OFFSET = 0xfd400,
 };
 
-/* Decode packed-YC and average two rows for each 4:2:0 chroma row. */
+/* Scale packed YC to visible rows, then pad to the coded height. */
 static void sa_avce_scene_planes(const uint8_t *packed, uint8_t *planes,
                                  unsigned width, unsigned rows,
-                                 unsigned pitch, unsigned coded_rows)
+                                 unsigned pitch, unsigned visible_rows,
+                                 unsigned coded_rows)
 {
     unsigned pixels = width * coded_rows;
 
     for (unsigned y = 0; y < coded_rows; y += 2) {
-        const uint8_t *even = packed + MIN(y, rows - 1) * pitch;
-        const uint8_t *odd = packed + MIN(y + 1, rows - 1) * pitch;
+        unsigned even_row = MIN(y, visible_rows - 1) * rows / visible_rows;
+        unsigned odd_row = MIN(y + 1, visible_rows - 1) * rows / visible_rows;
+        const uint8_t *even = packed + even_row * pitch;
+        const uint8_t *odd = packed + odd_row * pitch;
 
         for (unsigned x = 0; x < width; x += CXD_YCC_BLOCK) {
             uint8_t top[2 * CXD_YCC_BLOCK], bottom[2 * CXD_YCC_BLOCK];
@@ -301,17 +307,17 @@ static void sa_avce_scene_planes(const uint8_t *packed, uint8_t *planes,
 
 /* The zero-residual intra modes copy reconstructed samples from above or
  * from the left. They are usable only when they reconstruct all three planes. */
-static bool sa_avce_field_predicts(const uint8_t *pixels, unsigned x,
-                                  unsigned y, bool horizontal,
-                                  bool chroma_only)
+static bool sa_avce_scene_predicts(const uint8_t *pixels, unsigned x,
+                                  unsigned y, unsigned coded_rows,
+                                  bool horizontal, bool chroma_only)
 {
     if (chroma_only) {
-        pixels += SA_FIELD_WIDTH * SA_FIELD_CODED_ROWS;
+        pixels += SA_AVCHD_WIDTH * coded_rows;
     }
     for (unsigned plane = chroma_only ? 1 : 0; plane < 3; plane++) {
         unsigned block = plane ? 8 : 16;
-        unsigned width = plane ? SA_FIELD_WIDTH / 2 : SA_FIELD_WIDTH;
-        unsigned rows = plane ? SA_FIELD_CODED_ROWS / 2 : SA_FIELD_CODED_ROWS;
+        unsigned width = plane ? SA_AVCHD_WIDTH / 2 : SA_AVCHD_WIDTH;
+        unsigned rows = plane ? coded_rows / 2 : coded_rows;
         const uint8_t *at = pixels + y * block * width + x * block;
 
         for (unsigned row = 0; row < block; row++) {
@@ -344,12 +350,12 @@ enum {
  * coefficients. Compare against the reconstructed neighbours, retaining
  * the prediction for subsequent macroblocks only when it fits.
  */
-static bool sa_avce_field_luma(uint8_t *pixels, unsigned x, unsigned y,
+static bool sa_avce_scene_luma(uint8_t *pixels, unsigned x, unsigned y,
                                unsigned mode)
 {
-    uint8_t *at = pixels + y * 16 * SA_FIELD_WIDTH + x * 16;
+    uint8_t *at = pixels + y * 16 * SA_AVCHD_WIDTH + x * 16;
     uint8_t predicted[16][16];
-    const uint8_t *top = at - (y ? SA_FIELD_WIDTH : 0);
+    const uint8_t *top = at - (y ? SA_AVCHD_WIDTH : 0);
     int a = 0, b = 0, c = 0;
 
     if (mode == SA_AVCE_LUMA_PLANE) {
@@ -357,16 +363,16 @@ static bool sa_avce_field_luma(uint8_t *pixels, unsigned x, unsigned y,
 
         for (int i = 1; i <= 8; i++) {
             h += i * (top[7 + i] - top[7 - i]);
-            v += i * (at[(7 + i) * SA_FIELD_WIDTH - 1] -
-                      at[(7 - i) * SA_FIELD_WIDTH - 1]);
+            v += i * (at[(7 + i) * SA_AVCHD_WIDTH - 1] -
+                      at[(7 - i) * SA_AVCHD_WIDTH - 1]);
         }
-        a = 16 * (top[15] + at[15 * SA_FIELD_WIDTH - 1]);
+        a = 16 * (top[15] + at[15 * SA_AVCHD_WIDTH - 1]);
         b = (5 * h + 32) >> 6;
         c = (5 * v + 32) >> 6;
     }
 
     for (int row = 0; row < 16; row++) {
-        const uint8_t *line = at + row * SA_FIELD_WIDTH;
+        const uint8_t *line = at + row * SA_AVCHD_WIDTH;
 
         for (int col = 0; col < 16; col++) {
             int sample;
@@ -384,41 +390,44 @@ static bool sa_avce_field_luma(uint8_t *pixels, unsigned x, unsigned y,
         }
     }
     for (unsigned row = 0; row < 16; row++) {
-        memcpy(at + row * SA_FIELD_WIDTH, predicted[row], 16);
+        memcpy(at + row * SA_AVCHD_WIDTH, predicted[row], 16);
     }
     return true;
 }
 
-static bool sa_avce_field_modes(uint8_t *pixels, unsigned x, unsigned y,
-                                unsigned *luma, bool *horizontal)
+static bool sa_avce_scene_modes(uint8_t *pixels, unsigned x, unsigned y,
+                                unsigned coded_rows, unsigned *luma,
+                                bool *horizontal)
 {
-    if (y && sa_avce_field_predicts(pixels, x, y, false, false)) {
+    if (y && sa_avce_scene_predicts(pixels, x, y, coded_rows, false, false)) {
         *luma = SA_AVCE_LUMA_VERTICAL;
         *horizontal = false;
         return true;
     }
-    if (x && sa_avce_field_predicts(pixels, x, y, true, false)) {
+    if (x && sa_avce_scene_predicts(pixels, x, y, coded_rows, true, false)) {
         *luma = SA_AVCE_LUMA_HORIZONTAL;
         *horizontal = true;
         return true;
     }
 
-    bool chroma_above = y && sa_avce_field_predicts(pixels, x, y, false, true);
-    bool chroma_left = x && sa_avce_field_predicts(pixels, x, y, true, true);
+    bool chroma_above = y &&
+        sa_avce_scene_predicts(pixels, x, y, coded_rows, false, true);
+    bool chroma_left = x &&
+        sa_avce_scene_predicts(pixels, x, y, coded_rows, true, true);
     if (!chroma_above && !chroma_left) {
         return false;
     }
 
     *horizontal = !chroma_above;
-    if (x && y && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_PLANE)) {
+    if (x && y && sa_avce_scene_luma(pixels, x, y, SA_AVCE_LUMA_PLANE)) {
         *luma = SA_AVCE_LUMA_PLANE;
         return true;
     }
-    if (y && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_VERTICAL)) {
+    if (y && sa_avce_scene_luma(pixels, x, y, SA_AVCE_LUMA_VERTICAL)) {
         *luma = SA_AVCE_LUMA_VERTICAL;
         return true;
     }
-    if (x && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_HORIZONTAL)) {
+    if (x && sa_avce_scene_luma(pixels, x, y, SA_AVCE_LUMA_HORIZONTAL)) {
         *luma = SA_AVCE_LUMA_HORIZONTAL;
         return true;
     }
@@ -432,16 +441,16 @@ static void sa_avce_emit_pcm(SaCabac *c, const uint8_t *samples)
     sa_cabac_restart(c);
 }
 
-static void sa_avce_field_pcm(SaCabac *c, const uint8_t *pixels,
-                              unsigned x, unsigned y)
+static void sa_avce_scene_pcm(SaCabac *c, const uint8_t *pixels,
+                              unsigned x, unsigned y, unsigned coded_rows)
 {
     uint8_t samples[384];
     uint8_t *out = samples;
 
     for (unsigned plane = 0; plane < 3; plane++) {
         unsigned block = plane ? 8 : 16;
-        unsigned width = plane ? SA_FIELD_WIDTH / 2 : SA_FIELD_WIDTH;
-        unsigned rows = plane ? SA_FIELD_CODED_ROWS / 2 : SA_FIELD_CODED_ROWS;
+        unsigned width = plane ? SA_AVCHD_WIDTH / 2 : SA_AVCHD_WIDTH;
+        unsigned rows = plane ? coded_rows / 2 : coded_rows;
         const uint8_t *at = pixels + y * block * width + x * block;
 
         for (unsigned row = 0; row < block; row++) {
@@ -500,7 +509,8 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
                                      SA_AVCE_LUMA_VERTICAL;
 
         if (pixels) {
-            pcm = !sa_avce_field_modes(pixels, x, y, &luma, &horizontal);
+            pcm = !sa_avce_scene_modes(pixels, x, y, height * 16,
+                                       &luma, &horizontal);
             skipped = false;
         }
         if (!intra) {
@@ -524,7 +534,7 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
         }
         if (pcm) {
             if (pixels) {
-                sa_avce_field_pcm(&c, pixels, x, y);
+                sa_avce_scene_pcm(&c, pixels, x, y, height * 16);
             } else {
                 sa_avce_pcm(&c, bar, marked ? mark_luma : 0);
             }
@@ -629,27 +639,34 @@ static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
 
             if (s->avc_scene && !s->avc_mp4_spans) {
                 uint32_t source = sa_rd32(slot);
-                uint32_t offset = source & (SA_FIELD_SLOT_SIZE - 1);
+                uint32_t offset = source & (SA_AVCHD_SLOT_SIZE - 1);
                 uint32_t slot_base = source - offset;
-                unsigned bytes = SA_FIELD_PITCH * SA_FIELD_ROWS;
+                unsigned rows = slice.field ?
+                                SA_FIELD_ROWS : SA_24P_SOURCE_ROWS;
+                unsigned visible_rows = slice.field ?
+                                        SA_FIELD_ROWS : SA_FRAME_ROWS;
+                unsigned coded_rows = slice.field ?
+                                      SA_FIELD_CODED_ROWS : SA_FRAME_CODED_ROWS;
+                unsigned bytes = SA_AVCHD_PITCH * rows;
                 g_autofree uint8_t *packed = NULL;
 
-                if (!slice.field || width * 16 != SA_FIELD_WIDTH ||
-                    height * 16 != SA_FIELD_CODED_ROWS ||
-                    slot_base < 0x100000 ||
-                    slot_base > 0x20000000 - SA_FIELD_SLOT_SIZE ||
-                    (offset != 0 && offset != SA_FIELD_BOTTOM_OFFSET)) {
+                if (width * 16 != SA_AVCHD_WIDTH ||
+                    height * 16 != coded_rows || slot_base < 0x100000 ||
+                    slot_base > 0x20000000 - SA_AVCHD_SLOT_SIZE ||
+                    (offset != 0 && (!slice.field ||
+                                     offset != SA_FIELD_BOTTOM_OFFSET))) {
                     return false;
                 }
-                /* The coded order can name either surface in the slot.
-                 * Match the rows to the firmware slice's bottom_field_flag. */
-                source = slot_base + (slice.bottom ? SA_FIELD_BOTTOM_OFFSET : 0);
+                /* Only field requests name a companion surface in the slot. */
+                if (slice.field) {
+                    source = slot_base +
+                             (slice.bottom ? SA_FIELD_BOTTOM_OFFSET : 0);
+                }
                 packed = g_malloc(bytes);
-                pixels = g_malloc(SA_FIELD_WIDTH * SA_FIELD_CODED_ROWS * 3 / 2);
+                pixels = g_malloc(SA_AVCHD_WIDTH * coded_rows * 3 / 2);
                 cpu_physical_memory_read(zj_pa(source), packed, bytes);
-                sa_avce_scene_planes(packed, pixels, SA_FIELD_WIDTH,
-                                      SA_FIELD_ROWS, SA_FIELD_PITCH,
-                                      SA_FIELD_CODED_ROWS);
+                sa_avce_scene_planes(packed, pixels, SA_AVCHD_WIDTH, rows,
+                                      SA_AVCHD_PITCH, visible_rows, coded_rows);
             }
             sa_avce_slice_data(nal, &slice, width, height, pixels);
             done = true;
@@ -705,11 +722,12 @@ static GBytes *sa_avce_encode_scene(GBytes *first, GBytes *second,
     g_byte_array_set_size(planes, input_size);
     sa_avce_scene_planes(g_bytes_get_data(first, NULL), planes->data,
                          SA_SCENE_WIDTH, SA_SCENE_HEIGHT, SA_SCENE_PITCH,
-                         SA_SCENE_HEIGHT);
+                         SA_SCENE_HEIGHT, SA_SCENE_HEIGHT);
     if (second) {
         sa_avce_scene_planes(g_bytes_get_data(second, NULL),
                              planes->data + frame_size, SA_SCENE_WIDTH,
-                             SA_SCENE_HEIGHT, SA_SCENE_PITCH, SA_SCENE_HEIGHT);
+                             SA_SCENE_HEIGHT, SA_SCENE_PITCH, SA_SCENE_HEIGHT,
+                             SA_SCENE_HEIGHT);
     }
     encoded = sa_host_tool(args, planes, &length);
     return encoded ? g_bytes_new_take(encoded, length) : NULL;

@@ -1,4 +1,4 @@
-"""Exercise SA0 scene encoding for progressive MP4 and AVCHD field pictures.
+"""Exercise SA0 scene encoding for progressive MP4 and AVCHD pictures.
 
 Usage: python3 -I test_movie_avc_scene.py <qemu-system-arm> <disposable NAND>
 """
@@ -80,6 +80,52 @@ def verify_mp4(qtest):
         assert all(abs(luma - expected) <= 2 for luma in image), (index, expected)
 
 
+def submit_avchd(qtest, index, source, height, headers, picture_class):
+    slot = DDR + INPUT + 0x11C + index * 0x900
+    qtest.write_words(slot, [source])
+    qtest.write_words(slot + 0x174, [120, (height + 15) // 16, 68])
+    qtest.write_words(slot + 0x104, [len(headers)])
+    for unit, (kind, value) in enumerate(headers):
+        data = bytes.fromhex(value)
+        bus = 0x19820000 + unit * 0x40
+        qtest.write_memory(DDR + bus, data)
+        qtest.write_memory(slot + 0x14 + unit * 12,
+                           pack('<III', bus, len(data) * 8, kind))
+    return request(qtest, index, picture_class)
+
+
+def verify_avchd_progressive(qtest):
+    setup(qtest)
+    width, input_rows, height = 1920, 648, 1080
+    # x264 CABAC headers at 24000/1001, with one B picture and POC type 0.
+    headers = (((4, '0910'), (0, '674d4028f603c0113f2e022000007d2000177001e30627'),
+                (1, '68ee0fc8'), (3, '65888400cf')),
+               ((4, '0930'), (3, '419a28215f')),
+               ((4, '0950'), (3, '019e4510af')))
+    shades = [(54, 170), (72, 180), (63, 175)]
+    stream = bytearray()
+    for index, (colors, picture_class) in enumerate(zip(shades, (1, 3, 4))):
+        source = 0x1D400000 + index * 0x200000
+        rows = b''.join((bytes((luma, luma)) + bytes(6)) *
+                        (width // 8 * (input_rows // 2)) for luma in colors)
+        qtest.write_memory(DDR + source, rows)
+        qtest.write_memory(DDR + source + len(rows), b'\xa5' * width)
+        stream += submit_avchd(qtest, index, source, height, headers[index],
+                               picture_class)
+
+    decoded = subprocess.check_output(
+        ['ffmpeg', '-v', 'error', '-xerror', '-err_detect', 'explode', '-f', 'h264',
+         '-i', 'pipe:0', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1'],
+        input=stream)
+    frame_size = width * height * 3 // 2
+    assert len(decoded) == frame_size * 3
+    for index, (top, bottom) in enumerate((shades[0], shades[2], shades[1])):
+        start = index * frame_size
+        assert decoded[start:start + width * 540] == bytes([top]) * (width * 540)
+        assert decoded[start + width * 540:start + width * height] == (
+            bytes([bottom]) * (width * 540))
+
+
 def verify_fields(qtest, *, gradient=False):
     setup(qtest)
     width, rows = 1920, 540
@@ -105,17 +151,8 @@ def verify_fields(qtest, *, gradient=False):
                ((4, '0930'), (3, '419a18ee4f')))
     stream = bytearray()
     for index, (source, picture_class) in enumerate(((bottom, 1), (top, 3))):
-        slot = DDR + INPUT + 0x11C + index * 0x900
-        qtest.write_words(slot, [source])
-        qtest.write_words(slot + 0x174, [width // 16, (rows + 15) // 16, 68])
-        qtest.write_words(slot + 0x104, [len(headers[index])])
-        for unit, (kind, value) in enumerate(headers[index]):
-            data = bytes.fromhex(value)
-            bus = 0x19820000 + unit * 0x40
-            qtest.write_memory(DDR + bus, data)
-            qtest.write_memory(slot + 0x14 + unit * 12,
-                               pack('<III', bus, len(data) * 8, kind))
-        stream += request(qtest, index, picture_class)
+        stream += submit_avchd(qtest, index, source, rows, headers[index],
+                               picture_class)
 
     if gradient:
         assert len(stream) < 200_000, len(stream)
@@ -135,7 +172,10 @@ def main():
     parser.add_argument('qemu', type=Path)
     parser.add_argument('nand', type=Path, help='disposable NAND image')
     parser.add_argument('--port', type=int, default=46093)
-    parser.add_argument('--fields', action='store_true', help='exercise AVCHD fields')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--fields', action='store_true', help='exercise AVCHD fields')
+    mode.add_argument('--avchd-progressive', action='store_true',
+                      help='exercise the AVCHD 24p input surface')
     args = parser.parse_args()
     runner = Path(__file__).resolve().parents[1] / 'run.sh'
     env = dict(os.environ, A5K_NAND=str(args.nand.resolve()),
@@ -143,7 +183,8 @@ def main():
     cmd = [str(runner), '-display', 'none', '-serial', 'none', '-monitor',
            'none', '-nic', 'none', '-accel', 'qtest', '-qtest',
            f'tcp:127.0.0.1:{args.port},server=on,wait=off']
-    profile = 'avc-interlaced-fixture' if args.fields else 'avc-mp4-spans'
+    profile = ('avc-interlaced-fixture' if args.fields or args.avchd_progressive
+               else 'avc-mp4-spans')
     for name in ('avc-boot-version', 'avc-idr-report', profile, 'x-avc-scene'):
         cmd.extend(('-global', f'cxd90014-sa.{name}=on'))
     with subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
@@ -154,12 +195,18 @@ def main():
                 if args.fields:
                     verify_fields(qtest)
                     verify_fields(qtest, gradient=True)
+                elif args.avchd_progressive:
+                    verify_avchd_progressive(qtest)
                 else:
                     verify_mp4(qtest)
         finally:
             process.terminate()
-    print('PASS SA0 AVCHD field parity and bounded gradient prediction' if args.fields else
-          'PASS SA0 changing and repeated scenes preserve predicted pixels')
+    if args.fields:
+        print('PASS SA0 AVCHD field parity and bounded gradient prediction')
+    elif args.avchd_progressive:
+        print('PASS SA0 AVCHD 24p surface scales to a full progressive picture')
+    else:
+        print('PASS SA0 changing and repeated scenes preserve predicted pixels')
 
 
 if __name__ == '__main__':
