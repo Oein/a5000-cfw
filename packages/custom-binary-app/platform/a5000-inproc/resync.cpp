@@ -540,6 +540,13 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
     if (lk < 0) { log("menu-prep: resync lock busy"); return -2; }
     BpCall c = { eng, 0, mode, 0, 0, 0 };
     int r = -9, vr = callOnViewThread(eng, bpOnView, &c, sizeof c, &r);
+    if (mode == 2 && vr == VT_NOT_RUN) {
+        // A cold AVCHD handoff may need another prep after assigning the
+        // first focus. A failed timer insertion leaves the call unscheduled.
+        log("menu-prep: retrying unscheduled AVCHD setInitForPlay");
+        msleep(100);
+        vr = callOnViewThread(eng, bpOnView, &c, sizeof c, &r);
+    }
     if (vr != VT_RAN || r != 1) {
         log("menu-prep: setInitForPlay not made (vt %d ret %d fm %d mode %d)", vr, r, c.fm, c.mode);
         lockRelease(lk);
