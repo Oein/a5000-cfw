@@ -47,7 +47,7 @@ proves the behavior described for that configuration.
 | --- | --- | --- | --- |
 | SD launcher | 5/6 | Packaged launch, guarded FAT32 startup, guard failure handling, settings resync, cold relaunch | Full launcher and media compatibility matrix |
 | NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal. The interrupted-flush replay verified cut integrity, cold refusal and capture after explicit re-enrollment | Full interrupted-write fault matrix on the current release |
-| Settings | 5/6 | Warm write/read including native brightness confirm/cancel, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
+| Settings | 5/6 | Warm write/read including native brightness confirm/cancel and first-return display, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
 | Card lifecycle | 6/7 | Eject detection, verified same-card return, ownership-loss detach, mechanical NOHOT shutdown, automatic suspend, twelve same-card cycles followed by native capture | Guarded HOT |
 | USB | 5/7 | MTP JPEG, MTP MP4, PC Remote shutter, guarded attach/unplug, USBX channel | Protected Auto and Mass Storage hand-offs |
 | Card tools | 5/6 | REC folder selection, New Folder, DCF Series/Reset, Format after guard drain, image database recovery | Cause of the intermittent second New Folder dialog stall |
@@ -57,6 +57,7 @@ proves the behavior described for that configuration.
 [Repeated card returns and capture](RE/boot/0028.%20card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot) ·
 [Interrupted return flush and cold refusal](RE/boot/0026.%20emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal) ·
 [Manual monitor brightness](RE/settings/0001.%20monitor-brightness-apply.md#guarded-card-cfw-hand-off) ·
+[First menu return after native brightness changes](RE/settings/0001.%20monitor-brightness-apply.md#return-to-the-cfw-menu) ·
 [Guarded USB](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md)
 
 ### Replacement CFW
@@ -74,6 +75,7 @@ proves the behavior described for that configuration.
 [Replacement implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md) ·
 [Cold Creative Style recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749167--preserve-native-creative-style-axes-across-a-cold-boot) ·
 [MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
+[Movie capacity and elapsed time](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749175--movie-capacity-and-elapsed-time-on-the-replacement-panel) ·
 [Card guard alerts](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749169--keep-card-guard-alerts-visible-across-shooting-disp-modes) ·
 [HDMI resolution after card return](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749170--native-hdmi-resolution-after-verified-same-card-return) ·
 [Cold recovery after refused OFF](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749171--move-the-lever-on-before-reinserting-the-same-card-after-refused-off) ·
