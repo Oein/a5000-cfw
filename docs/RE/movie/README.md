@@ -34,7 +34,7 @@ also saved and played a moving ramp at a bounded luma error in stock and guarded
 The [24p FH preview](<0005. avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface>) fills the stock panel. [24p encoder diagnostics](<0005. avchd-encoder-request-and-field-pictures.md#24p-scene-encoding-with-a-start-deadline-diagnostic>) decode progressive scene output from SA0. Native 24p startup timing and final clip publication remain open.
 Native 24p source pins continue arriving past the final V after Stop. The encoder's final picture and segment-end entries remain unreached.
 The paired 60i trace finalized both streams. A 47.952 Hz 24p V-clock diagnostic reproduced the native BeginEnc deadline miss.
-The 24p source timing update reported frame 2 while the codec had advanced to frame 4. In the 60i control both reported frame 3.
+The 24p codec sent a source timing update at frame 2. The source read the same timing word at codec frame 4 and used it to build the late BeginEnc deadline. In the 60i controls the first update matched the current codec frame.
 [Live 60i AVCHD interruption](<0008. interrupted-mp4-card-return.md#removal-during-live-avchd-publication>) leaves a decodable prefix in the bytes read before native recovery removes the partial file in stock and guarded replacement sessions.
 
 ## Documents
