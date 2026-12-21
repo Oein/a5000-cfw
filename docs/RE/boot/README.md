@@ -8,6 +8,7 @@ The [paired SDHCI replay](<0025. emunand-no-hot-resume-after-guarded-session.md#
 A [native identification replay](<0025. emunand-no-hot-resume-after-guarded-session.md#102-card-identification-succeeds-after-refused-off>) confirmed the SD type reply after refused OFF. Native OFF had disabled insertion notification before the launcher guard decision.
 A launcher cancellation probe confirmed the kernel had already passed its cancellation window.
 The [earlier AppFw cancellation](<0025. emunand-no-hot-resume-after-guarded-session.md#103-same-session-return-after-cancelling-off-in-appfw>) restored the original FAT32 and exFAT cards in the same sessions. The FAT32 replay saved two new still pairs and the different-card control remained detached.
+The [ownership-probe replay](<0025. emunand-no-hot-resume-after-guarded-session.md#104-normal-off-during-an-ownership-check>) verified normal NOHOT shutdown after the temporary watcher probe ended.
 
 The [Card CFW repeated lifecycle trial](<0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutdown.

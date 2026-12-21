@@ -8465,3 +8465,13 @@ different-card replay detached and issued zero return receipts.
 The [power and storage trace](../../../docs/RE/boot/0025.%20emunand-no-hot-resume-after-guarded-session.md#103-same-session-return-after-cancelling-off-in-appfw)
 records the guards, media audits and the intermittent late rejection
 of normal OFF after recovery.
+
+For terminal OFF, the shutdown owner now rechecks admission while
+the same guard is UP and USB and Format are idle. The interval
+covers the guard's five-second ownership-probe window. The shutdown
+owner proceeds only with an age-valid watcher, baseline openers,
+idle ownership probe and empty backlog. A paired QEMU run held the
+probe indication across the OFF request. The old single snapshot
+refused OFF. The revised owner admitted the same workflow after
+the probe ended and reached native NOHOT suspend and cold boot,
+with byte-identical NAND.

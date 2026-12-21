@@ -30,6 +30,9 @@ enum {
     MECHANICAL_OFF = 7,
     WARM_OFF = 27,
     CANCEL_OK = 3,
+    GUARD_POLL_INTERVAL_US = 100000,
+    /* The card ownership checker's read-only probe can last up to five seconds. */
+    GUARD_OFF_POLLS = 51,
 };
 
 enum shutdown_phase {
@@ -119,9 +122,8 @@ static int read_owned_guard_status(char *status, size_t size) {
            strstr(status, " usb=idle ") && strstr(status, " format=idle ");
 }
 
-static int verified_guard_status(char *status, size_t size) {
-    if (!read_owned_guard_status(status, size) ||
-        strncmp(status, "state=UP sub=- ", 15) != 0 ||
+static int guard_status_ready(const char *status) {
+    if (strncmp(status, "state=UP sub=- ", 15) != 0 ||
         !strstr(status, " hold=0 ") || !strstr(status, " dirty=0 odirty=0 "))
         return 0;
 
@@ -134,18 +136,34 @@ static int verified_guard_status(char *status, size_t size) {
     return 1;
 }
 
-static int verified_guard(void) {
-    char status[512];
-    if (!verified_guard_status(status, sizeof status))
-        return 0;
-    fprintf(stderr, "[shutdown] guard %s\n", status);
-    return 1;
+static int verified_guard(unsigned attempts) {
+    char status[512] = "";
+    for (unsigned attempt = 0; attempt < attempts; ++attempt) {
+        status[0] = '\0';
+        if (!read_owned_guard_status(status, sizeof status) ||
+            strncmp(status, "state=UP ", 9) != 0)
+            break;
+        if (guard_status_ready(status)) {
+            fprintf(stderr, "[shutdown] guard %s\n", status);
+            return 1;
+        }
+        if (attempt + 1 < attempts) {
+            if (!attempt)
+                fprintf(stderr, "[shutdown] waiting for clean guard admission (%s)\n", status);
+            usleep(GUARD_POLL_INTERVAL_US);
+        }
+    }
+    if (attempts > 1)
+        fprintf(stderr, "[shutdown] refused guard admission (%s)\n",
+                status[0] ? status : "guard status unavailable");
+    return 0;
 }
 
 unsigned native_shutdown_verified_return(void) {
     char status[512];
     if (shutdown.phase != ACTIVE ||
-        !verified_guard_status(status, sizeof status))
+        !read_owned_guard_status(status, sizeof status) ||
+        !guard_status_ready(status))
         return 0;
 
     unsigned token, verified;
@@ -245,7 +263,7 @@ static int accept_upm_command(const void *raw) {
 
 int native_shutdown_arm(shutdown_resolve_fn resolve, shutdown_release_fn release) {
     if (shutdown.phase != WAITING_FOR_ARM) return -1;
-    if (!verified_guard()) return 0;
+    if (!verified_guard(1)) return 0;
 
     const char *osal = "/usr/lib/libosal_uipc.so";
     static unsigned queue_buffer[128];
@@ -309,7 +327,7 @@ static void enter_suspend(void) {
         perror("[shutdown] open /sys/power/state");
         return;
     }
-    if (!verified_guard()) {
+    if (!verified_guard(GUARD_OFF_POLLS)) {
         fprintf(stderr, "[shutdown] guard admission failed before native suspend\n");
         close(fd);
         return;
@@ -351,7 +369,7 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
     } else if (opcode == INACT && source == LAUNCHER_QUEUE && shutdown.phase == ACTIVE) {
         const int admitted_factor = factor == MECHANICAL_OFF || (factor == 8 && next_boot == 33);
         __sync_lock_test_and_set(&appfw_cancel_enabled, 0);
-        if (!admitted_factor || type != WARM_OFF || !verified_guard()) {
+        if (!admitted_factor || type != WARM_OFF || !verified_guard(GUARD_OFF_POLLS)) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);
             shutdown.phase = FAILED;
             if (factor == MECHANICAL_OFF && type == WARM_OFF)
