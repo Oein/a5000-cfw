@@ -16,6 +16,8 @@ identifies the Movie SPICA input producer and traces the two-frame
 MDMA descriptor ring that supplies its 1440 × 1080 stream.
 The [request and IRQ trace](../emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)
 maps Movie RC setup, status readbacks, and the DRAM output's IRQ 40 dispatch.
+The [RGB APL control](<0007. native-apl-setup-and-completion.md#rgb-scene-and-the-still-strip-apl-control>)
+matched the scene in still P and traced why the existing still-strip APL model leaves the Movie P preview black.
 
 ## Documents
 | # | Title | Contents |
