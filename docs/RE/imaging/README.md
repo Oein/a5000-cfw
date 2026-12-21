@@ -1,6 +1,6 @@
 # imaging — Live View / Video Pipeline RE
 
-The [S28 guarded repeat](<0017. face-detector-model-and-framing-crop.md#10-distinguish-a-repeated-strip-from-a-wrong-picture>) records the launch receipts, pre-capture settings mismatch and the UART interruptions during the corrected-seed retries.
+The [S28 guarded repeat](<0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) saved six pairs with the NAND guard active. Four matched the stock RGB references, one had pixel differences in both frames, and one saved the wide picture in place of the crop.
 
 A category that traces the entire path along which one live view (monitoring) frame flows **sensor → capture front end (AIF) → ISP/RC resize → VDF YC pin → VPH ch51 → panel**, from sensor to panel. As input to the long-term "lean stack" (minimize Sony cruft) direction, it judges "how much of imaging can we drive ourselves."
 
