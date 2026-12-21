@@ -55,6 +55,12 @@ the scene stays unchanged. A changing scene can use a two-picture
 group with a verified encoder reference.
 The native muxer and audio path produce the MP4. [Scene capture and playback](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#native-gallery-playback-of-the-scene-recording)
 
+For AVCHD 60i, use `x-avc-scene=on` with the AVCHD recorder options
+including `avc-interlaced-fixture=on`. The firmware's field headers
+drive the scene encoder. The recorded four-color scene plays in the
+native Gallery. A moving ramp reached the stream limit before Stop
+could publish the clip. [AVCHD scene capture](../../docs/RE/movie/0005.%20avchd-encoder-request-and-field-pictures.md#field-scenes-through-the-native-mux)
+
 ### Keys (QEMU window)
 | Host key | Camera button | Emulated hardware path |
 |---|---|---|

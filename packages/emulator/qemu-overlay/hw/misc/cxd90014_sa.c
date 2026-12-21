@@ -2906,8 +2906,9 @@ static void sa_publish_avc_picture(CxdSaState *s, uint32_t input,
 
     uint64_t slot = zj_pa(input) + SA_AVCE_SLOTS +
                     (index % 8) * SA_AVCE_SLOT_SIZE;
-    bool encoded = s->avc_scene ? sa_avce_scene(s, slot, index, unit, report) :
-                                sa_avce_access_unit(s, slot, unit, report);
+    bool encoded = s->avc_scene && s->avc_mp4_spans ?
+                   sa_avce_scene(s, slot, index, unit, report) :
+                   sa_avce_access_unit(s, slot, unit, report);
 
     if (!encoded || unit->len > capacity) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc picture %u not encoded\n",

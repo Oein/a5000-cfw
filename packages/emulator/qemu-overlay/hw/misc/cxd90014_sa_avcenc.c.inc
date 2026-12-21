@@ -260,6 +260,102 @@ static void sa_cabac_terminate(SaCabac *c, unsigned bin)
 
 typedef enum SaAvceMb { SA_MB_NONE, SA_MB_SKIP, SA_MB_PCM, SA_MB_INTRA } SaAvceMb;
 
+enum {
+    SA_FIELD_WIDTH = 1920,
+    SA_FIELD_ROWS = 540,
+    SA_FIELD_CODED_ROWS = 544,
+    SA_FIELD_PITCH = 1920,
+    SA_FIELD_SLOT_SIZE = 0x200000,
+    SA_FIELD_BOTTOM_OFFSET = 0xfd400,
+};
+
+/* Decode packed-YC and average two rows for each 4:2:0 chroma row. */
+static void sa_avce_scene_planes(const uint8_t *packed, uint8_t *planes,
+                                 unsigned width, unsigned rows,
+                                 unsigned pitch, unsigned coded_rows)
+{
+    unsigned pixels = width * coded_rows;
+
+    for (unsigned y = 0; y < coded_rows; y += 2) {
+        const uint8_t *even = packed + MIN(y, rows - 1) * pitch;
+        const uint8_t *odd = packed + MIN(y + 1, rows - 1) * pitch;
+
+        for (unsigned x = 0; x < width; x += CXD_YCC_BLOCK) {
+            uint8_t top[2 * CXD_YCC_BLOCK], bottom[2 * CXD_YCC_BLOCK];
+            unsigned chroma = y / 2 * (width / 2) + x / 2;
+
+            cxd_ycc_unpack(even + x, top);
+            cxd_ycc_unpack(odd + x, bottom);
+            for (unsigned i = 0; i < CXD_YCC_BLOCK; i++) {
+                planes[y * width + x + i] = top[2 * i + 1];
+                planes[(y + 1) * width + x + i] = bottom[2 * i + 1];
+            }
+            for (unsigned i = 0; i < CXD_YCC_BLOCK / 2; i++) {
+                planes[pixels + chroma + i] = (top[4 * i] + bottom[4 * i] + 1) / 2;
+                planes[5 * pixels / 4 + chroma + i] =
+                    (top[4 * i + 2] + bottom[4 * i + 2] + 1) / 2;
+            }
+        }
+    }
+}
+
+/* The zero-residual intra modes copy reconstructed samples from above or
+ * from the left. They are usable only when they reconstruct all three planes. */
+static bool sa_avce_field_predicts(const uint8_t *pixels, unsigned x,
+                                  unsigned y, bool horizontal)
+{
+    for (unsigned plane = 0; plane < 3; plane++) {
+        unsigned block = plane ? 8 : 16;
+        unsigned width = plane ? SA_FIELD_WIDTH / 2 : SA_FIELD_WIDTH;
+        unsigned rows = plane ? SA_FIELD_CODED_ROWS / 2 : SA_FIELD_CODED_ROWS;
+        const uint8_t *at = pixels + y * block * width + x * block;
+
+        for (unsigned row = 0; row < block; row++) {
+            const uint8_t *line = at + row * width;
+
+            if (horizontal) {
+                for (unsigned col = 0; col < block; col++) {
+                    if (line[col] != line[-1]) {
+                        return false;
+                    }
+                }
+            } else if (memcmp(line, at - width, block)) {
+                return false;
+            }
+        }
+        pixels += width * rows;
+    }
+    return true;
+}
+
+static void sa_avce_emit_pcm(SaCabac *c, const uint8_t *samples)
+{
+    g_byte_array_append(c->out, samples, 384);
+    c->used = 8;
+    sa_cabac_restart(c);
+}
+
+static void sa_avce_field_pcm(SaCabac *c, const uint8_t *pixels,
+                              unsigned x, unsigned y)
+{
+    uint8_t samples[384];
+    uint8_t *out = samples;
+
+    for (unsigned plane = 0; plane < 3; plane++) {
+        unsigned block = plane ? 8 : 16;
+        unsigned width = plane ? SA_FIELD_WIDTH / 2 : SA_FIELD_WIDTH;
+        unsigned rows = plane ? SA_FIELD_CODED_ROWS / 2 : SA_FIELD_CODED_ROWS;
+        const uint8_t *at = pixels + y * block * width + x * block;
+
+        for (unsigned row = 0; row < block; row++) {
+            memcpy(out, at + row * width, block);
+            out += block;
+        }
+        pixels += width * rows;
+    }
+    sa_avce_emit_pcm(c, samples);
+}
+
 /* I_PCM macroblock of bar @bar; @luma 0: the luma of the bar. */
 static void sa_avce_pcm(SaCabac *c, unsigned bar, uint8_t luma)
 {
@@ -272,14 +368,13 @@ static void sa_avce_pcm(SaCabac *c, unsigned bar, uint8_t luma)
     memset(samples, luma ? luma : bars[bar][0], 256);
     memset(samples + 256, bars[bar][1], 64);
     memset(samples + 320, bars[bar][2], 64);
-    g_byte_array_append(c->out, samples, sizeof(samples));
-    c->used = 8;
-    sa_cabac_restart(c);
+    sa_avce_emit_pcm(c, samples);
 }
 
 /* Slice data of one field or frame after the slice header in @out. */
 static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
-                               unsigned width, unsigned height)
+                               unsigned width, unsigned height,
+                               const uint8_t *pixels)
 {
     g_autofree uint8_t *above = g_new0(uint8_t, width);
     unsigned middle = height / 2, lane = (width - SA_AVCE_LANE) / 2;
@@ -303,7 +398,16 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
         unsigned coded = (a > SA_MB_SKIP) + (b > SA_MB_SKIP);
         unsigned type = 3 + coded;      /* contexts of the I types */
         unsigned type_next = 3;
+        bool horizontal = !y;
 
+        if (pixels) {
+            bool vertical = y && sa_avce_field_predicts(pixels, x, y, false);
+
+            horizontal = !vertical && x &&
+                         sa_avce_field_predicts(pixels, x, y, true);
+            pcm = !vertical && !horizontal;
+            skipped = false;
+        }
         if (!intra) {
             sa_cabac_encode(&c, skip + coded, skipped);
         }
@@ -324,22 +428,26 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
             sa_cabac_terminate(&c, pcm);
         }
         if (pcm) {
-            sa_avce_pcm(&c, bar, marked ? mark_luma : 0);
+            if (pixels) {
+                sa_avce_field_pcm(&c, pixels, x, y);
+            } else {
+                sa_avce_pcm(&c, bar, marked ? mark_luma : 0);
+            }
         } else if (!skipped) {
             /*
-             * Intra16x16 without coefficients, from the left in the first
-             * row (modes 1, 1) and from above elsewhere (modes 0, 2).
+             * Intra16x16 without coefficients, from the left (luma mode 1,
+             * chroma mode 1) or from above (luma mode 0, chroma mode 2).
              */
             unsigned step = intra ? 3 : 1;
 
             sa_cabac_encode(&c, type_next + step, 0);
             sa_cabac_encode(&c, type_next + step + 1, 0);
             sa_cabac_encode(&c, type_next + (intra ? 6 : 3), 0);
-            sa_cabac_encode(&c, type_next + (intra ? 7 : 3), !y);
+            sa_cabac_encode(&c, type_next + (intra ? 7 : 3), horizontal);
             sa_cabac_encode(&c, 64 + (a == SA_MB_INTRA) + (b == SA_MB_INTRA),
                             1);
-            sa_cabac_encode(&c, 67, y != 0);
-            if (y) {
+            sa_cabac_encode(&c, 67, !horizontal);
+            if (!horizontal) {
                 sa_cabac_encode(&c, 67, 0);
             }
             sa_cabac_encode(&c, 60, 0);     /* same quantizer */
@@ -422,7 +530,33 @@ static bool sa_avce_access_unit(CxdSaState *s, uint64_t slot, GByteArray *out,
                 slice.field != s->avc_params.fields) {
                 return false;       /* also MBAFF */
             }
-            sa_avce_slice_data(nal, &slice, width, height);
+            g_autofree uint8_t *pixels = NULL;
+
+            if (s->avc_scene && !s->avc_mp4_spans) {
+                uint32_t source = sa_rd32(slot);
+                uint32_t offset = source & (SA_FIELD_SLOT_SIZE - 1);
+                uint32_t slot_base = source - offset;
+                unsigned bytes = SA_FIELD_PITCH * SA_FIELD_ROWS;
+                g_autofree uint8_t *packed = NULL;
+
+                if (!slice.field || width * 16 != SA_FIELD_WIDTH ||
+                    height * 16 != SA_FIELD_CODED_ROWS ||
+                    slot_base < 0x100000 ||
+                    slot_base > 0x20000000 - SA_FIELD_SLOT_SIZE ||
+                    (offset != 0 && offset != SA_FIELD_BOTTOM_OFFSET)) {
+                    return false;
+                }
+                /* The coded order can name either surface in the slot.
+                 * Match the rows to the firmware slice's bottom_field_flag. */
+                source = slot_base + (slice.bottom ? SA_FIELD_BOTTOM_OFFSET : 0);
+                packed = g_malloc(bytes);
+                pixels = g_malloc(SA_FIELD_WIDTH * SA_FIELD_CODED_ROWS * 3 / 2);
+                cpu_physical_memory_read(zj_pa(source), packed, bytes);
+                sa_avce_scene_planes(packed, pixels, SA_FIELD_WIDTH,
+                                      SA_FIELD_ROWS, SA_FIELD_PITCH,
+                                      SA_FIELD_CODED_ROWS);
+            }
+            sa_avce_slice_data(nal, &slice, width, height, pixels);
             done = true;
         }
         sa_avce_nal(out, nal->data, nal->len, s->avc_mp4_spans);
@@ -450,32 +584,6 @@ enum {
     SA_SCENE_GOP = 30,
 };
 
-/* Decode the native packed-YC surface and halve chroma vertically for AVC. */
-static void sa_avce_scene_planes(GBytes *input, uint8_t *planes)
-{
-    const uint8_t *packed = g_bytes_get_data(input, NULL);
-
-    for (unsigned y = 0; y < SA_SCENE_HEIGHT; y += 2) {
-        for (unsigned x = 0; x < SA_SCENE_WIDTH; x += CXD_YCC_BLOCK) {
-            uint8_t top[2 * CXD_YCC_BLOCK], bottom[2 * CXD_YCC_BLOCK];
-            unsigned chroma = y / 2 * (SA_SCENE_WIDTH / 2) + x / 2;
-
-            cxd_ycc_unpack(packed + y * SA_SCENE_PITCH + x, top);
-            cxd_ycc_unpack(packed + (y + 1) * SA_SCENE_PITCH + x, bottom);
-            for (unsigned i = 0; i < CXD_YCC_BLOCK; i++) {
-                planes[y * SA_SCENE_WIDTH + x + i] = top[2 * i + 1];
-                planes[(y + 1) * SA_SCENE_WIDTH + x + i] = bottom[2 * i + 1];
-            }
-            for (unsigned i = 0; i < CXD_YCC_BLOCK / 2; i++) {
-                planes[SA_SCENE_PIXELS + chroma + i] =
-                    (top[4 * i] + bottom[4 * i] + 1) / 2;
-                planes[5 * SA_SCENE_PIXELS / 4 + chroma + i] =
-                    (top[4 * i + 2] + bottom[4 * i + 2] + 1) / 2;
-            }
-        }
-    }
-}
-
 static GBytes *sa_avce_encode_scene(GBytes *first, GBytes *second,
                                    unsigned frames)
 {
@@ -500,9 +608,13 @@ static GBytes *sa_avce_encode_scene(GBytes *first, GBytes *second,
     char *encoded;
 
     g_byte_array_set_size(planes, input_size);
-    sa_avce_scene_planes(first, planes->data);
+    sa_avce_scene_planes(g_bytes_get_data(first, NULL), planes->data,
+                         SA_SCENE_WIDTH, SA_SCENE_HEIGHT, SA_SCENE_PITCH,
+                         SA_SCENE_HEIGHT);
     if (second) {
-        sa_avce_scene_planes(second, planes->data + frame_size);
+        sa_avce_scene_planes(g_bytes_get_data(second, NULL),
+                             planes->data + frame_size, SA_SCENE_WIDTH,
+                             SA_SCENE_HEIGHT, SA_SCENE_PITCH, SA_SCENE_HEIGHT);
     }
     encoded = sa_host_tool(args, planes, &length);
     return encoded ? g_bytes_new_take(encoded, length) : NULL;

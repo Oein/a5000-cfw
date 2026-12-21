@@ -28,6 +28,8 @@ The [changing-scene test](<0007. native-apl-setup-and-completion.md#changing-sce
 verified predicted pixels when adjacent encoder requests supplied distinct surfaces.
 The [AVCHD 60i field replay](<0005. avchd-encoder-request-and-field-pictures.md#7-scene-input-for-1920--1080-60i>)
 verified both source parities at the native SA0 input and the live LCD during REC.
+The [native AVCHD mux replay](<0005. avchd-encoder-request-and-field-pictures.md#field-scenes-through-the-native-mux>)
+saved and played the scene with both field parities. A moving ramp exceeded the model's usable stream rate.
 
 ## Documents
 | # | Title | Contents |
