@@ -209,7 +209,29 @@ path. [S80 menu evidence](<../menu/0013. playback-items-root-cause-and-wiring.md
 | Speaker message | Thumb disassembly at `libObj.so+0x594D24` shows absolute-set type 0 in parameter `0x1001` and the requested level copied to both channels in `0x1002/0x1003`. The model sends category/message `0x3450/0x1120` synchronously and checks result parameter `0x10001` at `+0x594960`. |
 | Speaker sequence | The factory at `libObj.so+0x23C148` creates the Set Vol sequence. Its validator `+0x23C6E4` applies the 1–16 bounds and updates both stored channel values through `+0x230D4C`. The sequence at `+0x23CA08` also issues output-volume subcommands and waits for their result. |
 | Engine hand-off | The lower command at `libObj.so+0x23BCE4` checks the channel level, and `+0x23BC44` emits a 12-byte `OUT_SET_VOLUME` request through OSAL queue `0x58003F`. It converts command `0x020F`, writes the volume byte at offset 8 and uses sequence key `0x820F`. Engine message-table entries at `0x43B2A2AC` and `0x43B2D324` pair `0x020F` with internal key `0x69029B`. |
-| Audio hardware | Playback LPCM travels through the ADF pin to AudioIp (§2.3). The engine contains separate AVIO volume and volume-level commands. The exact S80 gain lookup, destination AudioIp register and live application to decoded samples remain unverified. The `+0x0C10/+0x0C14` fields in §1.1 cannot be assigned to S80 from the register survey alone. |
+| AVIO level | `av-cam 0x43574538` converts request levels 1–16 to slider levels 0–15 and submits operation 4. The AVIO dispatcher at `0x43591818` calls `0x435914D0`, which clamps the level to 15 and calls the codec-facing setter at `0x4359630C`. |
+| Speaker codec | `0x43594270` indexes the runtime table at `0x43E61A98` with `15 - level` when selector word `0x43D3C1E8` is zero. The alternate table is at `0x43E61A42`. `0x43597E20` inserts the lookup result into bits 5:0 of the shadow byte at `0x43E61C18`, and `0x43597E24` stores it. |
+
+#### 2.4.1 Native slider-to-codec trace
+
+A stock M-mode QEMU replay changed all 16 levels using physical keys
+in Setup and reversed back to 0. Both directions reached the AVIO
+lookup, selected the default table, and wrote the matching six-bit
+speaker code. The active lookup matched an independent memory read.
+
+| Displayed level | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Codec code (hex) | `00` | `04` | `0D` | `11` | `16` | `1B` | `1E` | `1F` | `20` | `21` | `22` | `23` | `24` | `25` | `26` | `27` |
+
+Independent reads of the shadow byte confirmed `00`, `04`, `27` and
+`00` at the settled checkpoints. Four words at AudioIp `+0x0C10`
+stayed zero at those same checkpoints. The AVIO codec commit path
+reached SIO queue submission at `0x43596C92` during the repeat. The
+trace identifies the requested shadow code and does not establish the
+matching serial payload, physical attenuation or a PCM gain curve.
+The power lever suspended the guest. Both FAT32 copies and the six
+original media hashes matched after quit. Screen, trace and audit
+evidence is under `firmware-re-s80-gain/live/` in emulator recovery.
 
 For the playback comparison, use a clip with a continuous reference tone,
 verify advancing playback, then measure distinct repeatable gains for the
