@@ -27,7 +27,7 @@ proves the behavior described for that configuration.
 | Area | Checks | Verified | Open |
 | --- | --- | --- | --- |
 | Menu parity | 5/6 | Stock inventory audit, availability checks, setting pickers, native action hand-offs, Wi-Fi menu reopen | Integrated stock comparison across all 101 items |
-| Shooting HUD | 5/6 | DISP cycle, aligned exposure scales and BULB, Creative Style and white balance, AF marks, HDMI/LCD comparison | Remaining live warning and status marks |
+| Shooting HUD | 5/6 | DISP cycle, aligned exposure scales and BULB, Creative Style and white balance, AF marks, HDMI/LCD comparison with 1080i/1080p/Auto output | Remaining live warning and status marks |
 | Controls | 5/6 | Mode grid, exposure wheel, ISO and EV adjustments, custom key persistence, focus modes | Full accessory-dependent behavior |
 | Capture | 5/8 | Ordinary still mode matrix, JPEG/ARW saves, timer capture, panorama, Movie recording | Still-effect rendering, native HDR blending, flash illumination |
 | Gallery | 5/6 | JPEG/ARW orientation, selected-file playback, still zoom and pan, native Delete/Protect actions, folder and index views | Full Movie playback parity |

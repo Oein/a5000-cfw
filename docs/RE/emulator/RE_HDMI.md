@@ -533,3 +533,41 @@ external elapsed time established motion independently of the
 thumbnail. Playback completed and returned to that movie's native
 Play screen. See
 [replacement §7.49.151](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749151--native-mp4-playback-continues-across-hdmi-attach).
+
+## 9. HDMI Resolution output in stock and Card CFW (S86)
+
+The two QEMU copies used binary `d5c3b1c3…`, the same stock
+NAND seed, the emulated kit lens and the built-in HDMI EDID.
+The Card CFW copy ran ARM UI `566be2dd…`. Physical menu keys
+opened S86 on each path. In Card CFW the native group setter
+read back all three applied values for group 136.
+
+Both copies initially selected 1080i with HDMI disconnected
+and then presented a live HDMI output on attach. Next they
+selected 1080p while the cable stayed connected. The guarded
+shooting interface had first resumed through a physical
+half-press after hot-plug entered the stock playback
+function mode. Card CFW then opened its own menu. The last
+step selected Auto and repeated cable attachment.
+
+| S86 selection and boundary | Backup `0x010700B1` | VPH `+0x410` | VPH `+0x454` | QEMU HDMI surface |
+| --- | --- | --- | --- | --- |
+| 1080i, attach | `03 00 00 00` | `0x00030000` | `0x021c0780` (1920 × 540 per field) | 1920 × 1080 |
+| 1080p, cable stays connected | `05 00 00 00` | `0x00050000` | `0x04380780` (1920 × 1080) | 1920 × 1080 |
+| Auto, reconnect with the same EDID | `00 00 00 00` | `0x00050000` | `0x04380780` (1920 × 1080) | 1920 × 1080 |
+
+The HDMI transmitter and its output-enable registers were
+active in every row. The surface reports the QEMU viewport.
+VPH fields distinguish both output modes even though their
+viewports have the same dimensions.
+
+The warm Card CFW session persisted Auto to a clean SD
+overlay. A fresh guest boot on the same NAND and card read
+`05 00 00 00` before the launcher and restored `00 00 00 00`
+after guard activation and resync. Connecting the same HDMI
+sink again negotiated 1080p. The stock and both guarded boots
+reached native lever suspension. Each guarded session kept
+its own NAND hash from guard-up through suspend and quit.
+The original media payloads and both FAT copies matched on
+both cards. Captures, property readbacks and register logs are in
+`state/recovery/goal-s86-native-hdmi-mode/`.

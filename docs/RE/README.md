@@ -39,6 +39,8 @@ The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-
 traces the RC setup writes and the separate DRAM output's IRQ 40 dispatch.
 The [HDMI AF-S replay](<focus/0004. af-c-focus-areas-dmf-and-ae-lock.md#135-af-s-focus-marks-on-hdmi>)
 matched stock and guarded lock masks on both external HDMI and LCD.
+The [HDMI Resolution replay](emulator/RE_HDMI.md#9-hdmi-resolution-output-in-stock-and-card-cfw-s86)
+verified output at 1080i, 1080p and EDID-selected Auto in stock and Card CFW.
 
 The [stock ScalarBoot sender trace](emulator/RE_SD_MEDIA_SERVICE.md#12-stock-sender-for-the-scalarboot-completion)
 identifies the Android command and native worker path upstream of the interrupted-recording recovery view.
