@@ -1619,6 +1619,7 @@ bool handToStock_poll() {
             uicore::logf("hts: gallery position unavailable, wanted %d/%d", g_htsGroup, g_htsItem);
             g_htsGroup = 0;
         }
+        if (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) invalidateMenuRows();
         g_hts.active = 0;
         __sync_synchronize();
         // our UI is back: the stock present stays on until a stock submit carried our buffer again, and is
