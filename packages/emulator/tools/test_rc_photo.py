@@ -92,7 +92,7 @@ def job(qtest, words, start_word=0):
         raise RuntimeError(f'RC channels did not complete: {status}')
 
 
-def verify_alternate_framing_resize(qtest):
+def verify_alternate_framing_resize(qtest, crop=False):
     """The firmware can send S28 working-frame strips to F31A."""
     resize_unit = 0xF31A0000
     input_channel = resize_unit + 0x1200
@@ -101,28 +101,41 @@ def verify_alternate_framing_resize(qtest):
     pixels = bytes(value for y in range(2) for x in range(8)
                    for value in (128, 20 * y + x + 1))
     qtest.write_memory(source, pixels)
-    qtest.write_memory(destination, bytes(len(pixels)))
-    geometry = [0x1000, 0x1000, 0, 0, (4 << 16) | 2, (4 << 16) | 2]
-    input_bus = source - 0x80000000
+    if crop:
+        input_bytes, output_rows, step = 4, 4, 0x800
+        input_offset = 4
+        expected = bytes(value for y in range(output_rows) for x in range(8)
+                         for value in (128, 20 * (y // 2) + x // 2 + 3))
+    else:
+        input_bytes, output_rows, step = 8, 2, 0x1000
+        input_offset = 0
+        expected = pixels
+    qtest.write_memory(destination, bytes(len(expected)))
+    geometry = [step, step, 0, 0, (input_bytes // 2 << 16) | 2,
+                (4 << 16) | output_rows]
+    input_bus = source - 0x80000000 + input_offset
     output_bus = destination - 0x80000000
     next_strip = [
-        1, input_bus + 8, 8, 8, 1,
-        1, output_bus + 8, 8, 8, 1,
+        1, input_bus + input_bytes, input_bytes, 16 - input_bytes, 1,
+        1, output_bus + 8, 8, 8, output_rows - 1,
         0, 0, 0, *geometry, *([0] * 11),
     ]
+    qtest.write_words(resize_unit + 0x1000, [0x11])
     qtest.write_words(resize_unit + 0x2018, geometry)
     qtest.write_words(resize_unit + 0x9000, next_strip)
-    qtest.write_words(input_channel + 0x20, [input_bus, 8, 8, 1])
-    qtest.write_words(output_channel + 0x20, [output_bus, 8, 8, 1])
+    qtest.write_words(input_channel + 0x20,
+                      [input_bus, input_bytes, 16 - input_bytes, 1])
+    qtest.write_words(output_channel + 0x20, [output_bus, 8, 8, output_rows - 1])
     qtest.write_words(output_channel, [0x2001])
     qtest.write_words(input_channel, [1])
     qtest.command('clock_step 10000000')
     status, = qtest.command(f'readl {resize_unit + 0x1000:#x}')
     if int(status, 16) & 0x11 != 0x11:
         raise RuntimeError(f'F31A channels did not complete: {status}')
-    if qtest.read_memory(destination, len(pixels)) != pixels:
+    if qtest.read_memory(destination, len(expected)) != expected:
         raise RuntimeError('F31A did not copy both strips')
-    print('PASS F31A completes the first and queued framing strips')
+    action = 'scales a crop' if crop else 'copies the full picture'
+    print(f'PASS F31A {action} through the first and queued strips')
 
 
 def main():
@@ -141,6 +154,7 @@ def main():
                 qtest = Qtest(stream)
                 if args.framing_only:
                     verify_alternate_framing_resize(qtest)
+                    verify_alternate_framing_resize(qtest, crop=True)
                     return
                 unseen = bytes(pitch)
                 qtest.write_memory(source, source_data)
