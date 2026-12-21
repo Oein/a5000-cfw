@@ -8,7 +8,7 @@
 | # | Title | Status | Gist |
 |---|---|---|---|
 | 0001 | [drive-and-release](<0001. drive-and-release.md>) | derived+observed | Control ids and release sequence for single / burst (rate, buffer) / self-timer / bracketing (continuous, WB, DRO) |
-| 0002 | [looks-quality-wb](<0002. looks-quality-wb.md>) | derived+observed | RAW/JPEG/size/aspect, Creative Style, Picture Effect, DRO/Auto HDR, color space, white balance (custom WB, color temperature/filter) |
+| 0002 | [looks-quality-wb](<0002. looks-quality-wb.md>) | derived+observed | RAW/JPEG/size/aspect, Creative Style, Picture Effect, DRO/Auto HDR, color space and white balance. Stock and Card CFW All Info hide saturation for Black & White and Sepia. |
 | 0003 | [engine-side-apply-issueevent-chain](<0003. engine-side-apply-issueevent-chain.md>) | **D3 mechanism** | Receiver side: every issuer → `SysParamList` → `issueEvent` → `Event` → `s_postEventFunc` into `model/SCALAR_CAMERA`(2) / `SCALAR_STILL_REC`(3); per-setting model+event table; all shooting params volatile → brick-0 |
 | 0004 | [shots-remaining-and-flash-mark](<0004. shots-remaining-and-flash-mark.md>) | **verified in the emulator** | Shots left and the flash mark come from `model/STILL_REC` selectors 7 and 40 to 43; the CFW shows both |
 | 0005 | [sweep-panorama-screen](<0005. sweep-panorama-screen.md>) | **screen verified in the emulator** | Where the stock panorama screen gets its direction, size and sweep progress; the CFW draws the same and the wheel turns the direction. All eight size and direction pairs gave matching stock and guarded CFW pixels across the grayscale and RGB fixtures. Card CFW and the guarded replacement also hand genuine panoramas into native Scroll. |
