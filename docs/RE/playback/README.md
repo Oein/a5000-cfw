@@ -31,7 +31,7 @@ The [lone-ARW magnification check](<0002. raw-gallery-thumbnail.md#8-lone-arw-na
 
 The [replacement Gallery zoom replay](<0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>) verified selected-file handoff, native Tele and Wide zoom, horizontal and vertical pans, and MENU return to the same still.
 
-The [movie-only card replay](<0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 thumbnails and selected-file handoff without DCIM. The guarded replacement switched to the native OSD buffer, while its video channel retained the shooting descriptor. Adding a JPEG or keeping the browser in playback through native entry reproduced the black panel.
+The [movie-only card replay](<0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 thumbnails and selected-file handoff without DCIM. The guarded replacement switched to the native OSD buffer, while its video channel retained the shooting descriptor. Both fresh enrollment and the pre-enrolled cold boot reproduced the black panel with the same AVCHD catalog.
 
 [YC compression on the panel path](<0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>) corrects the luma-only reading of movie frames: the one-byte-per-pixel panel format is hardware-compressed colour, written through `F3802000` (movie) or `F388E000` (live view) and expanded by the VPH reader at `F3442000`.
 
