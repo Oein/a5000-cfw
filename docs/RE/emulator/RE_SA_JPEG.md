@@ -1587,6 +1587,53 @@ RGB fixture still feeds the encoder. The render-specific command
 and pixel plane for High Contrast Mono remain open. Local traces
 and audits are under `state/recovery/goal-s22-render-consumer/`.
 
+#### Toy Camera Normal programs the still CamCore APC registers
+
+A fresh stock `225ab747…` replay used physical shutter presses with
+Single drive, Fine S JPEG and 16:9. The menu selected Off for the
+first shot and Toy Camera Normal for the second. ARM instruction and
+effective-address probes followed both still YAP passes from
+`0x43849AB8` through serializer `0x43AD1AC8`. Its handle `0x9CAB06B4`
+points to the unit-1 CamCore register bank at `0xF3100000`.
+Live-view calls to the same serializer used handle `0x43D877D8` and
+the bank at `0xF3000000`.
+
+The three format references at `0x43849AEA`, `0x43849AF6` and
+`0x43849B02` name the values for `job_apc_main_stl`. The format
+references starting at `0x4384920A` name `job_apc_coring_stl`'s
+vertical and horizontal coring values. The following 32-bit stores
+were observed in each of the two still passes per effect.
+
+| Firmware field | ARM store PC | Unit-1 register | Off | Toy Camera Normal |
+|---|---|---|---|---|
+| `apc_gain.apgain` | `0x43AD18EA` | `0xF3115C10` | `0x40` | `0x04` |
+| `apc_gain.vapgain` | `0x43AD18F2` | `0xF3115C14` | `0x06` | `0x06` |
+| `apc_gain.hapgain` | `0x43AD18FA` | `0xF3115C18` | `0x06` | `0x06` |
+| `apc_coring.vcoring_{p0,p1,p2,aplk}` | `0x43AD1936` through `0x43AD194E` | `0xF3115C30` through `0xF3115C3C` | `2, 16, 24, 0` | `2, 16, 24, 0` |
+| `apc_coring.hcoring_{p0,p1,p2,aplk}` | `0x43AD1956` through `0x43AD196E` | `0xF3115C40` through `0xF3115C4C` | `2, 16, 24, 0` | `2, 16, 24, 0` |
+
+The unit-1 AIF group at `0xF3102000` issued ten channel starts between
+the effect enrollment at `0x4384B9E4` and the first SPICA path-1
+start. The first start was before the APC writes and the next nine
+were after them. Their channel, control and byte counts agreed
+between Off and Toy Camera Normal after excluding buffer addresses.
+The passive av-cam probe saw no ARM reads of the still APC registers.
+
+In this QEMU model the unit-1 device maps `0x400` bytes at
+`0xF3100000`. The APC addresses fall in the generic `io-f0` register
+file. The model stores the configuration there and the scene JPEG
+encoder still takes its pixels from the supplied fixture. This leaves
+the APC arithmetic, its output samples and the complete Toy Camera
+transform unresolved.
+
+After physical lever-off, the emulator reached factor-7 suspension
+with DDR retained. Both 2,719,744-byte JPEGs decoded strictly at
+2736 × 1536 and had the same RGB hash. MakerNote `0x200E` was 0 for
+`_DSC6488.JPG` and 16 for `_DSC6489.JPG`. All four seeded files
+matched byte for byte and both FAT32 copies agreed. The local
+`TOYCP` store trace and offline audit are under
+`state/recovery/goal-s22-toy-body/`.
+
 ## 10. Auto HDR exposure and RAW transport
 
 The paired S20 trial in boot/0029 dispatched shutter codes `19E4`,
