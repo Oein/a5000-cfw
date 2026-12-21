@@ -8324,3 +8324,47 @@ the NOHOT DDR drop. NAND matched its initial SHA-256 at guard-up,
 suspend and quit. All twelve existing media, both FAT mirrors,
 both guard headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-movie-capacity-label/`.
+
+#### 7.49.176 — Return from native MP4 playback and enlarge an older JPEG
+
+QEMU `8928368` used the combined host `28bea7b91066…` and
+ARM UI `c560d2196269…` with the §7.49.172 pre-enrolled
+FAT32 fixture. The custom Gallery listed six items. Physical
+keys opened `MAH06491.MP4` in native single playback. Movie
+focus mode 1 returned success and the native view matched
+position 2/1 for `101-6491`.
+
+One physical OK started the existing clip. Six distinct sampled
+marker positions showed motion. A delayed HMP screendump stopped
+the first host sampler. Three read-only captures of the already
+settled native view independently matched the full pre-play
+frame after EOS. No second playback was started. A physical
+half-shutter returned to native shooting function mode 3 and
+the custom shooting OSD over the modeled color bars.
+
+Physical PLAY reopened the custom Gallery. The selected sixth item
+was `100-6486`, and Info identified `10061217/_DSC6486.JPG`.
+Physical Tele opened native Enlarge in function mode 22. Still
+focus mode 0 returned success at 1/1 and the native position
+readback matched. A second Tele increased the checker spacing
+from 48 × 32 to 74 × 49 pixels. Physical MENU returned to native
+single playback of `100-6486` at 1/5. Physical PLAY returned to
+shooting function mode 3.
+
+At initial shooting and after both native returns, a 504 × 49
+RGB region containing the color bars matched byte for byte.
+Native Backup `01070012`, `01070013` and `01070014` read
+`01`, `02` and `01` at all three checkpoints without a
+settings change. The guard kept the same nonce, replacement
+owner and watcher. A host log assertion expected the automatic
+shooting-return message on the first handback. The captured P
+screen and the native function-mode transition confirmed the
+actual return before the next physical input.
+
+With HDMI and USB disconnected, physical OFF entered native
+NOHOT shutdown. QEMU logged the DDR drop and reported suspended.
+NAND matched the preboot SHA-256 at guard-up, suspend and quit.
+All twelve original media files, both FAT mirrors, both guard
+headers and the clear flush marker passed the final audit. The
+same three property bytes persisted in the final offline FAT12
+Backup. Evidence is in `state/recovery/goal-rung2-gallery-movie-still/`.
