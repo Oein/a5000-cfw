@@ -601,6 +601,44 @@ configuration and models update/lock state. It supplies no PIN
 sample cadence. Trace inputs and counts are under
 `state/recovery/goal-s81-pin-clock/`.
 
+### 4.7.4 Vertical ticks in PIN arbitration and completion
+
+AudioIp operation `0x127` passes a delay in system vertical ticks.
+The handler at `0x438BA3D0` stores the argument at object `+0x68`
+and the current vertical count at `+0x6C`. `0x43655B54` obtains
+the count from the IRQ 98 snapshot at `0x43D55EF8`, whose first
+word comes from `0xF3402098`. At `0x438BA37A` the deferred handler
+compares `(current - saved) & 0x00FFFFFF` with the delay. It sets
+object `+0x10` to 2 when the threshold is reached. Every fully
+observed arming sequence in the stock replay used threshold 3 and
+reached that state three vertical increments after the snapshot.
+A subsequent request can refresh the arming snapshot before that
+comparison succeeds.
+
+A separate counter controls the software completion callback after
+the descriptor reaches AudioIp. The first callback after submission
+observed zero state and flags and advanced into the tail phase.
+At `0x438BA52E` the driver compared its tail counter with the
+descriptor halfword at `+0x18`. In stock FocusLock and KASHA
+submissions the threshold was 6. The comparison ran once per
+vertical increment, starting at zero on the second increment after
+submission. Every uninterrupted submission returned zero through
+`0x439B4204` on the eighth increment. The FocusLock span was 3,712
+bytes and the KASHA span was 2,368 bytes.
+
+One replacement KASHA descriptor arrived while the preceding one
+was active. The writer at `0x438BA71C` called the preceding
+descriptor's completion with `0x1003` at `0x438BA74A` before
+copying the replacement. This callback occurred one vertical
+increment after the preceding submission. The replacement then
+completed on its normal eighth increment.
+
+These counts describe firmware scheduling in stock QEMU. The
+AudioIp snapshot at `0xF3421C14` read as zero during the observed
+polls. The hardware sample rate remains unmeasured.
+The read-only trace and parser are in
+`state/recovery/goal-s81-pin-cadence/`.
+
 ### 4.8 Packed sample fields from independent SHA encodes
 
 Across the 24 installed assets (14 distinct byte strings), the first
