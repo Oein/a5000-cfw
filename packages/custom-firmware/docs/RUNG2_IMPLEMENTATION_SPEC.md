@@ -8220,6 +8220,59 @@ changed in 69 sectors across the guarded session. AVCHD
 playback parity remains open on this fixture. Evidence is in
 `state/recovery/goal-rung2-native-avchd/`.
 
+#### 7.49.174 — Restore native 1080i after a guarded cold boot
+
+The combined replacement host `28bea7b91066…` and ARM UI
+`93b4f97f26c2…` used QEMU `8928368` with the §7.49.170
+FAT32 seed and the default HDMI EDID. The initial SD overlay and
+live Backup property `010700B1` held `05 00 00 00`. With HDMI
+disconnected, physical keys changed S86 to 1080i. Native group
+136 read back `2`, and Backup changed to `03 00 00 00`. On cable
+attachment VPH mode read `0x00030000`, field geometry read
+`0x021c0780`, and the HDMI surface showed the shooting OSD and
+color bars at 1920 × 1080.
+
+The cable was then detached. With the original clean nonce,
+current watcher and idle USB and Format, physical OFF admitted
+`7/27/31`. QEMU suspended through NOHOT and dropped DDR. The
+offline FAT12 Backup chain read `03000000`. The preboot NAND
+digest and all twelve original media files matched. Both FAT
+copies, both guard headers and the clear flush marker passed.
+
+The same emulator and unchanged NAND/SD backings woke through
+physical lever ON. The board logged DDR and IRAM clear and
+entered its stock bare loader. It mounted `/setting` from
+`/dev/nflasha2` with no replacement owner, watcher or guard.
+Bare `bk.elf` could not open the native UIPC service, and a
+whole-file serial read was short. A read-only UART inspection
+used the BK4 header, subsystem and property table entries to
+locate the exact four bytes of `010700B1`; all read ranges
+matched the guest-side checksums. The original NAND file still
+held `05 00 00 00`.
+
+The tracked FAT32 continuation on that same VM and backing
+created a clean guard with a new nonce and watcher. The guest
+had a replacement owner and no `im.elf` process. Before any
+new S86 input, live Backup read `03 00 00 00`. With the same
+default EDID, attachment again produced `0x00030000` and
+`0x021c0780`, active HDMI output and a 1920 × 1080 surface.
+The first external capture was black. The settled native
+Gallery displayed the original MP4 thumbnail in function
+mode 21. A physical half-shutter returned to shooting, with
+no resolution change. The warm and cold HDMI shooting
+captures matched byte for byte across a 1500 × 100 color-bar
+region.
+
+The HDMI cable was physically detached before the cold session's
+first OFF. The same clean nonce and baseline opener count
+admitted native shutdown through NOHOT. NAND matched before
+boot, at both guard activations, at both suspends and after
+quit. Both SD audits preserved all twelve original media
+payloads and validated both FAT copies, both headers and the
+clear flush marker. The final FAT12 Backup value was still
+`03000000`. Evidence is in
+`state/recovery/goal-rung2-hdmi-1080i-cold/`.
+
 #### 7.49.175 — Movie capacity and elapsed time on the replacement panel
 
 The shooting UI formats remaining capacity in whole hours and minutes
