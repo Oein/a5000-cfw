@@ -46,7 +46,7 @@ proves the behavior described for that configuration.
 | Area | Checks | Verified | Open |
 | --- | --- | --- | --- |
 | SD launcher | 5/6 | Packaged launch, guarded FAT32 startup, guard failure handling, settings resync, cold relaunch | Full launcher and media compatibility matrix |
-| NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal. The interrupted-flush replay also verified cut integrity and cold refusal | Full interrupted-write fault matrix on the current release |
+| NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal. The interrupted-flush replay verified cut integrity, cold refusal and capture after explicit re-enrollment | Full interrupted-write fault matrix on the current release |
 | Settings | 5/6 | Warm write/read including native brightness confirm/cancel, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
 | Card lifecycle | 6/7 | Eject detection, verified same-card return, ownership-loss detach, mechanical NOHOT shutdown, automatic suspend, twelve same-card cycles followed by native capture | Guarded HOT |
 | USB | 5/7 | MTP JPEG, MTP MP4, PC Remote shutter, guarded attach/unplug, USBX channel | Protected Auto and Mass Storage hand-offs |
@@ -67,7 +67,7 @@ proves the behavior described for that configuration.
 | SD guard | 5/6 | FAT32 startup, exFAT startup, malformed exFAT rejection, same-card verification, clean guard shutdown | Full filesystem and interruption matrix |
 | Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
-| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, native playback controls and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
+| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop with distinct capacity and elapsed indicators, native playback controls and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
 | Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake including recovery after refused OFF, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb registration and event-dispatcher start/stop | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 

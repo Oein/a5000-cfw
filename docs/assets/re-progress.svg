@@ -126,7 +126,7 @@
 <rect x="458" y="1059" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1059" width="332" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1070" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>
-<text x="44" y="1100" fill="#c9d1d9" font-size="12.5">NAND protection  ·  overlay / ownership checks</text>
+<text x="44" y="1100" fill="#c9d1d9" font-size="12.5">NAND protection  ·  ownership / interrupted flush</text>
 <rect x="458" y="1089" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1089" width="344" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1100" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">86%</text>
@@ -189,7 +189,7 @@
 <text x="28" y="1603" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1603" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1624" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1624" fill="#e6edf3" font-size="12">FAT32/exFAT guard · card and power alerts · HDMI mode switching after SD return · MP4 pause/resume</text>
+<text x="181" y="1624" fill="#e6edf3" font-size="12">FAT32/exFAT guard · card and power alerts · Movie capacity · HDMI after SD return · MP4 pause/resume</text>
 <text x="181" y="1641" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · display/0016 · input/0005 · sensor/0001 · movie/0007 · replacement spec</text>
 <text x="28" y="1655" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1660" width="12" height="12" rx="3" fill="#3fb950"/>
