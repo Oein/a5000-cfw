@@ -9,7 +9,7 @@ The [guarded recorded-MP4 MENU replay](<playback/0009. guarded-recorded-mp4-menu
 
 The [replacement movie-only Gallery replay](<playback/0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 discovery and native selection without DCIM. In the guarded AVCHD comparison the OSD changed to the native plane, while the video channel stayed on the shooting descriptor.
 
-The [S28 guarded repeat](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) reproduced the wide-for-crop error after a successful cold guarded startup. All six releases saved pairs, and the guard-up NAND hash matched at quit.
+The [S28 guarded repeats](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) associated stale pictures with the alternate F31A resize. Its new data path passed a focused MMIO test, and six native F30B pairs matched the stock references with the NAND guard active.
 
 The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
 verifies native zoom and return to the selected earlier still.

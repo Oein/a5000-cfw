@@ -2928,7 +2928,9 @@ static void a5k_init(MachineState *ms)
 
         for (int i = 0; i < ARRAY_SIZE(aifg); i++) {
             hwaddr base = aifg[i].base;
-            bool resize = base == 0xF30A1000 || base == 0xF30B1000;
+            /* S28 framing can schedule a working-frame resize on F31A. */
+            bool resize = base == 0xF30A1000 || base == 0xF30B1000 ||
+                          (s->ccnr_gray && base == 0xF31A1000);
 
             if (!s->ccnr_gray) {
                 aif[i] = qdev_new("cxd90014-aif");

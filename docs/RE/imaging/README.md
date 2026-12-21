@@ -1,6 +1,6 @@
 # imaging — Live View / Video Pipeline RE
 
-The [S28 guarded repeat](<0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) saved six pairs with the NAND guard active. Four matched the stock RGB references, one had pixel differences in both frames, and one saved the wide picture in place of the crop.
+The [S28 guarded repeats](<0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) connected stale pictures to an alternate F31A resize request. The new data path passed a focused MMIO transfer test. A guarded candidate run matched six stock pairs through F30B.
 
 A category that traces the entire path along which one live view (monitoring) frame flows **sensor → capture front end (AIF) → ISP/RC resize → VDF YC pin → VPH ch51 → panel**, from sensor to panel. As input to the long-term "lean stack" (minimize Sony cruft) direction, it judges "how much of imaging can we drive ourselves."
 

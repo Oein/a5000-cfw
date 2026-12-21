@@ -1,4 +1,4 @@
-"""Verify partial and complete RC photo strip transfers through QEMU MMIO.
+"""Verify photo strip transfers and the alternate framing resize through QEMU MMIO.
 
 Usage: python3 -I test_rc_photo.py <qemu-system-arm> <disposable NAND>
 """
@@ -13,6 +13,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('qemu', type=Path)
 parser.add_argument('nand', type=Path, help='disposable NAND image')
 parser.add_argument('--port', type=int, default=46081)
+parser.add_argument('--framing-only', action='store_true',
+                    help='test the alternate S28 resize unit')
 unit = 0xF3880000
 channel_base = unit + 0x1200
 loader = unit + 0x9000
@@ -90,12 +92,46 @@ def job(qtest, words, start_word=0):
         raise RuntimeError(f'RC channels did not complete: {status}')
 
 
+def verify_alternate_framing_resize(qtest):
+    """The firmware can send S28 working-frame strips to F31A."""
+    resize_unit = 0xF31A0000
+    input_channel = resize_unit + 0x1200
+    output_channel = input_channel + 0x80
+    # Two rows of eight pixels, split into two four-pixel strips.
+    pixels = bytes(value for y in range(2) for x in range(8)
+                   for value in (128, 20 * y + x + 1))
+    qtest.write_memory(source, pixels)
+    qtest.write_memory(destination, bytes(len(pixels)))
+    geometry = [0x1000, 0x1000, 0, 0, (4 << 16) | 2, (4 << 16) | 2]
+    input_bus = source - 0x80000000
+    output_bus = destination - 0x80000000
+    next_strip = [
+        1, input_bus + 8, 8, 8, 1,
+        1, output_bus + 8, 8, 8, 1,
+        0, 0, 0, *geometry, *([0] * 11),
+    ]
+    qtest.write_words(resize_unit + 0x2018, geometry)
+    qtest.write_words(resize_unit + 0x9000, next_strip)
+    qtest.write_words(input_channel + 0x20, [input_bus, 8, 8, 1])
+    qtest.write_words(output_channel + 0x20, [output_bus, 8, 8, 1])
+    qtest.write_words(output_channel, [0x2001])
+    qtest.write_words(input_channel, [1])
+    qtest.command('clock_step 10000000')
+    status, = qtest.command(f'readl {resize_unit + 0x1000:#x}')
+    if int(status, 16) & 0x11 != 0x11:
+        raise RuntimeError(f'F31A channels did not complete: {status}')
+    if qtest.read_memory(destination, len(pixels)) != pixels:
+        raise RuntimeError('F31A did not copy both strips')
+    print('PASS F31A completes the first and queued framing strips')
+
+
 def main():
     args = parser.parse_args()
     run = Path(__file__).resolve().parents[1] / 'run.sh'
     env = dict(os.environ, A5K_NAND=str(args.nand.resolve()), A5K_QEMU=str(args.qemu.resolve()))
     with subprocess.Popen(
-        [str(run), '-display', 'none', '-serial', 'none',
+        [str(run), *(('-M', 'ccnr-gray=on') if args.framing_only else ()),
+         '-display', 'none', '-serial', 'none',
          '-accel', 'qtest', '-qtest', f'tcp:127.0.0.1:{args.port},server=on,wait=off',
          '-monitor', 'none'],
         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -103,6 +139,9 @@ def main():
         try:
             with connect(args.port) as connection, connection.makefile('rw') as stream:
                 qtest = Qtest(stream)
+                if args.framing_only:
+                    verify_alternate_framing_resize(qtest)
+                    return
                 unseen = bytes(pitch)
                 qtest.write_memory(source, source_data)
                 job(qtest, 27)
