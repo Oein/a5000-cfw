@@ -26,6 +26,8 @@ encoded the native APL surface and verified the decoded scene in a progressive 1
 played the scene recording to completion with PCM once the native writer received both IDR and P pictures.
 The [changing-scene test](<0007. native-apl-setup-and-completion.md#changing-scene-input>)
 verified predicted pixels when adjacent encoder requests supplied distinct surfaces.
+The [AVCHD 60i field replay](<0005. avchd-encoder-request-and-field-pictures.md#7-scene-input-for-1920--1080-60i>)
+verified both source parities at the native SA0 input and the live LCD during REC.
 
 ## Documents
 | # | Title | Contents |

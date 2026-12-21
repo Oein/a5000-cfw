@@ -55,6 +55,8 @@ verified 90 decoded scene pictures from the native encoder input path.
 verified playback to completion with PCM after the encoder model began reporting IDR and P pictures.
 The [changing-scene test](<movie/0007. native-apl-setup-and-completion.md#changing-scene-input>)
 verified that the model also emits predicted pictures that carry the changed input pixels.
+The [AVCHD 60i field replay](<movie/0005. avchd-encoder-request-and-field-pictures.md#7-scene-input-for-1920--1080-60i>)
+matched the scene at both native encoder field surfaces and on the LCD during recording.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)

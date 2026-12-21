@@ -44,7 +44,8 @@ can run from the host PATH before starting QEMU.
 Movie live-view path. Supply the scene with
 `-global cxd90014-aif.lv-source=file:/path/scene.ppm`. This profile
 uses the native RC, SPICA and APL buffers with an identity model for
-the SPICA filter. [Native Movie scene verification](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#modeled-movie-preview)
+the SPICA filter. It also supplies the AVCHD 1920 × 1080 60i preview
+and the encoder's two field surfaces. [Native Movie scene verification](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#modeled-movie-preview)
 
 For the native 1440 × 1080 MP4 recording profile, add
 `-global cxd90014-sa.x-avc-scene=on` alongside `movie-scene=on`.

@@ -22,36 +22,44 @@ RING = 0x88410000
 SOURCE = 0x88420000
 DESTINATION = 0x9D400000
 WIDTH, HEIGHT, PITCH = 1440, 1080, 1472
+FRAME = (WIDTH, HEIGHT, PITCH)
+FIELD = (1920, 540, 1920)
+BOTTOM = DESTINATION + 0xFD400
 
 
-def submit_rc(qtest, *, gap=False):
+def submit_rc(qtest, geometry=FRAME, *, gap=False):
+    width, rows, _ = geometry
+    split = 0xE90 if geometry == FIELD else width
+
     def strip(control, offset, length):
         words = [0] * 28
         words[5:10] = [control, 0x60000000 + offset, length,
-                       2 * WIDTH - length, HEIGHT - 1]
+                       2 * width - length, rows - 1]
         return struct.pack("<28I", *words)
 
-    offset = WIDTH + 4 if gap else WIDTH
+    offset = split + 4 if gap else split
     qtest.write_memory(SOURCE, bytes(4))
-    qtest.write_memory(SOURCE + 4, strip(0x12803, 0, WIDTH))
-    qtest.write_memory(SOURCE + 0x74, strip(0x10803, offset, 2 * WIDTH - offset))
+    qtest.write_memory(SOURCE + 4, strip(0x12803, 0, split))
+    qtest.write_memory(SOURCE + 0x74, strip(0x10803, offset, 2 * width - offset))
     qtest.write_memory(RING, struct.pack("<8I", SOURCE + 4, 0xF388B000,
                                         RING + 16, 0x1C, SOURCE + 0x74,
                                         0xF388B000, RING, 0x1C))
     qtest.write_words(MDMA, [SOURCE, 0xF3886018, RING, 1, 1])
 
 
-def arm_apl(qtest, selector=2):
-    qtest.write_words(APL + 0x24, [WIDTH, HEIGHT])
+def arm_apl(qtest, geometry=FRAME, destination=DESTINATION, *, selector=2):
+    width, rows, pitch = geometry
+    qtest.write_words(APL + 0x24, [width, rows])
     qtest.write_words(APL + 0x400, [0x60000000 | selector << 24])
-    qtest.write_words(APL + 0x4A4, [DESTINATION - 0x80000000])
-    qtest.write_words(APL + 0x2024, [0, PITCH, HEIGHT])
+    qtest.write_words(APL + 0x4A4, [destination - 0x80000000])
+    qtest.write_words(APL + 0x2024, [0, pitch, rows])
     qtest.write_words(APL + 0x500, [0])
     qtest.write_words(APL + 0x500, [1])
 
 
-def arm_spica(qtest):
-    size = 2 * WIDTH * HEIGHT
+def arm_spica(qtest, geometry=FRAME):
+    width, rows, _ = geometry
+    size = 2 * width * rows
     for offset, control, address, length in (
         (0, 0x10803, 0x60000000, size),
         (0x80, 0x20803, 0x60000000, size),
@@ -98,6 +106,24 @@ def verify(qtest):
     assert qtest.read_memory(sample, len(empty)) == empty, "incomplete replacement RC frame"
 
 
+def verify_fields(qtest):
+    submit_rc(qtest, FIELD)
+    for address, luma in ((DESTINATION, 48), (BOTTOM, 173), (DESTINATION, 48)):
+        qtest.write_memory(address, bytes(8))
+        arm_apl(qtest, FIELD, address)
+        arm_spica(qtest, FIELD)
+        qtest.command("clock_step 10000000")
+        packed = bytes((luma, luma)) + bytes(6)
+        assert qtest.read_memory(address, 8) == packed, (address, luma)
+        assert qtest.read_memory(address + 1920 * 539, 8) == packed
+
+    submit_rc(qtest)
+    arm_apl(qtest)
+    arm_spica(qtest)
+    qtest.command("clock_step 10000000")
+    assert qtest.read_memory(DESTINATION + WIDTH, PITCH - WIDTH) == bytes(PITCH - WIDTH)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("qemu", type=Path)
@@ -109,8 +135,7 @@ def main():
                A5K_QEMU=str(args.qemu.resolve()))
     with tempfile.TemporaryDirectory() as temp:
         scene = Path(temp) / "scene.ppm"
-        scene.write_bytes(b"P6\n2 2\n255\n" + bytes((230, 30, 30, 40, 200, 50,
-                                                     30, 50, 220, 235, 215, 45)))
+        scene.write_bytes(b"P6\n2 1080\n255\n" + bytes([48] * 6 + [173] * 6) * 540)
         cmd = [str(runner), "-M", "movie-scene=on,yc-codec=on,ccnr-gray=off",
                "-global", f"cxd90014-aif.lv-source=file:{scene}", "-display", "none",
                "-serial", "none", "-accel", "qtest", "-qtest",
@@ -120,10 +145,12 @@ def main():
                               stderr=subprocess.DEVNULL) as process:
             try:
                 with connect(args.port) as connection, connection.makefile("rw") as stream:
-                    verify(Qtest(stream))
+                    qtest = Qtest(stream)
+                    verify(qtest)
+                    verify_fields(qtest)
             finally:
                 process.terminate()
-    print("PASS Movie scene publication and RC/APL rejection controls")
+    print("PASS Movie frame and field scene publication and RC/APL rejection controls")
 
 
 if __name__ == "__main__":

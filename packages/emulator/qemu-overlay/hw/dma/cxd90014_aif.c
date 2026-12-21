@@ -99,6 +99,11 @@ typedef struct AifReviewBuffer {
     bool live_ready;
 } AifReviewBuffer;
 
+typedef struct AifMovieGeometry {
+    unsigned width, rows, pitch;
+    bool fields;
+} AifMovieGeometry;
+
 struct AifState {
     SysBusDevice parent_obj;
     MemoryRegion mr;
@@ -144,7 +149,9 @@ struct AifState {
     unsigned movie_strip_at;
     bool movie_source_ready;
     bool movie_source_cached;
-    bool movie_output_cached;
+    const AifMovieGeometry *movie_geometry;
+    unsigned movie_output_cached;
+    unsigned movie_parity;
     uint32_t movie_destination;
     uint8_t *still_luma;        /* the frame the still encoder was fed */
     unsigned still_prefix, still_develop, ccnr_develop;
@@ -392,13 +399,26 @@ static void aif_rgb_pair_yc(const uint8_t a[3], const uint8_t b[3],
 }
 
 enum {
-    MOVIE_WIDTH = 1440,
-    MOVIE_HEIGHT = 1080,
-    MOVIE_YC_PITCH = 2 * MOVIE_WIDTH,
-    MOVIE_YCC_PITCH = 1472,
-    MOVIE_YC_SIZE = MOVIE_YC_PITCH * MOVIE_HEIGHT,
-    MOVIE_YCC_SIZE = MOVIE_YCC_PITCH * MOVIE_HEIGHT,
+    /* The 60i field allocations begin at these offsets in each native slot. */
+    MOVIE_SLOT_SIZE = 0x200000,
+    MOVIE_BOTTOM_OFFSET = 0xfd400,
+    MOVIE_MAX_WIDTH = 1920,
+    MOVIE_FRAME_ROWS = 1080,
 };
+
+static const AifMovieGeometry movie_mp4 = { 1440, MOVIE_FRAME_ROWS, 1472, false };
+static const AifMovieGeometry movie_60i = { MOVIE_MAX_WIDTH, 540, 1920, true };
+
+static const AifMovieGeometry *aif_movie_geometry(unsigned width, unsigned rows)
+{
+    if (width == movie_mp4.width && rows == movie_mp4.rows) {
+        return &movie_mp4;
+    }
+    if (width == movie_60i.width && rows == movie_60i.rows) {
+        return &movie_60i;
+    }
+    return NULL;
+}
 
 /* The native RC output-2 strips cover selector 1 in Cb Y Cr Y pairs.
  * The scene is the modeled sensor source. RC optical processing and
@@ -414,32 +434,46 @@ void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *desc)
     unsigned offset = addr - 0x60000000;
     bool last = ctrl == 0x10803;
 
+    const AifMovieGeometry *geometry = NULL;
+    unsigned pitch = bytes + skip;
+
+    if (bytes <= 2 * MOVIE_MAX_WIDTH && skip <= 2 * MOVIE_MAX_WIDTH &&
+        !(pitch & 1) && rows < MOVIE_FRAME_ROWS) {
+        geometry = aif_movie_geometry(pitch / 2, rows + 1);
+    }
     if (!offset) {
         s->movie_strip_at = 0;
         s->movie_source_ready = false;
+        if (s->movie_geometry != geometry) {
+            s->movie_source_cached = false;
+            s->movie_geometry = geometry;
+        }
     }
     if (s->base != 0xf3881000 || s->lv_mode == LV_NONE ||
         s->lv_mode == LV_SWEEP || (!last && ctrl != 0x12803) ||
-        offset != s->movie_strip_at || offset >= MOVIE_YC_PITCH ||
-        !bytes || ((offset | bytes) & 3) || bytes > MOVIE_YC_PITCH - offset ||
-        skip != MOVIE_YC_PITCH - bytes || rows != MOVIE_HEIGHT - 1 ||
-        last != (offset + bytes == MOVIE_YC_PITCH)) {
+        !geometry || geometry != s->movie_geometry ||
+        offset != s->movie_strip_at || offset >= pitch ||
+        !bytes || ((offset | bytes) & 3) || bytes > pitch - offset ||
+        last != (offset + bytes == pitch)) {
         s->movie_strip_at = UINT_MAX;
         s->movie_source_ready = false;
         return;
     }
     if (!s->movie_yc) {
-        s->movie_yc = g_malloc(MOVIE_YC_SIZE);
+        s->movie_yc = g_malloc(2 * MOVIE_MAX_WIDTH * MOVIE_FRAME_ROWS);
     }
     if (!s->movie_source_cached) {
-        for (unsigned y = 0; y < MOVIE_HEIGHT; y++) {
-            uint8_t *row = s->movie_yc + y * MOVIE_YC_PITCH;
+        /* Keep both source parities so APL can publish either field. */
+        for (unsigned y = 0; y < MOVIE_FRAME_ROWS; y++) {
+            uint8_t *row = s->movie_yc + y * pitch;
 
             for (unsigned x = offset; x < offset + bytes; x += 4) {
                 uint8_t a[3], b[3];
 
-                lv_sample_rgb(s, x / 2, y, MOVIE_WIDTH, MOVIE_HEIGHT, a);
-                lv_sample_rgb(s, x / 2 + 1, y, MOVIE_WIDTH, MOVIE_HEIGHT, b);
+                lv_sample_rgb(s, x / 2, y, geometry->width,
+                              MOVIE_FRAME_ROWS, a);
+                lv_sample_rgb(s, x / 2 + 1, y, geometry->width,
+                              MOVIE_FRAME_ROWS, b);
                 aif_rgb_pair_yc(a, b, row + x);
             }
         }
@@ -1434,13 +1468,22 @@ static void apl_start_write(void *opaque, hwaddr off, uint64_t value,
         const uint32_t output = aif_bus_rd(0xf38504a4);
 
         s->apl_rows = aif_bus_rd(0xf3850028);
-        if (s->movie_rc && aif_bus_rd(0xf3850400) == 0x62000000 &&
-            width == MOVIE_WIDTH && s->apl_rows == MOVIE_HEIGHT &&
-            output >= 0x100000 && output <= 0x20000000 - MOVIE_YCC_SIZE &&
-            !(output & 0x1fffff) &&
-            aif_ycc_output(s, 0xf3852000, MOVIE_YCC_PITCH) &&
-            aif_bus_rd(0xf385202c) == MOVIE_HEIGHT) {
+        const AifMovieGeometry *geometry = aif_movie_geometry(width,
+                                                             s->apl_rows);
+        unsigned offset = output & (MOVIE_SLOT_SIZE - 1);
+
+        if (geometry && s->movie_rc && aif_bus_rd(0xf3850400) == 0x62000000 &&
+            output >= 0x100000 &&
+            output <= 0x20000000 - geometry->pitch * geometry->rows &&
+            (!offset || (geometry->fields && offset == MOVIE_BOTTOM_OFFSET)) &&
+            aif_ycc_output(s, 0xf3852000, geometry->pitch) &&
+            aif_bus_rd(0xf385202c) == geometry->rows) {
+            if (s->movie_geometry != geometry) {
+                s->movie_output_cached = 0;
+                s->movie_geometry = geometry;
+            }
             s->movie_destination = output;
+            s->movie_parity = offset != 0;
             s->apl_start = value;
             return;
         }
@@ -1849,36 +1892,47 @@ static void aif_movie_move(AifState *s)
 static void aif_movie_apl_complete(AifState *s)
 {
     AifState *rc = s->movie_rc;
+    const AifMovieGeometry *geometry = s->movie_geometry;
 
-    if (!rc || !rc->movie_source_ready || R(CH(0)) != 0x10803 ||
-        R(CH(1)) != 0x20803 || R(CH(0) + 0x20) != 0x60000000 ||
-        R(CH(1) + 0x20) != 0x60000000 ||
-        R(CH(0) + 0x24) != MOVIE_YC_SIZE ||
-        R(CH(1) + 0x24) != MOVIE_YC_SIZE) {
-        s->movie_destination = 0;
-        return;
-    }
     if (!s->movie_destination) {
         return;
     }
-    if (!s->movie_packed) {
-        s->movie_packed = g_malloc0(MOVIE_YCC_SIZE);
+    if (!geometry || !rc || !rc->movie_source_ready ||
+        geometry != rc->movie_geometry || R(CH(0)) != 0x10803 ||
+        R(CH(1)) != 0x20803 || R(CH(0) + 0x20) != 0x60000000 ||
+        R(CH(1) + 0x20) != 0x60000000 ||
+        R(CH(0) + 0x24) != 2 * geometry->width * geometry->rows ||
+        R(CH(1) + 0x24) != 2 * geometry->width * geometry->rows) {
+        s->movie_destination = 0;
+        return;
     }
-    if (!s->movie_output_cached) {
-        for (unsigned y = 0; y < MOVIE_HEIGHT; y++) {
-            const uint8_t *in = rc->movie_yc + y * MOVIE_YC_PITCH;
-            uint8_t *out = s->movie_packed + y * MOVIE_YCC_PITCH;
+    if (!s->movie_packed) {
+        s->movie_packed = g_malloc0(MOVIE_MAX_WIDTH * MOVIE_FRAME_ROWS);
+    }
 
-            for (unsigned x = 0; x < MOVIE_WIDTH; x += CXD_YCC_BLOCK) {
+    unsigned bytes = geometry->pitch * geometry->rows;
+    unsigned parity = s->movie_parity;
+    uint8_t *packed = s->movie_packed + parity * bytes;
+
+    if (!(s->movie_output_cached & (1u << parity))) {
+        for (unsigned y = 0; y < geometry->rows; y++) {
+            unsigned row = geometry->fields ? 2 * y + parity : y;
+            const uint8_t *in = rc->movie_yc + row * 2 * geometry->width;
+            uint8_t *out = packed + y * geometry->pitch;
+
+            for (unsigned x = 0; x < geometry->width; x += CXD_YCC_BLOCK) {
                 cxd_ycc_pack(in + 2 * x, out + x);
             }
+            memset(out + geometry->width, 0, geometry->pitch - geometry->width);
         }
-        s->movie_output_cached = rc->movie_source_cached;
+        if (rc->movie_source_cached) {
+            s->movie_output_cached |= 1u << parity;
+        }
     }
     cpu_physical_memory_write(0x80000000ull + s->movie_destination,
-                              s->movie_packed, MOVIE_YCC_SIZE);
-    trace_cxd_aif_inject(s->base, 1, s->movie_destination, MOVIE_YCC_PITCH,
-                         MOVIE_HEIGHT);
+                              packed, bytes);
+    trace_cxd_aif_inject(s->base, 1, s->movie_destination, geometry->pitch,
+                         geometry->rows);
     s->movie_destination = 0;
 }
 
@@ -2104,7 +2158,8 @@ static void aif_reset(DeviceState *dev)
     s->movie_strip_at = UINT_MAX;
     s->movie_source_ready = false;
     s->movie_source_cached = false;
-    s->movie_output_cached = false;
+    s->movie_output_cached = 0;
+    s->movie_geometry = NULL;
     s->movie_destination = 0;
     memset(s->r, 0, sizeof(s->r));
     memset(s->review_buffers, 0, sizeof(s->review_buffers));
