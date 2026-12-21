@@ -27,6 +27,8 @@ docs/
 
 Card CFW and the `im.elf`-free replacement run in QEMU. See the [verification records](docs/verification.md) for tested features and open gaps.
 
+Card CFW passed enrollment, still capture and cold reentry on an 8 GiB FAT32 SDHC card. A matched card with a fragmented settings image was refused before the NAND guard started. [FAT32 verification](docs/RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture)
+
 The replacement restores the same emuNAND session after refusing mechanical OFF while the enrolled FAT32 or exFAT card is away. Reinserting the card restores access after emuNAND verifies its identity and file ownership. The FAT32 replay also verified subsequent still capture.
 
 ## Building
