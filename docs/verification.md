@@ -35,7 +35,8 @@ proves the behavior described for that configuration.
 
 [Track B status](../packages/custom-binary-app/STATUS.md) ·
 [Menu acceptance](RE/menu/0013.%20playback-items-root-cause-and-wiring.md) ·
-[Shooting HUD](RE/display/0016.%20stock-shooting-marks-inventory.md)
+[Shooting HUD](RE/display/0016.%20stock-shooting-marks-inventory.md) ·
+[Scene-driven Auto Review in stock QEMU](RE/emulator/RE_SA_JPEG.md#auto-review-explicit-still-scene)
 
 ### Card CFW
 
