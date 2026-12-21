@@ -11,6 +11,8 @@ The [replacement Gallery replay](<playback/0003. stock-browser-position.md#host-
 
 The [interrupted MP4 replay](<movie/0008. interrupted-mp4-card-return.md>) verified native recovery confirmation on the guarded replacement after the same card returned. The replacement recorded another playable MP4 in that session and preserved NAND through NOHOT suspension and quit.
 
+The [replacement UsbControl Exit probe](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#35-native-usbcontrol-exit-with-no-cable>) found that the native worker and USB descriptors remained live after Exit returned. The cable was disconnected and NAND matched through quit.
+
 The [S28 guarded repeats](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) associated stale pictures with the alternate F31A resize. Its new data path passed a focused MMIO test, and a guarded run matched all 24 decoded JPEGs to the stock references, including a native F31A wide pass.
 
 The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
