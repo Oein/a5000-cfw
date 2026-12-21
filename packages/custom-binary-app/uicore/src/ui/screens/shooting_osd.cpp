@@ -1084,8 +1084,7 @@ private:
             rx -= w + dp(12);
         } else if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
             const bool lastMinute = movie && s.movieRemainSec < 60;
-            if (lastMinute) snprintf(buf, sizeof buf, "0 min");
-            else if (movie) fmtTime(s.movieRemainSec, buf, sizeof buf);
+            if (movie) fmtMovieCapacity(s.movieRemainSec, buf, sizeof buf);
             else snprintf(buf, sizeof buf, "%d", s.shotsRemaining);
             int w = g.textWidth(GF_OSD_24, buf);
             const bool noShots = !movie && s.shotsRemaining == 0;
@@ -1306,6 +1305,13 @@ private:
         if (sec < 0) sec = 0;
         int h = sec / 3600, m = sec / 60 % 60, ss = sec % 60;
         if (h > 0) snprintf(out, n, "%d:%02d:%02d", h, m, ss); else snprintf(out, n, "%d:%02d", m, ss);
+    }
+
+    // The native card capacity label uses whole hours and minutes.
+    static void fmtMovieCapacity(int sec, char *out, int n) {
+        const int minutes = sec / 60;
+        if (minutes < 60) snprintf(out, n, "%d min", minutes);
+        else snprintf(out, n, "%d h %02d min", minutes / 60, minutes % 60);
     }
 
     // W--o--T zoom bar (after a zoom lever press) and NEAR--o--FAR bar (MF / DMF).

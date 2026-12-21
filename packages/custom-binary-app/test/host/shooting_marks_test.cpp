@@ -261,7 +261,7 @@ int main() {
     camera.state.movieRemainSec = 60;
     assert(app.model().refresh());
     screen->draw(canvas, app);
-    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:00"), 48, "1:00", white, true);
+    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1 min"), 48, "1 min", white, true);
 
     const char *lastMinute = "0 min";
     const Color amber = rgb(221, 102, 0);
@@ -286,11 +286,19 @@ int main() {
                 checkLabel(canvas, gfx, GF_OSD_24, elapsedX, 48, elapsed, recRed, true);
         }
     }
-    camera.state.movieRemainSec = 61;
     clock.ms = 1875;
-    assert(app.model().refresh());
-    screen->draw(canvas, app);
-    checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:01"), 48, "1:01", white, true);
+    const struct { int seconds; const char *label; } capacities[] = {
+        {61, "1 min"}, {2255, "37 min"}, {3599, "59 min"},
+        {3600, "1 h 00 min"}, {3661, "1 h 01 min"},
+    };
+    for (const auto &capacity : capacities) {
+        camera.state.movieRemainSec = capacity.seconds;
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        const int x = right - gfx.textWidth(GF_OSD_24, capacity.label);
+        checkLabel(canvas, gfx, GF_OSD_24, x, 48, capacity.label, white, true);
+        checkLabel(canvas, gfx, GF_OSD_24, x - 20 - gfx.textWidth(GF_OSD_24, elapsed), 48, elapsed, recRed, true);
+    }
 
     camera.state = CameraState();
     camera.state.monitorGrid = GRID_DIAGONAL_SQUARE;

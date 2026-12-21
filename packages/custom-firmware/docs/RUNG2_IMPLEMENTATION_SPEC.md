@@ -8176,3 +8176,29 @@ The preboot NAND hash matched at guard-up, suspend and quit.
 All twelve original media files, both FAT copies, both guard
 headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-native-movie-pause/`.
+
+#### 7.49.175 — Movie capacity and elapsed time on the replacement panel
+
+The shooting UI formats remaining capacity in whole hours and minutes
+and retains seconds in the independent recording timer. The host movie
+marks test adds 60/61-second, 37-minute and one-hour-boundary samples.
+It fails on the preceding renderer and passes with the new formatter.
+The previously verified below-one-minute warning stays in the same test.
+
+The ARM UI `40c2a075e765…` and replacement host `28bea7b9…`
+ran on QEMU `8928368` with the established MP4 profile and the
+pre-enrolled FAT32 fixture. Physical shooting-mode controls selected
+Movie P and the native model entered function mode 14. The standby
+panel showed `STBY 37 min`. A physical MOVIE press reached native
+record state 2 and the recording capture displayed `REC 0:01` beside
+the same `37 min`. A second physical MOVIE press reached state 3.
+The settled standby panel matched its pre-recording pixels exactly.
+
+Native STOP published `MAH06492.MP4` and its THM. The 124,702-byte
+MP4 had complete `ftyp`, `uuid`, `mdat` and `moov` boxes. Strict
+decode passed for 90 H.264 frames at 1440 × 1080 and 140 AAC frames.
+The same clean guard admitted physical OFF `7/27/31` and QEMU logged
+the NOHOT DDR drop. NAND matched its initial SHA-256 at guard-up,
+suspend and quit. All twelve existing media, both FAT mirrors,
+both guard headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-movie-capacity-label/`.
