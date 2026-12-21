@@ -115,7 +115,7 @@ verified full UI startup, still capture, timer recall and guarded automatic shut
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.
 The [32 GiB FAT32 Card CFW replay](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified enrollment, native still capture and cold overlay reuse with matching guarded NAND.
 The [128 GiB exFAT Card CFW replay](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture>) verified native capture, cold overlay reuse and clean filesystem checks on the packaged builder's maximum-size profile.
-The [fresh-catalogue replay](<boot/0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) verified native image DB creation and automatic settings resync after the recovery dialog, with the original images preserved.
+The [fresh-catalogue replay](<boot/0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) verified native image DB creation, automatic settings resync and capture after cold boot of the repaired card, with the original images preserved.
 
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.

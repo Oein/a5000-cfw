@@ -19,7 +19,7 @@ verified a marked partial FAT12 update and refusal on the following cold launch.
 The [8 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified enrollment, still capture, cold reentry and rejection of a fragmented settings image.
 The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified 32 KiB clusters, three decoded JPEG/ARW pairs, guarded cold reentry and matching NAND across both NOHOT shutdowns.
 The [128 GiB exFAT release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture>) verified the packaged builder's maximum-size profile with native capture, cold overlay reuse, clean filesystem checks and matching guarded NAND.
-The [fresh-catalogue replay](<0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) confirmed native image DB creation and automatic settings resync on the same guarded 128 GiB session.
+The [fresh-catalogue replay](<0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) confirmed native image DB creation, automatic settings resync and capture after a cold boot of the repaired 128 GiB card.
 
 The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-activity.md>)
 links the native timeout request and UPM's APO off message to a measured
