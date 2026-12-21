@@ -7508,6 +7508,22 @@ and MTP `03` after native suspension and quit, passed read-only fsck,
 and kept identical NAND hashes at all four checkpoints. The wait
 option changes host-side preparation and polling limits only.
 
+The December 21 replay used the shutdown host from the local replacement
+build (`664b6936…` MD5), the archived pre-enrolled exFAT fixture, and the
+tracked UART stager. The native SD readiness check passed with
+`engine_host` running and `im.elf` absent. The continuation returned 0
+with the watcher active, the guard UP, and the custom UI running.
+Physical OFF reached factor-7 NOHOT suspension and QEMU dropped DDR.
+NAND SHA-256 matched before boot, at guard-up, at suspension, and after
+quit. The strict offline reader recovered MTP mode `03` with the
+same guard nonce, and read-only exFAT fsck reported a clean partition.
+
+A separate clone with a flipped byte in the primary exFAT boot region
+returned 1 at strict USB Backup preflight. The original `/setting`
+mount stayed active, the guard and SD release marker were absent, and
+the NAND hash matched after quit. Evidence is in
+`state/recovery/goal100.C5aLTu/`.
+
 #### 7.49.154 — Current replacement enrollment, capture and guarded reentry
 
 The combined ARM host `e3fb2ee1d6834e8221156f90b03cd72b` and
