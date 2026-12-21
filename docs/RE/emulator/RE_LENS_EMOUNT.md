@@ -1503,3 +1503,42 @@ A source for valid phase samples, a positive stock focus target
 and an adjustment-to-position differential remain open. The test
 used read-only tracing on disposable QEMU images. Evidence is in
 `state/recovery/fw-re-s54-phase-source/`.
+
+### S54 field 46 consumers and archived wire coverage
+
+The local LexOptical archive contains directed NEX-7 wire traces
+for the SEL2870, SEL5518Z and Loxia lens. Counting incoming
+frames with block `0x06` at byte 5 produced 106, 281 and 64
+replies respectively. All 451 were 48 bytes. The corresponding
+nonzero block `0x0A` request masks for block `0x06` were all
+`0x3F`, which excludes field `0x46`. The archive's `fullinit.txt`
+contains no directed block `0x06` records. These captures cannot
+supply the 45-byte class-2 adapter payload.
+
+The decoder caller at `av-cam:0x43A55778` reads the decoded
+header through `0x436C15D4`. The getter returns field byte
+0 bits `[7:5]`. If that value changes to 1 and the enable
+argument from the caller's record (`+0x143`) is set, the
+comparison at `0x4372E35C` reaches the handler at `0x43770D58`
+with argument 4. A separate branch at `0x43A55762` tests
+whether the caller's controller state (`+0x11C`) is 3 and
+the header value is 2. A match calls `0x436FAF58`, which
+builds an internal type-5 `0x4045` command with payload
+byte 3 at offset `+8`. These are statically verified paths
+for nonzero header values. Their native trigger conditions
+have no positive replay in the checked-in fixture.
+
+The same caller reads field bytes 6 and 7 through `0x436C15F4`
+and `0x436C1604`. It passes them, a pointer to field byte 8,
+and a fixed length of 32 to `0x43730710`. That function
+returns for byte 6 equal to zero or a byte 6/7 pair matching
+the cached pair. Otherwise `0x43730664` copies the 32-byte
+slice into its frame record. The companion call `0x43A56694`
+immediately returns on this firmware. The copy and command
+branches establish concrete consumers of nonzero field data.
+An actual adapter capture correlated with subject and focus
+position is needed to assign physical meanings to the payload
+and validate an adjustment-to-position result.
+
+The archive scanner and counts are in local recovery
+`fw-re-s54-phase-producer/`.
