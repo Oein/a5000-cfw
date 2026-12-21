@@ -264,10 +264,9 @@ struct CxdSaState {
     bool avc_interlaced_fixture;
     bool avc_scene;
     GBytes *avc_scene_input;
-    GBytes *avc_scene_es;
-    GBytes *avc_scene_black;
     GBytes *avc_scene_group;
     unsigned avc_scene_picture;
+    unsigned avc_scene_group_size;
     SaAvcParams avc_params;         /* of the recorder */
     uint32_t avc_ring_at;           /* its next access unit in the ring */
     bool sa3_install_source_c;
@@ -3138,8 +3137,6 @@ static void sa_reset(DeviceState *dev)
     s->avc_initialized = false;
     s->avc_report_count = 0;
     g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
-    g_clear_pointer(&s->avc_scene_es, g_bytes_unref);
-    g_clear_pointer(&s->avc_scene_black, g_bytes_unref);
     g_clear_pointer(&s->avc_scene_group, g_bytes_unref);
     s->avc_drained = false;
     s->sa3_aac_shared = 0;
@@ -3225,8 +3222,6 @@ static void sa_finalize(Object *obj)
     CxdSaState *s = CXD_SA(obj);
     g_free(s->mosaic);
     g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
-    g_clear_pointer(&s->avc_scene_es, g_bytes_unref);
-    g_clear_pointer(&s->avc_scene_black, g_bytes_unref);
     g_clear_pointer(&s->avc_scene_group, g_bytes_unref);
     sa_avcd_reset(s);
     sa_aacd_reset(s);
