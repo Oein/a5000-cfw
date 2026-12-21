@@ -8094,6 +8094,35 @@ headers and the clear flush marker passed. The offline FAT12
 Backup chain read `010700B1=05000000`.
 Evidence is in `state/recovery/goal-rung2-hdmi-after-card-return/`.
 
+#### 7.49.171 — Move the lever ON before reinserting the same card after refused OFF
+
+The CEC QEMU build `c7f967c5…` and 4K EDID from §7.49.164
+booted disposable copies of the original NAND and pre-enrolled card.
+The replacement host was `28bea7b9…` MD5 and the ARM UI was
+`08871b89…` SHA-256. This UI uses its original startup entry point.
+The lifecycle observations come from the native guard and launcher.
+
+Physical ejection removed the native `mmca10` disk and entered
+`AWAY`. The shutdown worker refused the physical `7/27` OFF
+request. The first post-OFF UART query timed out. A read-only retry
+captured the refusal at 24.344 guest seconds after ejection.
+The next physical lever input was ON while the slot was still empty.
+HMP reported the running VM, no SD medium, a false card switch,
+and SYSCTL detect bit 24 set. The test then inserted the exact
+original backing. By the first post-insertion sample at 31.477 guest
+seconds after ejection, HMP showed the backing with a closed tray,
+the card switch true and detect bit 24 clear.
+
+The native disk was still absent. The original guard nonce kept
+`back=0 vtok=0 vok=0` through its AWAY timeout and entered
+`DETACHED` at guest uptime 352.47 seconds. The display showed
+`CARD DETACHED`. The VM was still running with the original card
+present according to HMP. There was one refused OFF and the test
+issued no second OFF. The original NAND SHA-256 matched at guard-up,
+before quit and after quit, and all twelve original media payloads,
+both FAT copies, both guard headers and the clear flush marker passed.
+Evidence is in `state/recovery/goal-rung2-refusal-prompt-on/`.
+
 #### 7.49.172 — Pause and resume a native MP4 from the replacement Gallery
 
 The combined ARM host `28bea7b91066…` and Gallery UI
