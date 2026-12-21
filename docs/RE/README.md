@@ -49,6 +49,8 @@ records a bounded live recording with no partial file and a playable clip after 
 
 The [stock readiness replay](emulator/RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
 verified the panel and MENU gates and identified a watchdog reset before the first APO could suspend.
+The [recovered stock HOT stills](emulator/RE_EMULATOR_FIDELITY.md#repeated-stock-stills-after-a-factor-7-watchdog-recovery)
+verify three separate post-resume captures after a distinct factor-7 watchdog reset.
 
 The [SD tab trace](emulator/RE_STORAGE_USB.md#22-card-detect-and-write-protect-system-controller-0x10-pa-0xf2915010)
 maps the active-high write-protect pin to the stock SD driver's refusal of writes and erases.

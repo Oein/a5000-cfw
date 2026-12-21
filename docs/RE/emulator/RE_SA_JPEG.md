@@ -859,6 +859,13 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    failure remains unexplained. Artifacts are in
    `packages/emulator/state/recovery/auto-review-untraced-repeat/`.
 
+   The [current-overlay physical lever replay](RE_EMULATOR_FIDELITY.md#repeated-stock-stills-after-a-factor-7-watchdog-recovery)
+   observed a watchdog reset during the first factor-7 shutdown.
+   After the replacement guest had suspended, three further
+   HOT resumes each saved new matching still pairs. The first
+   failure occurred before suspend and no post-HOT shutter
+   verdict is inferred for the original boot.
+
    The regression runner now snapshots the card inventory
    before shutter and requires each new JPEG and ARW to
    have the same directory and stem. New pairs must

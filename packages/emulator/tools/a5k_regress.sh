@@ -144,25 +144,41 @@ finish(){
   echo "a5k_regress: $FAIL failed check(s), runtime $(el) s"
   exit "$FAIL"
 }
-# Wait until the shooting screen shows the remaining-shots counter (white digits next to the
-# card icon; "NO CARD" and the "----" placeholder are orange).  A shutter press before that is
-# refused by the stock firmware and never retried.  Prints the seconds waited.
+# Require two settled shooting frames with a remaining-shots counter and exposure row.
+# A lit PLAY frame can put white pixels in the counter area too.
 card_ready(){
-  local t=$(date +%s) path="$W/card_ready.ppm"
+  local t=$(date +%s) path="$W/card_ready.ppm" panel now last_good=0
   while :; do
     rm -f -- "$path"
-    mon "screendump $path" >/dev/null
-    if python3 -I - "$path" 2>/dev/null <<'PYCARD'
-import pathlib, sys
+    if panel=$(mon 'info status' 'xp /1wx 0x83dc70fc' 'xp /1wx 0xf3440144' \
+                   'xp /1wx 0xf344122c' "screendump \"$path\"") &&
+       python3 -I - "$path" "$panel" 2>/dev/null <<'PYCARD'
+import pathlib, re, sys
+monitor = sys.argv[2].replace("\r", "")
+words = {int(addr, 16): int(value, 16) for addr, value in
+         re.findall(r"^([0-9a-f]+):\s+(0x[0-9a-f]+)\b", monitor, re.M | re.I)}
+mode = words.get(0xF3440144, 0)
+assert "VM status: running" in monitor and words.get(0x83DC70FC) == 2
+assert mode >> 24 == 1 and mode & 1 and words.get(0xF344122C) == 515
 head, size, _, px = pathlib.Path(sys.argv[1]).read_bytes().split(b"\n", 3)
 w, h = map(int, size.split())
-assert (w, h) == (640, 480) and len(px) == w * h * 3
-lit = sum(min(px[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 200
-          for y in range(36) for x in range(60, 240))
-raise SystemExit(lit <= 500)
+assert head == b"P6" and (w, h) == (640, 480) and len(px) == w * h * 3
+
+def white(x0, x1, y0, y1):
+    return sum(min(px[(y * w + x) * 3:(y * w + x) * 3 + 3]) > 200
+               for y in range(y0, y1) for x in range(x0, x1))
+
+raise SystemExit(white(60, 240, 0, 36) <= 500 or white(40, 600, 425, 479) <= 500)
 PYCARD
-    then echo $(( $(date +%s) - t )); return 0; fi
-    [ $(( $(date +%s) - t )) -ge "$1" ] && { echo $(( $(date +%s) - t )); return 1; }
+    then
+      now=$(date +%s)
+      if (( last_good && now - last_good >= 5 )); then echo $((now - t)); return 0; fi
+      (( last_good )) || last_good=$now
+    else
+      last_good=0
+    fi
+    now=$(date +%s)
+    [ $((now - t)) -ge "$1" ] && { echo $((now - t)); return 1; }
     sleep 1
   done
 }
@@ -187,6 +203,9 @@ shell_diag(){
   elif (( F & 0x20 )); then echo "  => TX FIFO full: output stalled (printk under port lock?)"
   else echo "  => UART looks open and idle"; fi
   python3 -I "$E/tools/klog.py" $MONP 2>/dev/null | tail -6 | sed 's/^/  klog: /'
+}
+check_end_shell(){
+  T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || { bad "end: shell dead"; shell_diag end; }
 }
 # JPGs in DCIM/*MSDCF of the SD image (host side; QEMU writes the image file through):
 # Prints counts, JPEG details, and (with a baseline) the new pair counts.
@@ -518,9 +537,12 @@ if [ $CAP = 1 ]; then
   fi
   awake "the shutter"
   if waited=$(card_ready 120); then
-    echo "[$(el)s] card: shots counter shown ${waited}s after the last card step"
+    echo "[$(el)s] capture: shooting ready ${waited}s after the last card step"
   else
-    bad "capture: card not recognised (no shots counter in ${waited}s)"; frame card_not_ready >/dev/null
+    bad "capture readiness: no settled shooting frame in ${waited}s; shutter skipped"
+    frame card_not_ready >/dev/null
+    check_end_shell
+    finish
   fi
   key half 300 6
   key full 800 2; t=$(date +%s); j1=$j0   # S1 then S2: a shorter press ends before AF releases
@@ -594,5 +616,5 @@ print(f"{sum(v > 8 for v in data[1::2]) / 1920:.2f}")
   key half 300 8
 fi
 
-T=15 gsh 'echo SHOK' | grep -q SHOK && ok "end: shell alive" || { bad "end: shell dead"; shell_diag end; }
+check_end_shell
 finish

@@ -37,6 +37,7 @@ saved a pair and suspended on both APL routes.
 The [stock readiness replay](RE_EMULATOR_FIDELITY.md#stock-readiness-replay-with-an-extended-panel-timeout)
 verified both MENU transitions and traced the original guest's continuity failure to a watchdog reset before the first APO could suspend.
 A focused repeat recorded 388 watchdog feeds during native power-off preparation and passed the HOT continuity check. [Watchdog and timer trace](RE_EMULATOR_FIDELITY.md#stock-apo-with-watchdog-and-timer-tracing)
+The current-overlay stock replay saved stills after each of three physical HOT resumes in the recovered epoch, following a separate factor-7 watchdog reset. [Physical lever and capture replay](RE_EMULATOR_FIDELITY.md#repeated-stock-stills-after-a-factor-7-watchdog-recovery)
 
 ## av-cam engine, sub-micro and interrupts
 | Report | One-line status |

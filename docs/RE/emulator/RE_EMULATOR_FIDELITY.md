@@ -1115,6 +1115,58 @@ virtual clock. The earlier pre-suspend expiry did not recur,
 and its cause remains unresolved. Local logs are under
 `emulator-re-wdt-focus/`.
 
+#### Repeated stock stills after a factor-7 watchdog recovery
+
+The public emulator overlay at `d736ec2` was relinked with
+the published QEMU 10.1 patch. The executable SHA-256 was
+`ad400c915d804e85952ea61503115c18a59aefeefde97e79784dc1a95a733e77`.
+The stock M fixture used deterministic SMP, the electronic
+kit lens and a continuously inserted indexed FAT32 RAW+JPEG
+card. It waited for two fresh shooting frames and mounted
+media before each physical half/full press. No USB session
+or card reinsert was used.
+
+Cold capture saved two matching pairs. After the files had
+settled and the card sync returned, the physical OFF yielded
+native factor 7 and the sub-micro acknowledged the firmware's
+power-off request. The watchdog expired before QEMU entered suspend.
+The first run detected the reset 20 host seconds after the
+OFF input and recorded another cold loader and kernel. No HOT
+or subsequent shutter was attempted in the original epoch.
+
+The same QEMU process kept the lever OFF through that reset.
+The second cold epoch sent another native factor-7 request and
+suspended with `sus_error=0` and DDR retained. The tail after
+enabling timer tracing had 574 logged CPU0 timer matches and
+574 corresponding watchdog feed writes, with no expiry. The
+first failed ACK window had no timer trace and the later
+successful feed sequence does not identify its missing edge.
+
+Physical ON of the recovered epoch entered `0x800523cc` and
+advanced retained guest jiffies by 16,350 before the first
+capture. That HOT and two further factor-7 physical lever
+resumes saved respectively two, two and three JPEG/ARW pairs.
+The last two resumes continued the same boot ID and advanced
+uptime from 335.26 to 377.61 seconds and 446.40 to 472.79
+seconds. All four shutter phases sampled active-low S1 and
+S2 in firmware GPIO reads, produced fresh rising CA S2REQ
+from 0, and reached SA0 5456 × 3064 primary encodes. The
+native final lever reached factor-7 suspension with DDR
+retained and QEMU quit through the monitor. All nine saved
+JPEG/ARW pairs decoded at 5456 × 3064 and 5504 × 3656
+respectively. Both FAT32 copies and the eight seeded files
+were preserved.
+
+The regression capture gate now verifies Mode 2, a running
+guest, the 516-row shooting plane and two fresh frames with
+the remaining-shot count and exposure row. The earlier
+white-pixel count alone admitted archived PLAY frames. A host
+replay rejected PLAY, review, boot, missing and truncated
+frames; the readiness timeout reached the final shell check
+without sending a shutter or playback key. See
+`goal-emure-hot-still-current/` in recovery for per-wake
+inventory, board and GPIO/CA/SA traces, and the host gate replay.
+
 ## 20. Live-view OPD results and exposure limits (2026-12-15)
 
 Built inner WIP `6a37955` in a separate checkout. Each run cold-booted a fresh copy of the same clean
