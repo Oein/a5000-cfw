@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Build an emulator SD-card image carrying the card-CFW payload: emuNAND + custom UI (docs/RE/boot/0020, 0022).
 
-    mkcard.py OUT.img [--size-gib 4] [--build DIR] [--launch FILE] [--damage MODE[,MODE..]]
+    mkcard.py OUT.img [--filesystem {fat32,exfat}] [--size-gib N] [--build DIR]
+                      [--launch FILE] [--damage MODE[,MODE..]]
                       [--ui-so FILE] [--ui-inject FILE] [--no-ui] [--assets DIR] [--no-assets]
                       [--resync-so FILE] [--no-resync] [--usbx FILE] [--no-usbx] [--usbx-key FILE]
     mkcard.py --damage-existing MODE IMG          (damage the payload of an existing card)
 
-Card = MBR + FAT32 (packages/emulator/tools/mksd.py layout: SDHC, 32 KiB clusters), which is
-what the emulated camera's own media stack mounts at /android/mnt/sdcard (FuFsys). The real
-camera card is exFAT and is prepared on the camera itself (see launcher/README.md); the
-launcher and `a5kstore resolve` handle both.
+The default image is 4 GiB MBR + FAT32 (32 KiB clusters). The optional exFAT
+emulator image defaults to 64 GiB and uses mkfs.exfat for its boot region and
+metadata. FuFsys mounts both layouts at /android/mnt/sdcard.
 
 Layout (8.3 names, upper case, short entries only):
     A5K/EMUNAND.BIN   physical page store, contiguous, >= 1,179,656 sectors; sector 0 carries
@@ -39,7 +39,8 @@ EMUNAND.KO md5 in MD5SUMS), uibad (one byte of A5KUI.SO flipped on the card, MD5
 good sum). --damage-existing supports emuhdr and lovlhdr (corrupt the overlay header's
 self-LBA) on an already-used card, keeping the rest of its contents.
 """
-import argparse, hashlib, importlib.util, os, struct, sys
+import argparse, hashlib, importlib.util, os, struct, subprocess, sys, tempfile
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 EMUNAND = os.path.dirname(HERE)
@@ -50,11 +51,14 @@ DATE = ((2026 - 1980) << 9) | (12 << 5) | 12
 EOC = 0x0FFFFFFF
 
 
-def load_mksd():
-    p = os.path.join(REPO, 'packages', 'emulator', 'tools', 'mksd.py')
-    spec = importlib.util.spec_from_file_location('mksd', p)
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     return m
+
+
+def load_mksd():
+    return load_module('mksd', os.path.join(REPO, 'packages', 'emulator', 'tools', 'mksd.py'))
 
 
 class Fat32:
@@ -123,6 +127,32 @@ class Fat32:
                 raise RuntimeError('directory full (no growth implemented)')
             c = n
 
+    def mkdir(self, parent, name, nt=0):
+        c = self.alloc_run(1)[0]
+        self.chain([c])
+        self.wr(self.lba(c) * 512, b'\0' * self.cb)
+        self.wr(self.lba(c) * 512, self.entry(b'.          ', 0x10, c, 0) +
+                self.entry(b'..         ', 0x10, 0 if parent == self.root else parent, 0))
+        self.add_entry(parent, self.entry(n83(name), 0x10, c, 0, nt))
+        return c
+
+    def add_file(self, parent, name, size, data, runs=None, nt=0):
+        ncl = max(1, -(-size // self.cb))
+        if runs is None:
+            clusters = self.alloc_run(ncl)
+        else:                                  # two runs, one free gap
+            first = self.alloc_run(ncl // 2)
+            gap = first[-1] + 2
+            clusters = first + list(range(gap, gap + ncl - len(first)))
+        self.chain(clusters)
+        if data is not None:
+            for i, c in enumerate(clusters):
+                chunk = data[i * self.cb:(i + 1) * self.cb]
+                if chunk:
+                    self.wr(self.lba(c) * 512, chunk.ljust(self.cb, b'\0'))
+        self.add_entry(parent, self.entry(n83(name), 0x20, clusters[0], size, nt))
+        return self.lba(clusters[0]), 1 + sum(b != a + 1 for a, b in zip(clusters, clusters[1:]))
+
     def finish(self):
         for s in (self.part + 1, self.part + 7):        # FSInfo: free count / next free unknown
             fsi = bytearray(self.rd(s * 512, 512))
@@ -137,37 +167,14 @@ def n83(name):
     return (b.ljust(8) + e.ljust(3)).encode()
 
 
-def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None, usbx=None, usbx_key=None):
-    mksd = load_mksd()
-    mksd.mksd(out, gib, 'A5KCARD')
-    fs = Fat32(out)
-
-    def mkdir(parent, name, nt=0):
-        c = fs.alloc_run(1)[0]; fs.chain([c])
-        fs.wr(fs.lba(c) * 512, b'\0' * fs.cb)
-        fs.wr(fs.lba(c) * 512, fs.entry(b'.          ', 0x10, c, 0) +
-              fs.entry(b'..         ', 0x10, 0 if parent == fs.root else parent, 0))
-        fs.add_entry(parent, fs.entry(n83(name), 0x10, c, 0, nt))
-        return c
-    d = mkdir(fs.root, 'A5K')
+def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key):
+    d = fs.mkdir(fs.root, 'A5K')
     report = {}
 
     def add_file(name, size, data=None, runs=None, parent=None, nt=0):
-        ncl = max(1, -(-size // fs.cb))
-        if runs is None:
-            cl = fs.alloc_run(ncl)
-        else:                                            # explicit fragmentation: two runs, one free gap
-            a = fs.alloc_run(ncl // 2); gap = a[-1] + 2
-            cl = a + list(range(gap, gap + ncl - len(a)))
-        fs.chain(cl)
-        if data is not None:
-            for i, c in enumerate(cl):
-                chunk = data[i * fs.cb:(i + 1) * fs.cb]
-                if chunk:
-                    fs.wr(fs.lba(c) * 512, chunk.ljust(fs.cb, b'\0'))
-        fs.add_entry(d if parent is None else parent, fs.entry(n83(name), 0x20, cl[0], size, nt))
-        report[name] = (fs.lba(cl[0]), size // 512, cl)
-        return fs.lba(cl[0])
+        lba, run_count = fs.add_file(d if parent is None else parent, name, size, data, runs, nt)
+        report[name] = (lba, size // 512, run_count)
+        return lba
 
     # big files first, so they sit in one contiguous run each
     emu_sect = -(-NEED_SECT * 512 // fs.cb) * fs.cb // 512
@@ -209,7 +216,7 @@ def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inj
         assert 16 <= len(k.rstrip(b'\r\n')) <= 64, 'USBX.KEY must be 16..64 bytes'
         add_file('USBX.KEY', len(k), k)
     if ui and assets:
-        ad = mkdir(d, 'ASSETS', nt=0x08)                  # shows as "assets" (the UI looks there)
+        ad = fs.mkdir(d, 'ASSETS', nt=0x08)   # FAT32 case flags; exFAT stores uppercase
         for fn in sorted(os.listdir(assets)):
             if not fn.endswith('.bin'):
                 continue
@@ -220,8 +227,32 @@ def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inj
                 alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
                 add_file(alias, len(data), data, parent=ad)
     fs.finish()
-    for k, (lba, sect, cl) in report.items():
-        runs = 1 + sum(1 for a, b in zip(cl, cl[1:]) if b != a + 1)
+    return report, sums
+
+
+def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None,
+          usbx=None, usbx_key=None, filesystem="fat32"):
+    payload = (bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key)
+    if filesystem == "exfat":
+        if "fragment" in damage:
+            raise ValueError("fragment damage is available for FAT32 images")
+        output = Path(out)
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(f"exFAT output already exists: {output}")
+        exfat = load_module('mkcard_exfat', os.path.join(HERE, 'mkcard_exfat.py'))
+        with tempfile.TemporaryDirectory(dir=output.parent, prefix='.mkcard-') as temp:
+            image = Path(temp) / 'card.img'
+            exfat.format_disk(image, gib)
+            with image.open('r+b') as file:
+                report, sums = pack(exfat.ExFat(file), *payload)
+            os.link(image, output)
+    else:
+        load_mksd().mksd(out, gib, 'A5KCARD')
+        fs = Fat32(out)
+        with fs.f:
+            report, sums = pack(fs, *payload)
+
+    for k, (lba, sect, runs) in report.items():
         print('%-12s lba=%-8d sectors=%-8d runs=%d' % (k, lba, sect, runs))
     for line in sums:
         print('md5 ' + line.rstrip())
@@ -262,7 +293,8 @@ def damage_existing(mode, img):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('out', nargs='?')
-    ap.add_argument('--size-gib', type=int, default=4)
+    ap.add_argument('--filesystem', choices=('fat32', 'exfat'), default='fat32')
+    ap.add_argument('--size-gib', type=int, help='size in GiB (default: 4 for FAT32, 64 for exFAT)')
     ap.add_argument('--build', default=os.path.join(EMUNAND, 'build'))
     ap.add_argument('--launch', default=os.path.join(HERE, 'LAUNCH.SH'))
     ap.add_argument('--damage', default='')
@@ -276,7 +308,8 @@ if __name__ == '__main__':
     ap.add_argument('--usbx-key', help='file with the USB channel secret -> A5K/USBX.KEY')
     ap.add_argument('--assets', default=os.path.join(EMUNAND, '..', 'uicore', 'build', 'assets'))
     ap.add_argument('--no-assets', action='store_true')
-    ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'))
+    ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'),
+                    help='damage an existing FAT32 image')
     a = ap.parse_args()
     if a.damage_existing:
         damage_existing(*a.damage_existing); sys.exit(0)
@@ -290,4 +323,9 @@ if __name__ == '__main__':
     resync = None if a.no_resync else a.resync_so
     assets = None if (a.no_assets or not os.path.isdir(a.assets)) else a.assets
     usbx = None if (a.no_usbx or not os.path.isfile(a.usbx)) else a.usbx
-    build(a.out, a.size_gib, a.build, a.launch, dm, ui, assets, resync, a.ui_inject, usbx, a.usbx_key)
+    gib = a.size_gib if a.size_gib is not None else (64 if a.filesystem == 'exfat' else 4)
+    try:
+        build(a.out, gib, a.build, a.launch, dm, ui, assets, resync, a.ui_inject, usbx,
+              a.usbx_key, filesystem=a.filesystem)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        ap.error(str(error))

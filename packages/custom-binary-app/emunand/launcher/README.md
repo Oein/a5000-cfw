@@ -307,12 +307,17 @@ already been used. Boot it with `A5K_SD=OUT.img`. The emulated camera's own medi
 at `/android/mnt/sdcard` (`fuse.FuFsys`). The whole disk is `/dev/mmca` (250:10, `mmca10`) and
 partition 1 is `/dev/mmca1`, starting at LBA 8192.
 
-For the verified 64 GiB exFAT fixture, store the optional UI
-asset directory as uppercase `A5K/ASSETS`, with the packaged
-8.3 filenames inside it. FuFsys exposed that directory and
-the release UI loaded its fonts and icons. A directory stored
-as lowercase `assets` on the matched fixture was hidden by
-FuFsys, so the UI used its built-in font.
+Run `mkcard.py OUT.img --filesystem exfat` to build a sparse 64 GiB SDXC
+image with the same payload options. This requires `mkfs.exfat` (exfatprogs)
+and a destination filesystem that supports sparse extent discovery and hard
+links. The output path must be new. The partition starts at LBA 32768 and uses
+128 KiB clusters. Use `--size-gib` to choose a different capacity, up to 128 GiB.
+Fragmentation damage and `--damage-existing` require FAT32.
+
+On exFAT the builder stores the optional UI assets under uppercase
+`A5K/ASSETS` with their packaged 8.3 filenames. FuFsys exposed that layout
+and the release UI loaded its fonts and icons. FuFsys hid the corresponding
+directory named lowercase `assets` in the matched fixture.
 [exFAT acceptance](<../../../../docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 
 ## Real camera: what differs
