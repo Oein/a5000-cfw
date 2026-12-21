@@ -65,6 +65,9 @@ compares the live On and Off states on stock and guarded CFW in still P.
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
 
+The [S39 Auto Review owner trace](emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership)
+measures the RC completion and panel handback for both live-view banks.
+
 The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emulator.md>) tracks the
 stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)
 measures the stock exposure response to synthetic statistics. The [RTC report](emulator/RE_RTC.md#10-reapplying-the-cards-area-offset-and-summer-time-after-backup-reload)

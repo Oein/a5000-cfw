@@ -692,6 +692,45 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    control `0x52803`, while the current review clear path expects
    `0x2803`. See `goal-s39-review-scene/{gray,color}/` in recovery.
 
+   <a id="auto-review-rc-completion-and-vph-ownership"></a>
+
+   A passive stock replay logged RC completion and the VPH ch51
+   start and pixel read on the same virtual clock. The 516-row
+   RC producer used busy mask 9, input `0x52803` at the IIB
+   address `0x60000000`, and input width `0xD80`. Output control
+   `3` used 1024 bytes, skip 128 and no outer loops. One bank's
+   first same-bank RC completion preceded its committed 516-row
+   VPH start by 9.794 seconds. The panel still read 576-row review
+   on another bank in that interval. On a second bank the committed
+   516-row VPH start preceded its first matching RC completion by
+   15.916 ms. Both subsequent 516-row reads saw the old review
+   sample words. The first bank also showed a transient 516-row
+   value during setup, 0.520 ms before the first 576-row start.
+
+   The ordinary 516-row YC pin carries a 24-bit frame number. VDF
+   `4367ECD8..4367ED00` checks it against the SYSV frame count
+   before committing the live frame. The review renderer has a
+   separate captured-YC handle. Shared DRAM addresses therefore
+   do not establish frame identity. The generic AIF driver writes
+   geometry at `43896410`, `43896420`, `438964FE` and `43896502`
+   before asserting the start bit at `438965A0`. The observed
+   completion orders leave the 516-row buffer handback open.
+
+   The same replay observed a distinct unhandled 576-row one-shot
+   review job. Its source used input `0x52803`, width `0xAA8`,
+   1242 input lines and zero input skip. Output `0x10003` selected
+   1024 bytes with skip 128 for 576 lines. Native RC completion
+   had mask 9 and zero outer offsets and counts. Two earlier
+   `0x2803` review jobs delivered the packed PPM scene. The new
+   bank stayed zero across the `0x52803` completion and the LCD
+   read that followed. Its 32 sampled pixels differed from the
+   saved MPF by up to 197. All three JPEG/ARW pairs decoded,
+   all eight seed files and both FAT32 copies matched, and the
+   camera natively suspended through factor 7. The observer build
+   had SHA-256
+   `4a66b5823f719d882d883f90fffb4cae250a613c5d049b18a507ffd7b0c6bc76`.
+   See `goal-s39-review-timeline/color/` in recovery.
+
    The broader `66ac86f` three-wake regression passed boot,
    menu input, all HOT resumes, timer restoration, MTP, and
    SD removal/reinsertion. Its shutter attempt after those
