@@ -189,7 +189,7 @@
 <text x="28" y="1603" fill="#d29922" font-size="12">Open verification</text>
 <text x="181" y="1603" fill="#e6edf3" font-size="12">Full stock-menu parity · writable USB export · still effects · scene video · flash illumination · AF/AE</text>
 <text x="28" y="1624" fill="#d29922" font-size="12">Replacement CFW</text>
-<text x="181" y="1624" fill="#e6edf3" font-size="12">FAT32/exFAT guard · rejected power-off warning · cold time zone · HDMI playback · panorama</text>
+<text x="181" y="1624" fill="#e6edf3" font-size="12">FAT32/exFAT guard · rejected power-off warning · cold Creative Style · MP4 save · HDMI playback</text>
 <text x="181" y="1641" fill="#8b949e" font-size="11">Evidence: boot/0029–30 · display/0016 · input/0005 · sensor/0001 · movie/0007 · replacement spec</text>
 <text x="28" y="1655" fill="#8b949e" font-size="11">Top constraint across all work: zero brick risk (no flash writes; emulator-first; volatile SDCom path).</text>
 <rect x="28" y="1660" width="12" height="12" rx="3" fill="#3fb950"/>

@@ -58,13 +58,15 @@ proves the behavior described for that configuration.
 | --- | --- | --- | --- |
 | Native boot | 5/6 | Independent native entry, first enrollment, guard continuation, cold reentry, shooting UI | Complete stock boot behavior parity |
 | SD guard | 5/6 | FAT32 startup, exFAT startup, malformed exFAT rejection, same-card verification, clean guard shutdown | Full filesystem and interruption matrix |
-| Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, Creative Style readback and restore | Full replacement settings matrix |
+| Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
-| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 save, playback across HDMI attach, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
+| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop, playback across HDMI attach, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
 | Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake, verified return before OFF, rejected OFF status | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb resource registration and exit | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
 [Replacement implementation record](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md) ·
+[Cold Creative Style recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749167--preserve-native-creative-style-axes-across-a-cold-boot) ·
+[MP4 publication](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749168--mp4-file-publication-in-a-bounded-recording-window) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20)
 
 ## Verified status · 2026-12-18
