@@ -18,7 +18,7 @@ Status: **statically confirmed** (cross-checked against the `packages/data/re/id
 | **Version** `SetupVersion` | Read-only view `ViewVersionNumberToInstance` (viewUnified6) | Displays firmware/lens version strings | ✅ View launch (read) | **New (here)** + menu/0003 |
 | **Certification logo** `CertificationLogo` | Read-only view `view/CERTIFICATIONLOGO` (viewUnified6) | Displays regulatory certification icons | ✅ View launch (read) | **New (here)** + menu/0003 |
 | **Image DB recovery** `MemoryCardRecoverImageDB` | Execution view `view/MANUALREPAIR`/`AUTOREPAIR` (viewUnified8) | Rewrites the SD image DB (.MDB, etc.) (originals preserved) | 🔶 View launch (long-running, no auto-execution) | menu/0003 (path) + here (mechanism) |
-| **Media info display** `MemoryCardDisplayCardSpace` | Read-only view | Displays SD remaining capacity | ✅ View launch (read) | **New (here)** |
+| **Media info display** `MemoryCardDisplayCardSpace` | Read-only view | Shows separate estimates of remaining stills and movie time | ✅ View launch (read) | [Verified native counters](<0001. maintenance-and-misc.md#native-still-and-movie-counters>) |
 | PAL/NTSC `SettingSetupNtscPalSEL` | Persistent + reboot | TV format switch | ⚠️ Via stock view recommended (Tier B) | menu/0004 (native-only) |
 | USB connection/LUN, HDMI resolution/control | Persistent toggle/view | — | ✅ Stock view/toggle | menu/0003·0004, connectivity |
 
