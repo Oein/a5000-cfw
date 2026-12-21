@@ -59,6 +59,9 @@ verify the aligned exposure tracks and the display behavior when lens bounds are
 The [Manual BULB replay](<display/0016. stock-shooting-marks-inventory.md#14-bulb-in-manual-exposure>)
 verifies a matching saved JPEG/ARW pair and the return to 30 seconds on stock and guarded CFW.
 
+The [SteadyShot HUD replay](<display/0016. stock-shooting-marks-inventory.md#15-steadyshot-on-and-off-while-shooting>)
+compares the live On and Off states on stock and guarded CFW in still P.
+
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
 
