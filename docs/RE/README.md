@@ -50,6 +50,8 @@ The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-s
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)
 traces the RC setup writes and the separate DRAM output's IRQ 40 dispatch.
+The [one-frame DMA diagnostic](emulator/RE_MOVIE_STANDBY.md#619-one-frame-movie-rc-dma-diagnostic)
+reached the final strip of the stock RC list while the Movie preview remained black.
 The [HDMI AF-S replay](<focus/0004. af-c-focus-areas-dmf-and-ae-lock.md#135-af-s-focus-marks-on-hdmi>)
 matched stock and guarded lock masks on both external HDMI and LCD.
 The [HDMI Resolution replay](emulator/RE_HDMI.md#9-hdmi-resolution-output-in-stock-and-card-cfw-s86)

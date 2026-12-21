@@ -834,3 +834,34 @@ contract around the mode, while the RC hardware's request
 assertion, request consumption and interstrip ready transition
 remain unobserved. The warm run reached native suspend. Artifacts are in
 `packages/emulator/state/recovery/goal-movie-rc-request/`.
+
+### 6.19 One-frame Movie RC DMA diagnostic
+
+A separate QEMU build added a diagnostic option for the observed
+RC list. The ordinary model caps each synchronous list at 65
+copies. The diagnostic recognizes the Movie RC list's initial
+register write and follows it through the output-2 descriptor
+whose continuation bit is clear. The existing completion signal
+still fires when the synchronous copy loop stops. The experiment
+does not model peripheral request pacing or RC pixel data.
+
+QTest used a synthetic list with a second-frame sentinel. The
+diagnostic reached the marked end and left the next link intact
+without copying the sentinel. With the option off, the same
+list hit the 65-copy cap. An ordinary DMA list hit the same cap
+with either option value.
+
+Two stock replays used the same diagnostic binary `cc701d661b40…`,
+with the option off in the control. The 28 bracketed Movie P bursts
+in each run completed 65 descriptors and 15 strips in the control,
+and 94 descriptors and 23 strips with the option on. With the option
+on, stock reached output address `0x60000B10` with control `0x10803`,
+width `0x30` and 1080 rows. The live next link addressed the other
+frame's head. The still P scene matched its input in both runs.
+The Movie P captures were byte-identical between runs and the scene
+remained black. Both reached stock suspension and preserved the full
+SD image hash. This isolates descriptor truncation from the remaining
+transfer of image data through RC, SPICA and APL.
+The local patch, QTest, replay driver and traces are in
+`state/recovery/movie-scene-mdma.rNkZ1w/` and
+`state/recovery/movie-scene-mdma-control.TO6Zzm/`.
