@@ -8050,3 +8050,38 @@ on the healthy frame. NAND matched at guard-up, before quit and
 after quit. All twelve existing media payloads, both FAT mirrors,
 both guard headers and the clear flush marker passed. Evidence is
 in `state/recovery/goal-rung2-card-disp-alerts/`.
+
+#### 7.49.172 — Pause and resume a native MP4 from the replacement Gallery
+
+The combined ARM host `28bea7b91066…` and Gallery UI
+`932f80e3a9b7…` used the tracked pre-enrolled FAT32 continuation
+on QEMU `8928368` with the established Movie decoder profile.
+HDMI and USB were disconnected. The seed held the original
+`MAH06491.MP4` used in §7.49.151. Its 105 AVC frames and
+164 AAC frames decoded without errors. The video was 1440 × 1080
+and 3.5035 seconds long.
+
+Physical PLAY and OK opened the selected custom Gallery item and
+handed off to native file `101-6491`. Physical OK started the
+clip. A second OK showed the native pause state with the Play
+action, and the center video crop stayed byte-identical in eight
+samples over 6.03 host seconds. Another physical OK resumed
+marker motion. With no further transport input, the panel
+returned to the native Play view for the same clip.
+
+A second pass paused after the native time counter showed
+`0:00:01`. Eight captures over 5.70 host seconds held the same
+video crop and the same slider position at x=192 on the
+640 × 480 panel. After OK, the active playback slider started
+at x=192, reached x=353, and the native time counter reached
+`0:00:02`. The resumed video showed marker motion. After
+the clip ended, the full panel matched the pre-play capture
+byte for byte, including the Play control, duration and file
+number. The measured position comes from the native panel.
+
+The guard stayed clean with the same nonce and an active
+watcher. The physical lever suspended QEMU through NOHOT.
+The preboot NAND hash matched at guard-up, suspend and quit.
+All twelve original media files, both FAT copies, both guard
+headers and the clear flush marker passed. Evidence is in
+`state/recovery/goal-rung2-native-movie-pause/`.
