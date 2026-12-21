@@ -80,6 +80,8 @@ proves the behavior described for that configuration.
 [HDMI resolution after card return](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749170--native-hdmi-resolution-after-verified-same-card-return) ·
 [Cold recovery after refused OFF](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749171--move-the-lever-on-before-reinserting-the-same-card-after-refused-off) ·
 [Gallery MP4 pause and resume](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749172--pause-and-resume-a-native-mp4-from-the-replacement-gallery) ·
+[AVCHD catalogue and playback comparison](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749173--indexed-avchd-handoff-stalls-on-the-imported-stock-fixture) ·
+[1080i cold recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749174--restore-native-1080i-after-a-guarded-cold-boot) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20) ·
 [Disconnected USB event teardown](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#34-disconnected-event-dispatcher-lifecycle)
 
