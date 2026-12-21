@@ -752,6 +752,16 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    factor-7 suspend were observed in the same run. See
    `goal-s39-oneshot-verify/color/` in recovery.
 
+   A second observation build based on `dd49ebb` repeated the
+   stock shoot with the same packed scene and two physical holds.
+   All four one-shots used `0x2803`, including one to the earlier
+   black bank. Four JPEG/ARW pairs decoded and six sampled review
+   frames from the second hold matched the MPF within 2 at 32
+   points. This run likewise preserved eight seed files and the
+   FAT copies, and reached native factor-7 suspension. The fixed
+   `0x52803` path was exercised by QTest. See
+   `goal-s39-oneshot-observer/color/` in recovery.
+
    The broader `66ac86f` three-wake regression passed boot,
    menu input, all HOT resumes, timer restoration, MTP, and
    SD removal/reinsertion. Its shutter attempt after those
