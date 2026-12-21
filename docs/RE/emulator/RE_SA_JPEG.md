@@ -731,6 +731,27 @@ Capture: lens kit, P mode, RAW+J, 16:9 L, Adobe RGB.
    `4a66b5823f719d882d883f90fffb4cae250a613c5d049b18a507ffd7b0c6bc76`.
    See `goal-s39-review-timeline/color/` in recovery.
 
+   QEMU `dd49ebb` accepts the recorded `0x52803` one-shot only
+   for the verified 576-row layout. A QTest A/B replay on the
+   old and new executables used the native descriptor and the
+   packed-color PPM fixture. The old executable preserved the
+   alternate bank's sentinel. The new executable wrote all
+   589,824 active bytes equal to the ordinary `0x2803` review
+   output and preserved 73,728 padding bytes. Both executables
+   preserved the sentinels for the tested alternate 516-, 575-
+   and 684-row layouts and for malformed input height, pitch
+   and outer offsets. See `goal-s39-review-oneshot/qtest/`.
+
+   The clean `dd49ebb` executable also passed native stock P
+   regressions using two physical shutter presses. It wrote five
+   valid JPEG/ARW pairs in total. All ten sampled 576-row LCD
+   frames from the second press matched a saved MPF at 32 points
+   with a maximum RGB error of 2. All those native requests
+   used the ordinary `0x2803` input. The 516-row return path,
+   both FAT32 copies, the eight original files and native
+   factor-7 suspend were observed in the same run. See
+   `goal-s39-oneshot-verify/color/` in recovery.
+
    The broader `66ac86f` three-wake regression passed boot,
    menu input, all HOT resumes, timer restoration, MTP, and
    SD removal/reinsertion. Its shutter attempt after those

@@ -803,22 +803,35 @@ static void aif_review_scene_row(const CxdAifScene *scene,
  */
 static void aif_review_output(AifState *s)
 {
+    const uint32_t input = CH(0);
     const uint32_t output = CH(3);
+    const uint32_t input_ctrl = R(input);
     const uint32_t bus = R(output + 0x20);
     const uint32_t rows = R(output + 0x2c) + 1;
     const uint32_t pitch = 1024 + R(output + 0x28);
     unsigned preview_width = 0;
     uint32_t *slot = NULL;
 
-    if (s->lv_mode != LV_NONE || R(CH(0)) != 0x2803 ||
-        R(CH(0) + 0x20) != 0x60000000 || R(output + 0x24) != 1024 ||
+    if (s->lv_mode != LV_NONE || R(input + 0x20) != 0x60000000 ||
+        R(output + 0x24) != 1024 ||
         pitch < 1024 || pitch > 4096 || !rows || rows > 684 ||
         !bus || bus + (uint64_t)(rows - 1) * pitch + 1024 > 0x20000000 ||
         R(output + 0x34) || R(output + 0x3c) || R(output + 0x44)) {
         return;
     }
 
-    if (R(output) == 0x10003 && R(CH(0) + 0x24) == 0xaa8) {
+    if (input_ctrl == 0x52803) {
+        /* Stock Auto Review also uses IIB slot 5 for a 576-row one-shot. */
+        if (s->busy != 9 || R(input + 0x24) != 0xaa8 ||
+            R(input + 0x28) || R(input + 0x2c) + 1 != 1242 ||
+            R(output) != 0x10003 || rows != 576 || pitch != 1152 ||
+            R(output + 0x30) || R(output + 0x38) || R(output + 0x40)) {
+            return;
+        }
+        preview_width = 1920;
+    } else if (input_ctrl != 0x2803) {
+        return;
+    } else if (R(output) == 0x10003 && R(input + 0x24) == 0xaa8) {
         switch (rows) {
         case 576:
             preview_width = 1920;
@@ -829,7 +842,7 @@ static void aif_review_output(AifState *s)
         default:
             return;
         }
-    } else if (R(output) != 3 || R(CH(0) + 0x24) != 0xd80) {
+    } else if (R(output) != 3 || R(input + 0x24) != 0xd80) {
         return;
     }
 
