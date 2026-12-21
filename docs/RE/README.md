@@ -67,6 +67,8 @@ verifies three New Folder confirmations after the view-thread request ownership 
 
 The [S39 Auto Review owner trace](emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership)
 measures the RC completion and panel handback for both live-view banks.
+The [S39 handback replay](emulator/RE_SA_JPEG.md#auto-review-516-row-panel-handback)
+checks the dual-event retirement in QTest and the native stock return to shooting.
 
 The [pinned emulator acceptance log](<boot/0029. card-cfw-final-acceptance-emulator.md>) tracks the
 stock capture and guarded launch checks. The [live-view OPD experiment](emulator/RE_EMULATOR_FIDELITY.md#20-live-view-opd-results-and-exposure-limits-2026-12-15)
@@ -84,6 +86,8 @@ The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.m
 The [native OSD trace comparison](display/0011.%20avcam-vdf-runtime-binding-resolved.md#9-native-submit-and-ch53-comparison) matches submit and completion entries between stock and the parked sole owner, with different settled ch53 state.
 The [downstream stock trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#10-the-linux-completion-callback-can-precede-engine-delivery) separates local completion, engine receive and CPU1 ch53 programming.
 The [ObjRenderer pin trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#11-the-objrenderer-sequence-discovers-and-connects-the-osd-pin) records the stock initialization calls and OSD discovery and connect messages.
+The [post-return HDMI resolution replay](emulator/RE_HDMI.md#10-hdmi-resolution-after-verified-same-card-return)
+verified the replacement 1080i and live 1080p transitions after the original card returned.
 
 ## Categories
 

@@ -74,7 +74,7 @@ A focused repeat recorded 388 watchdog feeds during native power-off preparation
 | [RE_DISPLAY_SCANOUT.md](RE_DISPLAY_SCANOUT.md) | Display scan-out (VPH, AIF DMA, vsync IRQs, Rigel → VDF) |
 | [RE_GPU_P3D_CMD.md](RE_GPU_P3D_CMD.md) | DMP SMAPH-S30 P3D command lists and fixed-function registers |
 | [RE_GPU_P3D_SHADER.md](RE_GPU_P3D_SHADER.md) | DMP SMAPH-S30 shader unit (ISA, register files, upload) |
-| [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output). S86 verifies 1080i, live 1080p and Auto output. S87 verifies paired native Right-key reception. MP4 playback advances across HDMI attach. |
+| [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output). S86 verifies 1080i, live 1080p and Auto output. S87 verifies paired native Right-key reception. MP4 playback advances across HDMI attach. The guarded replacement switches S86 output and returns to the LCD after verified SD reinsertion (§10). |
 | [RE_UI_BRINGUP.md](RE_UI_BRINGUP.md) | What gates the first OSD frame: im.elf "a" → Rigel/EGL → VDF |
 
 ## Input, dial, clock, lens and audio

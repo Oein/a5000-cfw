@@ -8051,6 +8051,49 @@ after quit. All twelve existing media payloads, both FAT mirrors,
 both guard headers and the clear flush marker passed. Evidence is
 in `state/recovery/goal-rung2-card-disp-alerts/`.
 
+#### 7.49.170 — Native HDMI resolution after verified same-card return
+
+QEMU `8928368` and the combined ARM host `28bea7b91066…`
+used the §7.49.164 pre-enrolled FAT32 fixture and the tracked ARM
+UI `93b4f97f26c2…`. HDMI was disconnected at startup. The
+built-in EDID stayed the same when the HDMI cable was connected.
+
+Physical SD ejection removed the native block disk. The same card
+was reinserted after an AWAY sample at 2.742 guest seconds. The
+native disk returned, FuFsys stayed mounted, and the clean guard
+retained its nonce with `away=1 back=1 vtok=1 vok=1`, matching
+open counts and idle USB and Format. The replacement LCD displayed
+its shooting controls and the modeled color bars again.
+
+Physical MENU keys selected S86 1080i in the custom Setup menu
+with HDMI disconnected. The native group 136 setter read back
+`2`, and Backup `010700B1` read `03 00 00 00`. Cable attach
+activated the HDMI transmitter and the external 1920 × 1080
+surface showed the shooting OSD and color bars. The connected
+display exposed the native Setup grid and S86 picker. Physical
+keys selected 1080p. The cable stayed attached and live Backup
+read `05 00 00 00`.
+
+| Selection | VPH `0xF3440410` | VPH `0xF3440454` | Surface |
+| --- | --- | --- | --- |
+| 1080i on attachment | `0x00030000` | `0x021c0780` | 1920 × 1080 |
+| 1080p while connected | `0x00050000` | `0x04380780` | 1920 × 1080 |
+
+Cable removal cleared HDMI TX bit 0 and moved the same native
+Setup page to the 640 × 480 LCD. Half-shutter returned to native
+shooting function mode 3. The first shooting capture had an OSD
+over a black image. After settling, the color bars returned.
+A 504 × 49 RGB region of the initial, post-SD-return and settled
+post-HDMI LCD captures matched byte for byte.
+
+The guard accepted the first physical OFF as `7/27/31`.
+QEMU entered native suspend and dropped DDR through NOHOT.
+NAND matched its preboot SHA-256 at guard-up, suspend and quit.
+All twelve original media files, both FAT copies, both guard
+headers and the clear flush marker passed. The offline FAT12
+Backup chain read `010700B1=05000000`.
+Evidence is in `state/recovery/goal-rung2-hdmi-after-card-return/`.
+
 #### 7.49.172 — Pause and resume a native MP4 from the replacement Gallery
 
 The combined ARM host `28bea7b91066…` and Gallery UI

@@ -571,3 +571,16 @@ its own NAND hash from guard-up through suspend and quit.
 The original media payloads and both FAT copies matched on
 both cards. Captures, property readbacks and register logs are in
 `state/recovery/goal-s86-native-hdmi-mode/`.
+
+## 10. HDMI resolution after verified same-card return
+
+The guarded replacement recovered the same SD card into clean UP
+before opening S86. Physical keys selected 1080i while HDMI was
+disconnected, and the same default EDID produced the stock
+1920 × 540 field geometry on attachment. The connected native
+Setup picker selected 1080p and changed the VPH geometry to
+1920 × 1080 while staying attached. Cable removal transferred the
+same native menu to the LCD. After half-shutter and settling, the
+sampled shooting color bars matched their initial LCD pixels.
+The original guard nonce, media and NAND passed the NOHOT
+shutdown audit. See [replacement §7.49.170](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749170--native-hdmi-resolution-after-verified-same-card-return).
