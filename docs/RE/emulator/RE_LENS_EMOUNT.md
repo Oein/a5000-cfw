@@ -1456,3 +1456,46 @@ that emits a target on the same subject, is needed to extend
 this comparison. The guarded focus-command arm was skipped.
 Local evidence is in `goal-s54-focus-command/` under emulator
 recovery.
+
+### S54 native block 06 field consumer
+
+A fresh stock P run used the same `8928368` synthetic class-2
+fixture, drive mode 1, autofocus enabled and modeled subject
+position `0x4B00`. The native AF-S picker set Backup
+`0x010700AF` to `02`. The replay traced the periodic receiver
+and the physical S1 request together.
+
+The parser at `av-cam:0x436C1100` selects block `0x06` and calls
+the field lookup at `0x436C1280` with ID `0x46`. The live success
+branch at `0x436C128E` saw return word `1` and a non-null payload
+pointer. The parser unpacks byte 0 into five values and extracts
+two fields from byte 1. It stores bytes 2 through 39 in order at
+`0x43E33755..0x43E3377A`. The probes read zero at the first and
+last consumed bytes, including during S1. A read-only memory
+sample confirmed zero at the header's decoded destination beginning
+at `0x43E3374E`. The parser's last source read is offset `0x27`.
+The size table still reserves 45 bytes for the negotiated field.
+This routine leaves the last five transport bytes outside its
+decoded record.
+
+The status predicate at `av-cam:0x436C10D8` has a different input
+location. It reads record `0x43E336C2`, requires byte `+0x5B` to
+equal 3, and then tests byte `+0x46` for nonzero. The live record
+pointer was read from `0x43EDE7BC` and the sampled bytes at both
+offsets were zero. Record offset `+0x46` is an in-memory status
+byte at `0x43E33708`. The negotiated field ID `0x46` decodes at
+`0x43E3374E` and later addresses. The replay does not establish
+causation between those locations.
+
+Physical S1 reached the engine's `0x0102` press handler at
+`0x4375B5A8`, with press word 1. The request entered the general
+branch and passed request `0x3012` to the native selector. The
+selector later received `0x3015`. The armed AF search builder
+and scan-queue probes recorded no hits during the press, while
+periodic extended lens replies continued. No focus block or target
+was observed. This establishes native consumption of the existing
+transport fixture and bounds the focus test before a lens command.
+A source for valid phase samples, a positive stock focus target
+and an adjustment-to-position differential remain open. The test
+used read-only tracing on disposable QEMU images. Evidence is in
+`state/recovery/fw-re-s54-phase-source/`.
