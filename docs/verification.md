@@ -39,6 +39,7 @@ proves the behavior described for that configuration.
 [Scene-driven Auto Review in stock QEMU](RE/emulator/RE_SA_JPEG.md#auto-review-explicit-still-scene) ·
 [Auto Review buffer ownership and descriptor replay](RE/emulator/RE_SA_JPEG.md#auto-review-rc-completion-and-vph-ownership) ·
 [Return to live view after Auto Review](RE/emulator/RE_SA_JPEG.md#auto-review-516-row-panel-handback) ·
+[Stock factor-7 shutdown and HOT capture](RE/emulator/RE_EMULATOR_FIDELITY.md#factor-7-suspend-on-a-shared-virtual-clock) ·
 [Digital Zoom transition](RE/movie/0002.%20steadyshot-and-zoom.md#28-digital-zoom-beyond-the-clear-image-boundary)
 
 ### Card CFW
@@ -50,7 +51,7 @@ proves the behavior described for that configuration.
 | Settings | 5/6 | Warm write/read including native brightness confirm/cancel and first-return display, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
 | Card lifecycle | 6/7 | Eject detection, verified same-card return, ownership-loss detach, mechanical NOHOT shutdown, automatic suspend, twelve same-card cycles followed by native capture | Guarded HOT |
 | USB | 5/7 | MTP JPEG, MTP MP4, PC Remote shutter, guarded attach/unplug, USBX channel | Protected Auto and Mass Storage hand-offs |
-| Card tools | 5/6 | REC folder selection, New Folder, DCF Series/Reset, Format after guard drain, image database recovery | Cause of the intermittent second New Folder dialog stall |
+| Card tools | 5/6 | REC folder selection, New Folder through the 999 limit, DCF Series/Reset, Format after guard drain, image database recovery | Cause of the intermittent second New Folder dialog stall |
 
 [Card CFW acceptance](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md) ·
 [exFAT enrollment, capture and cold timer recall](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture) ·
@@ -59,6 +60,8 @@ proves the behavior described for that configuration.
 [Interrupted return flush and cold refusal](RE/boot/0026.%20emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal) ·
 [Manual monitor brightness](RE/settings/0001.%20monitor-brightness-apply.md#guarded-card-cfw-hand-off) ·
 [First menu return after native brightness changes](RE/settings/0001.%20monitor-brightness-apply.md#return-to-the-cfw-menu) ·
+[Media information and capacity counters](RE/system/0001.%20maintenance-and-misc.md#6-media-information-display-memorycarddisplaycardspace) ·
+[Native MENU and retained playback position](RE/playback/0009.%20guarded-recorded-mp4-menu.md) ·
 [Guarded USB](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md)
 
 ### Replacement CFW
@@ -69,7 +72,7 @@ proves the behavior described for that configuration.
 | SD guard | 5/6 | FAT32 startup, exFAT startup, malformed exFAT rejection, same-card verification, clean guard shutdown | Full filesystem and interruption matrix |
 | Settings | 5/6 | Backup reload, clock setup, cold time-zone recall, monitor DISP settings, cold Creative Style axis recall | Full replacement settings matrix |
 | Stills and gallery | 5/6 | P/A/S/M still capture, RAW+JPEG saves, panorama, JPEG/ARW orientation, selected-file zoom | Full stock still-mode and scene parity |
-| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop with distinct capacity and elapsed indicators, native playback controls and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
+| Movie and HDMI | 4/7 | Movie P/A/S/M entry, native MP4 publication on Stop with distinct capacity and elapsed indicators, native playback including field-picture AVCHD and live HDMI mode switching, CEC | Scene-derived preview, scene-derived recording, interrupted recording recovery |
 | Power and recovery | 4/7 | Mechanical NOHOT shutdown, cold wake including recovery after refused OFF, verified return before OFF, rejected OFF and card state visible in No Info | Guarded HOT, same-session return after rejected OFF, integrated interruption and power recovery |
 | USB | 2/5 | Cable-disconnected PTP provider lifecycle, native libusb registration and event-dispatcher start/stop | UsbControl worker teardown, cable-attached guarded PTP lifecycle, safe MSC export |
 
@@ -82,6 +85,7 @@ proves the behavior described for that configuration.
 [Cold recovery after refused OFF](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749171--move-the-lever-on-before-reinserting-the-same-card-after-refused-off) ·
 [Gallery MP4 pause and resume](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749172--pause-and-resume-a-native-mp4-from-the-replacement-gallery) ·
 [AVCHD catalogue and playback comparison](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749173--indexed-avchd-handoff-stalls-on-the-imported-stock-fixture) ·
+[Field-picture AVCHD playback](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749177--play-a-supported-field-picture-avchd-clip-in-the-replacement-gallery) ·
 [1080i cold recall](../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749174--restore-native-1080i-after-a-guarded-cold-boot) ·
 [Replacement USB checks](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#33-native-mtp-dependencies-for-the-replacement-host-2026-12-20) ·
 [Disconnected USB event teardown](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md#34-disconnected-event-dispatcher-lifecycle)
