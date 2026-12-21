@@ -19,25 +19,38 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+
+def api_version(value):
+    """Compare SDK levels such as 36 and 36.1 without rounding."""
+    major, _, minor = value.partition('.')
+    return int(major), int(minor or '0')
+
+
 sdk = os.environ.get('ANDROID_HOME') or os.path.expanduser('~/Library/Android/sdk')
 apk = sys.argv[1]
 min_api = int(sys.argv[2]) if len(sys.argv) > 2 else 10
 
 build_tools = sorted(os.listdir(os.path.join(sdk, 'build-tools')))[-1]
-platform = sorted(os.listdir(os.path.join(sdk, 'platforms')), key=lambda p: int(p.split('-')[-1]))[-1]
+platforms = os.path.join(sdk, 'platforms')
+platform = max(
+    (p for p in os.listdir(platforms)
+     if re.fullmatch(r'android-\d+(?:\.\d+)?', p)
+     and os.path.isfile(os.path.join(platforms, p, 'data', 'api-versions.xml'))),
+    key=lambda p: api_version(p.split('-', 1)[1]),
+)
 dexdump = os.path.join(sdk, 'build-tools', build_tools, 'dexdump')
-api_xml = os.path.join(sdk, 'platforms', platform, 'data', 'api-versions.xml')
+api_xml = os.path.join(platforms, platform, 'data', 'api-versions.xml')
 
 classes, supers, methods, fields = {}, {}, {}, {}
 for c in ET.parse(api_xml).getroot().iter('class'):
     cname = c.get('name')
-    since = int(c.get('since', '1'))
+    since = api_version(c.get('since', '1'))
     classes[cname] = since
     supers[cname] = [e.get('name') for e in c if e.tag == 'extends' or e.tag == 'implements']
     for m in c.iter('method'):
-        methods[(cname, m.get('name'))] = int(m.get('since', since))
+        methods[(cname, m.get('name'))] = api_version(m.get('since')) if 'since' in m.attrib else since
     for f in c.iter('field'):
-        fields[(cname, f.get('name'))] = int(f.get('since', since))
+        fields[(cname, f.get('name'))] = api_version(f.get('since')) if 'since' in f.attrib else since
 
 
 def resolve(cls, key, table):
@@ -58,11 +71,11 @@ def resolve(cls, key, table):
 
 # self-test: the exact miss that hung the camera must now be caught
 _t = resolve('android/widget/ImageView', 'setScaleX(F)V', methods)
-assert _t == 11, 'api-check self-test failed: inherited setScaleX resolved to %r (expected 11)' % _t
+assert _t == (11, 0), 'api-check self-test failed: inherited setScaleX resolved to %r (expected 11)' % (_t,)
 
 # dexdump emits dex string data raw; supplementary chars are CESU-8 (bytes 0xED..),
 # which breaks strict UTF-8 decoding. Decode leniently.
-out = subprocess.run([dexdump, '-d', apk], capture_output=True).stdout.decode('utf-8', 'replace')
+out = subprocess.run([dexdump, '-d', apk], stdout=subprocess.PIPE, check=True).stdout.decode('utf-8', 'replace')
 
 # invoke-*/sget/iget lines end with e.g. "Ljava/nio/charset/StandardCharsets;.UTF_8:Ljava/nio/charset/Charset;"
 # or "Ljava/lang/String;.isEmpty:()Z"
@@ -89,8 +102,9 @@ for line in out.splitlines():
         if resolved is not None:
             level = resolved
             what = cls + '.' + key
-    if level > min_api:
-        problems[what] = 'API %d' % level
+    if level > (min_api, 0):
+        major, minor = level
+        problems[what] = f'API {major}.{minor}' if minor else f'API {major}'
 
 for what, why in sorted(problems.items()):
     print('%-10s %s' % (why, what))
