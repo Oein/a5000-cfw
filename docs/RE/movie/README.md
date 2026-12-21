@@ -36,6 +36,7 @@ Native 24p source pins continue arriving past the final V after Stop. The encode
 The paired 60i trace finalized both streams. A 47.952 Hz 24p V-clock diagnostic reproduced the native BeginEnc deadline miss.
 The 24p codec sent a source timing update at frame 2. The source read the same timing word at codec frame 4 and used it to build the late BeginEnc deadline. In the 60i controls the first update matched the current codec frame.
 The native mode-ready path constructed the first 24p timing record at frame 2. Separate 48-rate engine VD and 30-rate V-clock controls reproduced the deadline miss and zero-byte clip.
+The paired native dispatch trace measured three raw codec increments before the 24p timing record reached the source. The corresponding 60i delivery had zero intervening increments and that clip decoded successfully.
 [Live 60i AVCHD interruption](<0008. interrupted-mp4-card-return.md#removal-during-live-avchd-publication>) leaves a decodable prefix in the bytes read before native recovery removes the partial file in stock and guarded replacement sessions.
 
 ## Documents
