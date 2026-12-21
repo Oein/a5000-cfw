@@ -13,6 +13,7 @@ The [interrupted MP4 replay](<movie/0008. interrupted-mp4-card-return.md>) verif
 The [publication cut](<movie/0008. interrupted-mp4-card-return.md#removal-during-mp4-publication-after-stop>) captured an incomplete MP4 on the returned card. Both stock and the guarded replacement confirmed the native recovery prompts and left the partial file unchanged.
 
 The [replacement UsbControl Exit probe](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#35-native-usbcontrol-exit-with-no-cable>) found that the native worker and USB descriptors remained live after Exit returned. The cable was disconnected and NAND matched through quit.
+The [USB worker receiver replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#36-native-usbcontrol-worker-and-manager-release-with-no-cable>) verified worker exit and control manager deletion after Suspend closed the descriptors.
 
 The [S28 guarded repeats](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) associated stale pictures with the alternate F31A resize. Its new data path passed a focused MMIO test, and a guarded run matched all 24 decoded JPEGs to the stock references, including a native F31A wide pass.
 
@@ -27,7 +28,7 @@ The [replacement physical OFF refusal](../../packages/custom-firmware/docs/RUNG2
 records the native lever request and guarded shutdown check after SD eject.
 The [paired SDHCI replay](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) observed normal SD initialization on return with the lever left ON and no SD commands on return after refused OFF.
 [Refused OFF and card return](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#102-card-identification-succeeds-after-refused-off>) received a valid SD type reply while the native OFF sequence had disabled slot insertion notification.
-[Early AppFw OFF cancellation](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#103-same-session-return-after-cancelling-off-in-appfw>) preserves native card detection and restores the original guarded FAT32 session after mechanical OFF is refused.
+[Early AppFw OFF cancellation](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#103-same-session-return-after-cancelling-off-in-appfw>) preserves native card detection and restores the original guarded FAT32 or exFAT session after mechanical OFF is refused.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.

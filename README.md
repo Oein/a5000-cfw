@@ -27,7 +27,7 @@ docs/
 
 Card CFW and the `im.elf`-free replacement run in QEMU. See the [verification records](docs/verification.md) for tested features and open gaps.
 
-The replacement can resume capture in the same session after refusing mechanical OFF while the enrolled FAT32 card is away. Reinserting the card restores access after emuNAND verifies its identity and file ownership.
+The replacement restores the same emuNAND session after refusing mechanical OFF while the enrolled FAT32 or exFAT card is away. Reinserting the card restores access after emuNAND verifies its identity and file ownership. The FAT32 replay also verified subsequent still capture.
 
 ## Building
 This repo contains **only code and public-safe documents**. Sony-derived / device-private data such as original firmware, decompiles, NAND backups, and the cross sysroot must be **generated locally under `packages/data/`** (procedure: `docs/AI_DOCS/0001.LOCAL_DEV_GUIDE.md`, `packages/data/README.md`). Track B build: `cd packages/custom-binary-app && ./build.sh a5000-inproc`.

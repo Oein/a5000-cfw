@@ -29,7 +29,7 @@ docs/
 
 카드형 CFW와 `im.elf` 없는 교체형 CFW가 QEMU에서 동작합니다. 검증한 기능과 남은 항목은 [검증 기록](docs/verification.md)에 정리했습니다.
 
-등록된 FAT32 카드가 빠진 상태에서 전원 OFF가 거부돼도, 같은 카드를 다시 꽂으면 교체형 CFW에서 촬영을 이어갈 수 있습니다. emuNAND가 카드의 일치 여부와 파일시스템 소유권을 확인한 뒤 접근을 복구합니다.
+등록된 FAT32 또는 exFAT 카드가 빠진 상태에서 전원 OFF가 거부돼도, 같은 카드를 다시 꽂으면 교체형 CFW에서 기존 emuNAND 세션을 복구할 수 있습니다. emuNAND가 카드의 일치 여부와 파일시스템 소유권을 확인한 뒤 접근을 복구합니다. FAT32에서는 복귀 후 촬영까지 검증했습니다.
 
 ## 빌드하려면
 이 레포는 **코드와 공개 안전 문서만** 포함합니다. 펌웨어 원본·디컴파일·NAND 백업·크로스 sysroot 등 **Sony 파생/기기 비공개 데이터는 `packages/data/`에 로컬로 직접 생성**해야 합니다(절차: `docs/AI_DOCS/0001.LOCAL_DEV_GUIDE.md`, `packages/data/README.md`). 트랙 B 빌드: `cd packages/custom-binary-app && ./build.sh a5000-inproc`.
