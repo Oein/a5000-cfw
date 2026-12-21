@@ -474,7 +474,8 @@ static int cmd_resolve(const char *dev, const char *path)
 
 static int cmd_vhdr(const char *dev, uint32_t lba, const char *kind, uint32_t a1, uint32_t a2)
 {
-    uint8_t h[512]; uint32_t hl, x1, x2;
+    static const uint8_t uninitialized_overlay[4096];
+    uint8_t h[sizeof uninitialized_overlay]; uint32_t hl, x1, x2;
     if (open_raw(dev)) return 1;
     if (rd((uint64_t)lba * 512, h, 512)) { fprintf(stderr, "read error at lba %u\n", lba); return 1; }
     hl = le32(h + 12); x1 = le32(h + 16); x2 = le32(h + 20);
@@ -486,7 +487,20 @@ static int cmd_vhdr(const char *dev, uint32_t lba, const char *kind, uint32_t a1
         printf("hdr=ok kind=emu lba=%u sectors=%u\n", lba, x1); return 0;
     }
     if (!strcmp(kind, "lovl")) {
-        if (memcmp(h, "A5KLOVL01\0\0\0", 12)) { printf("hdr=absent kind=lovl lba=%u\n", lba); return 3; }
+        if (memcmp(h, "A5KLOVL01\0\0\0", 12)) {
+            /* First enrollment reserves a zero-filled header area. A damaged
+             * magic in a populated area must not trigger silent re-enrollment. */
+            if (rd((uint64_t)lba * 512, h, sizeof h)) {
+                fprintf(stderr, "cannot read overlay header area at lba %u\n", lba);
+                return 1;
+            }
+            if (memcmp(h, uninitialized_overlay, sizeof h)) {
+                printf("hdr=mismatch kind=lovl lba=%u\n", lba);
+                return 1;
+            }
+            printf("hdr=absent kind=lovl lba=%u\n", lba);
+            return 3;
+        }
         if (hl != lba || x1 != a1 || x2 != a2) {
             printf("hdr=mismatch kind=lovl lba=%u hdr_lba=%u hdr_start=%u hdr_nsect=%u want_start=%u want_nsect=%u\n",
                    lba, hl, x1, x2, a1, a2);
