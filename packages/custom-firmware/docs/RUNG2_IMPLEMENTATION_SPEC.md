@@ -8022,3 +8022,31 @@ drop. NAND matched its preboot SHA-256 at guard-up, suspend and
 quit. All twelve original media payloads, both FAT copies, both
 guard headers and the clear flush marker passed. Evidence is in
 `state/recovery/goal-rung2-native-movie-late-eject/`.
+
+#### 7.49.169 — Keep card guard alerts visible across shooting DISP modes
+
+The shooting renderer displays the existing card-session badge in
+all four DISP layouts and during panorama progress. The rejected-OFF
+badge also appears during panorama progress. The host shooting test
+compares complete alert pixels in Graphic, All Info, No Info and
+Histogram across clean UP, AWAY and DETACHED with a rejected OFF. It
+also checks both alerts during panorama progress. The new regression
+fails on the preceding renderer and passes on `c9234e1`.
+
+The ARM UI `93b4f97f26c2…` and replacement host `28bea7b9…`
+ran on QEMU `8928368` with the §7.49.165 pre-enrolled card.
+Physical keys enabled No Info and Histogram through native S40
+and selected the custom DISP binding through S52. Physical DISP
+selected No Info. Live color bars were visible without card or
+power warnings on the clean `UP` guard. Physical SD ejection
+removed the native disk and displayed `CARD AWAY` in No Info.
+The physical OFF request `7/27` was refused by the active shutdown
+owner and the shooting screen showed `POWER OFF BLOCKED` alongside
+`CARD AWAY`.
+After the watcher timeout on the same guard nonce, `CARD DETACHED`
+replaced the amber badge. The red OFF badge's glyph and border
+mask matched the first refusal frame. Neither alert was present
+on the healthy frame. NAND matched at guard-up, before quit and
+after quit. All twelve existing media payloads, both FAT mirrors,
+both guard headers and the clear flush marker passed. Evidence is
+in `state/recovery/goal-rung2-card-disp-alerts/`.
