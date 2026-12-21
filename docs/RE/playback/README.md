@@ -31,7 +31,7 @@ The [lone-ARW magnification check](<0002. raw-gallery-thumbnail.md#8-lone-arw-na
 
 The [replacement Gallery zoom replay](<0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>) verified selected-file handoff, native Tele and Wide zoom, horizontal and vertical pans, and MENU return to the same still.
 
-The [movie-only card replay](<0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 thumbnails and selected-file handoff without DCIM. On reconstructed mixed-media cards, both formats matched native file position and reproduced the black panel, silent audio sink and retained shooting video descriptor.
+The [movie-only card replay](<0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 thumbnails and selected-file handoff without DCIM. Both formats also matched native file position on reconstructed mixed-media cards. The host lacked the decoder tools needed to use those mixed-card runs to assess visible playback.
 
 [YC compression on the panel path](<0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>) corrects the luma-only reading of movie frames: the one-byte-per-pixel panel format is hardware-compressed colour, written through `F3802000` (movie) or `F388E000` (live view) and expanded by the VPH reader at `F3442000`.
 

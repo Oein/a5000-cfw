@@ -53,6 +53,36 @@ NAND="${A5K_NAND:-$E/state/a5000.nand}"
 M="sony-a5000"
 QEMU="${A5K_QEMU:-$E/qemu/build/qemu-system-arm}"
 LOADER="${A5K_LOADER:-$E/provision/loader.cpio}"
+
+# The movie decoder starts these tools through the inherited PATH. Check
+# before boot so a missing decoder cannot look like a guest playback failure.
+movie_play=off
+machine_next=0
+for arg in "$@"; do
+  case "$arg" in
+    -M|-machine) machine_next=1; continue ;;
+    -M=*|-machine=*) arg=${arg#*=} ;;
+    *) [ "$machine_next" = 1 ] || continue ;;
+  esac
+  machine_next=0
+  IFS=, read -r -a machine_options <<< "$arg"
+  for option in "${machine_options[@]}"; do
+    case "$option" in
+      movie-play=*) movie_play=${option#*=} ;;
+    esac
+  done
+done
+case "$movie_play" in
+  on|yes|true|y)
+    for tool in ffmpeg ffprobe; do
+      if ! "$tool" -version >/dev/null 2>&1; then
+        printf 'run.sh: movie-play requires a working %s in PATH\n' "$tool" >&2
+        exit 1
+      fi
+    done
+    ;;
+esac
+
 # stock console=ttynull by default (A5K_STOCK_CONSOLE=1 is the old spelling).
 # UART0 is set to null explicitly for the UART2 shell so that QEMU's default
 # serial backend never attaches to av-cam's monitor port.

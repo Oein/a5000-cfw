@@ -7,7 +7,7 @@ Confidence notation: `observed` (observed on the device) · `derived` (staticall
 
 The [guarded recorded-MP4 MENU replay](<playback/0009. guarded-recorded-mp4-menu.md>) verifies that a midpoint stop returns to the selected native clip and Center resumes from a nonzero position before natural end. Stock matched the midpoint resume cursor on the same clip.
 
-The [replacement Gallery replay](<playback/0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 discovery and native selection without DCIM. Guarded cold replays with reconstructed mixed media matched native AVCHD and MP4 file positions, retained the shooting video descriptor and produced no PCM after Center.
+The [replacement Gallery replay](<playback/0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 discovery and native selection without DCIM. Guarded cold replays with reconstructed mixed media also matched native positions in both formats. The host decoder tools were absent during those mixed-card runs.
 
 The [S28 guarded repeats](<imaging/0017. face-detector-model-and-framing-crop.md#11-guarded-six-release-replay>) associated stale pictures with the alternate F31A resize. Its new data path passed a focused MMIO test, and a guarded run matched all 24 decoded JPEGs to the stock references, including a native F31A wide pass.
 
