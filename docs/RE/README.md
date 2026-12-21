@@ -59,6 +59,8 @@ The [AVCHD 60i field replay](<movie/0005. avchd-encoder-request-and-field-pictur
 matched the scene at both native encoder field surfaces and on the LCD during recording.
 The [native AVCHD mux replay](<movie/0005. avchd-encoder-request-and-field-pictures.md#field-scenes-through-the-native-mux>)
 published and played the scene with both field parities in stock and guarded replacement sessions.
+[AVCHD plane prediction](<movie/0005. avchd-encoder-request-and-field-pictures.md#moving-ramp-with-plane-prediction>)
+reduced the rate enough for native Stop to publish the moving ramp recording.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.
 The [Movie RC request replay](emulator/RE_MOVIE_STANDBY.md#618-movie-rc-request-setup-and-the-separate-dram-interrupt)

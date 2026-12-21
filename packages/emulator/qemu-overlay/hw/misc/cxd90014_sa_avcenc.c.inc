@@ -302,9 +302,13 @@ static void sa_avce_scene_planes(const uint8_t *packed, uint8_t *planes,
 /* The zero-residual intra modes copy reconstructed samples from above or
  * from the left. They are usable only when they reconstruct all three planes. */
 static bool sa_avce_field_predicts(const uint8_t *pixels, unsigned x,
-                                  unsigned y, bool horizontal)
+                                  unsigned y, bool horizontal,
+                                  bool chroma_only)
 {
-    for (unsigned plane = 0; plane < 3; plane++) {
+    if (chroma_only) {
+        pixels += SA_FIELD_WIDTH * SA_FIELD_CODED_ROWS;
+    }
+    for (unsigned plane = chroma_only ? 1 : 0; plane < 3; plane++) {
         unsigned block = plane ? 8 : 16;
         unsigned width = plane ? SA_FIELD_WIDTH / 2 : SA_FIELD_WIDTH;
         unsigned rows = plane ? SA_FIELD_CODED_ROWS / 2 : SA_FIELD_CODED_ROWS;
@@ -326,6 +330,99 @@ static bool sa_avce_field_predicts(const uint8_t *pixels, unsigned x,
         pixels += width * rows;
     }
     return true;
+}
+
+enum {
+    SA_AVCE_LUMA_VERTICAL = 0,
+    SA_AVCE_LUMA_HORIZONTAL = 1,
+    SA_AVCE_LUMA_PLANE = 3,
+    SA_AVCE_LUMA_ERROR = 4,
+};
+
+/*
+ * Intra16x16 plane prediction can encode a gradual luma change without
+ * coefficients. Compare against the reconstructed neighbours, retaining
+ * the prediction for subsequent macroblocks only when it fits.
+ */
+static bool sa_avce_field_luma(uint8_t *pixels, unsigned x, unsigned y,
+                               unsigned mode)
+{
+    uint8_t *at = pixels + y * 16 * SA_FIELD_WIDTH + x * 16;
+    uint8_t predicted[16][16];
+    const uint8_t *top = at - (y ? SA_FIELD_WIDTH : 0);
+    int a = 0, b = 0, c = 0;
+
+    if (mode == SA_AVCE_LUMA_PLANE) {
+        int h = 0, v = 0;
+
+        for (int i = 1; i <= 8; i++) {
+            h += i * (top[7 + i] - top[7 - i]);
+            v += i * (at[(7 + i) * SA_FIELD_WIDTH - 1] -
+                      at[(7 - i) * SA_FIELD_WIDTH - 1]);
+        }
+        a = 16 * (top[15] + at[15 * SA_FIELD_WIDTH - 1]);
+        b = (5 * h + 32) >> 6;
+        c = (5 * v + 32) >> 6;
+    }
+
+    for (int row = 0; row < 16; row++) {
+        const uint8_t *line = at + row * SA_FIELD_WIDTH;
+
+        for (int col = 0; col < 16; col++) {
+            int sample;
+
+            if (mode == SA_AVCE_LUMA_PLANE) {
+                sample = CLAMP((a + b * (col - 7) + c * (row - 7) + 16) >> 5,
+                               0, 255);
+            } else {
+                sample = mode == SA_AVCE_LUMA_HORIZONTAL ? line[-1] : top[col];
+            }
+            if (abs(sample - line[col]) > SA_AVCE_LUMA_ERROR) {
+                return false;
+            }
+            predicted[row][col] = sample;
+        }
+    }
+    for (unsigned row = 0; row < 16; row++) {
+        memcpy(at + row * SA_FIELD_WIDTH, predicted[row], 16);
+    }
+    return true;
+}
+
+static bool sa_avce_field_modes(uint8_t *pixels, unsigned x, unsigned y,
+                                unsigned *luma, bool *horizontal)
+{
+    if (y && sa_avce_field_predicts(pixels, x, y, false, false)) {
+        *luma = SA_AVCE_LUMA_VERTICAL;
+        *horizontal = false;
+        return true;
+    }
+    if (x && sa_avce_field_predicts(pixels, x, y, true, false)) {
+        *luma = SA_AVCE_LUMA_HORIZONTAL;
+        *horizontal = true;
+        return true;
+    }
+
+    bool chroma_above = y && sa_avce_field_predicts(pixels, x, y, false, true);
+    bool chroma_left = x && sa_avce_field_predicts(pixels, x, y, true, true);
+    if (!chroma_above && !chroma_left) {
+        return false;
+    }
+
+    *horizontal = !chroma_above;
+    if (x && y && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_PLANE)) {
+        *luma = SA_AVCE_LUMA_PLANE;
+        return true;
+    }
+    if (y && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_VERTICAL)) {
+        *luma = SA_AVCE_LUMA_VERTICAL;
+        return true;
+    }
+    if (x && sa_avce_field_luma(pixels, x, y, SA_AVCE_LUMA_HORIZONTAL)) {
+        *luma = SA_AVCE_LUMA_HORIZONTAL;
+        return true;
+    }
+    return false;
 }
 
 static void sa_avce_emit_pcm(SaCabac *c, const uint8_t *samples)
@@ -374,7 +471,7 @@ static void sa_avce_pcm(SaCabac *c, unsigned bar, uint8_t luma)
 /* Slice data of one field or frame after the slice header in @out. */
 static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
                                unsigned width, unsigned height,
-                               const uint8_t *pixels)
+                               uint8_t *pixels)
 {
     g_autofree uint8_t *above = g_new0(uint8_t, width);
     unsigned middle = height / 2, lane = (width - SA_AVCE_LANE) / 2;
@@ -399,13 +496,11 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
         unsigned type = 3 + coded;      /* contexts of the I types */
         unsigned type_next = 3;
         bool horizontal = !y;
+        unsigned luma = horizontal ? SA_AVCE_LUMA_HORIZONTAL :
+                                     SA_AVCE_LUMA_VERTICAL;
 
         if (pixels) {
-            bool vertical = y && sa_avce_field_predicts(pixels, x, y, false);
-
-            horizontal = !vertical && x &&
-                         sa_avce_field_predicts(pixels, x, y, true);
-            pcm = !vertical && !horizontal;
+            pcm = !sa_avce_field_modes(pixels, x, y, &luma, &horizontal);
             skipped = false;
         }
         if (!intra) {
@@ -435,15 +530,15 @@ static void sa_avce_slice_data(GByteArray *out, const SaAvcSlice *slice,
             }
         } else if (!skipped) {
             /*
-             * Intra16x16 without coefficients, from the left (luma mode 1,
-             * chroma mode 1) or from above (luma mode 0, chroma mode 2).
+             * Intra16x16 without coefficients. Chroma copies from the
+             * left (mode 1) or from above (mode 2).
              */
             unsigned step = intra ? 3 : 1;
 
             sa_cabac_encode(&c, type_next + step, 0);
             sa_cabac_encode(&c, type_next + step + 1, 0);
-            sa_cabac_encode(&c, type_next + (intra ? 6 : 3), 0);
-            sa_cabac_encode(&c, type_next + (intra ? 7 : 3), horizontal);
+            sa_cabac_encode(&c, type_next + (intra ? 6 : 3), luma >> 1);
+            sa_cabac_encode(&c, type_next + (intra ? 7 : 3), luma & 1);
             sa_cabac_encode(&c, 64 + (a == SA_MB_INTRA) + (b == SA_MB_INTRA),
                             1);
             sa_cabac_encode(&c, 67, !horizontal);
