@@ -30,7 +30,7 @@ The [AVCHD 60i field replay](<0005. avchd-encoder-request-and-field-pictures.md#
 verified both source parities at the native SA0 input and the live LCD during REC.
 The [native AVCHD mux replay](<0005. avchd-encoder-request-and-field-pictures.md#field-scenes-through-the-native-mux>)
 saved and played the scene with both field parities. The [plane prediction replay](<0005. avchd-encoder-request-and-field-pictures.md#moving-ramp-with-plane-prediction>)
-also saved a moving ramp at a bounded luma error.
+also saved and played a moving ramp at a bounded luma error in stock and guarded sessions.
 
 ## Documents
 | # | Title | Contents |
