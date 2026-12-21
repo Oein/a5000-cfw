@@ -560,6 +560,7 @@ public:
         if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
+        drawCautions(c, g, s, now);
         if (s.dialGuide && !s.capturing && !qbOpen_ && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
@@ -1116,10 +1117,6 @@ private:
             x2 += g.textWidth(GF_OSD_19, f) + 14;
         }
         if (s.steadyShot >= 0 || s.shakeWarning) drawSteadyShot(c, g, x2, s.steadyShot, s.shakeWarning && now / 625 % 2 == 0);
-        if (s.hotWarning && now / 625 % 2 == 0) {
-            c.fillRect(252, rowCy - 14, 62, 28, rgb(255, 196, 0));
-            g.text(c, GF_UI_19, 283 - g.textWidth(GF_UI_19, "고온") / 2, rowCy + 7, "고온", rgb(0, 0, 0), false);
-        }
         if (s.scene != SCENE_NONE) drawScene(c, g, s);
         int ael = 0;
         if (s.get(SET_AE_LOCK, &ael) && ael) {         // AE lock tag under the mode icon
@@ -1135,9 +1132,6 @@ private:
                 g.text(c, GF_OSD_16, x + (42 - textWidth) / 2, 105, "VIEW", rgb(0, 0, 0));
             }
         }
-        const int right = PANEL_W - dp(10);
-        if (s.imageDatabaseError && now / 625 % 2 == 0)
-            g.text(c, GF_OSD_16, right - g.textWidth(GF_OSD_16, "IMAGE DB"), 144, "IMAGE DB", rgb(255, 196, 0));
         int markX = s.smile.sensitivity >= 0 ? 72 : 20;
         if (s.autoFramed) {
             g.text(c, GF_OSD_16, markX, 144, "AUTO FRAME", kWhite);
@@ -1145,6 +1139,21 @@ private:
         }
         if (s.focusMagnifier)
             g.text(c, GF_OSD_16, markX, 144, "FOCUS MAG", kWhite);
+    }
+
+    static void drawCautions(Canvas &c, const Gfx &g, const CameraState &s, long now) {
+        if (now / 625 % 2 != 0) return;
+        const Color warning = rgb(255, 196, 0);
+        if (s.hotWarning) {
+            const char *label = "고온";
+            c.fillRect(252, 27, 62, 28, warning);
+            g.text(c, GF_UI_19, 283 - g.textWidth(GF_UI_19, label) / 2, 48, label, rgb(0, 0, 0), false);
+        }
+        if (s.imageDatabaseError) {
+            const char *label = "IMAGE DB";
+            const int x = PANEL_W - dp(10) - g.textWidth(GF_OSD_16, label);
+            g.text(c, GF_OSD_16, x, 144, label, warning);
+        }
     }
 
     // Second row during a movie: file format, record setting, and the microphone or wind mark as on the stock screen.

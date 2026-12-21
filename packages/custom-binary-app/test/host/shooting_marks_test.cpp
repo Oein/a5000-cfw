@@ -324,6 +324,22 @@ int main() {
     camera.state = CameraState();
     camera.state.monitorDisplayMask = (1u << DISP_COUNT) - 1;
     screen = createShootingScreen();
+    camera.state.hotWarning = camera.state.imageDatabaseError = true;
+    const u8 temperatureColor[] = {255, 196, 0, 255};
+    for (int mode = 0; mode < DISP_COUNT; ++mode) {
+        assert(app.model().refresh());
+        for (long t : blinkBoundary) {
+            clock.ms = t;
+            screen->draw(canvas, app);
+            const bool visible = t / 625 % 2 == 0;
+            const u8 *temperature = canvas.pixels() + (27 * PANEL_W + 252) * 4;
+            if (visible) assert(!std::memcmp(temperature, temperatureColor, sizeof temperatureColor));
+            else assert(temperature[3] == 0);
+            checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), visible);
+        }
+        screen->onAction(ACT_DELETE, 1, app);
+    }
+    camera.state.hotWarning = camera.state.imageDatabaseError = false;
     auto checkCardAlert = [&](const char *label, int baseline, Color color, bool visible) {
         Canvas expected;
         expected.clear(rgba(0, 0, 0, 0));
