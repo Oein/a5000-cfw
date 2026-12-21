@@ -8447,3 +8447,21 @@ FAT copies, both guard headers and the clear marker all passed.
 This comparison covers the archived field-picture input.
 The MBAFF clip in §7.49.173 remains unsupported. Replacement
 evidence is in `state/recovery/goal-rung2-native-avchd-v2/`.
+
+#### 7.49.178 — Cancel mechanical OFF before AppFw disables media detection
+
+The shutdown targets export `osal_reg_sync_msg_queue_cb` as a
+registration wrapper. It registers a guard-aware handler only for
+AppFw queue `0x920168` and forwards other registration requests.
+For a mechanical warm-OFF request with the armed guard in AWAY,
+it removes factor 7 through `0x920142` and answers the native
+cancellation callback. The launcher retains its two guard admissions
+for terminal NOHOT. The UI warning clears after a successful
+cancellation and a verified return receipt for the original nonce.
+
+QEMU verified two cancelled requests in one AWAY episode, return of
+the original guarded card, and two decodable JPEG/ARW pairs. A
+different-card replay detached and issued zero return receipts.
+The [power and storage trace](../../../docs/RE/boot/0025.%20emunand-no-hot-resume-after-guarded-session.md#103-same-session-return-after-cancelling-off-in-appfw)
+records the guards, media audits and the intermittent late rejection
+of normal OFF after recovery.

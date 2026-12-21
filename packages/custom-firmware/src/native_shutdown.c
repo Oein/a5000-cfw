@@ -4,6 +4,7 @@
  */
 #include "native_shutdown.h"
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,15 +14,22 @@
 enum {
     UPM_QUEUE = 0x920021,
     LAUNCHER_QUEUE = 0x94016a,
+    APPFW_QUEUE = 0x920168,
     LIFECYCLE_QUEUE = 0x920169,
+    REMOVE_OFF_FACTOR = 0x920142,
     INACT = 0x920143,
     INACT_COMPLETE = 0x940122,
     OFF_COMPLETE = 0x920144,
+    OFF_CANCEL = 0x920145,
+    OFF_CANCEL_COMPLETE = 0x920146,
     INITIAL_SUSPEND = 0x92014b,
     USER_SUSPEND = 0x92014d,
     USER_SUSPEND_COMPLETE = 0x92014e,
     ENTER_SUSPEND = 0x92014f,
     OWNER_READY = 0x92016e,
+    MECHANICAL_OFF = 7,
+    WARM_OFF = 27,
+    CANCEL_OK = 3,
 };
 
 enum shutdown_phase {
@@ -30,6 +38,13 @@ enum shutdown_phase {
 };
 
 typedef void (*suspend_fn)(int mode);
+typedef int (*osal_sync_callback)(const void *message, void *cookie);
+typedef int (*osal_register_sync)(unsigned queue, void *buffer,
+                                  osal_sync_callback callback, void *cookie);
+
+enum appfw_cancel_phase {
+    CANCEL_IDLE, CANCEL_REQUESTED, CANCEL_ACKNOWLEDGED
+};
 
 struct participant {
     const char *library;
@@ -76,18 +91,22 @@ static struct {
     void (*camera_inact)(void);
 } shutdown;
 
-/* Read by the UI worker. The refused owner cannot rearm in this process. */
+/* The launcher records a late refusal. The AppFw callback owns cancellation. */
 static int mechanical_refused;
+static int appfw_cancel_enabled;
+static int appfw_cancel_phase;
+static osal_sync_callback appfw_upm_callback;
 
 void native_shutdown_set_nonce(const char *nonce) {
     snprintf(shutdown.nonce_token, sizeof shutdown.nonce_token, " nonce=%.16s ", nonce);
 }
 
 int native_shutdown_mechanical_refused(void) {
-    return __sync_val_compare_and_swap(&mechanical_refused, 0, 0);
+    return __sync_val_compare_and_swap(&mechanical_refused, 0, 0) ||
+           __sync_val_compare_and_swap(&appfw_cancel_phase, 0, 0) != CANCEL_IDLE;
 }
 
-static int verified_guard_status(char *status, size_t size) {
+static int read_owned_guard_status(char *status, size_t size) {
     FILE *file = fopen("/proc/a5k_emunand", "r");
     if (!file) return 0;
     int has_status = fgets(status, size, file) != NULL;
@@ -96,11 +115,14 @@ static int verified_guard_status(char *status, size_t size) {
     char *reason = strstr(status, " why=");
     if (!reason) return 0;
     reason[1] = '\0';
-    if (!shutdown.nonce_token[0] ||
+    return shutdown.nonce_token[0] && strstr(status, shutdown.nonce_token) &&
+           strstr(status, " usb=idle ") && strstr(status, " format=idle ");
+}
+
+static int verified_guard_status(char *status, size_t size) {
+    if (!read_owned_guard_status(status, size) ||
         strncmp(status, "state=UP sub=- ", 15) != 0 ||
-        !strstr(status, shutdown.nonce_token) || !strstr(status, " usb=idle ") ||
-        !strstr(status, " format=idle ") || !strstr(status, " hold=0 ") ||
-        !strstr(status, " dirty=0 odirty=0 "))
+        !strstr(status, " hold=0 ") || !strstr(status, " dirty=0 odirty=0 "))
         return 0;
 
     const char *ownership = strstr(status, " watch=");
@@ -146,6 +168,62 @@ static int send_message(unsigned target, unsigned source, unsigned opcode,
     message[3] = third;
     rc = shutdown.send(target, message);
     if (rc) shutdown.release(target, message);
+    return rc;
+}
+
+static int appfw_upm_handler(const void *raw, void *cookie) {
+    const unsigned *message = raw;
+    if (!message || message[-1] != UPM_QUEUE ||
+        (message[0] != INACT && message[0] != OFF_CANCEL) ||
+        message[1] != MECHANICAL_OFF || message[2] != WARM_OFF ||
+        !__sync_val_compare_and_swap(&appfw_cancel_enabled, 0, 0))
+        return appfw_upm_callback(raw, cookie);
+
+    /* AppFw stops media notification before the launcher sees INACT. Remove
+     * the factor while UPM can still ask AppFw to acknowledge cancellation. */
+    if (message[0] == INACT) {
+        char status[512];
+        if (read_owned_guard_status(status, sizeof status) &&
+            strncmp(status, "state=AWAY ", 11) == 0) {
+            int previous = __sync_lock_test_and_set(&appfw_cancel_phase, CANCEL_REQUESTED);
+            if (previous == CANCEL_REQUESTED) return 0;
+            int rc = send_message(UPM_QUEUE, APPFW_QUEUE, REMOVE_OFF_FACTOR, MECHANICAL_OFF, 0, 0);
+            if (!rc) {
+                fprintf(stderr, "[shutdown] refused mechanical OFF while guarded card is away\n");
+                return 0;
+            }
+            __sync_lock_test_and_set(&appfw_cancel_phase, previous);
+            fprintf(stderr, "[shutdown] native OFF cancellation request failed (%d)\n", rc);
+        }
+    } else if (__sync_val_compare_and_swap(&appfw_cancel_phase, 0, 0) == CANCEL_REQUESTED) {
+        int rc = send_message(UPM_QUEUE, APPFW_QUEUE, OFF_CANCEL_COMPLETE, CANCEL_OK, APPFW_QUEUE, 0);
+        if (!rc)
+            __sync_lock_test_and_set(&appfw_cancel_phase, CANCEL_ACKNOWLEDGED);
+        fprintf(stderr, "[shutdown] native OFF cancellation response send=%d\n", rc);
+        return rc;
+    }
+    return appfw_upm_callback(raw, cookie);
+}
+
+/* Only the shutdown build exports this registration wrapper. AppFw keeps
+ * its original callback and cookie for all other traffic. */
+int osal_reg_sync_msg_queue_cb(unsigned queue, void *buffer,
+                               osal_sync_callback callback, void *cookie) {
+    void *handle = dlopen("/usr/lib/libosal_uipc.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (!handle) return -1024;
+    osal_register_sync reg = (osal_register_sync)dlsym(handle, "osal_reg_sync_msg_queue_cb");
+    int rc = -1024;
+    if (reg) {
+        if (queue == APPFW_QUEUE && callback) {
+            osal_sync_callback original = appfw_upm_callback;
+            appfw_upm_callback = callback;
+            rc = reg(queue, buffer, appfw_upm_handler, cookie);
+            if (rc) appfw_upm_callback = original;
+        } else {
+            rc = reg(queue, buffer, callback, cookie);
+        }
+    }
+    dlclose(handle);
     return rc;
 }
 
@@ -203,6 +281,7 @@ int native_shutdown_arm(shutdown_resolve_fn resolve, shutdown_release_fn release
         return -1;
     }
     shutdown.phase = ACTIVE;
+    __sync_bool_compare_and_swap(&appfw_cancel_enabled, 0, 1);
     fprintf(stderr, "[shutdown] guarded mechanical owner ready\n");
     return 1;
 }
@@ -243,6 +322,9 @@ static void enter_suspend(void) {
 
 void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn release) {
     unsigned *message = NULL;
+    if (__sync_val_compare_and_swap(&appfw_cancel_phase, 0, 0) == CANCEL_ACKNOWLEDGED &&
+        native_shutdown_verified_return())
+        __sync_bool_compare_and_swap(&appfw_cancel_phase, CANCEL_ACKNOWLEDGED, CANCEL_IDLE);
     if (receive(LAUNCHER_QUEUE, (void **)&message, 1000) || !message) return;
 
     const unsigned opcode = message[0];
@@ -267,11 +349,12 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
             complete_phase(OFF_COMPLETE, 1);
         }
     } else if (opcode == INACT && source == LAUNCHER_QUEUE && shutdown.phase == ACTIVE) {
-        const int admitted_factor = factor == 7 || (factor == 8 && next_boot == 33);
-        if (!admitted_factor || type != 27 || !verified_guard()) {
+        const int admitted_factor = factor == MECHANICAL_OFF || (factor == 8 && next_boot == 33);
+        __sync_lock_test_and_set(&appfw_cancel_enabled, 0);
+        if (!admitted_factor || type != WARM_OFF || !verified_guard()) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);
             shutdown.phase = FAILED;
-            if (factor == 7 && type == 27)
+            if (factor == MECHANICAL_OFF && type == WARM_OFF)
                 __sync_lock_test_and_set(&mechanical_refused, 1);
             return;
         }
