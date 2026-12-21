@@ -312,4 +312,50 @@ int main() {
     screen->draw(canvas, app);
     checkGridColumns(canvas, {106, 213, 320, 426, 533});
     delete screen;
+
+    camera.state = CameraState();
+    camera.state.monitorDisplayMask = (1u << DISP_COUNT) - 1;
+    screen = createShootingScreen();
+    auto checkCardAlert = [&](const char *label, int baseline, Color color, bool visible) {
+        Canvas expected;
+        expected.clear(rgba(0, 0, 0, 0));
+        const int width = gfx.textWidth(GF_OSD_21, label);
+        const int x = PANEL_W - 25 - width;
+        expected.rectOutline(x - 6, baseline - 21, width + 12, 28, color);
+        gfx.text(expected, GF_OSD_21, x, baseline, label, color);
+        for (int offset = 0; offset < PANEL_W * PANEL_H * 4; offset += 4) {
+            if (expected.pixels()[offset + 3] == 0) continue;
+            if (visible) assert(!std::memcmp(canvas.pixels() + offset, expected.pixels() + offset, 4));
+            else assert(canvas.pixels()[offset + 3] == 0);
+        }
+    };
+    const Color guardAmber = rgb(255, 196, 0);
+    for (int mode = 0; mode < DISP_COUNT; ++mode) {
+        camera.state.cardSession = CARD_UP;
+        camera.state.mechanicalOffRefused = false;
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        checkCardAlert("CARD AWAY", 91, guardAmber, false);
+        checkCardAlert("POWER OFF BLOCKED", 123, recRed, false);
+
+        camera.state.cardSession = CARD_AWAY;
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        checkCardAlert("CARD AWAY", 91, guardAmber, true);
+        checkCardAlert("POWER OFF BLOCKED", 123, recRed, false);
+
+        camera.state.cardSession = CARD_DETACHED;
+        camera.state.mechanicalOffRefused = true;
+        assert(app.model().refresh());
+        screen->draw(canvas, app);
+        checkCardAlert("CARD DETACHED", 91, recRed, true);
+        checkCardAlert("POWER OFF BLOCKED", 123, recRed, true);
+        screen->onAction(ACT_DELETE, 1, app);
+    }
+    camera.state.sweepPermille = 500;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkCardAlert("CARD DETACHED", 91, recRed, true);
+    checkCardAlert("POWER OFF BLOCKED", 123, recRed, true);
+    delete screen;
 }

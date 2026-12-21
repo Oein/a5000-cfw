@@ -537,7 +537,12 @@ public:
         const bool still32 = s.aspectRaw == 0 && s.modeMark != MODE_MARK_MOVIE && s.modeMark != MODE_MARK_PANORAMA;
         drawGrid(c, s.monitorGrid, still32 ? 50 : 0, still32 ? 540 : c.width());
         if (s.spotArea) drawSpotArea(c);
-        if (s.sweepPermille >= 0) { drawSweep(c, g, s); return; }
+        if (s.sweepPermille >= 0) {
+            drawSweep(c, g, s);
+            drawCardSession(c, g, s);
+            drawOffRefused(c, g, s);
+            return;
+        }
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
         if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
@@ -559,10 +564,10 @@ public:
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
+        drawCardSession(c, g, s);
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
         if (modal_ != MOD_NONE) drawModal(c, g, s); // mode / drive picker card
-        if (s.mechanicalOffRefused)
-            drawCardStatusTag(c, g, "POWER OFF BLOCKED", rgb(255, 48, 48), 102);
+        drawOffRefused(c, g, s);
     }
 
 private:
@@ -1131,7 +1136,6 @@ private:
                 g.text(c, GF_OSD_16, x + (42 - textWidth) / 2, 105, "VIEW", rgb(0, 0, 0));
             }
         }
-        drawCardSession(c, g, s);
         const int right = PANEL_W - dp(10);
         if (s.imageDatabaseError && now / 625 % 2 == 0)
             g.text(c, GF_OSD_16, right - g.textWidth(GF_OSD_16, "IMAGE DB"), 144, "IMAGE DB", rgb(255, 196, 0));
@@ -1214,6 +1218,11 @@ private:
             default: if (s.cardSession == CARD_UP && s.settingsSyncPending) { t = "CARD SYNC..."; col = rgb(255, 196, 0); } break;
         }
         if (t) drawCardStatusTag(c, g, t, col, 70);
+    }
+
+    static void drawOffRefused(Canvas &c, const Gfx &g, const CameraState &s) {
+        if (s.mechanicalOffRefused)
+            drawCardStatusTag(c, g, "POWER OFF BLOCKED", rgb(255, 48, 48), 102);
     }
 
     static void drawCardStatusTag(Canvas &c, const Gfx &g, const char *text, Color col, int y) {
