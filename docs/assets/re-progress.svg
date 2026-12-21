@@ -122,7 +122,7 @@
 <rect x="458" y="1029" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1029" width="392" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1040" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">98%</text>
-<text x="44" y="1070" fill="#c9d1d9" font-size="12.5">SD launcher  ·  admission / resync / cold boot</text>
+<text x="44" y="1070" fill="#c9d1d9" font-size="12.5">SD launcher  ·  FAT32 / exFAT / cold boot</text>
 <rect x="458" y="1059" width="400" height="14" rx="7" fill="#21262d"/>
 <rect x="458" y="1059" width="332" height="14" rx="7" fill="#56d364"/>
 <text x="912" y="1070" fill="#56d364" font-size="12.5" font-weight="700" text-anchor="end">83%</text>

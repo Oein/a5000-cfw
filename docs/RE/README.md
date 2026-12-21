@@ -70,6 +70,9 @@ verified twelve returns in one guarded session, a subsequent native capture and 
 The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
 verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
 
+The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
+verified full UI startup, still capture, timer recall and guarded automatic shutdown.
+
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
 The [stock](<menu/0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>)

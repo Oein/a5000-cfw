@@ -15,6 +15,9 @@ The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-ac
 links the native timeout request and UPM's APO off message to a measured
 factor-8 suspension.
 
+The [release Card CFW exFAT trial](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
+verified capture, 10-second automatic shutdown and recall, and the asset directory spelling accepted by FuFsys.
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [Firmware packaging, partitions, boot chain](0001.%20firmware-partitions-and-boot-chain.md) | derived + observed |
