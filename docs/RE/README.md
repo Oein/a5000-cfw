@@ -26,6 +26,7 @@ maps NAND demand before final SD disk registration.
 The [replacement physical OFF refusal](../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
 records the native lever request and guarded shutdown check after SD eject.
 The [paired SDHCI replay](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) observed normal SD initialization on return with the lever left ON and no SD commands on return after refused OFF.
+[Refused OFF and card return](<boot/0025. emunand-no-hot-resume-after-guarded-session.md#101-native-media-identification-after-reinsertion>) reached media identification without repowering the native SD bus.
 
 The [stock DMM replay](<subsystems/0012. dmm-ko-carveout-allocator-abi.md#10-stock-qemu-delivery-paths-and-base-carve-out-check>)
 verified both allocator dispatch paths and all 20 root extent descriptors.
@@ -63,6 +64,7 @@ published and played the scene with both field parities in stock and guarded rep
 reduced the rate enough for stock and guarded sessions to publish and play the moving ramp recording.
 The [24p FH preview](<movie/0005. avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface>) fills the stock panel.
 [24p encoder diagnostics](<movie/0005. avchd-encoder-request-and-field-pictures.md#24p-scene-encoding-with-a-start-deadline-diagnostic>) confirm full progressive output from the 648-row surface. Native start timing and clip publication remain open.
+The deadline trace covers both 24p FH and FX. A SYSV phase change did not recover the final frame.
 [Live 60i AVCHD interruption](<movie/0008. interrupted-mp4-card-return.md#removal-during-live-avchd-publication>) identifies a recoverable prefix in the published partial file before native recovery removes it in stock and guarded replacement sessions.
 The [Movie RC strip replay](emulator/RE_MOVIE_STANDBY.md#617-movie-rc-output-2-supplies-spica-selector-1)
 identifies SPICA's upstream producer and its native two-frame DMA ring.

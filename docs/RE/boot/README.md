@@ -5,6 +5,7 @@ maps the ordinary and compressed NAND reads before final SD disk registration.
 The [replacement physical OFF refusal](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
 verifies the native admission check with the guarded card ejected.
 The [paired SDHCI replay](<0025. emunand-no-hot-resume-after-guarded-session.md#10-sd-host-traffic-after-a-refused-physical-off>) locates the failed same-session return before native disk registration and guard verification.
+A [native identification replay](<0025. emunand-no-hot-resume-after-guarded-session.md#101-native-media-identification-after-reinsertion>) reached the detector after refused OFF. The SD bus remained off and the guarded owner reached DETACHED.
 
 The [Card CFW repeated lifecycle trial](<0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutdown.
