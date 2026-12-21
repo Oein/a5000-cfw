@@ -1470,8 +1470,10 @@ the field lookup at `0x436C1280` with ID `0x46`. The live success
 branch at `0x436C128E` saw return word `1` and a non-null payload
 pointer. The parser unpacks byte 0 into five values and extracts
 two fields from byte 1. It stores bytes 2 through 39 in order at
-`0x43E33755..0x43E3377A`. The probes read zero at the first and
-last consumed bytes, including during S1. A read-only memory
+`0x43E33755..0x43E3377A`. In a short replay, 166 decodes reached
+the success branch between the native S1 press and release
+messages. In all 166, the first and last consumed bytes were
+zero. A read-only memory
 sample confirmed zero at the header's decoded destination beginning
 at `0x43E3374E`. The parser's last source read is offset `0x27`.
 The size table still reserves 45 bytes for the negotiated field.
@@ -1490,10 +1492,12 @@ causation between those locations.
 Physical S1 reached the engine's `0x0102` press handler at
 `0x4375B5A8`, with press word 1. The request entered the general
 branch and passed request `0x3012` to the native selector. The
-selector later received `0x3015`. The armed AF search builder
-and scan-queue probes recorded no hits during the press, while
-periodic extended lens replies continued. No focus block or target
-was observed. This establishes native consumption of the existing
+selector later received `0x3015` and `0x3026`. The armed AF search
+builder and scan-queue probes recorded no hits during the
+20.03-guest-second hold. The press-to-release engine message
+window contained 1,201 22-byte Info2 requests and 1,201 93-byte
+block 06 replies. No focus block or target was observed. This
+establishes native consumption of the existing
 transport fixture and bounds the focus test before a lens command.
 A source for valid phase samples, a positive stock focus target
 and an adjustment-to-position differential remain open. The test
