@@ -46,7 +46,7 @@ proves the behavior described for that configuration.
 | Area | Checks | Verified | Open |
 | --- | --- | --- | --- |
 | SD launcher | 5/6 | Packaged launch, guarded FAT32 startup, guard failure handling, settings resync, cold relaunch | Full launcher and media compatibility matrix |
-| NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal | Full interrupted-write fault matrix |
+| NAND protection | 6/7 | Page shadow writes, erase handling, backing NAND integrity, clean overlay commit, file ownership checks, overflow refusal. The interrupted-flush replay also verified cut integrity and cold refusal | Full interrupted-write fault matrix on the current release |
 | Settings | 5/6 | Warm write/read including native brightness confirm/cancel, clean overlay, cold restore, engine state resync, 64-row sweep | Integrated all-item persistence and behavior walk |
 | Card lifecycle | 6/7 | Eject detection, verified same-card return, ownership-loss detach, mechanical NOHOT shutdown, automatic suspend, twelve same-card cycles followed by native capture | Guarded HOT |
 | USB | 5/7 | MTP JPEG, MTP MP4, PC Remote shutter, guarded attach/unplug, USBX channel | Protected Auto and Mass Storage hand-offs |
@@ -55,6 +55,7 @@ proves the behavior described for that configuration.
 [Card CFW acceptance](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md) ·
 [Card ownership and recovery](RE/boot/0028.%20card-cfw-integration-and-acceptance-2.md) ·
 [Repeated card returns and capture](RE/boot/0028.%20card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot) ·
+[Interrupted return flush and cold refusal](RE/boot/0026.%20emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal) ·
 [Manual monitor brightness](RE/settings/0001.%20monitor-brightness-apply.md#guarded-card-cfw-hand-off) ·
 [Guarded USB](RE/usb/0002.%20usb-modes-in-emunand-sessions-and-channel-hardening.md)
 

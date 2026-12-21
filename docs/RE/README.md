@@ -65,6 +65,9 @@ compares the live On and Off states on stock and guarded CFW in still P.
 The [repeated same-card lifecycle trial](<boot/0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verified twelve returns in one guarded session, a subsequent native capture and NAND integrity through NOHOT.
 
+The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
+verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
+
 The [S96 native menu replay](<menu/0013. playback-items-root-cause-and-wiring.md#ownership-of-a-delayed-native-menu-request>)
 verifies three New Folder confirmations after the view-thread request ownership change.
 The [stock S96 folder limit](<menu/0013. playback-items-root-cause-and-wiring.md#stock-s96-at-the-dcf-folder-limit>)

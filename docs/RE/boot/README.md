@@ -8,6 +8,9 @@ verifies the native admission check with the guarded card ejected.
 The [Card CFW repeated lifecycle trial](<0028. card-cfw-integration-and-acceptance-2.md#10-twelve-same-card-returns-and-capture-before-nohot>)
 verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutdown.
 
+The [release Card CFW interrupted-flush trial](<0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
+verified a marked partial FAT12 update and refusal on the following cold launch.
+
 The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-activity.md>)
 links the native timeout request and UPM's APO off message to a measured
 factor-8 suspension.
