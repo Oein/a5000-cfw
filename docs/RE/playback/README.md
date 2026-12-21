@@ -31,6 +31,8 @@ The [lone-ARW magnification check](<0002. raw-gallery-thumbnail.md#8-lone-arw-na
 
 The [replacement Gallery zoom replay](<0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>) verified selected-file handoff, native Tele and Wide zoom, horizontal and vertical pans, and MENU return to the same still.
 
+The [movie-only card replay](<0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 thumbnails in the replacement Gallery with no DCIM directory and matched the selected AVCHD position in the native player.
+
 [YC compression on the panel path](<0001. video-playback.md#yc-compression-on-the-panel-path-why-movie-frames-looked-luma-only>) corrects the luma-only reading of movie frames: the one-byte-per-pixel panel format is hardware-compressed colour, written through `F3802000` (movie) or `F388E000` (live view) and expanded by the VPH reader at `F3442000`.
 
 [End of a clip](<0001. video-playback.md#end-of-a-clip-the-stop-reply-contract-and-what-fails-after-it>) corrects attention `0x36` to DEC_FAIL (the AUD_STREAM name belongs to `0x35`), gives the D701 stop reply contract, and shows that natural end and early MENU both fail one step after a successful Stop, in codec operation `0x0D`. The failing event is the video decoder close: it returns -1 because the decoder has not completed its stop, whose acknowledgement the DSP writes at `+0x5C` of the completion ring. A [live check](<0001. video-playback.md#live-check-the-stop-acknowledgement-ends-the-clip-normally-and-movie-colour>) with that acknowledgement modelled ended the clip on the stock clip view with no System Error, in the private diagnostic build.

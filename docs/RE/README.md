@@ -7,6 +7,8 @@ Confidence notation: `observed` (observed on the device) · `derived` (staticall
 
 The [guarded recorded-MP4 MENU replay](<playback/0009. guarded-recorded-mp4-menu.md>) verifies that a midpoint stop returns to the selected native clip and Center resumes from a nonzero position before natural end. Stock matched the midpoint resume cursor on the same clip.
 
+The [replacement movie-only Gallery replay](<playback/0003. stock-browser-position.md#movie-only-cards-in-the-replacement-gallery>) verified AVCHD and MP4 discovery without DCIM and the selected AVCHD position after native handoff.
+
 The [replacement Gallery zoom replay](<playback/0003. stock-browser-position.md#replacement-gallery-and-selected-still-zoom>)
 verifies native zoom and return to the selected earlier still.
 The [replacement orientation replay](<playback/0002. raw-gallery-thumbnail.md#replacement-gallery-replay>)

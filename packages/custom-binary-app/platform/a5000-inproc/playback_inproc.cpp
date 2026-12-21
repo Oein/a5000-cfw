@@ -630,18 +630,19 @@ private:
 
     void scan(const char *root) {
         DIR *d = opendir(root);
-        if (!d) { uicore::logf("media: DCIM root '%s' not present (empty gallery)", root); return; }
-        struct dirent *de;
-        while ((de = readdir(d))) {
-            if (de->d_name[0] == '.') continue;
-            int fno = 0;
-            if (!isDcfFolder(de->d_name, &fno)) continue;
-            char sub[256]; snprintf(sub, sizeof sub, "%s/%s", root, de->d_name);
-            struct stat st;
-            if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) scanFolder(sub, fno);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d))) {
+                if (de->d_name[0] == '.') continue;
+                int fno = 0;
+                if (!isDcfFolder(de->d_name, &fno)) continue;
+                char sub[256]; snprintf(sub, sizeof sub, "%s/%s", root, de->d_name);
+                struct stat st;
+                if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) scanFolder(sub, fno);
+            }
+            closedir(d);
         }
-        closedir(d);
-        scanMovies(root);
+        scanMovies(root);  // A movie-only card may have no DCIM directory.
         int hidden = dedupRawJpeg();
         sortByDcf();
         placeMovies();
