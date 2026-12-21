@@ -2070,6 +2070,24 @@ FAT32 copies agreed, and the NAND hash matched across native
 factor-7 suspend and quit. Evidence is under
 `hdr-apollo-hme-surfaces.c2hNDA/` in emulator recovery.
 
+An isolated CamCore control copied the 20,122,624 bytes from the
+measured source to the destination during completion of the
+`0x200` prepass. The identity transfer was enabled only for
+the measured address, mode and channel geometry. The five
+reference samples now contained 2,137–2,204 nonzero bytes per
+4,096-byte read. The two target sample sets matched the previous
+run. The four traced statistics fields were still zero in both
+passes, and the native classifier again reported mask `0x04`
+and paired result `[2, 2]`. Populating the reference is
+insufficient to produce the statistics, and the prepass format
+remains unverified. The identity copy was a diagnostic in a
+disposable QEMU build.
+
+The two JPEGs decoded strictly to the same raster and retained
+their native HDR roles `0 0` and `18 3`. The four seed payloads,
+FAT32 mirrors and suspend-to-quit NAND hash passed. Evidence is
+under `hdr-prepass-identity-control.r7Piln/` in emulator recovery.
+
 ## 11. Orientation ADC stimulus
 
 The machine option `orientation-inputs` sets the two inputs of
