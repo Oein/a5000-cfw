@@ -5,6 +5,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 
 using namespace uicore;
 
@@ -45,6 +46,19 @@ void checkLabel(const Canvas &actual, const Gfx &gfx, int font, int x, int basel
         else assert(actual.pixels()[offset + 3] == 0);
     }
     assert(glyphPixels > 0);
+}
+
+void checkGridColumns(const Canvas &canvas, std::initializer_list<int> centers) {
+    const u8 guide[] = {17, 17, 17, 136};
+    for (int x = 0; x < PANEL_W; ++x) {
+        auto onGuide = [&](int y) {
+            return std::memcmp(canvas.pixels() + (y * PANEL_W + x) * 4, guide, sizeof(guide)) == 0;
+        };
+        bool expected = false;
+        for (int center : centers) expected |= x == center - 1 || x == center;
+        // Two rows away from horizontal lines distinguish fixed columns from diagonals.
+        assert((onGuide(168) && onGuide(180)) == expected);
+    }
 }
 
 } // namespace
@@ -263,5 +277,21 @@ int main() {
     assert(app.model().refresh());
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_24, right - gfx.textWidth(GF_OSD_24, "1:01"), 48, "1:01", white, true);
+
+    camera.state = CameraState();
+    camera.state.monitorGrid = GRID_DIAGONAL_SQUARE;
+    camera.state.aspectRaw = 1;  // 16:9, full panel width
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkGridColumns(canvas, {160, 320, 480});
+    camera.state.aspectRaw = 0;  // 3:2, centered 540-pixel picture
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkGridColumns(canvas, {185, 320, 455});
+    camera.state.monitorGrid = GRID_SQUARE;
+    camera.state.aspectRaw = 1;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkGridColumns(canvas, {106, 213, 320, 426, 533});
     delete screen;
 }

@@ -578,8 +578,9 @@ private:
         const int height = c.height();
         // The canvas has just been cleared. Write straight RGBA so the panel compositor
         // blends the guide over live view after RGBA4444 conversion.
-        const int columns = mode == GRID_THIRDS ? 3 : 6;
         const int rows = mode == GRID_THIRDS ? 3 : 4;
+        // The stock diagonal guide divides the picture into four rows and four columns.
+        const int columns = mode == GRID_SQUARE ? 6 : rows;
         for (int col = 1; col < columns; ++col) {
             const int x = x0 + col * width / columns;
             for (int y = 0; y < height; ++y) {
