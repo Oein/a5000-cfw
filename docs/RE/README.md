@@ -10,6 +10,7 @@ The [guarded recorded-MP4 MENU replay](<playback/0009. guarded-recorded-mp4-menu
 The [replacement Gallery replay](<playback/0003. stock-browser-position.md#host-decoder-controls>) verified visible video and PCM for MP4 and field-picture AVCHD on separate guarded cards without DCIM. With the host decoder tools available, the current UI also reproduced the archived mixed-card AVCHD waveform byte for byte.
 
 The [interrupted MP4 replay](<movie/0008. interrupted-mp4-card-return.md>) verified native recovery confirmation on the guarded replacement after the same card returned. The replacement recorded another playable MP4 in that session and preserved NAND through NOHOT suspension and quit.
+The [publication cut](<movie/0008. interrupted-mp4-card-return.md#removal-during-mp4-publication-after-stop>) captured an incomplete MP4 on the returned card. Both stock and the guarded replacement confirmed the native recovery prompts and left the partial file unchanged.
 
 The [replacement UsbControl Exit probe](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#35-native-usbcontrol-exit-with-no-cable>) found that the native worker and USB descriptors remained live after Exit returned. The cable was disconnected and NAND matched through quit.
 
