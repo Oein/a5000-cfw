@@ -128,8 +128,8 @@ They are reached only through veneers (offset in r1):
   * `PblSgSyncSel(19, {1, 2})`: sync-signal-generator selection, ties audio to the system frame timing [?].
   * `PblClkCtl(20, {0x000C0004, 0x00300010})` (`43AB4F98` → clock-register offset 320 of the Pbl clock
     table); `PblClkCtlOff(20)` in `438B23F0`.
-* Sample rates offered by an AVIO audio debug command (HDMI-input section of the help text):
-  `freq [0:32kHz, 1:44.1kHz, 2:48kHz]` (string at av-cam file offset 0x64E9D5).
+* AVIO output frequency diagnostics `asof`/`agof` use enums 0, 1 and 2 for
+  32, 44.1 and 48 kHz (§4.7.3).
 * Recording volume range: `0-63`. Speaker volume: `0-15`. Speaker mute masks: L/R/both (`asspmute`).
 
 ### 1.4 External devices: present in code, absent on the a5000
@@ -622,6 +622,27 @@ sample progress are still unknown. The QEMU clock model retains
 configuration and models update/lock state. It supplies no PIN
 sample cadence. Trace inputs and counts are under
 `state/recovery/goal-s81-pin-clock/`.
+
+The AVIO frequency enum and the codec-facing configuration have
+separate reads. `AVIO GetOutputFreq` operation `0x35` reaches
+`0x439BF07C` and returns the stored word at object offset `0x48`.
+Its constructor store `0x4358FC24` initializes it to enum `2`
+(48 kHz). `AVIO SetOutputFreq` operation `0x34` records the requested
+enum. A changed request reaches the codec control queue when either
+of the active output flags in mask `0x06` is set. The consumer at
+`0x435968D4` maps enum 0, 1 and 2 to
+codes 3, 0 and 2 respectively. `0x43597788` writes the code into
+bits 3:2 of the codec shadow byte at `0x43E61C0F`.
+
+A fresh stock replay observed the constructor write, the boot
+codec shadow write (`18`, code `2`), and AudioIp's independent
+clock setup. Before and after a physical AF-S FocusLock submission,
+read-only probes returned enum `2`, shadow byte `18` and the same
+AudioIp clock-select word `003C0014`. The PIN arm wrote the standard
+3,712-byte sample span. The trace recorded no further AVIO frequency
+update or codec rate store. These checkpoints identify an AVIO output
+configuration. The clock of the packed-sample reader remains unmeasured.
+Trace and memory reads are under `state/recovery/firmware-re-audio-rate/`.
 
 ### 4.7.4 Vertical ticks in PIN arbitration and completion
 
