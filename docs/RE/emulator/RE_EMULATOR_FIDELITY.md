@@ -2267,3 +2267,154 @@ focus.
 
 Open: the guarded CFW comparison, AF-C, the focus areas and
 the AF class of a real SELP1650.
+
+### 20.14 Exposure time in the file, kit-lens zoom (2026-12-22)
+
+Model commit `a1f1f72` on local branch `eng-exif-zoom`, on top of the
+pinned `8928368`. Build:
+`packages/emulator/state/recovery/exif-zoom.g1DYmT/src/build/qemu-system-arm`
+(SHA-256 `76d0d7273735876d…`). All new options are off by default. A
+default-off run with the §20 fixture (`aperture=350`, `focal-length=16`,
+`live-metering=80`, bars) gave a JPEG whose 220 ExifTool tags match the
+pinned build's, except the counters and dates.
+
+**Exif ExposureTime and FNumber were already right.** The engine sends
+the micro CaptureSettingNotfy (CAIF command 1, 22 bytes) at each
+release. Bytes 2..3 are Tv and bytes 4..5 are Av, both u16 LE:
+
+- Tv: time = 2^(16 − v/256) s.
+- Av: F = 2^((v/256 − 16)/2), the lens Info1 aperture code.
+
+Over 14 stock releases on the pinned build, and the releases on the new
+build below, Exif ExposureTime was the nominal value of the Tv code, and
+MakerNote 0x9405 SonyExposureTime2 (rec+0x118E) was its exact value:
+
+| Mode | Tv code | Exif ExposureTime | SonyExposureTime2 |
+|---|---|---|---|
+| M | `0x1955` | 1/640 | 1/644 |
+| M | `0x0F56` | 1.6 | 1.6 |
+| P, metering 80 | `0x177C` | 1/160 | 1/179 |
+| P, metering 20 | `0x166B` | 1/80 | |
+| P, metering 320 | `0x18DF` | 1/500 | |
+| P, metering 1280 | `0x1A6C` | 1/1250 | |
+
+In M mode the half-press OSD matched Exif at 1/640, 1/400, 1/200, 1/50,
+1/5 and 0.8 s. In P mode it matched at metering 20, 80, 320 and 1280.
+
+Below about 1/8 s (metering 5) the live loop of §20.12 does not settle.
+The OSD swings between 1/8 and 0.5 s with `x-exposure-latency` 2, and
+between 1/4 and 1/6 with latency 1 and 3. Each file still records the Tv
+in effect at the release: two repeats gave 1/8 (`0x12D7`) and 1/4
+(`0x1205`), each matching the OSD just before the press. This is AE
+hunting in the model, not a file error.
+
+**MakerNote 0x9050 was empty.** In 0x9050, bytes 0x00..0xFF were all
+zero, so ExifTool showed SonyExposureTime "Bulb", SonyFNumber 0.0 and
+Shutter "Silent / Electronic (0 0 0)". The path:
+
+1. The CAIF receive handler `0x43753340` stores the CaptureDataComm
+   payload (micro → CPU command 5, 0x608 bytes) at ctx+0x30.
+2. `0x4380CF44` passes it to `0x43A7D228`.
+3. `0x43A7D228` copies 0x100 bytes from payload + 0x50 (`0x43A3DC2A`
+   returns 0x50) into the 0x9050 buffer. av-cam's own writes to 0x9050
+   start at +0x100.
+
+So the first 0x100 bytes of 0x9050 are micro data, and the HLE sends
+zeros. The A5KF probe hit `0x43A7D228` once per frame of each release.
+
+- **`-M ca-exposure-data=on`** copies the setting's Tv and Av into the
+  payload at 0x50 + 0x3A and 0x50 + 0x3C. These are ExifTool's Tag9050a
+  SonyExposureTime and SonyFNumber, in the same units. They then equal
+  the body's own 0x9405 values:
+
+  | Release | SonyExposureTime | SonyFNumber |
+  |---|---|---|
+  | M 1/640 | 1/644 | 3.7 for F3.5 |
+  | M 1.6 s | 1.6 | |
+  | P | 1/179, 1/201, 1/60 | 6.7, 6.3, 3.7 |
+
+  This is an echo [H]: what the real micro measures is not known.
+
+  The Av in the setting is the body's request, not the lens result. At
+  50 mm, with F3.5 still selected in M, the request stayed `0x13BD`
+  while Exif FNumber read 5.6. Shutter type, ShutterCount, flash status
+  and the other 0x9050 words stay zero, because no source for them is
+  known.
+
+- **`-M ca-exposure-hold=on`** holds the exposure for the requested Tv
+  (+2 ms, capped at 64 s) instead of a fixed 10 ms. A 1.6 s release
+  measured 2.48 s of host time between exposure steps 1 and 2. A5K_DET
+  runs `icount shift=auto`, so guest time runs slower than host time.
+
+**Kit-lens startup fields.** The status of each field, and what it
+feeds in the body:
+
+| Field | Before | Now | Effect in the file / body |
+|---|---|---|---|
+| Block 07 lens ID (pl[9..10]) | 0 | `lens-id=32793` (0x8019) | LensType2 "Unknown E-mount lens" → "Sony E PZ 16-50mm F3.5-5.6 OSS" |
+| Block 07 protocol pl[2..3], pl[8] | 0 | 0x0120, 0xA0 with `lens-id` | none seen |
+| Block 07 pl[1] UART speeds | 0 | 0 (kept) | 1.5 Mbaud switch not modelled |
+| Block 06 +0x0C zoom position | SEL2870 constant `0x3F05` | 0..0x4000 with `zoom=on` | rec+0x3218 → SHD zoom word; LensZoomPosition |
+| Blocks 05 / 0x28 focal length | fixed `focal-length` | follows `x-focal-length` | Exif FocalLength, 35 mm equivalent |
+| Open aperture vs zoom | fixed `0x13DB` | f/3.5 → f/5.6 (`0x150B`) along the zoom | MaxApertureValue, iris clamp, P program |
+| Block 05 second focal word (pl[26..27], 160 vs 165 at 16 mm in the public capture) | = first | = first | none seen |
+| Block 05 / 06 other optical slots (pl[32..43], pl[83..94], block 06 pl[4..5]) | SEL2870 capture | same | unknown |
+| Block 08 aperture/focal descriptors | §20.10 fixture | same | LensSpec "16-50mm F3.5-5.6" |
+| Power-zoom flag / command | none | none | lever = digital zoom |
+
+The zoom field was found by a store watch on the capture record:
+`0x437ACC0C` writes rec+0x3218. With the fixture and no `zoom` option
+the value is `0x3F05`, which is block 06 +0x0C of the SEL2870 capture
+used as the template (taken near 70 mm). That is why the old fixture
+showed LensZoomPosition 98 % at "16 mm". The public SELP1650 reference
+has 0 there at 16 mm.
+
+`a5k-lens.zoom=on` maps `x-focal-length` (mm × 10, 160..500, writable
+at run time with `qom-set`) linearly to 0..0x4000 [H: the real cam curve
+is not known]. One M-mode sweep (lens ID on, 1/640, F3.5 selected; each
+step a qom-set and one release, two JPEGs per release):
+
+| x-focal-length | FocalLength | 35 mm | LensZoomPosition | rec+0x3218 | SHD ctx+0x56 | FNumber / MaxAperture |
+|---|---|---|---|---|---|---|
+| 160 | 16.0 mm | 24 mm | 0 % | `0x0000` | `0x000` | 3.5 / 3.5 |
+| 250 | 25.0 mm | 37 mm | 26 % | `0x10F0` | `0x10F` | 3.5 / 3.5 |
+| 350 | 35.0 mm | 52 mm | 56 % | `0x23C3` | `0x23C` | 3.5 / 3.5 |
+| 500 | 50.0 mm | 75 mm | 100 % | `0x4000` | `0x400` | 5.6 / 5.6 |
+
+`0x43828EC4` reads rec+0x3218. `0x4387A940` reads the SHD context word
++0x56, which is rec+0x3218 >> 4. The live OSD showed F5.6 at 50 mm. In
+P mode at 50 mm the program used F6.3 1/200 at metering 80 and dropped
+to F5.6 1/60 at metering 20. At 16 mm it used F6.3 1/160.
+
+The SHD body table index does not move, because descriptor D on the
+a5000 is 1×1×1×1; only the zoom word changes.
+
+DistortionCorrParams stay zero because Distortion Comp. is Off
+(DistortionCorrectionSetting "Off"). Vignetting and chromatic-aberration
+parameters were the same with and without the lens ID, so the lens ID
+did not change those tables in these files.
+
+**Zoom lever.** With `zoom=on` and the lens ID set, holding T
+(`sendkey t`) opened "This operation or setting is unavailable because
+of: Quality RAW+JPEG". The body handled the lever as digital zoom, so it
+does not see a power-zoom lens. The block or capability bit that marks
+PZ, and the zoom-drive command, are not identified. The public protocol
+notes document neither.
+
+Overlay files a future export touches: `qemu-overlay/hw/arm/sony_a5000.c`
+(merge by hand, because the overlay differs from `8928368`) and
+`qemu-overlay/hw/misc/cxd90014_lens.c` (identical to `8928368`, so the
+diff applies directly), plus the regenerated
+`patches/qemu-v10.1.0-sony-a5000.patch`.
+
+Open:
+- What the real micro returns in CaptureDataComm (0x9050 shutter words
+  and counters).
+- AE settling below 1/8 s.
+- The real zoom cam curve and the open aperture between the ends.
+- The second focal word and the remaining optical slots.
+- The power-zoom flag and command.
+
+Evidence is in `packages/emulator/state/recovery/exif-zoom.g1DYmT/`
+(runs A–H: crops, audits, traces, JPEGs). The NAND, card images, ARW
+files and screendumps were deleted.
