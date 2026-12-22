@@ -150,6 +150,8 @@ The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-t
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.
 
+A mounted overlay write in the Card CFW release preserved the first MiB of numbered records after a hard stop, and the cold launcher reopened the exact prefix. [Patterned mounted-write replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#patterned-mounted-write-stopped-at-one-mib>)
+
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.

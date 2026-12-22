@@ -21,7 +21,7 @@ The [current NOHOT probe replay](<0026. emunand-nohot-probe-detach-timing-power-
 
 The [mounted-write interruption replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
-The [current release replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.
+The [current release replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity. The later release recovered a one-MiB prefix of numbered records after a hard stop. [Patterned mounted-write replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#patterned-mounted-write-stopped-at-one-mib>)
 
 The [8 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified enrollment, still capture, cold reentry and rejection of a fragmented settings image.
 The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified 32 KiB clusters, three decoded JPEG/ARW pairs, guarded cold reentry and matching NAND across both NOHOT shutdowns.
