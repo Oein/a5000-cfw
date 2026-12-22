@@ -166,8 +166,14 @@ bool stockFormatReady() {
     return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH;
 }
 
-int writeUsbConnectionSetting(Engine *eng, int value) {
+int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked) {
     UsbSettingLock lock;
+    blocked = false;
+    if (value != 2 && value != 3) {  // MTP and PC Remote are the guarded modes.
+        char line[512];
+        blocked = readGuardLine(line, sizeof line) != -ENOENT || guardLoaded();
+        if (blocked) return 0;
+    }
     // Count the attempt before entering stock code. A refused call can still
     // have posted a change, so it must invalidate older evidence as well.
     if (g_usbSettingRevision != ULLONG_MAX) ++g_usbSettingRevision;

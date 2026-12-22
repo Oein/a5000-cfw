@@ -1511,8 +1511,13 @@ public:
             }
             logf("cam: engine re-synced before the first setting write (%s)", why);
         }
-        int r = group == 138 ? a5kinproc::writeUsbConnectionSetting(eng_, internalVal)
+        bool usbBlocked = false;
+        int r = group == 138 ? a5kinproc::writeUsbConnectionSetting(eng_, internalVal, usbBlocked)
                              : eng_->cvpdmGroupWrite(group, internalVal);
+        if (usbBlocked) {
+            logf("cam: USB Connection value %d refused by the card guard policy", internalVal);
+            return -1;
+        }
         // The Focus Mode Element returns zero even after posting an asynchronous
         // model update. Wait for its live value before the menu caches the readback.
         const int readAttempts = (r || group == EV_FOCUSMODE) ? 50 : 3;

@@ -33,7 +33,7 @@ bool requestFormatDetach();
 bool stockFormatReady();
 
 class Engine;
-int writeUsbConnectionSetting(Engine *eng, int value);
+int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked);
 
 #ifdef A5K_DEBUG
 unsigned long long debugUsbSettingRevision();
