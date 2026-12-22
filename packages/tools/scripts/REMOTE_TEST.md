@@ -56,6 +56,17 @@ python3 -I packages/tools/scripts/a5k_usbx.py --key /path/to/usbx.key \
   panel-walk walkthrough show menu down center down center back back menu
 ```
 
+For the automated hardware check, the runner performs guarded STATUS
+before and after the same walk on a single authenticated USB session.
+Use a fresh CFW session at its shooting screen. This command records
+the frame SHA-256 values and checks that the menu steps differ and that
+Back returns to the previous group view.
+
+```sh
+python3 -I packages/tools/scripts/a5k_remote_test.py \
+  --usb 001:004 --key /path/to/usbx.key --walk evidence/wired-run
+```
+
 The walkthrough opens the CFW menu, navigates its columns and returns
 in one authenticated session, saving a numbered PPM after each input.
 The panel is the CFW drawing surface with RGB pixels. It excludes the
