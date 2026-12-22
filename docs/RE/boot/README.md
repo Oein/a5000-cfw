@@ -81,7 +81,7 @@ verified capture, 10-second automatic shutdown and recall, and the asset directo
   The [S95 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-native-select-rec-folder>) verified native REC folder selection and actual capture destination before and after a cold boot.
   The release S101 wizard opens automatically from the guarded reset overlay and commits the chosen clock.
   The [current first-enrollment cut](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-first-enrollment-replay>) recovered on cold launch, saved two decoded JPEG/ARW pairs and preserved guarded NAND.
-  The [Android starter and default parts](<0029. card-cfw-final-acceptance-emulator.md#android-starter-with-the-default-card-cfw-payload>) passed Application List launch, still capture, NOHOT shutdown and cold setting recall on 128 GiB exFAT.
+  The [Android starter and default parts](<0029. card-cfw-final-acceptance-emulator.md#android-starter-with-the-default-card-cfw-payload>) passed Application List launch, still capture, NOHOT shutdown and cold setting recall on 128 GiB exFAT. The [current release recheck](<0029. card-cfw-final-acceptance-emulator.md#model-specific-iso-build-with-the-android-starter>) restored ISO 1000 and matched the stock ISO picker.
 
 
 ## Open items
