@@ -202,9 +202,13 @@ StartGadget volatile *startGadgetSlot;
 typedef int (*SetMediaStatus)(void *, int, int);
 SetMediaStatus nativeSetMediaStatus;
 SetMediaStatus volatile *setMediaStatusSlot;
+SetMediaStatus savedMediaStatus;
+
+bool admitMscStart(int mask);
+bool admitMscMedia();
 
 int denyMscStart(void *wrapper, int mask, int option) {
-    if (mask & 1) {
+    if ((mask & 1) && !admitMscStart(mask)) {
         uicore::logf("usb-msc-gate: refused native start mask=%d", mask);
         return -EPERM;  // UsbControl sends the normal failed StartGadget completion.
     }
@@ -212,7 +216,7 @@ int denyMscStart(void *wrapper, int mask, int option) {
 }
 
 int denyMscMedia(void *server, int lun, int status) {
-    if (status == 1) {
+    if (status == 1 && !admitMscMedia()) {
         uicore::logf("usb-msc-gate: refused native media activation lun=%d", lun);
         // The wait routine's native failure result. No pending wait was posted.
         return 0xffff;
@@ -287,6 +291,13 @@ struct UsbAttachmentClaim {
 };
 UsbAttachmentClaim usbClaim = {};
 
+struct MscAttachment {
+    char nonce[17], sequence[9];
+    unsigned epoch, mask;
+    bool armed, started;
+};
+MscAttachment mscAttachment = {};
+
 bool usbGuard(UsbGuard *value) {
     char line[512];
     if (readGuardLine(line, sizeof line) || !strchr(line, '\n')) return false;
@@ -311,6 +322,41 @@ bool guardCommand(const char *command) {
     const bool written = write(fd, command, size) == (ssize_t)size;
     close(fd);
     return written;
+}
+
+bool mscGuardMatches(const char *status) {
+    UsbGuard guard;
+    return usbGuard(&guard) && !strcmp(guard.state, "DETACHED") &&
+           !strcmp(guard.nonce, mscAttachment.nonce) &&
+           !strcmp(guard.seq, mscAttachment.sequence) &&
+           !strcmp(guard.format, "idle") && !strcmp(guard.usb, status);
+}
+
+bool admitMscStart(int mask) {
+    {
+        UsbSettingLock lock;
+        if (!mscAttachment.armed || mscAttachment.started || mask != (int)mscAttachment.mask ||
+            !usbPortWatching || *usbPortEpoch != mscAttachment.epoch) return false;
+    }
+    // The native MSC member is loaded before gadget start. Its gate must
+    // be installed before this caller can publish the storage gadget.
+    if (!debugInstallMscMediaGate()) return false;
+    UsbSettingLock lock;
+    if (!mscAttachment.armed || mscAttachment.started ||
+        !usbPortWatching || *usbPortEpoch != mscAttachment.epoch || !mscGuardMatches("ready"))
+        return false;
+    char command[48];
+    snprintf(command, sizeof command, "usb-accept %s %s", mscAttachment.nonce, mscAttachment.sequence);
+    if (!guardCommand(command) || *usbPortEpoch != mscAttachment.epoch) return false;
+    mscAttachment.started = true;
+    uicore::logf("usb-msc-gate: accepted native start mask=%d epoch=%u", mask, mscAttachment.epoch);
+    return true;
+}
+
+bool admitMscMedia() {
+    UsbSettingLock lock;
+    return mscAttachment.armed && mscAttachment.started && usbPortWatching &&
+           *usbPortEpoch == mscAttachment.epoch && mscGuardMatches("claimed");
 }
 
 bool extents(char (&out)[4][11]) {
@@ -546,8 +592,12 @@ bool debugInstallMscMediaGate() {
     if (memcmp((const void *)(base + 0x48d0), checkedEntry, sizeof checkedEntry)) return false;
     SetMediaStatus volatile *slot = (SetMediaStatus volatile *)(base + gotOffset);
     SetMediaStatus expected = (SetMediaStatus)(base + 0x48d1);
+    SetMediaStatus current = *slot;
+    const SetMediaStatus lazy = (SetMediaStatus)(base + 0x3ac8);
+    if (current != expected && current != lazy) return false;
     nativeSetMediaStatus = expected;
-    if (!__sync_bool_compare_and_swap(slot, expected, &denyMscMedia)) return false;
+    if (!__sync_bool_compare_and_swap(slot, current, &denyMscMedia)) return false;
+    savedMediaStatus = current;
     setMediaStatusSlot = slot;
     return true;
 }
@@ -555,7 +605,7 @@ bool debugInstallMscMediaGate() {
 void debugRemoveMscMediaGate() {
     UsbSettingLock lock;
     if (!setMediaStatusSlot) return;
-    __sync_bool_compare_and_swap(setMediaStatusSlot, &denyMscMedia, nativeSetMediaStatus);
+    __sync_bool_compare_and_swap(setMediaStatusSlot, &denyMscMedia, savedMediaStatus);
     setMediaStatusSlot = 0;
 }
 
@@ -653,6 +703,46 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
     if (!guardCommand(command))
         return "rejected: drain unconfirmed and cancellation not accepted";
     return failure;
+}
+
+const char *debugArmMscStorage(Engine *eng, unsigned mode) {
+    if (mode != 1 && mode != 2) return "rejected: select Auto or Mass Storage";
+    const unsigned epoch = debugUsbPortEpoch();
+    if (!epoch || (epoch & 1) || epoch > UINT_MAX - 3)
+        return "rejected: no observed disconnected port";
+    if (!debugInstallMscStartGate()) return "rejected: native start gate unavailable";
+    const unsigned saved = readUsbMode(eng, 3) ? 3 : 4;
+    const char *prepared = debugUsbPrepare(eng, saved, 0);
+    if (strcmp(prepared, "guard drained; USB export disabled")) return prepared;
+    UsbSettingLock lock;
+    UsbGuard guard;
+    if (!usbGuard(&guard) || strcmp(guard.state, "DETACHED") ||
+        strcmp(guard.usb, "ready") || strcmp(guard.format, "idle"))
+        return "rejected: no clean drain to arm";
+    if (!usbPortWatching || *usbPortEpoch != epoch) {
+        char command[48];
+        snprintf(command, sizeof command, "usb-cancel %s %s", guard.nonce, guard.seq);
+        guardCommand(command);
+        return "rejected: USB attachment changed while arming";
+    }
+    strcpy(mscAttachment.nonce, guard.nonce);
+    strcpy(mscAttachment.sequence, guard.seq);
+    mscAttachment.epoch = epoch + 3;  // Next accepted port-0 ON after this OFF.
+    mscAttachment.mask = mode == 1 ? 3 : 1;
+    mscAttachment.armed = true;
+    return "armed for next USB attachment";
+}
+
+void debugRevokeMscStorage(bool force) {
+    UsbSettingLock lock;
+    if (!mscAttachment.armed) return;
+    const unsigned epoch = usbPortWatching ? *usbPortEpoch : 0;
+    if (!force && (epoch == mscAttachment.epoch ||
+                   (!mscAttachment.started && epoch == mscAttachment.epoch - 3))) return;
+    char command[48];
+    snprintf(command, sizeof command, "usb-cancel %s %s", mscAttachment.nonce, mscAttachment.sequence);
+    if (!guardCommand(command)) uicore::logf("usb-msc-gate: storage cancellation was not accepted");
+    mscAttachment.armed = false;
 }
 #endif
 
