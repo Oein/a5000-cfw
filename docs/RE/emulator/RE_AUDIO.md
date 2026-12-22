@@ -71,7 +71,7 @@ Evidence: every literal or `MOV32` in the AIP driver (`av-cam.mmio.tsv`: pages 0
 | +0x2C00–0x2C08 | bits 0,1,4 (+0x2C00), mask 0xFFFFECCC (+0x2C04), bit0 (+0x2C08) | switches [?] | H |
 | +0x3000–0x305C | `438B5F50`: 21 words then +0x3000 = byte. Init values 0x18B7, 0xCA4A, 0x21B6, 0x052A, … (boot log) | IIR filter coefficients (low-cut / wind NR) [?] | H |
 | +0x3400 | 16 bit-fields packed from a struct (`438BC600`) | filter / ALC control [?] | H |
-| +0x3800–0x383C | 16 × 14-bit (`438BC354…4F8`), init 0x3F85, 0x39F2, … | coefficient table [?] | H |
+| +0x3800–0x383C | 16 × 14-bit (`438BC354…4F8`), init 0x3F85, 0x39F2, … | system-sound interpolation FIR, ×4 at boot (§7.3) | V (static) |
 | +0x3900–0x3908 | bits 0, 8, 4, 20, 14:12, 24 (`438BC23C…314`) | control [?] | H |
 | +0x3C00–0x3C28 | single-bit switches (`438B5EE4…5F44`, `438BC1CC…`) | path on/off [?] | H |
 
@@ -844,8 +844,8 @@ reached native suspension before the VM and clones were removed.
 2. PCM format and rate in the rings; meaning of 0xF3422440/0x2444 and +0x0C50.
 3. Speaker amplifier enable / mute GPIO: AVIO `SetSpMute` goes through a vtable that is not resolved. Board
    tables (SSITEM) are the next place to look.
-4. Hardware rounding, saturation, reset behavior and playback rate of the
-   packed system-sound records (§4.8).
+4. Hardware rounding and saturation of the packed system-sound records, and
+   electrical confirmation of the 12 kHz rate inferred in §7.4 (§4.8, §7).
 5. Owner of the SIO channel 1 traffic seen in the emulator (not audio, but undocumented).
 6. Whether any UI flow other than AF lock, self-timer, caution or recording issues a beep on the a5000. The
    menu and highlight beeps are compiled out (`playDirectionBeep` empty).
@@ -862,3 +862,149 @@ reached native suspension before the VM and clones were removed.
     ModelExecute, `+0x37C3D4` playDirectionBeep, `+0x25B634` / `+0x25BC08` BeepPlay exec commands.
 * The `0xF3421014` reader was found with a scratch QEMU plugin that registers memory callbacks and filters by
   vaddr (av-cam maps I/O VA = PA). gdb hardware watchpoints did not work reliably on this SMP machine.
+
+---------------------------------------------------------------------------------------------------
+## 7. System-sound packed encoding and PCM conversion
+
+Method: IDA 9.4 on a private copy of the av-cam audio IDB, the boot register
+log (`packages/emulator/docs/runtime/io_after_boot.txt`), and an offline
+decode of the 24 installed resources with
+`packages/tools/scripts/decode_system_sound.py`. No QEMU instance was started.
+The emulator has no PIN consumer, so a new capture could only return packed
+bytes (see §7.5). Status labels: **V** = verified, **H** = hypothesis.
+
+### 7.1 Where the samples live
+
+| Item | Finding | St |
+|---|---|---|
+| Storage | `/usr/share/avsystemsound/*.bin` (nflasha15 `share/`), named by `beeplist.txt` (ID, APP/PIN, file). There are 24 files with 14 distinct byte strings. A file has no header and no internal table. The per-sound table is `beeplist.txt` plus the ADF SET TABLE rows (backing address, extent and file size, §4.7.1). | V |
+| Runtime copy | PIN sounds sit in the `0x8FE3FF00` bank (extent `0x7300`) and APP sounds in the `0x8C80xxxx` bank (extent `0xC800`). AudioIp reads them in place: the descriptor carries `StartAdr`/`StopAdr` (§4.7.1), and the CPU never reads the residuals on the dispatch path (`0x438BA1B8` only stores four addresses at `0x43DF94D0..DC`, then `0x438BA89C` programs `+0x1C00..+0x1C18`). | V |
+| Native span identity | The spans captured in QEMU hash to the asset files: FocusLock `691ead99…` in four stock runs (§4.6, §4.7, §4.7.5, §4.10) and SelfTimer `21782907…` (§4.9). The KASHA span matches only by bounds (2,368 bytes). | V |
+
+### 7.2 Packed record format
+
+| Field | Layout | St |
+|---|---|---|
+| Record | 32 bytes, no file header; samples = 31 × records | V |
+| Byte 0 | control: bits 3:0 = shift `s` (0–8 observed), bit 4 = predictor flag `p`, bits 7:5 = 0 | V (structure) |
+| Bytes 1–31 | signed 8-bit residuals `r` | V |
+| Reconstruction | `y = (r << s) + (p ? (y_prev * 60 + 32) >> 6 : 0)`. Predictor history carries across records and is not reset. | V (coefficient), H (rounding) |
+| Channels | one mono stream | V (by test below) |
+| Range | every asset stays within −30,720..30,720 (`120 << 8`), so S16 saturation is never exercised | V |
+
+Evidence (from `--validate`):
+* **Shift semantics.** Across the 14 distinct assets, 1,114 of 1,179 records
+  with `s > 0` (94.5 %) have a peak residual of 64 or more, and so do all 37
+  records with `s = 8`. A smaller shift would not fit those residuals. The
+  encoder therefore chose the smallest shift that fits, which matches a
+  residual scale of `2^s`.
+* **Predictor.** The integer decoder was run on the two independent SHA
+  encodes (standalone SHA and the KASHA suffix, offset of 10 samples). With
+  60/64 they agree with correlation 0.9999931 and RMS 24.6–24.8 for every
+  rounding tested (round-half-up `+32 >> 6`, floor, truncate). The 56/64,
+  58/64, 62/64 and 64/64 coefficients give RMS 56.4, 49.0, 177.6–178.8 and
+  443.9. The pair cannot separate the rounding variants, because they differ
+  by at most one LSB per step.
+* **Mono, not interleaved.** Running separate predictors on even and odd
+  samples lowers the SHA-pair correlation to 0.9971859 and raises RMS to 404.5.
+* The two-filter header (shift nibble plus a filter nibble whose filter 1 is
+  60/64) resembles an 8-bit-residual, 31-sample variant of Sony's PlayStation
+  SPU ADPCM. This is an analogy only (H). The PSX rounding `+32 >> 6` is the
+  decoder default.
+
+### 7.3 Converter chain inside AudioIp (static)
+
+The decode runs in hardware, and no CPU decoder was found on the PIN path. The
+AbbSysnd object (`8AbbSysnd`, init `0x43AB2E2A` called from AudioIp HW init
+`0x438B251C` at `0x438B2644`) programs the stages after the packed reader:
+
+1. **Interpolation FIR, `+0x3800..+0x383C` (V static).** `0x438BA7C0` asks
+   `0x43AB2F70(mode)` for 16 words and writes them through `0x43AB30D8` into
+   16 × 14-bit fields. Read as a symmetric 31-tap filter centred on word 15
+   (`0x1FFF` = unity in Q13):
+   * **Mode 0** (`0x3F85, 0x39F2, 0x3E99, 0x3FF9, 0x022E, 0x037F, 0x02D2,
+     0x3FFF, 0x3C2E, 0x3992, 0x3A74, 0, 0x0979, 0x143F, 0x1CC3, 0x1FFF`).
+     The taps at distances 4, 8 and 12 are 0, −1 and −7, the zero crossings
+     of a **×4 (quarter-band) interpolator**. The response stays within
+     +1.2 dB up to 0.11 × the output rate. It is −5.3 dB at 0.125 and at most
+     −21.9 dB above 0.15. One coefficient (word 1, −1,550 at distance 14)
+     leaves one polyphase branch at a sum of 5,764 against about 8,190 for
+     the others. That coefficient's role is unresolved (H).
+   * **Mode 1.** Words 2–15 are zero at every even distance, a **×2
+     half-band interpolator**: ±0.2 dB up to 0.2, −6.1 dB at 0.25 and at
+     most −33 dB above 0.3. Word 0 (`0xCF58`, `0x0F58` after the mask) does
+     not fit as a tap.
+   * **Boot selects mode 0 (V).** The boot log writes the mode-0 words and
+     `0xC8E9` to `+0x3400`. That value is the mode-0 control struct
+     `0x438BA78C`, packed by `0x438BC600`. The boot log also shows
+     `+0x3904 = 0x00100010` with bit 24 (mode) clear. `0x43AB3078` writes
+     `+0x3904` bits 0, 4, 20, 24 and 14:12 and `+0x3900` bits 0 and 8.
+2. **Volume, `+0x3904[14:12]` (V).** AudioIp operation `0x112` → `0x43AB2D24`
+   rejects levels above 7 → `0x43AB3008` writes field `7 − level` through
+   `0x438BC2C8`. The ADF keeps ten `{level, kind}` rows. `0x435672C0` stores
+   either one kind or all rows (kind 0), and `0x43567394` sends the row for the
+   requested kind. The observed level 3 gives field 4, which matches the
+   recorded `0x00104010` (§4.6). The ADF debug `SetVol` defaults to level 4.
+   The Audio Signals Backup `0x01070026` acts as a gate before dispatch
+   (§4.4). It does not set a level. AbbSysnd also reads engine backup keys
+   `0x690222`, `0x690223` and `0x690226` at init (`0x438BA2A4` → `0x43ED130C`,
+   `0x43ED1310`, `0x43DF94E4`), and their consumers are untraced. The dB
+   size of one step and the polarity of the field (whether 0 is loudest)
+   are unknown (H).
+3. **Mute and power.** `+0x3908[0]` is the system-sound mute and
+   `+0x3C0C[0]` the power save (§4.7.5). Mixing into the output follows the
+   AVIO SystemSound profile `0x08`. AVIO reports a `sysndSuperimposed`
+   capability (`0x43592A24`), but where the hardware mixes is still open.
+
+### 7.4 Sample rate of the packed stream
+
+**12 kHz (H, two independent supports):**
+* The mode-0 ×4 interpolator feeds an output configured for 48 kHz
+  (AVIO enum 2 and codec code 2, §4.7.3). The 48 kHz output rate itself
+  has not been measured.
+* The tonal assets sit on equal-temperament pitches only for rates of
+  12 kHz × 2^k. Rec_Start peaks at 0.03667 cycles/sample, which at 12 kHz
+  is 440.0 Hz (A4, 0 cents). SelfTimer peaks at 0.04894, or 587.3 Hz
+  (D5, 0 cents), and Caution at 0.0183, or 219.5–219.7 Hz (A3, −2 to −4
+  cents). A 16/32 kHz rate misses by 2–6 cents for every sound, and
+  44.1 kHz by about 47–49 cents. Pitch alone cannot distinguish 12, 24 and
+  48 kHz, because those rates differ by whole octaves. The ×4 mode settles
+  the choice as 12 kHz.
+
+Durations at 12 kHz: KA 51.7 ms, SHA 139.5 ms, KASHA 191.2 ms, FocusLock
+299.7 ms (two pips of about 75 ms at 2,022 Hz), SelfTimer 222.2 ms, Rec start
+279.0 ms, Rec stop 749.2 ms and Caution 697.5 ms. The rate is not verified
+electrically.
+
+### 7.5 Comparison with the QEMU-captured spans
+
+The decoder is a pure function of the bytes, so byte-identical spans decode
+to identical PCM. The decoded S16LE SHA-256 prefixes are:
+FocusLock `4e40ed01d4b04097` (3,596 samples), SelfTimer `2d496e6070b9f6fd`
+(2,666) and KASHA `24469c6b61806f69` (2,294). The KASHA span was matched by
+size only. The original span copies were removed during earlier cleanups,
+and their hashes are recorded in the §4.x evidence directories. No new QEMU
+run was made. The AudioIp register file only retains the PIN writes, so a
+capture would repeat the packed-byte check. It cannot provide an independent
+converter output. A sample-exact check of the decoder and FIR needs a tap of
+the hardware output.
+
+### 7.6 Status and next steps
+
+| Question | Status |
+|---|---|
+| Location, record framing, shift, predictor 60/64, mono | V |
+| Integer rounding (`+32 >> 6` vs floor/truncate), saturation | H (undecidable from the assets) |
+| Reader → ×4 FIR (mode 0 at boot) → 3-bit volume → mute | V static for register programming; signal order H |
+| 12 kHz input rate | H (strong) |
+| Volume step size, the `0x690222/223/226` consumers, the `0xF1`/`0xFF` selector, the role of FIR word 1 | open |
+
+Next step for emulation: when `+0x1C60[0]` arms, decode `[+0x1C0C, +0x1C18)`
+with this format, apply the ×4 mode-0 FIR, and feed a 48 kHz sink. Treat
+the volume field as an attenuation step whose size remains unknown.
+
+Reproduction (assets stay private; WAV output must go to a private path):
+`python3 -I packages/tools/scripts/decode_system_sound.py --validate <avsystemsound>`
+and `… --wav-dir <private dir> <avsystemsound>/*.bin`. IDA query outputs,
+FIR and tone analyses, PCM hashes and 12 kHz WAVs are under
+`state/recovery/firmware-re-sysnd-pcm/` in emulator recovery.
