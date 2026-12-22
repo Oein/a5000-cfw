@@ -123,6 +123,13 @@ and after the checker exits.
 
 ## USB handover defence
 
+While the custom UI runs in a guarded session, it refuses every native Auto or Mass
+Storage gadget start except the confirmed one-time hand-off. This also covers a mode chosen
+in the stock Setup menu, which the CFW opens after a USB session returns the camera to stock
+playback. The refusal applies when the hand-off is unavailable too (no port observer, or an
+earlier storage export in the same boot). The cable then does not connect. Choose MTP or
+PC Remote. [usb/0005](<../../../../docs/RE/usb/0005. guarded-mass-storage-and-auto.md>)
+
 The defence when Mass Storage happens anyway (stock menu with the UI stopped, or an older UI),
 since boot/0028 [emu]:
 - the guard sees the export (the USB gadget opens the card disk: its open count rises) and stops

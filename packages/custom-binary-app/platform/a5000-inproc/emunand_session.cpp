@@ -837,9 +837,18 @@ void pollUsbStorage(Engine *eng, bool force) {
 }
 
 void startUsbStorage(Engine *eng) {
-    if (guardLoaded() && debugWatchUsbPort(eng))
+    if (!guardLoaded()) return;
+    if (debugWatchUsbPort(eng))
         uicore::logf("usb-storage: first owner watch %s",
                      debugWatchFirstMscOwner() ? "active" : "unavailable");
+    // The stock menu writes USB Connection without our setting adapter.
+    // Refuse every unarmed storage start even when the one-time hand-off
+    // is unavailable (no port observer, or a storage owner older than this
+    // UI). Otherwise the card is exported while the guard owns it.
+    const bool start = debugInstallMscStartGate();
+    const bool media = find_base("libInfraMscServer.so") && debugInstallMscMediaGate();
+    uicore::logf("usb-storage: storage start gate %s, media gate %s",
+                 start ? "installed" : "UNAVAILABLE", media ? "installed" : "deferred");
 }
 
 void stopUsbStorage(Engine *eng) {
