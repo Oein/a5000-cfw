@@ -30,11 +30,15 @@ const long kMovieReadMs = 500;                 // the recorded time counts secon
 const long kApplyTimeoutMs = 3500;     // a shift applies in ~2 s
 const long kQueuedReadMs = 1000;       // queued steps: keep reading this long after the last one
 const long kConnectRetryMs = 2000;
+// After a shutter edge the flash mark (S1: fire / no fire, capture: charging) and the focus
+// state change within a few frames. Read at once and then every kFastReadMs for this long,
+// instead of waiting up to kIdleReadMs (display/0017).
+const long kShutterFastMs = 1500;
 }
 
 CameraModel::CameraModel()
     : wifi_(0), wifiOwned_(false), nfc_(0), cam_(0), clock_(0), nextRead_(0), nextConnect_(0), pollUntil_(0), sentMs_(0), focusSetMs_(0),
-      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), captures_(0), reads_(0), lastEvent_(0) {
+      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), fastUntil_(0), captures_(0), reads_(0), lastEvent_(0) {
     for (int i = 0; i <= AXIS_PROGRAM; i++) pend_[i] = 0;
 }
 
@@ -248,6 +252,7 @@ void CameraModel::drainEvents(long now) {
                 st_.focusState = ev[i].a ? FOCUS_OK : FOCUS_FAIL; focusSetMs_ = now; break;
             case CEV_CAPTURE_DONE: dirty_ = true; nextRead_ = now; lastCaptureMs_ = now; captures_++; break;
             case CEV_LINK_LOST: st_.valid = false; break;
+            case CEV_SHUTTER: dirty_ = true; nextRead_ = now; fastUntil_ = now + kShutterFastMs; break;
             default: break;
         }
     }
@@ -291,7 +296,9 @@ void CameraModel::tick() {
     if (now >= nextRead_ || (dirty_ && now >= nextRead_)) {
         bool ok = refresh();
         dirty_ = false;
-        long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0) ? kFastReadMs
+        // Fast while the flash charges too, so the blinking mark ends with the charge as on stock.
+        long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0 || now < fastUntil_ ||
+                   st_.flashMark == FLASH_MARK_CHARGING) ? kFastReadMs
                 : st_.movieState >= MOVIE_STARTING ? kMovieReadMs : kIdleReadMs;
         nextRead_ = now + (ok ? iv : kConnectRetryMs);
     }

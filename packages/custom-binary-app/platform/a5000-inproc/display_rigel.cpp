@@ -1706,16 +1706,21 @@ static volatile long g_shutMs = 0;      // last shutter event (engine thread wri
 static volatile int  g_shutDown = 0;    // 1 = shutter held
 static volatile long g_fullShutPressMs = 0;
 static volatile int  g_shutArmed = 0;   // a release was seen
+static volatile unsigned g_shutEdges = 0;  // press/release edges and full presses (read by the camera model)
 static int  g_capHold = 0, g_capPd = 0;
 static long g_capStart = 0, g_capEndMs = 0;
 static const long CAP_IDLE_MS = 8000;   // shutter idle before the screen comes back (JPG ~3-6 s after S2)
 static const long CAP_MAX_MS  = 60000;  // the stock never freed the buffer: take it back anyway
 void shutterEvent(int down, bool fullPress) {
+    // The S1 fan-out codes repeat while held, so count only a change of the held state or a full press.
+    if ((down != 0) != (g_shutDown != 0) || fullPress) g_shutEdges++;
     g_shutMs = hts_mono_ms();
     g_shutDown = down;
     if (fullPress) g_fullShutPressMs = g_shutMs;
     if (down) g_shutPressMs = g_shutMs; else g_shutArmed = 1;
 }
+// Shutter edges seen so far (InprocCamera::pollEvents turns a change into CEV_SHUTTER, display/0017).
+unsigned shutterEdgeCount() { return g_shutEdges; }
 static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdAtGate) {
     static int off = -1;                 // marker /android/a5k/nocaphold: no hold (A/B measurement)
     if (off < 0) off = ::access("/android/a5k/nocaphold", F_OK) == 0 ? 1 : 0;

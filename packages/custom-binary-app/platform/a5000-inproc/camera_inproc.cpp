@@ -37,6 +37,8 @@ using namespace uicore;
 
 // Menu app-launch / action executor (actions_inproc.cpp -- kept out of this settings file).
 namespace a5kinproc { int runSystemAction(Engine *eng, int kind, const char *arg); }
+// Shutter press/release edges observed by the createEvent hook (display_rigel.cpp).
+namespace a5kinproc { unsigned shutterEdgeCount(); }
 
 // SdcomClient (engine.h) crash-guard statics -- defined exactly once (this is the
 // only TU that instantiates the client). Brick-0: disconnect on fatal signal.
@@ -526,7 +528,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2) {}
+    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -535,6 +537,17 @@ public:
     a5kinproc::SdcomClient *debugSdcom() { return &sdcom_; }
 #endif
     int systemAction(int kind, const char *arg) { return a5kinproc::runSystemAction(eng_, kind, arg); }
+
+    // A shutter edge makes the model read at once and then at the fast rate for a short while, so the
+    // flash mark follows the half press and the charge state follows the capture (display/0017). The
+    // shutter itself goes to the stock camera; only the edge count is read here.
+    int pollEvents(CameraEvent *out, int max) {
+        unsigned n = a5kinproc::shutterEdgeCount();
+        if (max <= 0 || n == shutEdgesSeen_) return 0;
+        shutEdgesSeen_ = n;
+        out[0].kind = CEV_SHUTTER; out[0].msgId = 0; out[0].a = 0; out[0].b = 0;
+        return 1;
+    }
 
     bool connect()        { connected_ = eng_ && eng_->ok(); return connected_; }
     void disconnect() {
@@ -1693,6 +1706,7 @@ private:
     unsigned long chkT0_;
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     int movieFm_, movieRec_;                      // last values, for the log
+    unsigned shutEdgesSeen_;                      // shutter edge count at the last pollEvents
     a5kinproc::SdcomClient sdcom_;   // lazy, offset-resolved; inert until an SDCom-only apply
 };
 volatile int InprocCamera::s_prepRunning = 0;
