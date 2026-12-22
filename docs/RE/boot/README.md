@@ -15,7 +15,7 @@ verifies twelve same-card returns, a subsequent capture and ordinary NOHOT shutd
 
 The [release Card CFW interrupted-flush trial](<0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
 verified a marked partial FAT12 update and refusal on the following cold launch.
-The [128 GiB exFAT interruption replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) also passed cold refusal, explicit re-enrollment and guarded native capture.
+The [128 GiB exFAT interruption replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) also passed cold refusal, explicit re-enrollment and guarded native capture. [The current-release repeat](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-interrupted-return-on-128-gib-exfat>) kept the marked extent through refusal and captured two new still pairs after explicit recovery on a clone.
 
 The [current NOHOT probe replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-build-nohot-probe-replay>) verified identity refusal, SET and CLEAR, and a fresh QEMU boot after SET.
 

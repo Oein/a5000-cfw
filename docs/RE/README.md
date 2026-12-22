@@ -110,7 +110,7 @@ verified twelve returns in one guarded session, a subsequent native capture and 
 
 The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#46-release-card-cfw-interrupted-return-flush-and-cold-refusal>)
 verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
-The [128 GiB exFAT interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) covered the same cut and refusal, then verified explicit re-enrollment and native capture on a separate copy.
+The [128 GiB exFAT interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) covered the same cut and refusal, then verified explicit re-enrollment and native capture on a separate copy. [The current release repeated the cut and cold refusal](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-interrupted-return-on-128-gib-exfat>) and captured two still pairs after explicit recovery on a separate clone.
 
 The [current NOHOT probe replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-build-nohot-probe-replay>) verified identity refusal, SET and CLEAR, and a fresh QEMU boot after SET.
 
@@ -155,6 +155,8 @@ A mounted overlay write in the Card CFW release preserved the first MiB of numbe
 The current Card CFW settings sweep retained 50 confirmed options in the instrumented run and 55 changed Backup properties in the release replay. The release captured a 3:2 M JPEG with restored file numbering and folder format. [Settings persistence sweep](<menu/0014. settings-persistence-sweep-guarded-session.md#current-card-cfw-sweep-with-pc-remote-retained>)
 
 The current Card CFW matched stock Flash Mode, DRO and Self-Portrait writes and cold recall. A reversible ISO control reproduced the three unavailable rows from the bulk sweep. [Isolated settings tests](<menu/0014. settings-persistence-sweep-guarded-session.md#isolated-flash-mode-dro-and-self-portrait-settings>)
+
+The current Card CFW and stock restored Wide and Left after cold boot, with matching Panorama option writes and guarded NAND integrity. [Paired S05/S06 recall](<shooting/0005. sweep-panorama-screen.md#current-release-panorama-size-and-direction-cold-recall>)
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.

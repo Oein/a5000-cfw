@@ -14,6 +14,8 @@
 | 0005 | [sweep-panorama-screen](<0005. sweep-panorama-screen.md>) | **screen verified in the emulator** | Where the stock panorama screen gets its direction, size and sweep progress; the CFW draws the same and the wheel turns the direction. All eight size and direction pairs gave matching stock and guarded CFW pixels across the grayscale and RGB fixtures. Card CFW and the guarded replacement also hand genuine panoramas into native Scroll. |
 | 0006 | [shutter-step-and-notify-path](<0006. shutter-step-and-notify-path.md>) | **static and live checks** | Wheel steps in M, batching and the shutter notice (`0x2014` → `0x31008531`). The slot-A strobe restores timely notices in the stock emulator trace. |
 
+The current Card CFW and stock both retained Wide and Left after a cold boot. The guarded replay verified the visible pickers and retained its NAND digest. [Paired S05/S06 recall](<0005. sweep-panorama-screen.md#current-release-panorama-size-and-direction-cold-recall>)
+
 ## Key conclusions (route-b perspective)
 
 - **Most shooting control is settable via SDCom `CameraSetParameters` (0x1003) parameters** (ids 256~388) — a volatile RAM path, so brick-safe.
