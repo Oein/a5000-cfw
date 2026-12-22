@@ -116,6 +116,8 @@ The [current NOHOT probe replay](<boot/0026. emunand-nohot-probe-detach-timing-p
 
 The [shared USB Connection policy](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#38-shared-usb-connection-write-policy-under-the-guard>) refused Auto and Mass Storage through the guarded settings adapter and preserved the verified PC Remote path.
 
+The power-lever autostart review separates the verified settings-NAND cold-boot UI hook from factory-snapshot resume and app persistence. [Autostart assessment](<boot/0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
+
 The wired USBX panel walk opened Custom Settings and Focus Assist in one guarded QEMU attachment with networking disabled. [Wired CFW menu navigation](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#wired-cfw-menu-navigation-over-usbx>)
 
 The remote smoke test verified authenticated MTP status and launched the CFW menu with a QEMU button event and panel snapshot. [Remote status and panel smoke](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#remote-status-and-panel-smoke-test>)
