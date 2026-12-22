@@ -116,7 +116,7 @@ The [current NOHOT probe replay](<boot/0026. emunand-nohot-probe-detach-timing-p
 
 The [shared USB Connection policy](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#38-shared-usb-connection-write-policy-under-the-guard>) refused Auto and Mass Storage through the guarded settings adapter and preserved the verified PC Remote path.
 
-The power-lever autostart review separates the verified settings-NAND cold-boot UI hook from factory-snapshot resume and app persistence. Loading the bootstrap from the settings mount left that mount busy at guard startup. [Autostart assessment](<boot/0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
+The power-lever autostart review separates the verified settings-NAND cold-boot UI hook from factory-snapshot resume and app persistence. Loading the bootstrap from the settings mount left that mount busy at guard startup. A bootstrap on the separate `/log` volume started the full guarded Card CFW automatically on QEMU cold boots, including `enroll=0` reentry after a lever OFF/ON cycle, and left stock running without a valid card. It writes flash, so it stays QEMU-only. [Lever cycle](<boot/0003. autostart-via-dmode-and-env.md#lever-cycle-with-automatic-reentry>)
 
 The wired USBX panel walk opened Custom Settings and Focus Assist in one guarded QEMU attachment with networking disabled. [Wired CFW menu navigation](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#wired-cfw-menu-navigation-over-usbx>)
 

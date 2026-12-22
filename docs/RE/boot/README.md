@@ -68,8 +68,12 @@ verified capture, 10-second automatic shutdown and recall, and the asset directo
 
 The settings-NAND hook loads the custom UI on a full QEMU cold boot.
 The power-lever assessment distinguishes that result from HOT and
-factory-snapshot resume and from the installed app. The full launcher
-control stopped with the settings mount pinned by the preload. [Autostart assessment](<0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
+factory-snapshot resume and from the installed app. A bootstrap on
+the separate `/log` volume avoids pinning the settings mount. In QEMU
+it started the full guarded Card CFW on a cold boot. It also restarted
+it with `enroll=0` after a lever OFF/ON cycle and fell back to stock
+with no card, no payload or a damaged header. The bootstrap writes
+flash, so it is QEMU-only before the replacement phase. [Lever cycle](<0003. autostart-via-dmode-and-env.md#lever-cycle-with-automatic-reentry>)
 
 ## Final acceptance
 
