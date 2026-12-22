@@ -12,14 +12,15 @@
 | 0005 | [Wi-Fi Direct GO manager + USB host storage](<0005. wifi-direct-go-usb-host-storage.md>) | derived (static Ghidra). libGOConnectionManager (Wi-Fi Direct Group-Owner, AP side of send-to-smartphone) + libInfraUsbHostStorage (USB host mass-storage) |
 | 0006 | [Native open AP registration and renderer discovery](0006.%20native-open-ap-registration-and-discovery.md) | Stock and guarded Card CFW registered a virtual AP and delivered matching decoded JPEG pixels to a virtual TV. The guarded cold profile lacked the Android supplicant entry even though its native Backup record reloaded. |
 | 0007 | [View on TV second photo and AP profile split](<0007. view-on-tv-second-photo-and-ap-profile-split.md>) | Multi-photo DLNA delivery verified on stock and guarded CFW: the 0006 single-photo limit came from a renderer fixture missing `s:encodingStyle`. The guarded cold AP loss happens because the native list is rebuilt from the `/android/data` supplicant file, which the guard does not persist (`/setting` only). |
+| 0008 | [Smart Remote Camera API capture, orb-server IPC, PC Remote PTP](<0008. smart-remote-camera-api-and-pc-remote-ptp.md>) | Emulator-verified (stock 567fceb). Smart Remote Embedded = Android srctrl on :8080 + DD on :61000 (not orb-server); DD, API list, getEvent (15 s long poll), liveview framing and actTakePicture captured. orb-server↔im.elf IPC (TCP 60884 + localloopback + shm pools) mapped statically. PC Remote PTP 9201/9202/9205/9207/9209, events C201/C202/C203 and 0xFFFFC001 JPEG/ARW transfer verified. An ar6003 model defect (22-byte own-BSS CONNECT event) blocks host Wi-Fi clients. |
 
 ## Current summary (one line each)
-- **Smartphone control / Smart Remote** = Sony **Camera Remote API** (`orb-server` standalone daemon, TCP **:10000**, endpoints `/sony/camera|guide|system`, live view MJPEG **:60152**). The im.elf WebApiAddon handles the actual camera commands; orb-server is an HTTP↔im.elf bridge. route-b **can launch it directly** (RAM binary).
+- **Smartphone control / Smart Remote** = Sony **Camera Remote API** (`orb-server` standalone daemon, TCP **:10000**, endpoints `/sony/camera|guide|system`, live view MJPEG **:60152**, served by im.elf). The im.elf WebApiAddon handles the actual camera commands; orb-server is an HTTP↔im.elf bridge. **Correction ([0008](<0008. smart-remote-camera-api-and-pc-remote-ptp.md>)):** the built-in *Smart Remote Embedded* app does not use orb-server. The Android app `com.sony.imaging.app.srctrl` serves the API on :8080 (device description on :61000) and drives the engine through the camera HAL and SDCom. route-b **can launch it directly** (RAM binary).
 - **View on TV** = UPnP/**DLNA DMS** (MediaServer:1, ContentDirectory+ConnectionManager) + the Sony **XPushList** service pushing to a DMR (TV). The server is **inside im.elf** (`libInfraDlnaControl`), not a standalone daemon.
 - **Send to smartphone / send to computer** = behind the Wi-Fi Direct GO (camera = AP 10.0.0.1), a transfer server inside im.elf serves images to PlayMemories Mobile/PlayMemories Home. Transfer wire details are device-only.
 - **NFC one-touch** = FeliCa Plug dynamic tag (read-only NDEF: Wi-Fi Direct SSID/PW + PlayMemories AAR). Details in `emulator/docs/RE_NFC.md`. route-b can only subscribe to on/off and handover; the tag response is fixed inside im.elf InfraNfc.
 - **PlayMemories apps (PMCA)** = Android 2.3.7 activities inside the `/android` chroot. Launching = ABT world switch (`menu/0003`). Installation = USB app-download gadget (`emulator/docs/RE_USB_APP_INSTALL.md`). OpenMemories is discontinued → replaced by our own design.
-- **USB MTP vs PC Remote** = the same F_USB20HDC gadget, only the PID differs (MTP 0x047D family / PC-Remote 0x0641). Mode selection = `view/USBAUTO|USBMASSSTORAGE|USBMTP|USBREMOTEPC`. The controller is in `emulator/docs/RE_USB*`.
+- **USB MTP vs PC Remote** = the same F_USB20HDC gadget, only the PID differs (MTP 0x047D family / PC-Remote **0x094F**, measured in [0008](<0008. smart-remote-camera-api-and-pc-remote-ptp.md>)). Mode selection = `view/USBAUTO|USBMASSSTORAGE|USBMTP|USBREMOTEPC`. The controller is in `emulator/docs/RE_USB*`.
 
 ## Prior/adjacent documents (do not duplicate)
 - `../emulator/RE_WIFI.md` — AR6003 stack, wpa_supplicant, CT services, emulator model spec.
@@ -29,8 +30,10 @@
 - `docs/RE/menu/0003` — app launching (ABT world switch), action items, wireless menu triggers.
 - `packages/android-app/docs/NATIVE_PORT_PLAN.md §5` — our own Wi-Fi design (W1~W6).
 
-## Open items (device-only)
-- The actual getEvent/liveview bytes of the Camera Remote API, and the orb-server↔im.elf IPC message format (static symbols obtained; runtime capture needed).
+## Open items
+- ~~getEvent/liveview bytes~~: captured on the Smart Remote Embedded path ([0008](<0008. smart-remote-camera-api-and-pc-remote-ptp.md>)). Remaining: the native orb-server path at runtime (which stock feature raises SID 361/373 through WebApiLauncher.sh) and an EVT/CMD/CMP capture on 127.0.0.1:60884 and :10000 localloopback (static layout in 0008 §4).
+- ar6003 QEMU model: the own-BSS WMI CONNECT event must be at least 23 bytes so ath1 gets carrier; until then host-side Wi-Fi clients of the camera's AP (Smart Remote, Send to Smartphone) cannot be tested in the emulator (0008 §5).
+- Smart Remote Embedded: why Get/SetExposureCompensation and getShutterSpeed return 403, and the NwFatalErrorState after stopRecMode (0008 §2).
 - The wire protocol for "send to smartphone" image transfer (DLNA pull or Sony-specific push) — real device/phone-app capture.
 - The numeric values of the ABT `ANDROID_*` cmds and the production call sequence (`menu/0003` unresolved).
-- The PC Remote (USBREMOTEPC) PTP vendor operation set.
+- ~~PC Remote PTP vendor operation set~~: enumerated and verified (0008). Remaining: the response code after the bulk-IN stall for unadvertised ops, the meaning of D2C5 (getset 0x83), and liveview object 0xFFFFC002 with D221 on.
