@@ -139,6 +139,16 @@ static long mono_ms() {
 #endif
 static int codeToIsv(unsigned code);     // fwd: "do we handle this key?" gate for consume
 
+// An Android app is in front (ScalarView exists): the stock ScalarAppfwIF::IsViewModeDiadem (libObj
+// 0x7098B8, a plain read of one global) returns 0. InputServant has already written the key to evdev
+// before createEvent, so a key taken here only blocks the native pull-back, and the polled funcMode
+// gate can notice the switch seconds late (input/0006 s9, E5: 5.6 s, 6 keys and every jog step lost).
+// Read it live on every key and dial step instead.
+static bool appInFront(unsigned long libObj) {
+    typedef int (*fn)(void);
+    return libObj && ((fn)((libObj + 0x7098B8) | 1UL))() == 0;
+}
+
 typedef void (*evctor_fn)(void *, unsigned int, unsigned char, unsigned char);
 
 // Our replacement for InputService::createEvent(this, id, type). For a key event
@@ -192,7 +202,8 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         unsigned code = (id >> 4) & 0xFFFu;
         bool down = (id & 0xFu) != 1u;
         long now = mono_ms();
-        const bool own = g_own && now - g_hb_ms < HB_STALE_MS;
+        const bool app = appInFront(g_target - OFF_createEvent);
+        const bool own = g_own && now - g_hb_ms < HB_STALE_MS && !app;
         // A native custom gesture goes straight to stock, including its release.
         // Do not put either edge in the CFW event ring.
         if (g_pressDec[code] == NATIVE_CUSTOM_PRESS) {
@@ -221,11 +232,13 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             if (code == 0x05u) { g_moviePressMs = now; a5kinproc::g_moviePress++; }
             if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
-        unsigned i = g_head;
-        g_ringMs[i & 511] = now;
-        g_ring[i & 511] = id;
-        g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
-        g_head = i + 1;
+        if (!app) {                               // the app has this key; our UI must not act on it too
+            unsigned i = g_head;
+            g_ringMs[i & 511] = now;
+            g_ring[i & 511] = id;
+            g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
+            g_head = i + 1;
+        }
         // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
         // capture hold (display_rigel.cpp, boot/0029 item 5). Low nibble = edge (1 = release).
         if (code == 0x02u || code == 0x03u || code == 0x25u || code == 0x2bu)
@@ -249,14 +262,14 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         // Stock-shooting passthrough: input belongs to the stock camera (g_own=0), BUT we still
         // peek the MENU button so our UI can open. Consume only MENU (so the stock menu does not
         // also open); the id was recorded to the ring above, so poll() delivers it to our app.
-        if (!g_own && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = CFW_PRESS; return 0; }
+        if (!g_own && !app && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = CFW_PRESS; return 0; }
         // DISP (display/0005 §3-§4①, 0008): a leaked DISP makes stock enter funcMode 23
         // (ViewShootingInfoDisp, path-B FbContainer submit) which our detour-swap cannot cover and
         // which then sticks. Swallow it while stock is in a native SHOOTING funcMode. On the a5000
         // DISP is the control-wheel UP tact key (KEY_TACT_UP = 0x07, same code codeToIsv maps to
         // NAV_UP) [UNVERIFIED on device: if DISP is another code, set A5K_DISP_KEY_CODE]. Never
         // consumed inside a stock view (funcMode 21/23) or when the mode is unknown.
-        if (!g_own && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp()) { KTRACE(id, 3); g_pressDec[code] = CFW_PRESS; return 0; }
+        if (!g_own && !app && code == A5K_DISP_KEY_CODE && a5kinproc::stockShooting_consumeDisp()) { KTRACE(id, 3); g_pressDec[code] = CFW_PRESS; return 0; }
         g_pressDec[code] = STOCK_PRESS;           // passed to stock: its release goes to stock too
     }
     KTRACE(id, 0);
@@ -326,7 +339,7 @@ static int my_dialRecv(int *a1, int a2) {
     typedef int (*free_fn)(unsigned long);
     free_fn freemsg = (free_fn)((g_dial_libobj + OFF_osal_free_msg) | 1UL);
     bool stale = (mono_ms() - g_hb_ms) >= HB_STALE_MS;
-    if (!g_own || stale) {
+    if (!g_own || stale || appInFront(g_dial_libobj)) {   // app in front: the step goes to the app (input/0006 s9)
         if (!stale) g_dial_handback = 1;
         unpatchDialHook();                       // hand the dial back to stock
         if (!g_dial_patched) {                   // restored (by us or a concurrent teardown): run stock
