@@ -14,8 +14,9 @@ The camera engine control channel. Queue 0x1540432; the engine state is volatile
 
 ## Open items
 - **D2A from a standalone process** — mechanism now located (0007: it is an Arbiter `SET_A`, not an SDCom message; `ABT_set_state` is exported and un-authenticated). Remaining: the arbiter state table / handshake + the `ABT_set_state_0` packet format (0007 §5), then an emulator ABT-send experiment. This gates the rung-② full replacement.
-- Measure the event id round trip; whether preview frames can be pulled
-- Superior Auto exposureMode value
-- Re-dump 0x100A per stock dial mode → determine the full domains of flash/driveMode/selfTimer/steadyShot (0006 §9)
+- ~~Event id round trip~~: measured ([0004](0004.%20event-subscription-and-dispatch.md)); `RegisterEvent` 0x0001 takes SDCom event IDs, current values arrive in about 45 ms. ~~Superior Auto exposureMode value~~: none exists ([0006 §10.5](0006.%20device-measured-parameter-enums.md)). ~~Per-mode 0x100A re-dump~~: not needed, the lists are static ([0006 §10.3–10.4](0006.%20device-measured-parameter-enums.md)); 0x100A IDs map to 0x1002 IDs only through shared value tables (0006 §10.2 corrects earlier names).
+- Preview frames: 0x0127 returns physical-address tickets, not pixels. The `CamseqStartPreview` 0x0124 17-word argument array is unknown.
+- ⚠️ In QEMU, leaving the Application List after a 0x100D camera-sequence open and close made stock `im.elf` (ABT_WORKER) abort. Do not send 0x100D on the camera until this is understood (0004).
+- Labels for flash 0/1/2 and drive 2; the second value-table column (request parameter 118 = 1) (0006 §10.6).
 
 The original TSVs (message ids, request parameters, camera parameters, event table) and sdprobe run logs are in `packages/data/re/` (private).

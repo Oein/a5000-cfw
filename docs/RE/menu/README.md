@@ -27,8 +27,8 @@ The ILCE-5000 ISO picker now matches the native 24 choices, including wrap betwe
 
 ## Open Items
 - The actual ABT_set_state argument sequence on entering tab 4 (on-device observation)
-- The numeric cmd of `requestModelExecute` inside each action view*.so (only needed for direct engine calls; unnecessary if we "openView the stock view")
-- Extracting the set of Fn grid items (see the input category [0003](../input/0003.%20exposure-dial-and-fn-menu.md))
+- ~~`requestModelExecute` cmd numbers~~: extracted ([0003 §6](0003.%20app-launch-and-action-items.md)). Remaining: libObj handler tables for the cmds marked [?].
+- ~~Fn grid item set~~: extracted ([input/0003 §2.1](../input/0003.%20exposure-dial-and-fn-menu.md)): 12 slots in Backup `0x01070BE8–BF3`; the grid opens on `KEY_TACT_FN` 0x7095, which the a5000 key table lacks. Remaining: emulator test of `openView("view/FNMENU")` and the QUICK_NAVI item set.
 
 Raw data such as the full menu node tree dump, constructor traces, and patch layout JSON are in `packages/data/re/menu/` (private).
 
