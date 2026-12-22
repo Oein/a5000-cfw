@@ -7192,9 +7192,22 @@ The replacement accepted both extents and the preflight USB
 mode, loaded its guard and started the watcher. This run returned
 a continuation error before the guarded USB receipt and UI
 confirmation. The disposable NAND matched its preboot digest.
-The 128 GiB replacement continuation remains under investigation.
-A host control rejected the same profile with damaged store magic.
-Private receipts are in `state/recovery/replacement-layout-replay.i9R5Ug/`.
+A shell-traced replay completed both reads and mechanical suspend.
+A fixed delay after starting the watcher was insufficient as a
+readiness check. The continuation now waits for its heartbeat,
+then gives the guard worker time to resample disk openers after
+the strict read closes its descriptor. It still requires idle USB
+and Format, the original live nonce, and matching opener counts.
+
+With the updated continuation and tracing disabled, the 128 GiB
+replay reached the UI with watcher active and verified durable
+MTP `03` in both reads and after quit. Mechanical OFF reached
+suspension. NAND matched before boot, at guard UP, at suspension
+and after quit. The seed media manifest matched the enrolled card.
+A separate card with damaged store magic was refused before the
+guard or settings hand-off. The damaged header, settings extent,
+seed media and NAND were preserved. Private receipts are in
+`state/recovery/replacement-layout-replay.i9R5Ug/`.
 
 
 A paired copy differed by one byte in its primary boot region.

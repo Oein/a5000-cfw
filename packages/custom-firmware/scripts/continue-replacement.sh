@@ -27,13 +27,13 @@ mount_setting() {
     busybox mount -t vfat -o rw,sync,dirsync,noatime /dev/nflasha2 /setting
 }
 guard_state() {
+    opn= base= nonce= watch=
     line=$(busybox cat /proc/a5k_emunand)
     state=${line%% why=*}
     case " $state " in
         ' state=UP sub=- '*' usb=idle '*' format=idle '*) ;;
         *) return 1 ;;
     esac
-    opn= base= nonce= watch=
     for field in $state; do
         case "$field" in
             nonce=*) nonce=${field#nonce=} ;;
@@ -191,18 +191,46 @@ done
 guard_state
 test "$nonce" = "$guard_nonce"
 ./a5kstore watch "$disk" "$store_lba" "$store_sectors" "$overlay_lba" "$overlay_sectors" "$card"
-busybox sleep 3
-guard_state
-test "$nonce" = "$guard_nonce" && test -n "$(pidof a5kstore)" || exit 1
-case "$watch" in ''|*[!0123456789]*) exit 1 ;; esac
+n=0
+while :; do
+    if guard_state && [ "$nonce" = "$guard_nonce" ] && [ -n "$(pidof a5kstore)" ]; then
+        case "$watch" in
+            ''|*[!0123456789]*) ;;
+            *) break ;;
+        esac
+    fi
+    if [ "$n" -ge 10 ] || [ -z "$(pidof a5kstore)" ]; then
+        echo "SD watcher did not report guarded readiness" >&2
+        echo "$line" >&2
+        exit 1
+    fi
+    n=$((n+1))
+    busybox sleep 1
+done
 if [ "$fs" = exfat ]; then
     live_usb=$(
         echo probe > /proc/a5k_emunand || exit 1
         trap 'echo probe end > /proc/a5k_emunand' EXIT
         strict_usb_mode "$guard_nonce"
-    )
-    test "$live_usb" = "usb_mode=$expected_usb nonce=$guard_nonce"
-    guard_state
+    ) || {
+        echo "exFAT fixture guarded USB read failed" >&2
+        exit 1
+    }
+    if [ "$live_usb" != "usb_mode=$expected_usb nonce=$guard_nonce" ]; then
+        echo "unexpected guarded USB receipt: $live_usb" >&2
+        exit 1
+    fi
+    # The guard worker samples openers asynchronously. The read-only probe
+    # closed its descriptor before the worker may have sampled the close.
+    n=0
+    until guard_state; do
+        if [ "$n" -ge 5 ] || [ "$nonce" != "$guard_nonce" ]; then
+            echo "guard did not settle after the USB probe: $line" >&2
+            exit 1
+        fi
+        n=$((n+1))
+        busybox sleep 1
+    done
     test "$nonce" = "$guard_nonce"
     echo "exFAT fixture guarded read: $live_usb"
 fi
