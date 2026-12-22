@@ -1083,6 +1083,12 @@ private:
             const int w = g.textWidth(GF_OSD_24, mark);
             if (now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, mark, rgb(255, 162, 0));
             rx -= w + dp(12);
+        } else if (!movie && (s.mediaMark == MEDIA_MARK_UNAVAILABLE || s.mediaMark == MEDIA_MARK_ERROR)) {
+            // Stock icon variants 2 ("----", e.g. a locked card) and 0 (an unusable card); both blink.
+            const char *mark = s.mediaMark == MEDIA_MARK_UNAVAILABLE ? "----" : "CARD ERROR";
+            const int w = g.textWidth(GF_OSD_24, mark);
+            if (now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, mark, rgb(221, 136, 0));
+            rx -= w + dp(12);
         } else if (movie ? s.movieRemainSec >= 0 : s.shotsRemaining >= 0) {   // shots left, or card time during a movie
             const bool lastMinute = movie && s.movieRemainSec < 60;
             if (movie) fmtMovieCapacity(s.movieRemainSec, buf, sizeof buf);
@@ -1137,13 +1143,23 @@ private:
             g.text(c, GF_OSD_16, markX, 144, "AUTO FRAME", kWhite);
             markX += g.textWidth(GF_OSD_16, "AUTO FRAME") + 12;
         }
-        if (s.focusMagnifier)
+        if (s.focusMagnifier) {
             g.text(c, GF_OSD_16, markX, 144, "FOCUS MAG", kWhite);
+            markX += g.textWidth(GF_OSD_16, "FOCUS MAG") + 12;
+        }
+        if (s.afIlluminator)                       // the stock lamp mark has no blink
+            g.text(c, GF_OSD_16, markX, 144, "AF ILLUM", kWhite);
     }
 
     static void drawCautions(Canvas &c, const Gfx &g, const CameraState &s, long now) {
-        if (now / 625 % 2 != 0) return;
         const Color warning = rgb(255, 196, 0);
+        if (s.steadyShotError) {                   // ACT_IconSteadyShotError sets no blink
+            const char *label = "SteadyShot ERR";
+            const int w = g.textWidth(GF_OSD_16, label) + 12;
+            c.fillRect(322, 27, w, 28, warning);
+            g.text(c, GF_OSD_16, 328, 47, label, rgb(0, 0, 0));
+        }
+        if (now / 625 % 2 != 0) return;
         if (s.hotWarning) {
             const char *label = "고온";
             c.fillRect(252, 27, 62, 28, warning);

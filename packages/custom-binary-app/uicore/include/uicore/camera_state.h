@@ -47,6 +47,8 @@ enum ModePick { MODE_PICK_SUPERIOR = 100, MODE_PICK_MOVIE_P, MODE_PICK_MOVIE_A, 
 enum ModeMark { MODE_MARK_NONE = 0, MODE_MARK_PANORAMA, MODE_MARK_MOVIE };       // modes outside SET_EXPOSURE_MODE
 enum PanoDir { PANO_RIGHT = 0, PANO_LEFT, PANO_UP, PANO_DOWN };                 // = the menu option order
 enum FlashMark { FLASH_MARK_NONE = 0, FLASH_MARK_CHARGING, FLASH_MARK_READY };   // pop-up raised
+// Stock still-count replacements (display/0016 s19): NO CARD, blinking "----", and the unusable-card variant 0.
+enum MediaMark { MEDIA_MARK_NONE = 0, MEDIA_MARK_NO_CARD, MEDIA_MARK_UNAVAILABLE, MEDIA_MARK_ERROR };
 
 // One AF frame: the rectangle on the panel and how the corners are drawn. The two marks are the parts of
 // the focus mark at the bottom left and use no rectangle.
@@ -77,6 +79,7 @@ struct CameraState {
     bool shutterBulb;                 // manual exposure held by the shutter button
     int  batteryPct;                   // -1 unknown (no SDCom source known in M1)
     bool mediaAbsent;                  // confirmed empty stock media slots
+    int  mediaMark;                    // MediaMark: what the stock shows instead of the shots count
     int  shotsRemaining;               // -1 unknown
     int  flashMark;                    // FlashMark
     int  meteredMark;                  // MeteredMark
@@ -98,6 +101,8 @@ struct CameraState {
     int  styleRaw;                    // stock Creative Style model ID, -1 unknown
     int  styleContrast, styleSaturation, styleSharpness; // signed -3..3 or STYLE_AXIS_UNAVAILABLE
     bool autoFramed, imageDatabaseError, focusMagnifier;
+    bool afIlluminator;                // AF illuminator mark (display/0016 s9 and s19)
+    bool steadyShotError;              // caution 22 flag 1466 (display/0016 s19)
     int  scene;                        // Scene recognised in the auto modes
     int  sceneProcess;                 // @M00B 33/0x171 in Superior Auto, 0 otherwise
     bool capturing;                    // a still is being exposed or processed: the mode cannot change
@@ -151,6 +156,7 @@ struct CameraState {
         shutterNum = shutterDen = 0;
         shutterBulb = false;
         mediaAbsent = false;
+        mediaMark = MEDIA_MARK_NONE;
         batteryPct = -1; shotsRemaining = -1; flashMark = FLASH_MARK_NONE; focusState = FOCUS_IDLE; afFrameN = -1; stampMs = 0;
         capturing = false; meteredMark = METERED_NONE; meteredTenths = 0; programShift = false; driveRaw = -1; smile.sensitivity = -1; smile.score = 0;
         steadyShot = imageSize = imageQuality = -1; shakeWarning = hotWarning = nfcMark = false; scene = SCENE_NONE; sceneProcess = 0; zoomKind = 0;
@@ -159,6 +165,7 @@ struct CameraState {
         styleRaw = -1;
         styleContrast = styleSaturation = styleSharpness = STYLE_AXIS_UNAVAILABLE;
         autoFramed = imageDatabaseError = focusMagnifier = false;
+        afIlluminator = steadyShotError = false;
         movieState = MOVIE_IDLE; movieSec = 0; movieRemainSec = -1;
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;

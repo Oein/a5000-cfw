@@ -706,6 +706,16 @@ public:
             }
         }
 
+        // ACT_IconSteadyShotError (viewUnified2 0x29CA0C): caution 22, flag 1466 = word 45 bit 26.
+        out->steadyShotError = eng_->hasCautionFlags(22, 1466 / 32, 1u << (1466 % 32));
+        // ACT_IconAfLight_C (0x25DAC4): setting 23/0x15B, branch 14/0x13D, typed Ready/On 24/0x15C, 0x15D.
+        out->afIlluminator = false;
+        if (!movie && eng_->readModelParam(rec, 23, 0x15B, &v) && eng_->readModelParam(rec, 14, 0x13D, &w)) {
+            bool lamp = false;
+            if (w == 1) out->afIlluminator = v == 0 && eng_->readModelBool(rec, 24, 0x15C, &lamp) && lamp;
+            else if (w == 2) out->afIlluminator = v != 1 && eng_->readModelBool(rec, 24, 0x15D, &lamp) && lamp;
+        }
+
         out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
         out->focusMagnifier = eng_->readModelParam("@M00B", 106, 0x2E5, &v) && (v == 0 || v == 1);
@@ -1075,13 +1085,17 @@ public:
         // --- shots remaining + flash mark: what the stock widgets read (shooting/0004) ---
         const char *rec = modeD == 5 ? "model/STILL_REC_PANORAMA" : "model/STILL_REC";
         int shotsOk = 0, shotsN = -1;
-        eng_->readModelParam(rec, SEL_STILLREMAIN, 0x1FB, &shotsOk);
+        const bool shotsRead = eng_->readModelParam(rec, SEL_STILLREMAIN, 0x1FB, &shotsOk);
         if (shotsOk == 1 && eng_->readModelParam(rec, SEL_STILLREMAIN, 0x10A, &shotsN) && shotsN >= 0)
             out->shotsRemaining = shotsN > 9999 ? 9999 : shotsN;
         else
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
-        if (out->shotsRemaining < 0 && out->modeMark != MODE_MARK_MOVIE)
-            out->mediaAbsent = readMediaAbsent();
+        if (out->modeMark != MODE_MARK_MOVIE) {
+            // The stock media checks come before the count (display/0016 s19).
+            out->mediaMark = readMediaMark(shotsRead ? shotsOk : -1);
+            if (out->mediaMark != MEDIA_MARK_NONE) out->shotsRemaining = -1;
+            out->mediaAbsent = out->mediaMark == MEDIA_MARK_NO_CARD;
+        }
         out->flashMark = readFlashMark(rec);
         readMarks(rec, gotMode ? modeD : -1, out);
         out->capturing = a5kinproc::stillCapturing(eng_);
@@ -1552,8 +1566,9 @@ public:
             out->sweepPermille = pos >= last ? 1000 : (int)(pos * 1000LL / last);
     }
 
-    // ACT_LabelStillRemain distinguishes absent media from unread status (display/0016 s8).
-    bool readMediaAbsent() {
+    // ACT_LabelStillRemain (viewUnified2 0x2AA044) precedence, display/0016 s8 and s19. Returns
+    // MEDIA_MARK_NONE when the counter may show (or, like the stock label, when a status is unread).
+    int readMediaMark(int shotsOk) {
         unsigned char preference[4] = {};
         int primary = 0, fallback = 0;
         if (storeRead(0x01070A45, preference) && preference[0] <= 1) {
@@ -1561,9 +1576,37 @@ public:
             fallback = 3 - primary;
         }
         bool present = false;
-        if (eng_->readModelBoolIn("@M00A", 64, 0x12000001, primary, 0x40, &present) && present)
-            return false;
-        return eng_->readModelBoolIn("@M00A", 64, 0x12000001, fallback, 0x40, &present) && !present;
+        if (!eng_->readModelBoolIn("@M00A", 64, 0x12000001, primary, 0x40, &present) || !present) {
+            if (!eng_->readModelBoolIn("@M00A", 64, 0x12000001, fallback, 0x40, &present)) return MEDIA_MARK_NONE;
+            return present ? MEDIA_MARK_UNAVAILABLE : MEDIA_MARK_NO_CARD;      // variants 2 and 3
+        }
+        int medium = 0;                                    // @M096 3 / 0x105, 0 when unread (0x2A9CD4)
+        eng_->readModelParamIn("@M096", 3, 0x12000001, primary, 0x105, &medium);
+        const int locked = eng_->cautionFlag(22, 238 + medium);                 // set for a locked card
+        if (locked < 0) return MEDIA_MARK_NONE;            // no caution list: the stock label stays blank
+        if (locked) return MEDIA_MARK_UNAVAILABLE;
+        switch (mediaState(primary)) {
+            case 0: return MEDIA_MARK_ERROR;               // variant 0, an unusable card
+            case 1: return MEDIA_MARK_UNAVAILABLE;
+        }
+        return shotsOk < 0 || shotsOk == 1 ? MEDIA_MARK_NONE : MEDIA_MARK_UNAVAILABLE;   // unread: keep blank
+    }
+
+    // 0x2A9A44: groups 83, 84 and 80 of the media model give 0, 1 or 2 (2 = count the shots).
+    int mediaState(int medium) {
+        static const unsigned int g83[] = {0x58, 0x56}, g84[] = {0x59, 0x56}, g80[] = {0x54};
+        int v[2] = {0, 0};
+        if (eng_->readModelBoolsIn("@M00A", 83, 0x12000001, medium, g83, v, 2)) {
+            if (v[0]) return v[1] ? 0 : 1;
+            if (!v[1]) return 1;
+        }
+        v[0] = v[1] = 0;
+        if (eng_->readModelBoolsIn("@M00A", 84, 0x12000001, medium, g84, v, 2)) {
+            if (v[0]) return v[1] ? 0 : 1;
+            if (!v[1]) return 1;
+        }
+        v[0] = 0;
+        return eng_->readModelBoolsIn("@M00A", 80, 0x12000001, medium, g80, v, 1) && v[0] ? 0 : 2;
     }
 
     // Read a short 0x107 Backup property (BackupManager::Bkup_Read, libObj, read-only).

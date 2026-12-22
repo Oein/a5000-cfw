@@ -335,6 +335,54 @@ public:
         return true;
     }
 
+    // A typed Boolean output of a query without an input list (the stock PrmBool getter).
+    bool readModelBool(const char *model, unsigned long selector, unsigned int paramId, bool *valOut) {
+        if (!ok_ || !model) return false;
+        typedef void *(*pl_ctor)(void *);
+        typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
+        pl_ctor ctor = (pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1);
+        gmi     g    = (gmi)    ((libObj_ + OFF_getModelInfo)   | 1);
+        unsigned char storage[0x20];
+        memset(storage, 0, sizeof storage);
+        ctor(storage);
+        if (g(model, selector, storage, 0, 0) == 0) return false;
+        const char *p = modelParam(storage, OFF_BoolParam_get, paramId);
+        if (!p) return false;
+        if (valOut) *valOut = p[12] != 0;
+        return true;
+    }
+
+    // One query with a numeric input, read as typed Booleans (absent = 0). False when the query fails.
+    bool readModelBoolsIn(const char *model, unsigned long selector, unsigned long inputId, int input,
+                          const unsigned int *ids, int *values, int count) {
+        if (!ok_) return false;
+        NumberModelQuery query(libObj_, vu_, model, selector, inputId, input);
+        const void *out = query.output();
+        if (!out) return false;
+        for (int i = 0; i < count; ++i) {
+            const char *p = modelParam(out, OFF_BoolParam_get, ids[i]);
+            values[i] = p && p[12] != 0;
+        }
+        return true;
+    }
+
+    // One flag of a stock caution list; -1 when the caution is not in state 200 or has no list.
+    int cautionFlag(int caution, unsigned int bit) {
+        if (!ok_) return -1;
+        NumberModelQuery query(libObj_, vu_, "@M096", 2, 0x101, caution);
+        const void *out = query.output();
+        if (!out) return -1;
+        const char *state = modelParam(out, OFF_ParamList_get, 0x103);
+        if (!state || *reinterpret_cast<const int *>(state + 12) != 200) return -1;
+        typedef void *(*pl_get)(const void *, unsigned long);
+        typedef unsigned int (*list_length)(void *);
+        typedef unsigned int (*list_number)(void *, unsigned int);
+        void *flags = ((pl_get)((libObj_ + OFF_NumberList_get) | 1))(out, 0x104);
+        if (!flags) return -1;
+        if (bit / 32 >= ((list_length)((libObj_ + OFF_NumberList_length) | 1))(flags)) return 0;
+        return (((list_number)((libObj_ + OFF_NumberList_number) | 1))(flags, bit / 32) >> (bit % 32)) & 1;
+    }
+
     // Stock caution queries return an active state and a list of flag words.
     bool hasCautionFlags(int caution, unsigned int word, unsigned int mask) {
         if (!ok_) return false;

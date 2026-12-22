@@ -112,11 +112,39 @@ int main() {
     checkLabel(canvas, gfx, GF_OSD_16, 20, 144, "AUTO FRAME", rgb(255, 255, 255), true);
     checkLabel(canvas, gfx, GF_OSD_16, focusX, 144, "FOCUS MAG", rgb(255, 255, 255), true);
     checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), true);
+    const int lampX = focusX + gfx.textWidth(GF_OSD_16, "FOCUS MAG") + 12;
+    checkLabel(canvas, gfx, GF_OSD_16, lampX, 144, "AF ILLUM", rgb(255, 255, 255), false);
+    camera.state.afIlluminator = true;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    checkLabel(canvas, gfx, GF_OSD_16, lampX, 144, "AF ILLUM", rgb(255, 255, 255), true);
 
     clock.ms += 625;
     screen->draw(canvas, app);
     checkLabel(canvas, gfx, GF_OSD_16, dbX, 144, "IMAGE DB", rgb(255, 196, 0), false);
+    checkLabel(canvas, gfx, GF_OSD_16, lampX, 144, "AF ILLUM", rgb(255, 255, 255), true);
+    camera.state.afIlluminator = false;
+    assert(app.model().refresh());
     checkLabel(canvas, gfx, GF_OSD_24, cardX, 48, noCard, cardColor, false);
+
+    // The other two stock replacements of the count blink in the same slot.
+    camera.state.mediaAbsent = false;
+    for (int mark : {int(MEDIA_MARK_UNAVAILABLE), int(MEDIA_MARK_ERROR)}) {
+        const char *label = mark == MEDIA_MARK_UNAVAILABLE ? "----" : "CARD ERROR";
+        const int x = PANEL_W - 17 - gfx.textWidth(GF_OSD_24, label);
+        camera.state.mediaMark = mark;
+        camera.state.shotsRemaining = -1;
+        assert(app.model().refresh());
+        clock.ms -= 625;
+        screen->draw(canvas, app);
+        checkLabel(canvas, gfx, GF_OSD_24, x, 48, label, rgb(221, 136, 0), true);
+        clock.ms += 625;
+        screen->draw(canvas, app);
+        checkLabel(canvas, gfx, GF_OSD_24, x, 48, label, rgb(221, 136, 0), false);
+    }
+    camera.state.mediaMark = MEDIA_MARK_NO_CARD;
+    camera.state.mediaAbsent = true;
+    assert(app.model().refresh());
 
     screen->onAction(ACT_DELETE, 1, app);
     screen->draw(canvas, app);
@@ -340,6 +368,23 @@ int main() {
         screen->onAction(ACT_DELETE, 1, app);
     }
     camera.state.hotWarning = camera.state.imageDatabaseError = false;
+
+    // SteadyShot error: steady (no blink) in every DISP mode.
+    camera.state.steadyShotError = true;
+    const u8 steadyColor[] = {255, 196, 0, 255};
+    for (int mode = 0; mode < DISP_COUNT; ++mode) {
+        assert(app.model().refresh());
+        for (long t : blinkBoundary) {
+            clock.ms = t;
+            screen->draw(canvas, app);
+            assert(!std::memcmp(canvas.pixels() + (27 * PANEL_W + 322) * 4, steadyColor, sizeof steadyColor));
+        }
+        screen->onAction(ACT_DELETE, 1, app);
+    }
+    camera.state.steadyShotError = false;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    assert(canvas.pixels()[(27 * PANEL_W + 322) * 4 + 3] == 0);
     auto checkCardAlert = [&](const char *label, int baseline, Color color, bool visible) {
         Canvas expected;
         expected.clear(rgba(0, 0, 0, 0));
