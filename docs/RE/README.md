@@ -140,6 +140,8 @@ The [native USB media rejection trial](<usb/0002. usb-modes-in-emunand-sessions-
 
 The [attachment-bound export trial](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#50-writable-export-bound-to-one-observed-attachment>) verified writable Auto and MSC through the native gates and refused a second attempt under the consumed receipt.
 
+The [first storage owner replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#51-establishing-the-storage-start-gate-before-the-first-owner>) verified export after a watched first MTP connection and refusal of an unobserved prior storage owner.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.

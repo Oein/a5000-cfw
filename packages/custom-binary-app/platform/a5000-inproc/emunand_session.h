@@ -47,6 +47,7 @@ void debugRemoveMscStartGate();
 bool debugInstallMscMediaGate();
 void debugRemoveMscMediaGate();
 const char *debugArmMscStorage(Engine *eng, unsigned mode);
+bool debugWatchFirstMscOwner();
 void debugRevokeMscStorage(bool force = false);
 // Diagnostics only. Ends card ownership without authorizing any native export.
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,

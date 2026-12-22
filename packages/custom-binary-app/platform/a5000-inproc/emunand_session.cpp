@@ -198,6 +198,8 @@ bool usbPortWatching;
 typedef int (*StartGadget)(void *, int, int);
 StartGadget nativeStartGadget;
 StartGadget volatile *startGadgetSlot;
+StartGadget savedStartGadget;
+bool watchingFirstMscOwner;
 
 typedef int (*SetMediaStatus)(void *, int, int);
 SetMediaStatus nativeSetMediaStatus;
@@ -293,6 +295,7 @@ UsbAttachmentClaim usbClaim = {};
 
 struct MscAttachment {
     char nonce[17], sequence[9];
+    unsigned long long revision;
     unsigned epoch, mask;
     bool armed, started;
 };
@@ -336,6 +339,7 @@ bool admitMscStart(int mask) {
     {
         UsbSettingLock lock;
         if (!mscAttachment.armed || mscAttachment.started || mask != (int)mscAttachment.mask ||
+            g_usbSettingRevision != mscAttachment.revision ||
             !usbPortWatching || *usbPortEpoch != mscAttachment.epoch) return false;
     }
     // The native MSC member is loaded before gadget start. Its gate must
@@ -343,6 +347,7 @@ bool admitMscStart(int mask) {
     if (!debugInstallMscMediaGate()) return false;
     UsbSettingLock lock;
     if (!mscAttachment.armed || mscAttachment.started ||
+        g_usbSettingRevision != mscAttachment.revision ||
         !usbPortWatching || *usbPortEpoch != mscAttachment.epoch || !mscGuardMatches("ready"))
         return false;
     char command[48];
@@ -356,6 +361,7 @@ bool admitMscStart(int mask) {
 bool admitMscMedia() {
     UsbSettingLock lock;
     return mscAttachment.armed && mscAttachment.started && usbPortWatching &&
+           g_usbSettingRevision == mscAttachment.revision &&
            *usbPortEpoch == mscAttachment.epoch && mscGuardMatches("claimed");
 }
 
@@ -567,8 +573,12 @@ bool debugInstallMscStartGate() {
     if (memcmp((const void *)(base + 0x11cca), checkedCall, sizeof checkedCall)) return false;
     StartGadget volatile *slot = (StartGadget volatile *)(base + gotOffset);
     StartGadget expected = (StartGadget)(base + 0x129ed);
+    const StartGadget lazy = (StartGadget)(base + 0x9278);
+    StartGadget current = *slot;
+    if (current != expected && current != lazy) return false;
     nativeStartGadget = expected;
-    if (!__sync_bool_compare_and_swap(slot, expected, &denyMscStart)) return false;
+    if (!__sync_bool_compare_and_swap(slot, current, &denyMscStart)) return false;
+    savedStartGadget = current;
     startGadgetSlot = slot;
     return true;
 }
@@ -576,8 +586,9 @@ bool debugInstallMscStartGate() {
 void debugRemoveMscStartGate() {
     UsbSettingLock lock;
     if (!startGadgetSlot) return;
-    __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, nativeStartGadget);
+    __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, savedStartGadget);
     startGadgetSlot = 0;
+    watchingFirstMscOwner = false;
 }
 
 bool debugInstallMscMediaGate() {
@@ -707,37 +718,54 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
 
 const char *debugArmMscStorage(Engine *eng, unsigned mode) {
     if (mode != 1 && mode != 2) return "rejected: select Auto or Mass Storage";
+    // MTP can load the MSC library without starting its gadget. Require
+    // the start gate to have been installed before any such native owner.
+    if (!watchingFirstMscOwner) return "rejected: native USB storage history unverified";
     const unsigned epoch = debugUsbPortEpoch();
     if (!epoch || (epoch & 1) || epoch > UINT_MAX - 3)
         return "rejected: no observed disconnected port";
-    if (!debugInstallMscStartGate()) return "rejected: native start gate unavailable";
+    const unsigned long long revision = debugUsbSettingRevision();
     const unsigned saved = readUsbMode(eng, 3) ? 3 : 4;
-    const char *prepared = debugUsbPrepare(eng, saved, 0);
+    const char *prepared = debugUsbPrepare(eng, saved, revision);
     if (strcmp(prepared, "guard drained; USB export disabled")) return prepared;
     UsbSettingLock lock;
     UsbGuard guard;
     if (!usbGuard(&guard) || strcmp(guard.state, "DETACHED") ||
         strcmp(guard.usb, "ready") || strcmp(guard.format, "idle"))
         return "rejected: no clean drain to arm";
-    if (!usbPortWatching || *usbPortEpoch != epoch) {
+    if (!watchingFirstMscOwner || !usbPortWatching || *usbPortEpoch != epoch ||
+        g_usbSettingRevision != revision) {
         char command[48];
         snprintf(command, sizeof command, "usb-cancel %s %s", guard.nonce, guard.seq);
         guardCommand(command);
-        return "rejected: USB attachment changed while arming";
+        return "rejected: USB attachment, settings or native owner changed while arming";
     }
     strcpy(mscAttachment.nonce, guard.nonce);
     strcpy(mscAttachment.sequence, guard.seq);
+    mscAttachment.revision = revision;
     mscAttachment.epoch = epoch + 3;  // Next accepted port-0 ON after this OFF.
     mscAttachment.mask = mode == 1 ? 3 : 1;
     mscAttachment.armed = true;
     return "armed for next USB attachment";
 }
 
+bool debugWatchFirstMscOwner() {
+    const unsigned epoch = debugUsbPortEpoch();
+    if ((epoch & 1) || find_base("libInfraMscServer.so") || !debugInstallMscStartGate())
+        return false;
+    UsbSettingLock lock;
+    if (!usbPortWatching || *usbPortEpoch != epoch || find_base("libInfraMscServer.so"))
+        return false;
+    watchingFirstMscOwner = true;
+    return true;
+}
+
 void debugRevokeMscStorage(bool force) {
     UsbSettingLock lock;
     if (!mscAttachment.armed) return;
     const unsigned epoch = usbPortWatching ? *usbPortEpoch : 0;
-    if (!force && (epoch == mscAttachment.epoch ||
+    if (!force && g_usbSettingRevision == mscAttachment.revision &&
+        (epoch == mscAttachment.epoch ||
                    (!mscAttachment.started && epoch == mscAttachment.epoch - 3))) return;
     char command[48];
     snprintf(command, sizeof command, "usb-cancel %s %s", mscAttachment.nonce, mscAttachment.sequence);
