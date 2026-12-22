@@ -196,6 +196,10 @@ struct LensState {
     uint8_t ring;               /* x-ring: signed focus ring steps per V */
     bool drive_ended;
     uint16_t iris_av;           /* last accepted Info1 aperture request */
+    uint16_t lens_id;           /* property: block 07 lens ID (0 = none) */
+    bool zoom;                  /* property: report the zoom (needs the fixture) */
+    uint16_t zoom_fl;           /* x-focal-length: current focal length, mm x 10 */
+    uint32_t poff_turn_us;      /* x-poff-turn-us: 0 = LENS_POFF_TURN_NS */
 };
 
 /* block table at 0x43ED86E0 (3.2): {A body->lens, B lens->body}, id incl. */
@@ -401,9 +405,21 @@ static void lens_tail_cb(void *opaque)
     }
 }
 
+/*
+ * Diagnostic only (x-poff-turn-us, default 0 = the measured 549 ms): a short
+ * block 16 turnaround reopens the channel 10 window of
+ * docs/RE/emulator/RE_INTERMITTENT_FAULTS.md section 1a, so that window can
+ * be targeted in a loop.  Not a model of any lens.
+ */
+static int64_t lens_poff_turn_ns(LensState *s)
+{
+    return s->poff_turn_us ? (int64_t)s->poff_turn_us * SCALE_US
+                           : LENS_POFF_TURN_NS;
+}
+
 static int64_t lens_turn_ns(LensState *s)
 {
-    return s->poff_notice ? LENS_POFF_TURN_NS : LENS_TURN_NS;
+    return s->poff_notice ? lens_poff_turn_ns(s) : LENS_TURN_NS;
 }
 
 static bool lens_sending(const LensState *s, int64_t now);
@@ -511,6 +527,21 @@ static void lens_in(void *opaque, int n, int level)
  * Constant fields are the SEL2870's [H: the kit lens's own values].
  */
 #define LENS_AV_OPEN        0x13db
+/*
+ * Zoom (property "zoom", SELP1650 fixture only).  Block 06 pl[11..12] (+0x0C
+ * with the id) is the zoom position, 0 at the wide end to 0x4000 at the tele
+ * end [V: av-cam 0x437ACC0C stores it as rec+0x3218, the SHD zoom axis
+ * (rec+0x3218 >> 4, imaging/0018 2.1) and MakerNote LensZoomPosition
+ * (/ 16 / 10.24 %); the SEL2870 capture near 70 mm has 0x3F05; the public
+ * SELP1650 reference at 16 mm has 0, github weiziqian/E-mount-protocol-RE
+ * docs/msg_0x06.md].  Linear in the focal length [H: the real cam curve is
+ * not known].  The open aperture moves from f/3.5 at 16 mm to f/5.6 at 50 mm
+ * (Sony specification), linear in the position [H]; 0x150B is f/5.6 in the
+ * SEL2870 capture.
+ */
+#define LENS_FL_WIDE        160         /* mm x 10 */
+#define LENS_FL_TELE        500
+#define LENS_AV_OPEN_TELE   0x150b
 #define LENS_FOCUS_INF      0x3ee7      /* position limits, SEL2870 [V] */
 #define LENS_FOCUS_NEAR     0x5010
 #define LENS_STEP_UNIT      0x14
@@ -554,17 +585,48 @@ static uint16_t lens_focus_code(LensState *s)
            (LENS_FOCUS_NEAR - LENS_FOCUS_INF);
 }
 
+static bool lens_zooms(const LensState *s)
+{
+    return s->zoom && s->aperture && s->focal_length;
+}
+
+static uint16_t lens_fl10(const LensState *s)
+{
+    if (lens_zooms(s)) {
+        return CLAMP(s->zoom_fl, LENS_FL_WIDE, LENS_FL_TELE);
+    }
+    return s->focal_length * 10;
+}
+
+static uint16_t lens_zoom_pos(const LensState *s)
+{
+    return (lens_fl10(s) - LENS_FL_WIDE) * 0x4000 /
+           (LENS_FL_TELE - LENS_FL_WIDE);
+}
+
+/* widest stop at the current zoom (Av code, larger = smaller opening) */
+static uint16_t lens_av_open(const LensState *s)
+{
+    if (!lens_zooms(s)) {
+        return LENS_AV_OPEN;
+    }
+    return LENS_AV_OPEN + (LENS_AV_OPEN_TELE - LENS_AV_OPEN) *
+           lens_zoom_pos(s) / 0x4000;
+}
+
 static void lens_fill_05(LensState *s, uint8_t *o)
 {
     uint16_t code = lens_focus_code(s);
     /* Av = 2 log2(N); (Av + 16) * 256 */
     uint16_t av = (uint16_t)lrint((2.0 * log2(s->aperture / 100.0) + 16.0) *
                                   256.0);
-    uint16_t fl = s->focal_length * 10;
+    uint16_t fl = lens_fl10(s);
 
     memcpy(o + 1, lens_sel2870_05, sizeof(lens_sel2870_05));
     if (s->iris_av) {
-        av = s->iris_av;
+        av = MAX(s->iris_av, lens_av_open(s));
+    } else if (lens_zooms(s)) {
+        av = MAX(av, lens_av_open(s));
     }
     stw_le_p(o + 1 + 0, av);
     stw_le_p(o + 1 + 2, av);
@@ -582,6 +644,9 @@ static void lens_fill_06(LensState *s, uint8_t *o)
     memcpy(o + 1, lens_sel2870_06, sizeof(lens_sel2870_06));
     stw_le_p(o + 0x03, s->focus);
     stw_le_p(o + 0x15, s->focus);
+    if (lens_zooms(s)) {
+        stw_le_p(o + 0x0c, lens_zoom_pos(s));
+    }
     if (s->focus_rate) {
         o[0x02] = 0x02;                 /* 02 while driven [H] */
     }
@@ -596,7 +661,8 @@ double a5k_lens_transmission(DeviceState *dev)
 {
     LensState *s = A5K_LENS(dev);
 
-    return s->iris_av ? exp2((LENS_AV_OPEN - s->iris_av) / 256.0) : 1.0;
+    return s->iris_av ? exp2((LENS_AV_OPEN - MAX(s->iris_av, lens_av_open(s))) /
+                             256.0) : 1.0;
 }
 
 /*
@@ -830,6 +896,17 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
         break;
     case 0x07:
         o[1] = s->power_class;  /* lensInfo[34] bits1:0 (436B7E5C) */
+        if (s->lens_id) {
+            /*
+             * Public SELP1650 reply (docs/msg_0x07.md in the reference
+             * above): pl[2..3] protocol 0x0120, pl[8] 0xA0 (every lens
+             * measured), pl[9..10] lens ID (0x8019 = E PZ 16-50mm).  pl[1]
+             * (UART speeds) stays 0: the model has no 1.5 Mbaud switch.
+             */
+            stw_le_p(o + 3, 0x0120);
+            o[9] = 0xa0;
+            stw_le_p(o + 10, s->lens_id);
+        }
         if (lens_adapter_fixture(s)) {
             stw_le_p(o + 3, 0x0108);
         }
@@ -872,7 +949,7 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
         break;
     case 0x28:
         if (s->aperture && s->focal_length) {
-            uint16_t focal_tenths = s->focal_length * 10;
+            uint16_t focal_tenths = lens_fl10(s);
 
             stw_le_p(o + 5, focal_tenths);
             stw_le_p(o + 7, focal_tenths);
@@ -987,7 +1064,7 @@ static void lens_late_cb(void *opaque)
         s->reply_start = 0;
         s->next_len = 0;
     }
-    at = s->p54_fall + (s->late[0].poff ? LENS_POFF_TURN_NS : LENS_TURN_NS);
+    at = s->p54_fall + (s->late[0].poff ? lens_poff_turn_ns(s) : LENS_TURN_NS);
     if (s->reply_len || s->next_len || s->p05_n || s->in[0] || now < at) {
         timer_mod(s->late_t, MAX(at, now + 20 * SCALE_US));
         return;
@@ -1046,7 +1123,7 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
         if (first == second && first >= 0x1000 && first <= 0x1d00 &&
             (b[13] & 0x18) == 0x18) {
             /* Public 16 mm capture reports 0x13db at the wide-open stop. */
-            uint16_t applied = CLAMP(first, LENS_AV_OPEN, 0x1900);
+            uint16_t applied = CLAMP(first, lens_av_open(s), 0x1900);
 
             if (s->iris_av != applied) {
                 qemu_log_mask(LOG_UNIMP, "a5k-lens: iris 0x%04x -> 0x%04x\n",
@@ -1208,6 +1285,7 @@ static void lens_realize(DeviceState *dev, Error **errp)
 {
     LensState *s = A5K_LENS(dev);
 
+    s->zoom_fl = s->focal_length * 10;
     if (s->mdma) {
         cxd90014_mdma_set_periph(s->mdma, LENS_UART_DR, LENS_NS_PER_BYTE,
                                  lens_rx_frame, lens_rx_pull, s);
@@ -1251,6 +1329,9 @@ static void lens_init(Object *obj)
     s->focus_past[0] = s->focus_past[1] = s->focus;
     object_property_add_uint8_ptr(obj, "x-ring", &s->ring,
                                   OBJ_PROP_FLAG_READWRITE);
+    /* zoom=on: the zoom ring, focal length in mm x 10 (160..500) */
+    object_property_add_uint16_ptr(obj, "x-focal-length", &s->zoom_fl,
+                                   OBJ_PROP_FLAG_READWRITE);
 
     qdev_init_gpio_in(DEVICE(obj), lens_in, 3);
     qdev_init_gpio_out(DEVICE(obj), s->out, 2);
@@ -1280,6 +1361,11 @@ static const Property lens_props[] = {
     DEFINE_PROP_BOOL("autofocus", LensState, autofocus, false),
     DEFINE_PROP_UINT16("aperture", LensState, aperture, 0),
     DEFINE_PROP_UINT16("focal-length", LensState, focal_length, 0),
+    /* block 07 lens ID, e.g. 32793 = 0x8019 SELP1650 (0 = current) */
+    DEFINE_PROP_UINT16("lens-id", LensState, lens_id, 0),
+    /* report the zoom position; the focal length moves with x-focal-length */
+    DEFINE_PROP_BOOL("zoom", LensState, zoom, false),
+    DEFINE_PROP_UINT32("x-poff-turn-us", LensState, poff_turn_us, 0),
 };
 
 static void lens_class_init(ObjectClass *klass, const void *data)

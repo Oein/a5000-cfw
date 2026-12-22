@@ -22,6 +22,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <math.h>
 #include "qemu/bswap.h"
 #include "trace.h"
 #include "qemu/units.h"
@@ -157,7 +158,7 @@ struct A5KMachineState {
     bool ca_s2req;                  /* p10.3, CPU output */
     int ca_phase;                   /* A5K_CA_IDLE / _HDR / _DATA */
     int ca_qn, ca_pos;
-    struct { uint8_t cmd, dir; uint16_t len; uint8_t data[128]; } ca_q[8];
+    struct { uint8_t cmd, dir; uint16_t len; uint8_t data[256]; } ca_q[8];
     QEMUTimer *ca_t, *ca_exp_t;
     int ca_exp_step;
     bool slot_b_due;                /* CPU sent slot A, waits for slot B */
@@ -167,6 +168,8 @@ struct A5KMachineState {
     uint16_t ca_raw_tv;             /* Tv for the current CA exposure */
     uint16_t raw_exposure_reference;
     DeviceState *still_aif;
+    bool ca_exposure_data;          /* -M ca-exposure-data: Tv/Av echo */
+    bool ca_exposure_hold;          /* -M ca-exposure-hold: shutter open Tv */
     int adc_key[4];                 /* qcode holding each ADC key ladder */
     bool key_shift;                 /* host Shift held (zoom speed) */
     bool key_shutter_s;             /* host S held */
@@ -251,6 +254,8 @@ struct A5KMachineState {
     uint32_t flash_recharge;        /* -M flash-recharge: ms after a fire */
     uint32_t flash_drained;         /* ms of charging still needed */
     int64_t flash_charge_at;        /* virtual ms of the last charge update */
+    uint8_t flash_tx_last[3][5];    /* trace: last slot-B TLV 0x03/08/0A */
+    uint8_t flash_st_last;          /* trace: last FULL/BUSY byte + 0x80 */
     bool panel_flipped;
     bool key_panel;
     GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
@@ -836,6 +841,41 @@ static void a5k_flash_update(A5KMachineState *s)
 }
 
 /*
+ * Trace only (no behaviour): the flash request TLVs of the CPU's slot-B
+ * frame, logged when they change, with the virtual time in ms.  TLV 0x03
+ * data[2] = strobe mode, TLV 0x08 data[1] bits 4-6 = red-eye flash counter
+ * and bit 7 = fire request, TLV 0x0A data[0] bit 2 = charge request
+ * (docs/RE/flash/0003 section 3.1, D).  Up to five data bytes are logged.
+ */
+static void a5k_flash_trace_tx(A5KMachineState *s, uint8_t *tx)
+{
+    static const uint8_t ids[3] = { 0x03, 0x08, 0x0a };
+
+    for (int i = 0; i < 3; i++) {
+        uint8_t *t = a5k_submicro_tlv(tx, ids[i], 1);
+        uint8_t cur[5] = { 0 };
+        char hex[16];
+        int n;
+
+        if (!t) {
+            continue;
+        }
+        n = MIN(t[-3], 5);
+        memcpy(cur, t, n);
+        if (!memcmp(cur, s->flash_tx_last[i], sizeof(cur))) {
+            continue;
+        }
+        memcpy(s->flash_tx_last[i], cur, sizeof(cur));
+        for (int k = 0; k < 5; k++) {
+            snprintf(hex + 3 * k, 4, "%02x ", cur[k]);
+        }
+        hex[14] = 0;
+        trace_a5k_flash_tx(ids[i], t[-3], hex,
+                           qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    }
+}
+
+/*
  * Lens power is switched by the micro (Backup 0x01250007 = 1): the CPU asks
  * in its slot-B TLV 0x0A data[1] bit0 (av-cam 436B760C), the micro answers
  * in TLV 0x03 data[3] bit0 (consumer 436B75CC; RE_LENS_EMOUNT.md 2.3).  Only
@@ -856,6 +896,9 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
     uint8_t *t;
     bool dirty = false;
 
+    if (tx[0] == 0x31) {
+        a5k_flash_trace_tx(s, tx);
+    }
     if (tx[0] == 0x31 && (t = a5k_submicro_tlv(tx, 0x0a, 2))) {
         a5k_flash_update(s);
         s->flash_charge = t[0] & 4;
@@ -877,6 +920,12 @@ static void a5k_submicro_slot_b(A5KMachineState *s, uint8_t *tx, uint8_t *out)
         /* bit 0 = FULL, bits 1-2 = BUSY */
         t[12] = (t[12] & ~7) | !s->flash_drained | a5k_flash_busy(s) << 1;
         dirty = true;
+        if (s->flash_st_last != (0x80 | (t[12] & 7))) {
+            s->flash_st_last = 0x80 | (t[12] & 7);
+            trace_a5k_flash_status(t[12] & 1, (t[12] >> 1) & 3,
+                                   s->flash_drained,
+                                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+        }
     }
     if (s->lens_ekit && s->lens_pwr_req &&
         (t = a5k_submicro_tlv(out, 0x03, 4))) {
@@ -1178,6 +1227,32 @@ static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
     }
 }
 
+/*
+ * CaptureSettingNotfy bytes 2..3 and 4..5 are the exposure the body asks the
+ * micro for, as u16 LE in Sony's MakerNote units [V: 14 releases on stock,
+ * docs/RE/emulator/RE_EMULATOR_FIDELITY.md 20.14]:
+ *   Tv: time = 2^(16 - v / 256) s (= Exif ExposureTime and MakerNote 0x9405
+ *       SonyExposureTime2, rec+0x118e),
+ *   Av: F = 2^((v / 256 - 16) / 2) (the lens Info1 aperture code).
+ */
+#define A5K_CA_TV_MAX_NS (64 * NANOSECONDS_PER_SECOND)
+
+static int64_t a5k_ca_exposure_ns(A5KMachineState *s)
+{
+    uint16_t tv = lduw_le_p(s->ca_setting + 2);
+    double t;
+
+    /*
+     * -M ca-exposure-hold=on: the rear curtain closes after the requested
+     * time.  0 (no setting yet, or BULB) keeps the fixed 10 ms [H].
+     */
+    if (!s->ca_exposure_hold || !tv) {
+        return 10 * SCALE_MS;
+    }
+    t = exp2(16.0 - tv / 256.0) * NANOSECONDS_PER_SECOND;
+    return MIN((int64_t)t, A5K_CA_TV_MAX_NS) + 2 * SCALE_MS;
+}
+
 /* the exposure sequence the micro runs after ExposureReady */
 static void a5k_ca_exp_cb(void *opaque)
 {
@@ -1193,7 +1268,7 @@ static void a5k_ca_exp_cb(void *opaque)
     case 1:     /* exposure started: "ExpStartComp" */
         qemu_set_irq(qdev_get_gpio_in(s->gpio, 0 * 32 + 16), 0);
         timer_mod(s->ca_exp_t, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  10 * SCALE_MS);
+                  a5k_ca_exposure_ns(s));
         break;
     case 2:     /* shutter closed */
         if (s->raw_exposure_reference && s->still_aif) {
@@ -1219,7 +1294,24 @@ static void a5k_ca_line(void *opaque, int n, int level)
     }
     if (n == 13 && level) {
         /* image read-out started: CaptureDataComm, EBCCalcNotify */
+        int slot = s->ca_qn;
+
         a5k_ca_post(s, 5, 0, 0x608, SCALE_MS);
+        if (s->ca_exposure_data && s->ca_qn > slot) {
+            /*
+             * The engine copies CaptureDataComm data + 0x50, 0x100 bytes,
+             * verbatim into MakerNote tag 0x9050 (0x4380CF44 ->
+             * 0x43A7D228, source offset 0x43A3DC2A = 0x50) [V: static].
+             * The micro reports the exposure it ran: tag 0x9050 +0x3A
+             * SonyExposureTime and +0x3C SonyFNumber, the same units as the
+             * setting (ExifTool Sony Tag9050a) [H: an echo of the request;
+             * the real micro's measured value is not known].  The rest of
+             * the payload stays zero: shutter counters, curtain words and
+             * the flash status are unknown.
+             */
+            memcpy(s->ca_q[slot].data + 0x50 + 0x3a, s->ca_setting + 2, 2);
+            memcpy(s->ca_q[slot].data + 0x50 + 0x3c, s->ca_setting + 4, 2);
+        }
         a5k_ca_post(s, 12, 0, a5k_ca_room(14), SCALE_MS);
     }
 }
@@ -3637,6 +3729,26 @@ static void a5k_set_flash_prefire(Object *o, bool enabled, Error **errp)
     A5K_MACHINE(o)->flash_prefire = enabled;
 }
 
+static bool a5k_get_ca_exposure_data(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->ca_exposure_data;
+}
+
+static void a5k_set_ca_exposure_data(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->ca_exposure_data = enabled;
+}
+
+static bool a5k_get_ca_exposure_hold(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->ca_exposure_hold;
+}
+
+static void a5k_set_ca_exposure_hold(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->ca_exposure_hold = enabled;
+}
+
 static void a5k_flash_recharge(Object *o, Visitor *v, const char *name,
                                void *opaque, Error **errp)
 {
@@ -4103,6 +4215,18 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
         "engine V at 59.94 Hz as on the camera (needed for movie recording)");
     object_class_property_add_bool(oc, "flash-prefire", a5k_get_flash_prefire,
                                    a5k_set_flash_prefire);
+    object_class_property_add_bool(oc, "ca-exposure-data",
+                                   a5k_get_ca_exposure_data,
+                                   a5k_set_ca_exposure_data);
+    object_class_property_set_description(oc, "ca-exposure-data",
+        "CaptureDataComm reports the requested Tv/Av (MakerNote 0x9050 "
+        "SonyExposureTime/SonyFNumber); default off = zero payload");
+    object_class_property_add_bool(oc, "ca-exposure-hold",
+                                   a5k_get_ca_exposure_hold,
+                                   a5k_set_ca_exposure_hold);
+    object_class_property_set_description(oc, "ca-exposure-hold",
+        "the micro keeps the shutter open for the requested Tv before "
+        "ExposureEndNotify (max 64 s); default off = fixed 10 ms");
     object_class_property_add(oc, "sd-write-us", "uint32",
                               a5k_sd_write_us, a5k_sd_write_us, NULL, NULL);
     object_class_property_set_description(oc, "sd-write-us",

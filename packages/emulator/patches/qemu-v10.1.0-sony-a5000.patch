@@ -625,7 +625,7 @@ index 5125e1a4..32be3251 100644
  
  static const TypeInfo tcg_accel_type = {
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 2aa4b5d..d5602d9 100644
+index 2aa4b5d7..d5602d91 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -692,3 +692,28 @@ config ARMSSE
@@ -667,10 +667,10 @@ index dc683913..02fcce7e 100644
  hw_common_arch += {'arm': arm_common_ss}
 +arm_common_ss.add(when: 'CONFIG_SONY_A5000', if_true: files('sony_a5000.c'))
 diff --git a/hw/arm/trace-events b/hw/arm/trace-events
-index f3386bd7..e62f6876 100644
+index f3386bd7..d4d86828 100644
 --- a/hw/arm/trace-events
 +++ b/hw/arm/trace-events
-@@ -79,3 +79,11 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
+@@ -79,3 +79,13 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
  
  # bcm2838.c
  bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
@@ -682,6 +682,8 @@ index f3386bd7..e62f6876 100644
 +a5k_ca_strobe(int level, int phase) "p0.12 = %d (phase %d)"
 +a5k_ca_exp(int step) "CA exposure step %d"
 +a5k_ca_line(int pin, int level) "CPU line p7.%d = %d"
++a5k_flash_tx(int id, int len, const char *hex, int64_t ms) "slot-B TX TLV 0x%02x len %d: %s at %" PRId64 " ms"
++a5k_flash_status(int full, int busy, uint32_t drained, int64_t ms) "flash FULL %d BUSY %d drained %u at %" PRId64 " ms"
 diff --git a/hw/block/Kconfig b/hw/block/Kconfig
 index 737dbcdb..c28b38be 100644
 --- a/hw/block/Kconfig
@@ -882,15 +884,22 @@ index cc7810be..50434c1e 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_mdma.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_aif.c'))
 diff --git a/hw/dma/trace-events b/hw/dma/trace-events
+index 4c09790f..1ee3c6c4 100644
 --- a/hw/dma/trace-events
 +++ b/hw/dma/trace-events
-@@ -47,3 +47,20 @@
+@@ -47,3 +47,26 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
  
  # xilinx_axidma.c
  xilinx_axidma_loading_desc_fail(uint32_t res) "error:%u"
 +
 +# cxd90014_dmac.c
 +cxd_dmac_done(int ch, uint32_t n) "ch%d chain of %u done"
++cxd_dmac_start(int ch, uint32_t nth, uint32_t tbc, uint32_t ssa, uint32_t dsa, uint32_t sac, uint32_t dac, uint32_t dcc, uint32_t des, uint32_t dpc) "ch%d start#%u tbc 0x%x src 0x%08x dst 0x%08x sac 0x%08x dac 0x%08x dcc 0x%08x des 0x%08x dpc 0x%x"
++cxd_dmac_item_cfg(int ch, uint32_t idx, uint32_t sac, uint32_t dac) "ch%d item %u sac 0x%08x dac 0x%08x differs from the head"
++cxd_dmac_nochain(int ch, uint32_t dcc, uint32_t des, uint32_t mask) "ch%d XDDCC 0x%08x has bit0 but XDDES 0x%08x & 0x%x = 0: chain not followed"
++cxd_dmac_xdacs(int unit, uint64_t v) "unit%d XDACS = 0x%08" PRIx64
++cxd_dmac_drop(int ch, uint32_t nth) "ch%d start#%u dropped (never completes)"
++cxd_dmac_abort(int ch) "ch%d XDDES = 0 while busy: aborted"
 +cxd_mdma_copy(int ch, uint32_t src, uint32_t dst, uint64_t len) "ch%d 0x%08x -> 0x%08x len 0x%" PRIx64
 +
 +# cxd90014_aif.c
@@ -943,7 +952,7 @@ index 899f1333..5304f45b 100644
      }
      return 0;
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index 4e35657..5635374 100644
+index 4e356574..56353745 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
 @@ -236,3 +236,19 @@ config XLNX_VERSAL_TRNG
@@ -1030,9 +1039,10 @@ index b1d8d8e5..59652c03 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
+index e3f64c0f..91e99342 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -403,3 +403,78 @@
+@@ -403,3 +403,78 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
  i2c_echo_event(const char *id, const char *event) "%s: %s"
  i2c_echo_recv(const char *id, uint8_t data) "%s: recv 0x%02" PRIx8
  i2c_echo_send(const char *id, uint8_t data) "%s: send 0x%02" PRIx8
@@ -1324,19 +1334,24 @@ index b43d45bc..2ec1be34 100644
  system_ss.add(when: 'CONFIG_CADENCE_SDHCI', if_true: files('cadence_sdhci.c'))
 +system_ss.add(when: 'CONFIG_AR6003_SDIO', if_true: files('ar6003_sdio.c'))
 diff --git a/hw/sd/sdhci-internal.h b/hw/sd/sdhci-internal.h
-index 9f768c4..766d55c 100644
+index 9f768c41..1fd3e258 100644
 --- a/hw/sd/sdhci-internal.h
 +++ b/hw/sd/sdhci-internal.h
-@@ -312,6 +312,7 @@ extern const VMStateDescription sdhci_vmstate;
+@@ -312,6 +312,12 @@ extern const VMStateDescription sdhci_vmstate;
      DEFINE_PROP_UINT8("sd-spec-version", _state, sd_spec_version, 2), \
      DEFINE_PROP_UINT8("uhs", _state, uhs_mode, UHS_NOT_SUPPORTED), \
      DEFINE_PROP_UINT8("vendor", _state, vendor, SDHCI_VENDOR_NONE), \
 +    DEFINE_PROP_UINT32("write-busy-us", _state, write_busy_us, 0), \
++    /* Test fixture, off by default: hold the data phase of one read */ \
++    DEFINE_PROP_UINT32("read-stall-ms", _state, read_stall_ms, 0), \
++    DEFINE_PROP_UINT32("read-stall-lba", _state, read_stall_lba, 0), \
++    DEFINE_PROP_UINT32("read-stall-blocks", _state, read_stall_blocks, 1), \
++    DEFINE_PROP_UINT32("read-stall-nth", _state, read_stall_nth, 1), \
      \
      /* Capabilities registers provide information on supported
       * features of this specific host controller implementation */ \
 diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
-index 3c897e5..bcadbe5 100644
+index 3c897e54..35c2069a 100644
 --- a/hw/sd/sdhci.c
 +++ b/hw/sd/sdhci.c
 @@ -217,10 +217,26 @@ static uint8_t sdhci_slotint(SDHCIState *s)
@@ -1382,15 +1397,16 @@ index 3c897e5..bcadbe5 100644
  static void sdhci_set_readonly(DeviceState *dev, bool level)
  {
      SDHCIState *s = (SDHCIState *)dev;
-@@ -292,6 +316,7 @@ static void sdhci_reset(SDHCIState *s)
+@@ -292,6 +316,8 @@ static void sdhci_reset(SDHCIState *s)
  
      timer_del(s->insert_timer);
      timer_del(s->transfer_timer);
 +    timer_del(s->busy_timer);
++    timer_del(s->stall_timer);
  
      /*
       * Set all registers to 0. Capabilities/Version registers are not cleared
-@@ -333,6 +358,33 @@ static void sdhci_data_transfer(void *opaque);
+@@ -333,6 +359,68 @@ static void sdhci_data_transfer(void *opaque);
  
  #define BLOCK_SIZE_MASK (4 * KiB - 1)
  
@@ -1421,10 +1437,45 @@ index 3c897e5..bcadbe5 100644
 +    return true;
 +}
 +
++/* read-stall-ms: the held data phase starts now */
++static void sdhci_read_stall_end(void *opaque)
++{
++    SDHCIState *s = opaque;
++
++    trace_sdhci_read_stall_end(s->cmdreg >> 8, s->argument);
++    sdhci_data_transfer(s);
++}
++
++/*
++ * Test fixture, off unless read-stall-ms is set: hold the data phase of one
++ * read command, as a card or host that has not delivered the data yet.  The
++ * argument is a block address (SDHC/SDXC).  The status shows the data line
++ * busy meanwhile.  A data or full reset drops the held transfer.
++ */
++static bool sdhci_read_stall_start(SDHCIState *s, uint8_t cmd, uint32_t arg)
++{
++    uint32_t n = cmd == 17 ? 1 : s->blkcnt;
++
++    if (!s->read_stall_ms || (cmd != 17 && cmd != 18) ||
++        (uint64_t)arg + n <= s->read_stall_lba ||
++        arg >= (uint64_t)s->read_stall_lba + s->read_stall_blocks) {
++        return false;
++    }
++    trace_sdhci_read_stall_match(++s->read_stall_seen, cmd, arg, n);
++    if (s->read_stall_seen != s->read_stall_nth) {
++        return false;
++    }
++    trace_sdhci_read_stall_start(cmd, arg, n, s->read_stall_ms);
++    s->prnsts |= SDHC_DOING_READ | SDHC_DATA_INHIBIT | SDHC_DAT_LINE_ACTIVE;
++    timer_mod(s->stall_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
++              s->read_stall_ms * (int64_t)SCALE_MS);
++    return true;
++}
++
  static void sdhci_send_command(SDHCIState *s)
  {
      SDRequest request;
-@@ -346,6 +398,9 @@ static void sdhci_send_command(SDHCIState *s)
+@@ -346,6 +434,9 @@ static void sdhci_send_command(SDHCIState *s)
      request.arg = s->argument;
  
      trace_sdhci_send_command(request.cmd, request.arg);
@@ -1434,7 +1485,7 @@ index 3c897e5..bcadbe5 100644
      rlen = sdbus_do_command(&s->sdbus, &request, response, sizeof(response));
  
      if (s->cmdreg & SDHC_CMD_RESPONSE) {
-@@ -372,7 +427,9 @@ static void sdhci_send_command(SDHCIState *s)
+@@ -372,7 +463,9 @@ static void sdhci_send_command(SDHCIState *s)
  
          if (!(s->quirks & SDHCI_QUIRK_NO_BUSY_IRQ) &&
              (s->norintstsen & SDHC_NISEN_TRSCMP) &&
@@ -1445,7 +1496,16 @@ index 3c897e5..bcadbe5 100644
              s->norintsts |= SDHC_NIS_TRSCMP;
          }
      }
-@@ -392,6 +449,8 @@ static void sdhci_send_command(SDHCIState *s)
+@@ -386,12 +479,16 @@ static void sdhci_send_command(SDHCIState *s)
+     if (!timeout && (s->blksize & BLOCK_SIZE_MASK) &&
+         (s->cmdreg & SDHC_CMD_DATA_PRESENT)) {
+         s->data_count = 0;
+-        sdhci_data_transfer(s);
++        if (!sdhci_read_stall_start(s, request.cmd, request.arg)) {
++            sdhci_data_transfer(s);
++        }
+     }
+ }
  
  static void sdhci_end_transfer(SDHCIState *s)
  {
@@ -1454,7 +1514,7 @@ index 3c897e5..bcadbe5 100644
      /* Automatically send CMD12 to stop transfer if AutoCMD12 enabled */
      if ((s->trnmod & SDHC_TRNS_ACMD12) != 0) {
          SDRequest request;
-@@ -409,6 +468,17 @@ static void sdhci_end_transfer(SDHCIState *s)
+@@ -409,6 +506,17 @@ static void sdhci_end_transfer(SDHCIState *s)
              SDHC_DAT_LINE_ACTIVE | SDHC_DATA_INHIBIT |
              SDHC_SPACE_AVAILABLE | SDHC_DATA_AVAILABLE);
  
@@ -1472,32 +1532,35 @@ index 3c897e5..bcadbe5 100644
      if (s->norintstsen & SDHC_NISEN_TRSCMP) {
          s->norintsts |= SDHC_NIS_TRSCMP;
      }
-@@ -1157,6 +1227,8 @@ static inline void sdhci_reset_write(SDHCIState *s, uint8_t value)
+@@ -1157,6 +1265,9 @@ static inline void sdhci_reset_write(SDHCIState *s, uint8_t value)
          s->norintsts &= ~SDHC_NIS_CMDCMP;
          break;
      case SDHC_RESET_DATA:
 +        timer_del(s->busy_timer);
++        timer_del(s->stall_timer);
 +        s->write_open = false;
          s->data_count = 0;
          s->prnsts &= ~(SDHC_SPACE_AVAILABLE | SDHC_DATA_AVAILABLE |
                  SDHC_DOING_READ | SDHC_DOING_WRITE |
-@@ -1429,6 +1501,7 @@ void sdhci_initfn(SDHCIState *s)
+@@ -1429,6 +1540,8 @@ void sdhci_initfn(SDHCIState *s)
                                     sdhci_raise_insertion_irq, s);
      s->transfer_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                       sdhci_data_transfer, s);
 +    s->busy_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdhci_write_busy_end, s);
++    s->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdhci_read_stall_end, s);
  
      s->io_ops = &sdhci_mmio_le_ops;
  }
-@@ -1437,6 +1510,7 @@ void sdhci_uninitfn(SDHCIState *s)
+@@ -1437,6 +1550,8 @@ void sdhci_uninitfn(SDHCIState *s)
  {
      timer_free(s->insert_timer);
      timer_free(s->transfer_timer);
 +    timer_free(s->busy_timer);
++    timer_free(s->stall_timer);
  
      g_free(s->fifo_buffer);
      s->fifo_buffer = NULL;
-@@ -1505,6 +1579,25 @@ static const VMStateDescription sdhci_pending_insert_vmstate = {
+@@ -1505,6 +1620,44 @@ static const VMStateDescription sdhci_pending_insert_vmstate = {
      },
  };
  
@@ -1520,18 +1583,38 @@ index 3c897e5..bcadbe5 100644
 +    },
 +};
 +
++static bool sdhci_read_stall_vmstate_needed(void *opaque)
++{
++    SDHCIState *s = opaque;
++
++    return s->read_stall_ms != 0;
++}
++
++static const VMStateDescription sdhci_read_stall_vmstate = {
++    .name = "sdhci/read-stall",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .needed = sdhci_read_stall_vmstate_needed,
++    .fields = (const VMStateField[]) {
++        VMSTATE_UINT32(read_stall_seen, SDHCIState),
++        VMSTATE_TIMER_PTR(stall_timer, SDHCIState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
  const VMStateDescription sdhci_vmstate = {
      .name = "sdhci",
      .version_id = 1,
-@@ -1542,6 +1635,7 @@ const VMStateDescription sdhci_vmstate = {
+@@ -1542,6 +1695,8 @@ const VMStateDescription sdhci_vmstate = {
      },
      .subsections = (const VMStateDescription * const []) {
          &sdhci_pending_insert_vmstate,
 +        &sdhci_write_busy_vmstate,
++        &sdhci_read_stall_vmstate,
          NULL
      },
  };
-@@ -1638,6 +1732,7 @@ static void sdhci_bus_class_init(ObjectClass *klass, const void *data)
+@@ -1638,6 +1793,7 @@ static void sdhci_bus_class_init(ObjectClass *klass, const void *data)
      SDBusClass *sbc = SD_BUS_CLASS(klass);
  
      sbc->set_inserted = sdhci_set_inserted;
@@ -1540,10 +1623,20 @@ index 3c897e5..bcadbe5 100644
  }
  
 diff --git a/hw/sd/trace-events b/hw/sd/trace-events
-index 8d498409..acdcc378 100644
+index 8d498409..20c300b2 100644
 --- a/hw/sd/trace-events
 +++ b/hw/sd/trace-events
-@@ -73,3 +73,11 @@ pl181_data_engine_idle(void) "data engine idle"
+@@ -31,6 +31,9 @@ sdhci_end_transfer(uint8_t cmd, uint32_t arg) "Automatically issue CMD%02u 0x%08
+ sdhci_adma(const char *desc, uint32_t sysad) "%s: admasysaddr=0x%" PRIx32
+ sdhci_adma_loop(uint64_t addr, uint16_t length, uint8_t attr) "addr=0x%08" PRIx64 ", len=%d, attr=0x%x"
+ sdhci_adma_transfer_completed(void) ""
++sdhci_read_stall_match(uint32_t seen, uint8_t cmd, uint32_t arg, uint32_t blocks) "read #%u in range: CMD%02u ARG[0x%08x] %u blocks"
++sdhci_read_stall_start(uint8_t cmd, uint32_t arg, uint32_t blocks, uint32_t ms) "CMD%02u ARG[0x%08x] %u blocks: data phase held for %u ms"
++sdhci_read_stall_end(uint8_t cmd, uint32_t arg) "CMD%02u ARG[0x%08x]: held data phase starts"
+ sdhci_access(const char *access, unsigned int size, uint64_t offset, const char *dir, uint64_t val, uint64_t val2) "%s%u: addr[0x%04" PRIx64 "] %s 0x%08" PRIx64 " (%" PRIu64 ")"
+ sdhci_read_dataport(uint16_t data_count) "all %u bytes of data have been read from input buffer"
+ sdhci_write_dataport(uint16_t data_count) "write buffer filled with %u bytes of data"
+@@ -73,3 +76,11 @@ pl181_data_engine_idle(void) "data engine idle"
  # aspeed_sdhci.c
  aspeed_sdhci_read(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " size %u: 0x%" PRIx64
  aspeed_sdhci_write(uint64_t addr, uint32_t size, uint64_t data) "@0x%" PRIx64 " size %u: 0x%" PRIx64
@@ -1753,18 +1846,19 @@ index 55d363f5..755bd13b 100644
  
  #endif /* HW_SD_H */
 diff --git a/include/hw/sd/sdhci.h b/include/hw/sd/sdhci.h
-index 51fb30e..d585152 100644
+index 51fb30ea..70374e1e 100644
 --- a/include/hw/sd/sdhci.h
 +++ b/include/hw/sd/sdhci.h
-@@ -48,6 +48,7 @@ struct SDHCIState {
+@@ -48,6 +48,8 @@ struct SDHCIState {
  
      QEMUTimer *insert_timer;       /* timer for 'changing' sd card. */
      QEMUTimer *transfer_timer;
 +    QEMUTimer *busy_timer;         /* card programming after a write */
++    QEMUTimer *stall_timer;        /* read-stall-ms test fixture */
      qemu_irq irq;
  
      /* Registers cleared on reset */
-@@ -87,6 +88,7 @@ struct SDHCIState {
+@@ -87,6 +89,7 @@ struct SDHCIState {
      uint16_t data_count;   /* current element in FIFO buffer */
      uint8_t  stopped_state;/* Current SDHC state */
      bool     pending_insert_state;
@@ -1772,11 +1866,21 @@ index 51fb30e..d585152 100644
      /* Buffer Data Port Register - virtual access point to R and W buffers */
      /* Software Reset Register - always reads as 0 */
      /* Force Event Auto CMD12 Error Interrupt Reg - write only */
-@@ -100,11 +102,15 @@ struct SDHCIState {
+@@ -100,11 +103,25 @@ struct SDHCIState {
      uint8_t sd_spec_version;
      uint8_t uhs_mode;
      uint8_t vendor;        /* For vendor specific functionality */
 +    uint32_t write_busy_us; /* Card programming time per write command */
++    /*
++     * Test fixture (read-stall-*): the read-stall-nth read command (CMD17 or
++     * CMD18) whose blocks overlap [read-stall-lba, +read-stall-blocks) starts
++     * its data phase read-stall-ms after the command.  0 ms = off.
++     */
++    uint32_t read_stall_ms;
++    uint32_t read_stall_lba;
++    uint32_t read_stall_blocks;
++    uint32_t read_stall_nth;
++    uint32_t read_stall_seen;  /* matching reads so far */
      /*
       * Write Protect pin default active low for detecting SD card
       * to be protected. Set wp_inverted to invert the signal.

@@ -70,6 +70,7 @@
 #include "qapi/error.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qemu/units.h"
 #include "qemu/cutils.h"
@@ -3179,6 +3180,32 @@ static void sa_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "cxd90014-sa: jpeg-scene requires a still AIF raw-source");
         return;
     }
+    /*
+     * The opt-in codec models run the host's ffmpeg (and ffprobe for the
+     * decoders) through PATH.  Without it every encode fails: SA0 logs
+     * "avc picture N not encoded", the firmware gets no picture or AAC
+     * report, the clip is lost and power-off can stall (movie/0003,
+     * "Current-overlay MP4 verification").  Warn once at start-up; the
+     * models themselves are unchanged.
+     */
+    if (s->avc_scene || s->sa3_aac_encode || s->sa3_ac3_encode ||
+        s->avc_decode || s->aac_decode) {
+        static bool warned;
+        bool decode = s->avc_decode || s->aac_decode;
+        g_autofree char *ffmpeg = g_find_program_in_path("ffmpeg");
+        g_autofree char *ffprobe = decode ?
+                                   g_find_program_in_path("ffprobe") : NULL;
+
+        if (!warned && (!ffmpeg || (decode && !ffprobe))) {
+            warned = true;
+            warn_report("cxd90014-sa: host %s not found in PATH; the opt-in "
+                        "movie codec models (x-avc-scene, sa3-aac-encode, "
+                        "sa3-ac3-encode, avc-decode, aac-decode) cannot "
+                        "produce or play pictures and sound",
+                        !ffmpeg ? "ffmpeg" : "ffprobe");
+        }
+    }
+
     /* Native 0x16 MPF previews use SA index 0 and the same RC group. */
     if (s->index == 0 && s->sweep_aif && s->jpeg_scene && !s->jpeg_pipeline) {
         cxd_aif_set_review_scene(s->sweep_aif, &scene);

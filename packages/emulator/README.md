@@ -63,6 +63,35 @@ the moving luma ramp. [AVCHD scene capture](../../docs/RE/movie/0005.%20avchd-en
 The 24p FH setting uses the modeled 648-line APL preview surface on the stock LCD.
 The AVCHD scene encoder can expand that surface to full progressive pictures. Native 24p startup timing and final clip publication remain open. [24p FH preview and encoder checks](../../docs/RE/movie/0005.%20avchd-encoder-request-and-field-pictures.md#24p-fh-preview-surface)
 
+### Opt-in test and diagnostic options (integration 2026-12-22)
+
+All of these are off by default; with the defaults the model behaves as before.
+`x-avc-scene`, `sa3-aac-encode`, `sa3-ac3-encode`, `avc-decode` and `aac-decode` on `cxd90014-sa` now print one warning at start-up when `ffmpeg` (or `ffprobe`, for the decoders) is not in the host PATH.
+
+| Option | Default | What it does |
+|---|---|---|
+| `-M ca-exposure-data=on` | off | CaptureDataComm echoes the requested Tv/Av, so MakerNote 0x9050 SonyExposureTime/SonyFNumber are no longer zero (an echo, not a measurement; `../../docs/RE/emulator/RE_EMULATOR_FIDELITY.md`) |
+| `-M ca-exposure-hold=on` | off | the shutter stays open for the requested Tv (max 64 s) instead of a fixed 10 ms |
+| `-global a5k-lens.lens-id=N` | 0 | block 07 lens ID, e.g. 32793 = E PZ 16-50mm |
+| `-global a5k-lens.zoom=on` | off | with the SELP1650 fixture (`aperture=350,focal-length=16`): reports the zoom position; set the focal length at run time with `qom-set <lens> x-focal-length 160..500` (mm × 10) |
+| `-global a5k-lens.x-poff-turn-us=N` | 0 (= 549 ms) | diagnostic: block 16 power-off answer time (`../../docs/RE/emulator/RE_INTERMITTENT_FAULTS.md` §1a); not a lens model |
+| `-global generic-sdhci.read-stall-ms=N` (+ `read-stall-lba`, `-blocks`, `-nth`) | 0 | test fixture: the Nth CMD17/CMD18 that overlaps the LBA range starts its data phase N ms late; trace `sdhci_read_stall_*` (`../../docs/RE/boot/0031. guard-load-card-read-timeout.md`) |
+| `-global cxd90014-dmac.delay-us=N` | 0 | BOSS DMAC transfers complete N µs after the start instead of inside the start write |
+| `-global cxd90014-dmac.chain-mask=M` | 0 | follow the descriptor chain only when `XDDES & M` (0x8000 keeps every observed chain) |
+| `-global cxd90014-dmac.drop-ch=C` + `drop-nth=N` or `drop-after-ms=T` | -1 / 0 / 0 | one start on global channel C never completes (forced timeout) |
+| `-global cxd90014-sysctl.ms-present=on` | off | MSIN# reads low (Memory Stick inserted); there is no Memory Stick model |
+| trace events `a5k_flash_tx`, `a5k_flash_status`, `cxd_dmac_*` | off | flash request TLVs and FULL/BUSY changes; DMAC starts, chain checks, XDACS writes, drops and aborts |
+
+The DMAC options are documented in `../../docs/RE/binaries/0035. soc-dma-engines-and-driver-dma-map.md` §10.
+Integration check (inner branch `sony-a5000-integ-20261222`, A5K_DET, kit lens, M mode). With the defaults, a stock cold boot reaches the shooting screen, one release writes two decodable 5456 × 3064 JPEGs, playback works and lever OFF suspends. Smoke runs, one per group of options:
+- `ca-exposure-data`, `ca-exposure-hold`, `lens-id=32793`, zoom fixture with `x-focal-length 500`, `x-poff-turn-us=549000`: MakerNote 0x9050 +0x3A/+0x3C = 0x1955/0x13BD (1/644 s), Exif FocalLength 50 mm, 0x940C LensType2 0x8019, flash trace lines.
+- `read-stall-ms=300` at LBA 16384: one held CMD18 (start and end trace lines).
+- `delay-us=200`, `chain-mask=0x8000`: 0 `nochain` events.
+- `ms-present=on`: +0x10 reads 0x0D000000 instead of 0x0D010000.
+- The ffmpeg warning prints only when the option is on and ffmpeg is missing.
+
+The read-stall and DMAC smoke runs each passed capture, playback and lever OFF, alone and together. One earlier combined run, made while a parallel QEMU build was loading the host, stopped after the sub-micro power-off ack. A repeat without the build passed.
+
 ### Keys (QEMU window)
 | Host key | Camera button | Emulated hardware path |
 |---|---|---|

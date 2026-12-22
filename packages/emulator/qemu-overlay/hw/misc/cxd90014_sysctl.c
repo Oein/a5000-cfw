@@ -49,6 +49,7 @@ struct CXDSysctlState {
     uint32_t rstreq;
     bool sd_present;
     bool sd_write_protect;
+    bool ms_present;                /* experiment: MSIN# low, no MS model */
 };
 
 static uint64_t sc_read(void *opaque, hwaddr off, unsigned size)
@@ -112,6 +113,9 @@ static void sc_reset(DeviceState *dev)
      * docs/RE/emulator/RE_STORAGE_USB.md: 0x0C010000 = SD in + writable, 0x0D010000 =
      * empty slot) */
     s->regs[0x10 / 4] = s->sd_present ? 0x0C010000 : 0x0D010000;
+    if (s->ms_present) {
+        s->regs[0x10 / 4] &= ~(1u << 16);   /* bit16 = MS in, active low */
+    }
     /* +0x30 bit 0 = boot-time watchdog enable (see the header) */
     s->regs[0x30 / 4] = 1;
 }
@@ -160,6 +164,7 @@ static void sc_init(Object *obj)
 static const Property sc_props[] = {
     DEFINE_PROP_UINT32("chip-id", CXDSysctlState, chip_id, 0x00000500),
     DEFINE_PROP_BOOL("sd-present", CXDSysctlState, sd_present, false),
+    DEFINE_PROP_BOOL("ms-present", CXDSysctlState, ms_present, false),
 };
 
 static void sc_class_init(ObjectClass *klass, const void *data)
