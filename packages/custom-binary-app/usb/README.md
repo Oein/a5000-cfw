@@ -96,6 +96,7 @@ the request / response format and the ops 1-8 are unchanged.
 | 7 | STATUS | yes | - | text: uptime, MemFree, guard loaded / last heartbeat card state / NOHOT, markers, injected .so's, UI log, launcher result + last FAIL, app start, MD5SUMS |
 | 8 | LAUNCH | yes | parts (`[a-z,]*`, empty = launcher default) | text; arms a launcher run that starts after the unplug, once the shooting screen is in front (below). `-16` busy, `-2` no launcher, `-22` bad parts |
 | 9 | RESULT | open | u32 seq of a request answered `-115` | that request's response, with its own op / seq header (single fetch); `-115` still running; `-2` nothing stored (fetched already, another request was sent since, or a new USB session) |
+| 10 | PANEL | yes | one action byte, 0 show, 1 MENU, 2–5 up/down/left/right, 6 centre, 7 back | status 0 publishes `/android/a5k/remote-panel.ppm` for READ, `-1` if guard or navigation policy refuses, `-19` without the UI, `-38` for an older UI |
 
 ### Flow control and timeouts (protocol 3)
 

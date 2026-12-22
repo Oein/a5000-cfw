@@ -41,20 +41,42 @@ The resulting PPM contains the emulated LCD image. The command accepts one
 button per invocation, including the direction keys, centre, playback,
 half-shutter and shutter.
 
-## A wired session that preserves the shooting screen
+## Wired CFW panel navigation
 
-The physical test covers camera UI navigation over one USB cable.
-The current authenticated channel runs inside Sony's MTP session.
-The dedicated camera-side transport needs a QEMU proof of enumeration
-and disconnect handling alongside the normal camera UI.
+Build the matching release `A5KUI.SO` and `A5KUSBX.SO` and include
+both in the card package with its regenerated `MD5SUMS`. Start the
+guarded CFW normally with USB Connection set to MTP. Connect a data
+cable to the Linux host. The host uses PyUSB and the provisioned
+USBX key. This path uses the cable and can run with Wi-Fi off.
 
-On owner approval, run the physical check from the USB-connected host.
-Record the camera panel before attaching. With the cable still attached,
-fetch the current panel, press MENU, move the selection with a direction key,
-press Centre to open a submenu, then return. Compare the returned panel
-after each input with the physical LCD. Verify ordinary panel operation
-after disconnect. Use menu pages that leave saved settings alone and
-record guard state if the camera is in a guarded session.
+```sh
+python3 -I packages/tools/scripts/a5k_usbx.py --key /path/to/usbx.key \
+  panel show current.ppm
+python3 -I packages/tools/scripts/a5k_usbx.py --key /path/to/usbx.key \
+  panel-walk walkthrough show menu down center down center back back menu
+```
 
-HDMI-CEC evidence covers Right in native playback. MENU and Centre in the
-CFW UI require a separate input path. [CEC playback test](../../../docs/RE/emulator/RE_HDMI.md#virtual-tv-right-test)
+The walkthrough opens the CFW menu, navigates its columns and returns
+in one authenticated session, saving a numbered PPM after each input.
+The panel is the CFW drawing surface with RGB pixels. It excludes the
+sensor image and native Sony screens. The allowed actions cover opening
+the CFW menu, moving through categories, groups and rows, and going back.
+Remote confirmation in the item column is refused before starting an
+action or changing a setting.
+
+This path uses the existing MTP transport and checks for an UP
+guard on the camera's UI thread before each action. Sony's USB view
+can still occupy the physical LCD. While that view owns the LCD, the
+CFW draws the menu for the remote host without presenting it on the
+physical panel. When CFW owns the LCD, the same action can present there
+too. After a failed or interrupted request, request `panel show` before
+deciding to send another key.
+
+For the first owner-approved hardware check, confirm that the returned
+screens change in the expected order during one attachment, and check
+that the guard remains UP. Record what the physical LCD shows and
+whether the normal local UI returns after disconnect. Keeping the
+physical LCD in its CFW view throughout a USB attachment needs a
+separate transport or a separately verified change to Sony's USB view.
+
+[CEC playback test](../../../docs/RE/emulator/RE_HDMI.md#virtual-tv-right-test)

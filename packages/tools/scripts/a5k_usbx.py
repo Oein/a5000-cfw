@@ -26,6 +26,8 @@ Usage:
   a5k_usbx.py [--socket H:P] ping [text]           (open)
   a5k_usbx.py [--socket H:P] info                  (open)
   a5k_usbx.py [--socket H:P] --key F status
+  a5k_usbx.py [--socket H:P] --key F panel ACTION OUT.ppm
+  a5k_usbx.py [--socket H:P] --key F panel-walk OUT_DIR ACTION [ACTION ...]
   a5k_usbx.py [--socket H:P] --key F read PATH [--offset N] [--max N] [--out FILE]
                                                    (allow-list: /android/a5k/..., card A5K/*.LOG|*.OLD)
   a5k_usbx.py [--socket H:P] --key F exec 'CMD'    (camera must also have /android/a5k/usbx.exec)
@@ -47,6 +49,9 @@ import time
 EXT_CMD = 0xA5
 MAGIC = 0x584B3541          # 'A5KX'
 OP_PING, OP_READ, OP_EXEC, OP_INFO, OP_CHALLENGE, OP_AUTH, OP_STATUS, OP_LAUNCH, OP_RESULT = 1, 2, 3, 4, 5, 6, 7, 8, 9
+OP_PANEL = 10
+PANEL_ACTIONS = ("show", "menu", "up", "down", "left", "right", "center", "back")
+PANEL_FRAME = b"/android/a5k/remote-panel.ppm\0"
 ST_PENDING, ST_BUSY, ST_SLOWDOWN = -115, -16, -11
 AUTH_TAG = b'a5kusbx-auth-v2'
 PTP_RC_OK, PTP_RC_BUSY = 0x2001, 0x2019
@@ -338,6 +343,44 @@ def authenticate(ptp, key):
         raise SystemExit('authentication failed')
 
 
+def download_panel(ptp, action):
+    status, _, _ = a5kx(ptp, OP_PANEL, bytes((PANEL_ACTIONS.index(action),)))
+    if status:
+        raise SystemExit(f"PANEL {action} refused (status {status})")
+    frame = bytearray()
+    while len(frame) < 2 * 1024 * 1024:
+        limit = 0xFFF0
+        status, chunk, _ = a5kx(ptp, OP_READ, struct.pack("<II", len(frame), limit) + PANEL_FRAME)
+        if status:
+            raise SystemExit(f"PANEL frame read failed (status {status})")
+        frame.extend(chunk)
+        if len(chunk) < limit:
+            break
+    try:
+        magic, dimensions, depth, pixels = frame.split(b"\n", 3)
+        width, height = map(int, dimensions.split())
+        if magic != b"P6" or depth != b"255" or len(pixels) != width * height * 3:
+            raise ValueError("invalid PPM")
+    except ValueError:
+        raise SystemExit("PANEL returned an invalid or incomplete frame")
+    return frame
+
+
+def save_panel(ptp, action, path):
+    # Reserve the host output before delivering an input.
+    try:
+        output = open(path, 'xb')
+    except OSError as error:
+        raise SystemExit(f"PANEL output: {error}")
+    try:
+        with output:
+            output.write(download_panel(ptp, action))
+    except BaseException:
+        os.unlink(path)
+        raise
+    print(f"PANEL {action}: saved {path}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--socket', help='emulator A5KU address HOST:PORT')
@@ -351,6 +394,12 @@ def main():
     p.add_argument('--max', type=int, default=0xFFF0); p.add_argument('--out')
     p = sp.add_parser('exec'); p.add_argument('command')
     p = sp.add_parser('launch'); p.add_argument('--parts', default='', help='A5K_PARTS for the launcher (default: its own default)')
+    p = sp.add_parser('panel')
+    p.add_argument('action', choices=PANEL_ACTIONS)
+    p.add_argument('output')
+    p = sp.add_parser('panel-walk')
+    p.add_argument('directory', help='new directory for numbered PPM snapshots')
+    p.add_argument('actions', nargs='+', choices=PANEL_ACTIONS)
     sp.add_parser('status')
     sp.add_parser('info')
     sp.add_parser('probe')
@@ -370,6 +419,28 @@ def main():
         rc, info = ptp.read(0x1001)
         print('GetDeviceInfo -> 0x%04x, %d bytes; vendor ext ops 0x9280/0x9281 present: %s' % (
             rc, len(info), struct.pack('<H', 0x9280) in info and struct.pack('<H', 0x9281) in info))
+        return
+    if a.cmd in ('panel', 'panel-walk'):
+        try:
+            if rc != PTP_RC_OK:
+                raise SystemExit(f"OpenSession refused (0x{rc:04x})")
+            if not a.no_auth:
+                if not a.key:
+                    raise SystemExit("panel operations require --key FILE")
+                authenticate(ptp, load_key(a.key))
+            if a.cmd == 'panel':
+                save_panel(ptp, a.action, a.output)
+            else:
+                os.mkdir(a.directory)
+                for index, action in enumerate(a.actions):
+                    save_panel(ptp, action, os.path.join(a.directory, f"{index:02d}-{action}.ppm"))
+        finally:
+            try:
+                if rc == PTP_RC_OK:
+                    ptp.command(0x1003)
+            finally:
+                if not a.hold:
+                    cable.close()
         return
     if a.cmd in ('read', 'exec', 'status', 'launch') and not a.no_auth:
         if not a.key:

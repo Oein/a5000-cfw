@@ -14,7 +14,7 @@ OUT     := build
 
 all: $(OUT)/$(NAME).so
 
-$(OUT)/$(NAME).so: a5kusbx.c Makefile
+$(OUT)/$(NAME).so: a5kusbx.c remote_panel.h Makefile
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ a5kusbx.c -ldl -lpthread
 

@@ -22,6 +22,8 @@
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
+#include "../../usb/remote_panel.h"
+#include <errno.h>
 
 #include <pthread.h>
 #include <string.h>
@@ -70,6 +72,49 @@ namespace {
 // worker mkdir()s the directory before opening, so a bare manual inject also logs.
 const char *LOG_PATH   = "/android/a5k/ui.log";
 const char *LOG_DIR    = "/android/a5k";
+
+pthread_mutex_t panelLock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t panelDone = PTHREAD_COND_INITIALIZER;
+bool panelRunning = false;
+int panelInput = -1;
+bool panelExecuting = false;
+int panelResult = -EAGAIN;
+
+void panelTick(uicore::App &app) {
+    pthread_mutex_lock(&panelLock);
+    int input = panelInput;
+    if (input < 0) {
+        pthread_mutex_unlock(&panelLock);
+        return;
+    }
+    panelExecuting = true;
+    pthread_mutex_unlock(&panelLock);
+
+    static const uicore::Action actions[] = {
+        uicore::ACT_NONE, uicore::ACT_MENU, uicore::ACT_NAV_UP, uicore::ACT_NAV_DOWN,
+        uicore::ACT_NAV_LEFT, uicore::ACT_NAV_RIGHT, uicore::ACT_CONFIRM, uicore::ACT_BACK
+    };
+    char guard[256];
+    FILE *status = fopen("/proc/a5k_emunand", "r");
+    bool up = status && fgets(guard, sizeof guard, status) &&
+              strncmp(guard, "state=UP sub=- ", 15) == 0;
+    if (status) fclose(status);
+    int result = -EPERM;
+    if (up) {
+        // Keep the stock USB view and its input ownership. The host can
+        // navigate the CFW drawing surface while the USB view is in front.
+        if (app.remotePanel(actions[input], A5K_PANEL_TEMP, !a5kinproc::stockOwnsScreen())) {
+            result = rename(A5K_PANEL_TEMP, A5K_PANEL_FRAME) == 0 ? 0 : -EIO;
+        }
+        unlink(A5K_PANEL_TEMP);
+    }
+    pthread_mutex_lock(&panelLock);
+    panelResult = result;
+    panelInput = -1;
+    panelExecuting = false;
+    pthread_cond_signal(&panelDone);
+    pthread_mutex_unlock(&panelLock);
+}
 
 int env_int(const char *name, int def) {
     const char *v = getenv(name);
@@ -358,7 +403,17 @@ void *worker(void *) {
         app->injectAction(uicore::ACT_PLAYBACK, 1);
         uicore::logf("inproc: A5K_UI_PLAYBACK=1 -> opened playback gallery");
     }
-    app->run();
+    pthread_mutex_lock(&panelLock);
+    panelRunning = true;
+    pthread_mutex_unlock(&panelLock);
+    app->run(panelTick);
+    pthread_mutex_lock(&panelLock);
+    panelRunning = false;
+    panelInput = -1;
+    panelResult = -ENODEV;
+    pthread_cond_signal(&panelDone);
+    pthread_mutex_unlock(&panelLock);
+    unlink(A5K_PANEL_FRAME);
 
     // Loop ended (runSeconds OR the /android/a5k/stop teardown file) -> restore the
     // stock UI + input hook (reversibility). Remove the stop file so a freshly
@@ -381,6 +436,35 @@ void *worker(void *) {
 }
 
 } // namespace
+
+extern "C" int a5k_remote_panel(unsigned input) {
+    if (input >= A5K_PANEL_INPUT_COUNT) return -EINVAL;
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 1;
+
+    pthread_mutex_lock(&panelLock);
+    int result = -ENODEV;
+    if (panelRunning) {
+        if (panelInput >= 0) {
+            result = -EBUSY;
+        } else {
+            panelInput = input;
+            int wait = 0;
+            while (panelInput >= 0 && wait == 0)
+                wait = pthread_cond_timedwait(&panelDone, &panelLock, &deadline);
+            if (panelInput < 0) {
+                result = panelResult;
+            } else {
+                if (!panelExecuting) panelInput = -1;
+                result = -ETIMEDOUT;
+            }
+        }
+    }
+    pthread_mutex_unlock(&panelLock);
+    return result;
+}
+
 
 extern "C" __attribute__((visibility("default")))
 int a5k_ui_start_v1(void) {

@@ -12,3 +12,6 @@ The [worker receiver replay](<0002. usb-modes-in-emunand-sessions-and-channel-ha
 
 The remote smoke test verified authenticated USB status and QEMU panel
 snapshots with button input. [Remote status and panel smoke](<0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#remote-status-and-panel-smoke-test>)
+
+The authenticated USBX panel command walked the guarded CFW menu
+over one cable attachment with networking disabled. [Wired CFW menu navigation](<0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#wired-cfw-menu-navigation-over-usbx>)

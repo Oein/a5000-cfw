@@ -391,6 +391,15 @@ public:
         return optCount(idx) > 0;
     }
 
+    bool allowsRemoteAction(Action a) const {
+        if (a == ACT_BACK || a == ACT_MENU || a == ACT_NAV_LEFT) return true;
+        if (actModal_ != AMK_NONE) return false;
+        if (a == ACT_NAV_UP || a == ACT_NAV_DOWN) return true;
+        // Enter navigation columns only. The item column can launch native
+        // actions or open a picker whose confirmation would save a setting.
+        return (a == ACT_CONFIRM || a == ACT_NAV_RIGHT) && !modal_ && focus_ < 2;
+    }
+
     // ---------------------------------------------------------- input
     void onAction(Action a, int value, App &app) {
         if (!synced_) { syncFromModel(app); synced_ = true; }

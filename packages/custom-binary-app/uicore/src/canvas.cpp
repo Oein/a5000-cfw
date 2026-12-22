@@ -134,17 +134,16 @@ bool Canvas::writePPM(const char *path) const {
     FILE *f = fopen(path, "wb");
     if (!f) return false;
     fprintf(f, "P6\n%d %d\n255\n", PANEL_W, PANEL_H);
-    u8 *row = (u8 *)malloc(PANEL_W * 3);
-    for (int y = 0; y < PANEL_H; y++) {
+    u8 row[PANEL_W * 3];
+    bool ok = true;
+    for (int y = 0; y < PANEL_H && ok; y++) {
         for (int x = 0; x < PANEL_W; x++) {
             const u8 *p = &px_[(y * PANEL_W + x) * 4];
             row[x * 3 + 0] = p[0]; row[x * 3 + 1] = p[1]; row[x * 3 + 2] = p[2];
         }
-        fwrite(row, 1, PANEL_W * 3, f);
+        ok = fwrite(row, 1, sizeof row, f) == sizeof row;
     }
-    free(row);
-    fclose(f);
-    return true;
+    return fclose(f) == 0 && ok;
 }
 
 } // namespace uicore

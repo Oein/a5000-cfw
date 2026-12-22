@@ -78,6 +78,7 @@
  * (the LAUNCH wrapper waits for it to go away). Build: see Makefile (docker image a5k-cross).
  */
 #define _GNU_SOURCE
+#include "remote_panel.h"
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -127,6 +128,7 @@
 #define OP_STATUS 7
 #define OP_LAUNCH 8
 #define OP_RESULT 9
+#define OP_PANEL 10
 
 #define RUN       "/android/a5k"
 #define CARD      "/android/mnt/sdcard"
@@ -721,7 +723,7 @@ static unsigned handle_request(unsigned rxlen)
     if (len > rxlen - 16) len = rxlen - 16;
     const unsigned char *rq = g_req + 16;
     unsigned char key[65];
-    int needs_auth = op == OP_READ || op == OP_EXEC || op == OP_STATUS || op == OP_LAUNCH;
+    int needs_auth = op == OP_READ || op == OP_EXEC || op == OP_STATUS || op == OP_LAUNCH || op == OP_PANEL;
     if (needs_auth && !g_auth) {
         ulog("op %u refused: not authenticated", op);
         int n = snprintf((char *)pl, cap, "refused: authenticate first (CHALLENGE + AUTH with the key in A5K/USBX.KEY)");
@@ -799,6 +801,17 @@ static unsigned handle_request(unsigned rxlen)
         int n = snprintf((char *)pl, cap, "attached=%d handle=%08x queue=%08x attach=%u start=%u req=%u final=%u session=%u late=%u busy=%u watchdog=%u not-taken=%u",
                          g_attached, g_handle, g_q, g_nattach, g_nstart, g_nreq, g_nfinal, g_nsess, g_nlate, g_nbusy, g_nwd, g_nnotaken);
         return put_resp(op, 0, seq, n);
+    }
+    case OP_PANEL: {
+        if (len != 1 || rq[0] >= A5K_PANEL_INPUT_COUNT)
+            return put_resp(op, -EINVAL, seq, 0);
+        void *ui = dlopen(RUN "/a5kinproc.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!ui) return put_resp(op, -ENODEV, seq, 0);
+        int (*panel)(unsigned) = (int (*)(unsigned))dlsym(ui, "a5k_remote_panel");
+        int rc = panel ? panel(rq[0]) : -ENOSYS;
+        dlclose(ui);
+        // A new PPM at the fixed tmpfs path is available only on success.
+        return put_resp(op, rc, seq, 0);
     }
     case OP_STATUS: {
         unsigned n = do_status((char *)pl, cap);

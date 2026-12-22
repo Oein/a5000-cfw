@@ -14,6 +14,7 @@ public:
     virtual void onAction(Action a, int value, App &app) = 0;
     virtual void draw(Canvas &c, App &app)               = 0;
     virtual Context context() const { return CTX_MENU; }
+    virtual bool allowsRemoteAction(Action) const { return false; }
     virtual bool acceptsNativeShootingKeys() const { return false; }
     virtual const char *title() const                    = 0;
 };

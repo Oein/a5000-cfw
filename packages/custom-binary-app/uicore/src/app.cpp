@@ -129,7 +129,27 @@ bool App::saveScreenshot(const char *path) {
     return ok;
 }
 
-int App::run() {
+bool App::remotePanel(Action action, const char *path, bool present) {
+    if (stop_ || opt_.testScreen || !nScreens_) return false;
+    // A stock-shooting passthrough platform may change native view ownership
+    // from dispatch(), so keep this testing path on the normal CFW UI.
+    if (plat_.setStockShooting) return false;
+    Screen *top = screens_[nScreens_ - 1];
+    if (action != ACT_NONE) {
+        bool openMenu = action == ACT_MENU && nScreens_ == 1 &&
+                        top->context() == CTX_SHOOTING;
+        if (!openMenu && !top->allowsRemoteAction(action)) return false;
+        dispatch(action, 1, 0);
+    }
+    if (present) render();
+    else {
+        canvas_->resetDirty();
+        screens_[nScreens_ - 1]->draw(*canvas_, *this);
+    }
+    return canvas_->writePPM(path);
+}
+
+int App::run(void (*panelTick)(App &)) {
     long start = plat_.clock->nowMs();
     long nextFrame = start;
     long lastRenderMs = start; int warmFrames = 8;                  // render-on-change gating
@@ -182,6 +202,7 @@ int App::run() {
         // kMinInputRenderMs so a key/dial BURST cannot render-per-event and starve the
         // loop (the earlier unlimited fast-path regressed the slow /dev/mem software blit;
         // the default backend is now VDF detour-and-swap, and the rate limit bounds both).
+        if (panelTick) panelTick(*this);
         if (inputHandled && (now - lastRenderMs) >= kMinInputRenderMs) {
             long t = plat_.clock->nowMs();
             render();
