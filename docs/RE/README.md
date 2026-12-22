@@ -158,6 +158,10 @@ The current Card CFW matched stock Flash Mode, DRO and Self-Portrait writes and 
 
 The ILCE-5000 ISO picker matches the native 24 choices. Physical navigation and the direct apply path were verified independently. [Model-specific ISO choices](<menu/0014. settings-persistence-sweep-guarded-session.md#model-specific-iso-choices>)
 
+The current first-enrollment cut left the overlay header empty. Cold launch enrolled normally, captured two JPEG/ARW pairs and preserved guarded NAND. [Current first-enrollment replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-first-enrollment-replay>)
+
+The Android starter launched all default Card CFW parts from Application List on 128 GiB exFAT. The guarded capture, NOHOT shutdown and cold ISO recall passed. [Android starter replay](<boot/0029. card-cfw-final-acceptance-emulator.md#android-starter-with-the-default-card-cfw-payload>)
+
 The current Card CFW and stock restored Wide and Left after cold boot, with matching Panorama option writes and guarded NAND integrity. [Paired S05/S06 recall](<shooting/0005. sweep-panorama-screen.md#current-release-panorama-size-and-direction-cold-recall>)
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)

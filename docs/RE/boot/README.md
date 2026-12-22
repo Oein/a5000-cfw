@@ -80,6 +80,9 @@ verified capture, 10-second automatic shutdown and recall, and the asset directo
   The [S19/S20 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-saved-daylight-white-balance-and-dro-metadata>) matched Sony Daylight and DRO Lv1/Off MakerNote fields. The [Auto HDR replay](<0029. card-cfw-final-acceptance-emulator.md#s20-native-auto-hdr-20-ev>) matched three bracket requests and the two saved JPEG roles, including the native HDR failure marker.
   The [S95 release pair](<0029. card-cfw-final-acceptance-emulator.md#part-2c-native-select-rec-folder>) verified native REC folder selection and actual capture destination before and after a cold boot.
   The release S101 wizard opens automatically from the guarded reset overlay and commits the chosen clock.
+  The [current first-enrollment cut](<0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-first-enrollment-replay>) recovered on cold launch, saved two decoded JPEG/ARW pairs and preserved guarded NAND.
+  The [Android starter and default parts](<0029. card-cfw-final-acceptance-emulator.md#android-starter-with-the-default-card-cfw-payload>) passed Application List launch, still capture, NOHOT shutdown and cold setting recall on 128 GiB exFAT.
+
 
 ## Open items
 - emuNAND ([0006]/[0007]): ✅ oracle (physical-write counter) · ✅ guard spec (Ghidra) · ✅ loop offset tool (X5) done. Remaining: implement `a5k_nandguard.ko` + emulator insmod verification, FAT/exFAT parser, cold-boot SD userland switch, whether a bootloader dump exists
