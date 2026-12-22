@@ -376,17 +376,27 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
         if (!guardCommand(command)) return "rejected: kernel request refused";
     }
     const unsigned long queued = nowMs();
+    const char *failure = "rejected: drain or watcher exit unconfirmed";
     while (nowMs() - queued < 5000) {
         if (!usbGuard(&current) || !sameOwner(original, current) || strcmp(sequence, current.seq) ||
-            strcmp(current.format, "idle") || !strcmp(current.usb, "failed"))
-            return "rejected: kernel did not acknowledge the drain";
+            strcmp(current.format, "idle") || !strcmp(current.usb, "failed")) {
+            failure = "rejected: kernel did not acknowledge the drain";
+            break;
+        }
+        if (debugUsbSettingRevision() != revision) {
+            failure = "rejected: USB setting revision changed during drain";
+            break;
+        }
         if (!strcmp(current.state, "DETACHED") && !strcmp(current.usb, "ready") &&
             !current.dirty && !current.odirty && watcherPid() == pid &&
             kill(pid, 0) < 0 && errno == ESRCH)
             return "guard drained; USB export disabled";
         usleep(100 * 1000);
     }
-    return "rejected: drain or watcher exit unconfirmed";
+    snprintf(command, sizeof command, "usb-cancel %s %s", original.nonce, sequence);
+    if (!guardCommand(command))
+        return "rejected: drain unconfirmed and cancellation not accepted";
+    return failure;
 }
 #endif
 

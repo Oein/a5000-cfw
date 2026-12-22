@@ -124,6 +124,8 @@ The [writable post-drain diagnostic](<usb/0002. usb-modes-in-emunand-sessions-an
 
 The [USB-drain cancellation trial](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#43-cancelling-an-exact-usb-drain>) verified exact cancellation of pending and ready receipts without reacquiring a detached card.
 
+The [userspace USB-preparation replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#44-userspace-revokes-unconfirmed-usb-drains>) confirmed timeout cancellation while preserving card ownership and the watcher.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
