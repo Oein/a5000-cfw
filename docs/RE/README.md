@@ -128,6 +128,8 @@ The [USB-drain cancellation trial](<usb/0002. usb-modes-in-emunand-sessions-and-
 
 The [userspace USB-preparation replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#44-userspace-revokes-unconfirmed-usb-drains>) confirmed timeout cancellation while preserving card ownership and the watcher.
 
+The [native port-OFF diagnostic](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#45-cancelling-a-pending-drain-on-the-observed-port-off-edge>) linked an observed cable removal to the exact pending drain, then verified MTP reattachment with card ownership intact.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.
