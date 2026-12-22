@@ -112,6 +112,8 @@ The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-tim
 verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
 The [128 GiB exFAT interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) covered the same cut and refusal, then verified explicit re-enrollment and native capture on a separate copy.
 
+The [current NOHOT probe replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-build-nohot-probe-replay>) verified identity refusal, SET and CLEAR, and a fresh QEMU boot after SET.
+
 The [shared USB Connection policy](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#38-shared-usb-connection-write-policy-under-the-guard>) refused Auto and Mass Storage through the guarded settings adapter and preserved the verified PC Remote path.
 
 The [current MTP reattachment replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#39-current-card-cfw-mtp-reattachment-on-128-gib-exfat>) verified two byte-matched JPEG downloads, clean device teardown and guarded NAND integrity on 128 GiB exFAT.
