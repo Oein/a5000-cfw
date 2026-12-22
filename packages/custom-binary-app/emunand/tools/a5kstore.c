@@ -874,28 +874,44 @@ static int usb_headers(uint32_t store, uint32_t store_sectors, uint32_t image, c
            le32(h + 20) == USB_SETTINGS_SECTORS && !le64(h + 32);
 }
 
-/* Geometry of the pre-enrolled replacement SDXC emulator fixture. */
-static int cmd_exfat_fixture_nonce(const char *disk)
+/* Geometry of the pre-enrolled replacement SDXC emulator fixtures. */
+static int cmd_exfat_fixture_nonce(const char *disk, int layout)
 {
     uint8_t sector[512];
     static const uint8_t unused_partitions[48];
-    int valid;
+    uint32_t length, store_lba, overlay_lba;
+    int valid = 0;
     fd = open(disk, O_RDONLY | O_DIRECT);
     if (fd < 0) { perror(disk); return 1; }
     direct = 1;
-    valid = !rd(0, sector, sizeof sector) && le16(sector + 510) == 0xaa55 &&
-            sector[450] == 7 && le32(sector + 454) == 32768 &&
-            le32(sector + 458) == 134184960 &&
-            !memcmp(sector + 462, unused_partitions, sizeof unused_partitions) &&
-            !rd(32768ULL * 512, sector, sizeof sector) &&
+    if (rd(0, sector, sizeof sector) || le16(sector + 510) != 0xaa55 ||
+        sector[450] != 7 || le32(sector + 454) != 32768 ||
+        memcmp(sector + 462, unused_partitions, sizeof unused_partitions))
+        goto done;
+    length = le32(sector + 458);
+    switch (length) {
+    case 134184960: /* 64 GiB */
+        store_lba = 43008;
+        overlay_lba = 1222912;
+        break;
+    case 268402688: /* 128 GiB */
+        store_lba = 44032;
+        overlay_lba = 1223936;
+        break;
+    default:
+        goto done;
+    }
+    valid = !rd(32768ULL * 512, sector, sizeof sector) &&
             !memcmp(sector + 3, "EXFAT   ", 8) && le64(sector + 64) == 32768 &&
-            le64(sector + 72) == 134184960 &&
+            le64(sector + 72) == length &&
             sector[108] == 9 && sector[109] == 8 && sector[110] == 1 &&
-            !rd(43008ULL * 512, sector, sizeof sector) &&
-            !memcmp(sector, "A5KEMUNAND01", 12) && le32(sector + 12) == 43008 &&
+            !rd((uint64_t)store_lba * 512, sector, sizeof sector) &&
+            !memcmp(sector, "A5KEMUNAND01", 12) && le32(sector + 12) == store_lba &&
             le32(sector + 16) == 1179904 && le64(sector + 32);
+done:
     close(fd);
     if (!valid) { fprintf(stderr, "unexpected exFAT fixture geometry or store header\n"); return 1; }
+    if (layout) printf("%u %u ", store_lba, overlay_lba);
     printf("%08x%08x\n", le32(sector + 32), le32(sector + 36));
     return 0;
 }
@@ -1148,7 +1164,10 @@ static int cmd_watch(const char *disk, uint64_t E, uint64_t ES, uint64_t L, uint
 
 int main(int c, char **v)
 {
-    if (c == 3 && !strcmp(v[1], "exfat-fixture-nonce")) return cmd_exfat_fixture_nonce(v[2]);
+    if (c >= 2 && !strcmp(v[1], "exfat-fixture-nonce")) {
+        if (c == 3) return cmd_exfat_fixture_nonce(v[2], 0);
+        if (c == 4 && !strcmp(v[3], "--layout")) return cmd_exfat_fixture_nonce(v[2], 1);
+    }
     if (c == 8 && !strcmp(v[1], "usb-backup")) return cmd_usb_backup(v + 2);
     if ((c == 7 || c == 8) && !strcmp(v[1], "watch"))
         return cmd_watch(v[2], strtoull(v[3], 0, 0), strtoull(v[4], 0, 0), strtoull(v[5], 0, 0), strtoull(v[6], 0, 0), c == 8 ? v[7] : "/android/mnt/sdcard");

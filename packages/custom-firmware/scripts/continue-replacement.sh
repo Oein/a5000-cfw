@@ -14,9 +14,7 @@ overlay_sectors=26632
 case "${1-}" in
     --exfat-fixture)
         fs=exfat
-        store_lba=43008
         store_sectors=1179904
-        overlay_lba=1222912
         shift
         ;;
 esac
@@ -76,6 +74,18 @@ test -b "$disk"
 set -- $(busybox ls -l "$disk")
 test "$5" = '250,' && test "$6" = 10 || exit 1
 
+if [ "$fs" = exfat ]; then
+    layout=$(./a5kstore exfat-fixture-nonce "$disk" --layout)
+    prior_nonce=${layout##* }
+    case "$prior_nonce" in ''|*[!0123456789abcdef]*) exit 1 ;; esac
+    test "${#prior_nonce}" = 16
+    case "$layout" in
+        "43008 1222912 $prior_nonce") store_lba=43008; overlay_lba=1222912 ;;
+        "44032 1223936 $prior_nonce") store_lba=44032; overlay_lba=1223936 ;;
+        *) echo "unexpected exFAT fixture layout receipt" >&2; exit 1 ;;
+    esac
+fi
+
 for spec in "EMUNAND.BIN:$store_lba:$store_sectors" "SETTING.IMG:$overlay_lba:$overlay_sectors"; do
     name=${spec%%:*}
     pair=${spec#*:}
@@ -101,7 +111,6 @@ if [ -n "$ui_digest" ]; then
     busybox dd if=/dev/zero of=blank-overlay-header bs=512 count=8 2>/dev/null
     ./a5kstore vimg "$disk" 1196224 blank-overlay-header 8
 elif [ "$fs" = exfat ]; then
-    prior_nonce=$(./a5kstore exfat-fixture-nonce "$disk")
     prior_usb=$(strict_usb_mode "$prior_nonce")
     expected_usb=${prior_usb#usb_mode=}
     expected_usb=${expected_usb% nonce=*}
