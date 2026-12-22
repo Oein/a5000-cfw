@@ -931,6 +931,23 @@ owned channel 10, and the refusal was ignored. The refused call has
 not been traced. See "Why the power-off stalls at BL 7/00 or 7/0E"
 in [RE_LENS_EMOUNT.md](RE_LENS_EMOUNT.md).
 
+**Resolved (2026-12-22, traced wake loops).** The refused call is now
+traced. On `66ac86f` (50 us block 16 answer) a lever loop stalled on
+its fifth power-off: the 30,000-count arm at `436B97CE` was followed
+by both busy exits of the channel 10 wrapper (`439193F4`, `4391944E`)
+with the BL callback `0x43A4A861`, and the samples matched the
+specimen (BL 7/7/0/0, selector `0x300E`, `0x0C06`/`0x0C07`, channel
+10 compare `0x012C` with START clear). A diagnostic build of the
+pinned model with a 1 us answer stalled 3 times in 10 power-offs, each
+with the busy exits. The pinned `567fceb` (549 ms answer, one-shot
+end at the match) passed 65 of 65 traced power-offs, 63 after a HOT
+wake, with no busy exit; the 95 % upper bound is 4.5 %. All 4 stalls
+came after a wake, but nothing in the model carries over one, so the
+wake is probably not a separate cause. Statically, the handshake
+waits for the 0A and 16 replies (no timeout), P2.10 low and an idle
+channel 10, and the HLE meets all four across a wake. Details in
+[RE_INTERMITTENT_FAULTS.md](RE_INTERMITTENT_FAULTS.md) §5.
+
 After the pinned 10-wake run, MTP identified the camera, SD insertion/removal passed, a new JPEG
 appeared after 6 s, and playback ch51 at `0x9D400000` had a fully lit middle line. The card settled
 at 7 JPEG and 7 ARW files. The added MOVIE probe showed red REC without an elapsed timer 16 s

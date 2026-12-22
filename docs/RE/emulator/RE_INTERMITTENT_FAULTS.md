@@ -1,8 +1,9 @@
 # RE_INTERMITTENT_FAULTS — power-off stall after a wake, lost shutter, repeated panorama passes
 
 Date: 2026-12-19. Method: static analysis of `av-cam.bin` (firmware 1.10, base VA `0x43541000`), the QEMU models
-and logs already saved in `packages/emulator/state/recovery/`. **No emulator run was made for this report, so every
-proposed model change below is untested.**
+and logs already saved in `packages/emulator/state/recovery/`. **No emulator run was made for sections 1–4, so every
+proposed model change there was untested when written.** Section 5 (2026-12-22) adds traced emulator runs that
+reproduce faults 1a and 2.
 
 Marks: **[O]** observed in a saved log, dump or screen. **[D]** derived from the firmware or model code.
 **[I]** inferred, not proved.
@@ -11,9 +12,9 @@ Marks: **[O]** observed in a saved log, dump or screen. **[D]** derived from the
 
 | Fault | Verdict | Confidence |
 |---|---|---|
-| 1a. Power-off stays at lens module `0x0C06` / `0x0C07` | Emulator model error. The lens model answers block 0x16 within a fraction of a millisecond, so the firmware's next delay request hits a timer channel that is still busy. A real lens took 549 ms. | High for the mechanism. The refused call itself was never traced. |
+| 1a. Power-off stays at lens module `0x0C06` / `0x0C07` | Emulator model error. The lens model answers block 0x16 within a fraction of a millisecond, so the firmware's next delay request hits a timer channel that is still busy. A real lens took 549 ms. | High for the mechanism. The refused call itself was never traced. **2026-12-22: reproduced with the busy exits traced, 0 stalls on the pinned build (§5).** |
 | 1b. Early sub-micro assert in task 99 | The firmware divides by a field that is still zero, and has no guard. The emulator causes it by strobing too early. | High for the cause. The real strobe start time is unknown. |
-| 2. No new file after a wake | A lost half press (the 1 ms interrupt pulse, fixed in `dca1930`), combined with the test script, which needs that press to leave playback. The same loss occurs after a cold boot, so the wake is not needed. | High that the half press had no effect, medium that the pulse is the only cause. No failed run has a key trace. |
+| 2. No new file after a wake | A lost half press (the 1 ms interrupt pulse, fixed in `dca1930`), combined with the test script, which needs that press to leave playback. The same loss occurs after a cold boot, so the wake is not needed. | High that the half press had no effect, medium that the pulse is the only cause. No failed run has a key trace. **2026-12-22: reproduced on the failed run's build with a key trace, 0 losses on the pinned build (§5).** |
 | 3. Panorama strip pass repeated | Emulator model error. The model holds the AIF channel's start bit until the transfer ends, so the firmware refuses the next strip and starts the job again. | High. |
 
 ---
@@ -357,3 +358,167 @@ Applied on 2026-12-19, except the `RE_WARM_RESUME.md` and `imaging/0014` rows, w
 | `imaging/0014` | It covers only the older failure with status 7 |
 | `RE_WARM_RESUME.md` §3.3 | The unknown receiver is `0x150305` for the stack in RE_EMULATOR_FIDELITY §19. The w3 run of §3.3 did not keep enough to confirm that it was the same one |
 | `0002.TODO.md`, shutter item | "The old run had no trace" is right, but its saved state shows that the camera was in shooting mode with no capture request (§2) |
+
+---
+
+## 5. Wake-loop reproduction with traces (2026-12-22)
+
+Method: emulator runs, no real device. One VM per session, booted cold from a clean NAND clone with a 4 GiB card
+that already holds an image database, the kit lens model (`lens=ekit`), M mode and the deterministic SMP mode. Each
+cycle then runs:
+
+* **Shooting variant**: two 300 ms half presses 2 s apart, a third half press, 6 s, an 800 ms full press, up to 90 s
+  for a new JPEG on the card, and a wait until the new files stop changing.
+* **Playback variant**: PLAY, 6 s, then the 300 ms half press, 6 s and the 800 ms full press. This is the order
+  `a5k_regress.sh` uses after its USB step, where the half press has to leave playback (§2).
+* Lever OFF (`sendkey o`), up to 90 s for the suspended state, then the lens state, selector, sequencer, timer
+  channel 10 and GPIO samples if it stays awake. Lever ON gives a HOT resume. The guest uptime must not go back.
+  The cycle ends when the settled shooting screen shows the shots counter again.
+
+Every cycle after the first therefore presses the shutter and switches off **after a HOT wake**. a5ktrace function
+probes with host time stamps covered the shutter path (IRQ handlers `436FCC0C`, `436FCC50`, `436FCB84`, `436FCBC8`,
+the key task `436FC844` with its confirm and no-match branches `436FC878` / `436FC874` and `436FC956` / `436FC952`, the
+selector request `437D85B8`, capture start and submit `437C43A8` / `437CAD84`). They also covered the lens power-off
+(BL substates `436B96DE`, `436B9706`, `436B9720`, `436B9788`, the P2.10 low step `436B979E`, the 30,000 count arm
+`436B97CE`, the timer busy exits `439193F4` and `4391944E`, and in later sessions the UART tail arm `43993C9C` and its
+callback `43A4A52A`). The lens trace events `a5k_lens_state` and `a5k_lens_block` were on.
+
+Builds:
+
+| Name | Binary | Shutter lines | Block 16 answer | One-shot end |
+|---|---|---|---|---|
+| old | `build-linux-acc/qemu-system-arm.66ac86f` (the build of the failed run) | 1 ms level pulse | 50 us after P5.4 falls | in the host timer callback |
+| pinned | `build-linux-acc/qemu-system-arm.567fceb` | latched edges (RE_ENGINE_TICK §12.6) | 549 ms | at the match |
+| window | inner branch `eng-poff-window`, commit `1f1b15e` = `567fceb` plus a diagnostic `a5k-lens.x-poff-turn-us` property (default 0 = 549 ms), run with `-global a5k-lens.x-poff-turn-us=1` | as pinned | 1 us | as pinned |
+
+### 5.1 Static: what the power-off handshake waits for
+
+The lens power-off is BL state 7 (`0x43D707C8`), handled in `436B8B10` with the substate at `+8` [D]:
+
+| Substate | Waits for | Then |
+|---|---|---|
+| 01 | the next BL event | sends block 0A (`436B8084`), substate 14 |
+| 14 | the 0A reply (`43A4A8F2`). Any other event, a timer `0xFF` included, keeps waiting | sends block 16 01 (`436B7920`), substate 1C |
+| 1C | the 16 reply (`43A4A8B0`). Any other event keeps waiting, and there is no timeout | samples P2.10 (`436B7BCC`). Low: `436B797C`, then a 30,000 count arm on channel 10 (`436B97CE`). High: a 5,000 count re-poll arm (`436B7C1A`), substate 0E |
+| 0E | each `0xFF` event of the re-poll | samples again. After 6000 polls it logs "[BL][HS]POWER OFF SEQ TIME OUT" (`436B9796`) and continues |
+| 00 or 03 | the `0xFF` event of the 30,000 count arm | the rest of the power-off and the lens supply |
+
+The handshake therefore needs four things: a 0A reply, a 16 reply, P2.10 low, and channel 10 callbacks for arms
+that ignore the busy result (§1a). The two reply waits have no timeout, so a lens that never answered would also stall.
+
+What the current HLE can and cannot do in this sequence [D, `cxd90014_lens.c` at `567fceb`]:
+
+* **Unanswered request.** Every type-2 request with known block lengths is answered. A request that comes while the
+  lens still sends a 05/06 pair is queued and answered after it (`lens_late_cb`), from 549 ms after P5.4 fell for a
+  power-off notice. The reply is dropped only if the lens leaves UART mode: a supply drop or a reset. In all 120
+  traced power-offs (65 pinned, 10 window, 45 old), the 16 reply arrived [O].
+* **P2.10.** It falls in `lens_tail_cb` when the last byte of the 16 reply is on the wire, before the body can read
+  the frame (the P0.5 fall and the UART receive timeout come later). The first sample in substate 1C reads low in
+  every traced power-off. Substate 0E was never entered [O].
+* **Busy channel 10.** The 30,000 count arm comes after the 16 reply. The last earlier user of channel 10 is the
+  transmit tail of the 16 request (450 + 300 counts), which ended about 548 ms earlier. Blocks 03/04 stop before 0A
+  (§1a), and nothing in the HLE makes the body transmit in that interval. No busy exit was recorded on the pinned build [O].
+* **Across a wake.** The board resets every device at a HOT power-on (`a5k_power_on`). `lens_reset` clears the
+  state, the reply and all five lens timers. The timer block is reset too. Each wake in the trace shows lens state
+  0 → 1 → 2 and the full startup request list (01 07 0B 08 09 0D 10 0A) [O]. The key task's init `436FCA80` runs
+  again and posts "released" for both switches, which reopens the press lines [O, D].
+
+So nothing in the pinned build can hold the handshake. The window exists only where the answer comes inside the
+300 count transmit tail (old build: 50 us turnaround) or where START reads set after the match (old timer model).
+
+### 5.2 Results
+
+Each cycle after the first follows a HOT wake. A stalled cycle ends its session.
+
+| Session | Build | Variant | Cycles | Half presses lost | Full presses lost | No file | Power-offs | Stalls (power-off no.) | Busy exits |
+|---|---|---|---|---|---|---|---|---|---|
+| pin567 | pinned | shooting | 45 | 0 / 135 | 0 / 45 | 0 | 45 | 0 | 0 |
+| play567 | pinned | playback | 20 | 0 / 20 | 0 / 20 | 0 | 20 | 0 | 0 |
+| old66 | old | shooting | 5 | 1 / 15 | 0 / 5 | 0 | 5 | 1 (5th) | 2 |
+| old66-2 | old | shooting | 20 | 3 / 60 | 0 / 20 | 0 | 20 | 0 | 0 |
+| play66 | old | playback | 20 | 7 / 20 | 0 / 20 | 7 | 20 | 0 | 0 |
+| win-1, -2, -3 | window | shooting | 2 + 2 + 6 | 0 / 30 | 0 / 10 | 0 | 10 | 3 (2nd, 2nd, 6th) | 6 |
+
+No session had a cold restart: the uptime kept rising across every wake [O].
+
+### 5.3 (a) Where the shutter request dies
+
+In every lost press on the old build the trace has **no interrupt while the button is down** [O]. The first S1
+interrupt comes 312–316 ms after the key command, at the release, when the release edge pulses the press line
+`p0.11` again (the old GPIO model pulsed every edge). The key task then reads the released level, takes the
+no-match branch `436FC874` and opens the press line again. No `0x1F1` key is sent, so the selector never gets
+`0x3003` from the half press.
+
+Example, playback variant, old build, cycle 3 (offsets from the half press command):
+
+| Offset | Event |
+|---|---|
+| 0–300 ms | button held: no S1 interrupt |
+| +313 ms | `436FCC0C` (S1 press handler) from the release edge, key task, no-match branch |
+| +6.4 s | full press: S1 and S2 interrupts, S2 confirmed, selector request `0x3003` only |
+| +90 s | no file. Selector last request `0x3003`, state 2 |
+
+That is the saved state of the failed run in §2, now with the cause traced. The full press did the half press's
+job (leave playback) and was released before the shooting mode came up [I]. In the shooting variant a lost half press costs nothing,
+because the full press alone captures.
+
+The old build lost 4 of 75 (5.3 %, 95 % interval 1.5–13 %) half presses in the shooting variant and
+7 of 20 in the playback variant. All 7 playback losses gave "no file" with the
+failed run's end state, and there were no other failures. Full presses: 45 of 45
+delivered. The loss is higher from playback, where the CPUs are idle more [I: the deterministic mode's idle wait
+lets the 1 ms pulse end before a vCPU runs]. That fits the higher loss in the regression script (§2), which presses
+from playback.
+
+The pinned build delivered every press: 155 half presses and 65 full presses, 65
+files, the playback variant included. At the old build's playback rate (7/20) a run of 20 playback cycles without a
+loss has a probability below 0.02 %. Over all pinned presses the 95 % upper bound of the loss rate is 1.4 % (220 presses), or 1.1 % with the window build's 40 presses, which use the same GPIO model.
+
+### 5.4 (b) The power-off stall reproduced
+
+The old build stalled in the lever loop. Cycle 5 of the first session (fourth power-off after a wake) recorded
+the 0A and 16 exchanges, the 16 reply 1.1 ms after the request, the P2.10 low step, the 30,000 count arm and, 29 us and 42 us
+later, **both busy exits** with callback `0x43A4A861` (the BL timer callback). It never suspended (600 s). The
+samples at 90 s and 600 s match the specimen of §1a and §19.3 exactly:
+
+| Field | Value |
+|---|---|
+| BL `0x43D707C8` | 7, 7, 0, 0 |
+| Selector request | `0x300E` (power-off), state 6 |
+| Sequencer module 0x0C | target `0x0C06`, actual `0x0C07` |
+| Channel 10 | CTRL `0x112` (START clear), compare `0x12C`, callback slot `0x43A4A52B` |
+| P2.10 poll counter `0x43D7083C` | 1 |
+| P2 input | `0x20` (P2.10 low) |
+
+The window build (1 us answer, otherwise pinned) stalled 3 times in 10 power-offs, with the
+same busy exits and the same samples each time. Every stall had a busy exit and every busy exit led to a stall
+(4 stalls and 4 pairs of busy exits in the 55 power-offs of the old and window builds).
+
+The transmit tail probes added in later sessions measure the margin on the old build (host microseconds; the virtual
+clock's rate against host time varies, so the values are indicative): the 30,000 count arm came 303–1330 us (median 618) after the 300 count tail was armed,
+and the tail's own callback 218–706 us (median 435) after it. The smallest gap between the callback and the arm was
+85 us (median 176, 39 power-offs). A stall needs the arm before the callback. This agrees with the 301–319 us and 88–95 us found for `b5663e8` in
+RE_LENS_EMOUNT, whose 55 power-offs on that build did not stall. Together the old answer timing stalled once in
+100 traced lever-offs, so it is rare without a wake loop or the 1 us window build.
+
+**Post-wake.** All 4 stalls came after a HOT wake (power-off numbers 5, 2, 2 and 6 of their sessions). The first
+power-off of each session (cold boot) passed in all 8 sessions, 6 of them on the old and window builds. Static analysis finds nothing that
+carries over a wake (§5.1), and the samples are too small to separate the two cases. The earlier "post-wake"
+label is therefore not a separate cause [I].
+
+The pinned build passed all 65 power-offs with no busy exit. The 16 reply came 127–552 ms after the
+request (host time, guest idle time compressed). The 95 % upper bound of its stall rate is 4.5 %. With
+the 30 power-offs on the fixed build in RE_LENS_EMOUNT it is 3.1 % (95 power-offs).
+
+### 5.5 Verdicts
+
+| Fault | Verdict after the runs |
+|---|---|
+| 2. No new file after a wake | **Reproduced and traced on the old build.** The S1 press interrupt is not taken while the 1 ms level pulse lasts. The press dies before the key task, so CamMgr and the capture request are never reached. In the playback order the full press then only leaves playback. A wake is not needed. The edge latch fixes it: 0 losses on the pinned build. |
+| 1a. Power-off stall at `0x0C06` / `0x0C07` | **Reproduced and traced.** The refused channel 10 arm of §1a is the cause, seen directly at the busy exits. The 549 ms answer closes the window, and nothing else in the HLE can hold the handshake. 0 stalls on the pinned build. |
+
+No model bug was found in the pinned build. The inner commit `1f1b15e` adds only the diagnostic property and was
+not needed for a fix.
+
+Evidence (marks, run logs, per-cycle analysis, zstd traces, stall samples, scripts) is kept locally in the
+gitignored `packages/emulator/state/recovery/intermittent-wake-2026-12-22/`. The disposable NAND and card images and the build tree
+were removed.
