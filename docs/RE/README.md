@@ -43,6 +43,8 @@ The [S80 volume replay](emulator/RE_AUDIO.md#24-s80-playback-volume-control)
 verified all 16 slider levels through the native gain table and the speaker codec shadow.
 The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-level-request-ids-and-internal-delivery>)
 verifies both SDCom requests at the native level parser in stock application mode.
+Its [product-gate section](<sensor/0001. orientation-read.md#9-ilce-5000-product-gate-the-digital-level-is-disabled>)
+shows the ILCE-5000 Backup disables the level, so both requests are refused and no angle stream exists.
 The [stock power-save trace](<boot/0030. stock-power-save-timer-and-shutter-activity.md>)
 traces the Setup timeout extension, the shutter-half stopper and
 the native timer expiry that submits factor-8 power-off.

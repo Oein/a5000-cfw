@@ -4,12 +4,11 @@ The path that reads body attitude/orientation. accel.ko (MMA845x) → libdig_lev
 
 | No. | Report | Status |
 |---|---|---|
-| 0001 | [Reading body rotation/orientation](0001.%20orientation-read.md) | Derived producer chain and quadrant logic. Stock application mode confirmed SDCom start/stop through the native parser. Angle output, client event identity and physical-axis correspondence remain open. |
+| 0001 | [Reading body rotation/orientation](0001.%20orientation-read.md) | **D3, precise negative for the ILCE-5000.** Producer chain and quadrant logic derived. Stock QEMU traced SDCom start/stop to `psm_dig_level_angle_notification`, which refuses them because the Backup product gate (`0x012F0003`, `0x00A40000`, `0x012F0020` all 0) leaves the function mode at 0. No angle stream exists on this model (§9). |
 | 0002 | [image-sensor-control-surface](<0002. image-sensor-control-surface.md>) | **D3, precise negative.** IMX156 control (P2S serializer, write-only, `Imager::SetExposure/SetRead`) lives ONLY in av-cam.bin — `IMX156`/`P2SWait`/`436AE4EC` in ZERO of 627 `.c`. App reaches it only indirectly (ISO/shutter/aperture → engine AE loop); the only app-facing surface is read-only frame-size (EID 0x2065). brick-0 by inaccessibility |
 
 ## Open Items
-- Numeric msgId of `StartDigitalLevel`/`StopDigitalLevel`, SD_EVENT_ID and ParamList layout of `SDEVENT_DIGITALLEVEL_ANGLE_UPDATE` (event round-trip instrumentation)
-- Whether the a5000 real hardware actually emits an angle stream (`PROP_DEVICE_DIGITAL_LEVEL`); verify immediately with the Android `OrientationWatcher` log
-- Seal the 1:1 axis/sign mapping of libdig_level 0/1/2/3 ↔ Android 0/90/180/270 ↔ EXIF orientation
+- Start/stop IDs are `0x0200`/`0x0201` (§8). The angle event ID, its ParamList and the axis mapping cannot be produced on an ILCE-5000: the product gate disables the level (§9). They need a body whose Backup enables the level.
+- A real-camera log from the Android `OrientationWatcher` would confirm the gate on hardware. It is read-only and optional.
 
 Raw dumps (IDA, device captures, app source quotes) are in `packages/data/re/` (private).
