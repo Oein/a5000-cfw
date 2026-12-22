@@ -112,6 +112,8 @@ The [release interrupted-flush trial](<boot/0026. emunand-nohot-probe-detach-tim
 verified guard protection through a cut during partial overlay writes and refusal at the following stock boot.
 The [128 GiB exFAT interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) covered the same cut and refusal, then verified explicit re-enrollment and native capture on a separate copy.
 
+The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
+
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.

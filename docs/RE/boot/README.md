@@ -17,6 +17,8 @@ The [release Card CFW interrupted-flush trial](<0026. emunand-nohot-probe-detach
 verified a marked partial FAT12 update and refusal on the following cold launch.
 The [128 GiB exFAT interruption replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#47-interrupted-return-and-explicit-recovery-on-128-gib-exfat>) also passed cold refusal, explicit re-enrollment and guarded native capture.
 
+The [mounted-write interruption replay](<0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
+
 The [8 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified enrollment, still capture, cold reentry and rejection of a fragmented settings image.
 The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified 32 KiB clusters, three decoded JPEG/ARW pairs, guarded cold reentry and matching NAND across both NOHOT shutdowns.
 The [128 GiB exFAT release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture>) verified the packaged builder's maximum-size profile with native capture, cold overlay reuse, clean filesystem checks and matching guarded NAND.
