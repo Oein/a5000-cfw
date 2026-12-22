@@ -27,8 +27,8 @@ The ILCE-5000 ISO picker now matches the native 24 choices, including wrap betwe
 
 ## Open Items
 - The actual ABT_set_state argument sequence on entering tab 4 (on-device observation)
-- ~~`requestModelExecute` cmd numbers~~: extracted ([0003 §6](0003.%20app-launch-and-action-items.md)). Remaining: libObj handler tables for the cmds marked [?].
-- ~~Fn grid item set~~: extracted ([input/0003 §2.1](../input/0003.%20exposure-dial-and-fn-menu.md)): 12 slots in Backup `0x01070BE8–BF3`; the grid opens on `KEY_TACT_FN` 0x7095, which the a5000 key table lacks. Remaining: emulator test of `openView("view/FNMENU")` and the QUICK_NAVI item set.
+- ~~`requestModelExecute` cmd numbers~~: extracted ([0003 §6](0003.%20app-launch-and-action-items.md)). Handler semantics resolved in 0003 §6.1 (derived): Format cmd 3 and New Folder cmd 3 execute; Delete/Protect act on cmd 5; Root cmd 2 is a power-off (`OFF_BY_SETTING_RESET`). Open: one a5ktrace probe run on the eight transition functions.
+- ~~Fn grid item set~~: extracted ([input/0003 §2.1](../input/0003.%20exposure-dial-and-fn-menu.md)): 12 slots in Backup `0x01070BE8–BF3`; the grid opens on `KEY_TACT_FN` 0x7095, which the a5000 key table lacks. Remaining: emulator test of `openView("view/FNMENU")` and the QUICK_NAVI item set — extracted in input/0003 §2.3: fixed grids of 20 (P/A/S/M) and 13 items, opened only in DISP mode 6 (Backup `0x010706DC`, which the a5000 menu cannot set). Open: experiment Q1.
 
 Raw data such as the full menu node tree dump, constructor traces, and patch layout JSON are in `packages/data/re/menu/` (private).
 
