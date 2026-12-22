@@ -7152,16 +7152,17 @@ pre-enrolled path. They leave replacement enrollment and other
 exFAT layouts open. Local evidence is in
 `state/recovery/goal-rung2-replacement-exfat/`.
 
-The tracked emulator launcher selects this exact profile with
+The tracked emulator launcher selects a supported pre-enrolled profile with
 `stage-replacement.py --launch --continue-guard --exfat-fixture`.
 Supply a rebuilt ARM `a5kstore` with `--store` and an existing UI
 payload with `--ui`. The option uses the same local Sony QEMU
 and disconnected-USB admission as the FAT32 path. The launcher
 rejects combining it with `--enroll`.
 
-At the native SD gate, the launcher checks both contiguous extents.
-The ARM tool then validates the fixed MBR partition, exFAT BPB and
-store header to obtain the prior on-card nonce. The strict reader
+At the native SD gate, the ARM tool checks the MBR partition,
+exFAT BPB and store header to obtain the profile and prior nonce.
+The launcher accepts the exact 64 GiB or packaged 128 GiB layout
+receipt and independently checks both contiguous file extents. The strict reader
 checks both exFAT boot regions, the allocated entry sets, the
 headers and clear flush marker, and the durable Backup USB byte
 before any setting unmount or guard install. After startup and
@@ -7176,6 +7177,25 @@ Physical lever OFF reached suspend. The preboot, guard-up,
 suspend and quit NAND hashes matched. Post-quit strict readback
 returned the same nonce and mode and the extracted exFAT passed
 read-only fsck.
+
+A follow-up rebuilt the ARM helper from the tracked two-layout
+source using the guest-compatible glibc toolchain. The 64 GiB
+control repeated both USB reads, guard and UI startup, and
+mechanical suspend. NAND hashes matched before boot, with the
+guard up, at suspend and after quit, and the final strict USB
+read returned MTP `03` with the live nonce.
+
+A new 128 GiB card enrolled in stock QEMU with store LBA 44032
+and overlay LBA 1223936. Its guard-up NAND matched after suspend
+and quit, and the offline strict USB read returned MTP `03`.
+The replacement accepted both extents and the preflight USB
+mode, loaded its guard and started the watcher. This run returned
+a continuation error before the guarded USB receipt and UI
+confirmation. The disposable NAND matched its preboot digest.
+The 128 GiB replacement continuation remains under investigation.
+A host control rejected the same profile with damaged store magic.
+Private receipts are in `state/recovery/replacement-layout-replay.i9R5Ug/`.
+
 
 A paired copy differed by one byte in its primary boot region.
 The guest reached the native SD gate and the expected store header.
