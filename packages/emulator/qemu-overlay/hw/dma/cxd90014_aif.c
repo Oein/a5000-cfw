@@ -135,6 +135,10 @@ struct AifState {
     AifState *ccnr_crop;
     AifState *ccnr_source;
     AifState *ccnr_owner;               /* the SPICA group runs the strips */
+    AifState *ccnr_camcore;             /* RC: CamCore group feeding the atlas */
+    bool develop_latch;                 /* CamCore: keep the descriptor below */
+    bool develop_latched;               /* CamCore: not yet taken by the RC */
+    uint32_t develop[9];                /* CamCore: RAW ch0 and IIB ch4 */
     uint32_t atlas_bus, atlas_pitch, atlas_next, atlas_raw;
     uint32_t iram_lo, iram_hi;          /* RC: atlas bytes copied to on-chip RAM */
     QEMUTimer *strip_timer;
@@ -1394,21 +1398,44 @@ static void aif_ccnr_gray_atlas(AifState *s)
         return;
     }
 
-    /* CamCore's producer has started the corresponding IIB burst.
-     * Its group IRQ follows the RC's, so do the data move before RC done.
+    /*
+     * CamCore's producer has started the corresponding IIB burst.  Its group
+     * IRQ follows the RC's, so do the data move before RC done.  The CamCore
+     * group completes on its free-running frame end, which can fall between
+     * the CamCore start and this RC start; its channels then read as idle.
+     * On the chip the IIB stream cannot finish before the RC drains it, so
+     * use the descriptor that the CamCore group latched at its start
+     * (docs/RE/imaging/0017 section 12).  Without that, the left strip was
+     * skipped and the next strip was taken as the left one: the rest of the
+     * frame moved right by that strip's RAW overlap (76 pixels).
      */
-    const uint32_t raw_addr = aif_bus_rd(raw_ch + 0x20);
-    const uint32_t raw_bytes = aif_bus_rd(raw_ch + 0x24);
-    const unsigned raw_rows = aif_bus_rd(raw_ch + 0x2c) + 1;
-    const uint32_t out = aif_bus_rd(iib_ch);
-    if (aif_bus_rd(raw_ch) != 3 || iib_form(out) != 0x803 ||
+    AifState *cam = s->ccnr_camcore;
+    uint32_t d[9];
+    const bool latched = cam && cam->develop_latched;
+    if (latched) {
+        memcpy(d, cam->develop, sizeof(d));
+    } else {
+        const uint64_t at[9] = {
+            raw_ch, raw_ch + 0x20, raw_ch + 0x24, raw_ch + 0x28, raw_ch + 0x2c,
+            iib_ch, iib_ch + 0x20, iib_ch + 0x24, iib_ch + 0x2c,
+        };
+        for (int i = 0; i < ARRAY_SIZE(at); i++) {
+            d[i] = aif_bus_rd(at[i]);
+        }
+    }
+    const uint32_t raw_addr = d[1];
+    const uint32_t raw_bytes = d[2];
+    const unsigned raw_rows = d[4] + 1;
+    const uint32_t out = d[5];
+    if (d[0] != 3 || iib_form(out) != 0x803 ||
         iib_slot(out) != iib_slot(R(CH(0))) ||
-        aif_bus_rd(iib_ch + 0x20) != 0x60000000 ||
-        aif_bus_rd(iib_ch + 0x24) != R(CH(0) + 0x24) ||
-        aif_bus_rd(iib_ch + 0x2c) != rows - 1 ||
-        raw_bytes + aif_bus_rd(raw_ch + 0x28) != raw_pitch ||
+        d[6] != 0x60000000 || d[7] != R(CH(0) + 0x24) ||
+        d[8] != rows - 1 || raw_bytes + d[3] != raw_pitch ||
         raw_rows < rows || raw_rows > 4096 || raw_addr < 0x80000000) {
         return;
+    }
+    if (latched) {
+        cam->develop_latched = false;
     }
 
     /* A strip that does not continue the previous one is the left one. */
@@ -1445,8 +1472,9 @@ static void aif_ccnr_gray_atlas(AifState *s)
     }
 
     qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: CCNR frame strip, %u bytes x "
-                  "%u rows, RAW 0x%08x to bus 0x%08x\n", bytes, rows, raw_addr,
-                  to);
+                  "%u rows, RAW 0x%08x to bus 0x%08x%s\n", bytes, rows, raw_addr,
+                  to, latched && aif_bus_rd(raw_ch) != 3 ?
+                  " (CamCore already retired, latched descriptor)" : "");
 }
 
 enum {
@@ -2137,6 +2165,23 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             }
             s->busy |= 1u << k;
             R(off + 4) |= 0x80000000u;
+            if (s->develop_latch) {
+                /* A new RAW read starts a new develop strip. */
+                if (k == 0) {
+                    s->develop_latched = false;
+                }
+                if ((s->busy & 0x11) == 0x11) {
+                    const unsigned at[9] = {
+                        CH(0), CH(0) + 0x20, CH(0) + 0x24, CH(0) + 0x28,
+                        CH(0) + 0x2c, CH(4), CH(4) + 0x20, CH(4) + 0x24,
+                        CH(4) + 0x2c,
+                    };
+                    for (int i = 0; i < ARRAY_SIZE(at); i++) {
+                        s->develop[i] = R(at[i]);
+                    }
+                    s->develop_latched = true;
+                }
+            }
             if (k == AIF_RAW_CH && s->raw_exposure_reference &&
                 aif_raw_still_layout(s)) {
                 s->raw_active_tv = s->raw_pending_tv;
@@ -2205,6 +2250,7 @@ static void aif_reset(DeviceState *dev)
     s->apl_pending = false;
     s->iram_lo = s->iram_hi = 0;
     s->atlas_next = s->still_prefix = 0;
+    s->develop_latched = false;
     timer_del(s->strip_timer);
     if (s->base == 0xf3811000) {
         apl_irq_update(s);
@@ -2297,6 +2343,9 @@ static void aif_realize(DeviceState *dev, Error **errp)
     AifState *s = CXD_AIF(dev);
     if (s->base == 0xf3800000 && s->ccnr_receiver) {
         s->ccnr_receiver->ccnr_source = s;
+    }
+    if (s->ccnr_camcore) {
+        s->ccnr_camcore->develop_latch = true;
     }
     if (s->ccnr_receiver) {
         s->ccnr_owner = s->ccnr_receiver;
@@ -2421,6 +2470,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_LINK("ccnr-thumb-alt", AifState, ccnr_thumb_alt,
                      TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_LINK("ccnr-crop", AifState, ccnr_crop,
+                     TYPE_CXD_AIF, AifState *),
+    DEFINE_PROP_LINK("ccnr-camcore", AifState, ccnr_camcore,
                      TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),

@@ -67,6 +67,7 @@ The AVCHD scene encoder can expand that surface to full progressive pictures. Na
 
 All of these are off by default; with the defaults the model behaves as before.
 `x-avc-scene`, `sa3-aac-encode`, `sa3-ac3-encode`, `avc-decode` and `aac-decode` on `cxd90014-sa` now print one warning at start-up when `ffmpeg` (or `ffprobe`, for the decoders) is not in the host PATH.
+Default change (no option): the CCNR RC develop path uses a copy of the CamCore develop descriptor saved while its RAW and IIB channels ran. A CamCore frame end before the RC start no longer drops a strip and shifts the rest of the frame right by 76 or 52 pixels (`../../docs/RE/imaging/0017. face-detector-model-and-framing-crop.md` §12). Interrupt timing is unchanged.
 
 | Option | Default | What it does |
 |---|---|---|

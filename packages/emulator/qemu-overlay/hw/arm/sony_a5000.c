@@ -3051,6 +3051,10 @@ static void a5k_init(MachineState *ms)
                 if (aif[i] == ccnr_rc) {
                     qdev_prop_set_bit(aif[i], "ccnr-rc-crop", true);
                     qdev_prop_set_bit(aif[i], "ccnr-atlas-gray", true);
+                    /* CamCore unit 1 group, realized earlier in this loop */
+                    assert(aifg[1].base == 0xF3102000);
+                    object_property_set_link(OBJECT(aif[i]), "ccnr-camcore",
+                                             OBJECT(aif[1]), &error_fatal);
                 }
                 if (base == 0xF3800000 || aif[i] == ccnr_thumb ||
                     aif[i] == ccnr_thumb_alt) {
