@@ -1015,6 +1015,7 @@ static const char *g_latch_why = "";
  *   detach <why>   M1: DETACHED now (the launcher / UI do this before anything hands the card away)
  *   format-detach  queue a strict drain before formatting; poll the format= field
  *   usb-detach <nonce> <seq>  queue an independent drain; poll usb= and usb_seq=
+ *   usb-cancel <nonce> <seq>  invalidate that accepted drain without reacquiring the card
  *   hold <why>     the card is handed to someone else (USB mass storage): go AWAY, no return attempt
  *   release        that hand-over ended: return attempts resume (with every check below)
  *   verified <n>   the file-system ownership check of return token <n> passed (see g_vreq)
@@ -2031,16 +2032,21 @@ static int parse_hex8(const char *s, u32 *value)
 
 /* The acknowledgement covers the guard's SD references only. It cannot
  * authorize export or attest to settings persistence or checker exit. */
+static int usb_request_sequence(const char *b, u32 n, u32 *seq)
+{
+    u32 nonce[2];
+    return (n == 36 || (n == 37 && b[36] == '\n')) &&
+           b[10] == ' ' && b[27] == ' ' &&
+           parse_hex8(b + 11, &nonce[0]) && parse_hex8(b + 19, &nonce[1]) &&
+           parse_hex8(b + 28, seq) && *seq &&
+           nonce[0] == g_nonce[0] && nonce[1] == g_nonce[1];
+}
+
 static int request_usb_detach(const char *b, u32 n)
 {
-    u32 nonce[2], seq;
+    u32 seq;
     int rc;
-    if ((n != 36 && (n != 37 || b[36] != '\n')) ||
-        b[10] != ' ' || b[27] != ' ' ||
-        !parse_hex8(b + 11, &nonce[0]) || !parse_hex8(b + 19, &nonce[1]) ||
-        !parse_hex8(b + 28, &seq) || !seq)
-        return -22;
-    if (nonce[0] != g_nonce[0] || nonce[1] != g_nonce[1]) return -22;
+    if (!usb_request_sequence(b, n, &seq)) return -22;
     if (!__sync_bool_compare_and_swap(&g_drain_owner, DRAIN_NONE, DRAIN_USB)) return -16;
     sds_lock();
     if (g_overflow || g_bio_timed_out) rc = -5;
@@ -2059,6 +2065,22 @@ static int request_usb_detach(const char *b, u32 n)
     return rc;
 }
 
+static int cancel_usb_detach(const char *b, u32 n)
+{
+    u32 seq;
+    int rc = -16;
+    if (!usb_request_sequence(b, n, &seq)) return -22;
+    sds_lock();
+    if (seq == g_usb_seq && !g_usb_invalidated &&
+        (g_usb_state == FORMAT_WAITING || g_usb_state == FORMAT_READY)) {
+        g_usb_invalidated = 1;
+        rc = (int)n;
+    }
+    sds_unlock();
+    if (rc >= 0) wkick();
+    return rc;
+}
+
 int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos);
 int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
 {
@@ -2067,6 +2089,7 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
     if (ks_copy_from_user(b, ubuf, k)) return -14;
     b[k] = 0;
     if (pfx(b, "usb-detach")) return request_usb_detach(b, n);
+    if (pfx(b, "usb-cancel")) return cancel_usb_detach(b, n);
     while (k && (b[k - 1] == '\n' || b[k - 1] == ' ' || b[k - 1] == '\r')) b[--k] = 0;
     if (pfx(b, "ping")) { g_ping_ms = now_ms(); g_pinged = 1; return (int)n; }
     if (pfx(b, "probe end")) { g_probe_ms = 0; return (int)n; }
