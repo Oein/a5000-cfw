@@ -130,6 +130,8 @@ The [userspace USB-preparation replay](<usb/0002. usb-modes-in-emunand-sessions-
 
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
+The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.
+
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.
