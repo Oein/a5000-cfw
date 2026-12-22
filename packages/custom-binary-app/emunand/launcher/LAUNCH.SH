@@ -19,6 +19,7 @@
 #   3. first run only: enroll = copy nflasha2 into SETTING.IMG through the card FS, verify
 #      the raw sectors at the resolved LBA, then write the overlay header (commit mark)
 #   4. insmod the guard                         (fails -> /setting re-mounted stock, exit 1)
+#      (a resident module without "SHADOW active" = refused INERT, boot/0031: handled as a failure)
 #   5. mount /setting (now served from the card image), insmod the one-shot settings reload
 #   After step 4 there is no way back (the guard is permanent): later failures are logged
 #   loudly with exit 2; the NAND stays protected, a power cycle returns the camera to stock.
@@ -45,6 +46,13 @@
 #      screen; its progress is in /android/a5k/resync.state (WAIT / OK / FAIL), its outcome in
 #      resync.res. Still WAITing after A5K_RESYNC_WAIT s = pending (exit 5, not a failure: it
 #      finishes by itself when a shooting screen opens); FAIL = exit 4.
+#   5d. Wi-Fi access points (docs/RE/connectivity/0009): stock rebuilds its AP list at every Wi-Fi
+#      start from /android/data/misc/wifi/wpa_supplicant.conf; Backup 0x013E0002/3 (in /setting,
+#      i.e. the card image) only adds metadata. /android/data is outside the overlay: under the
+#      guard its writes land in the per-session shadow and are gone at the next session. So, once
+#      per guarded boot and only with the guard UP, the card copy A5K/WPA.CNF is written over that
+#      file (through the guard: shadow rows on the card, never the NAND), and a small loop
+#      (tmpfs wpasync.sh) copies the file back to A5K/WPA.CNF whenever it changes. Not fatal.
 #
 # Part 1c, USB channel (A5K_PARTS contains usbx and A5K/A5KUSBX.SO is on the card): inject the
 #   ext-cmd plug-in a5kusbx.so (packages/custom-binary-app/usb, docs/RE/usb/0001-0002) so that a
@@ -297,6 +305,12 @@ if [ $rc != 0 ] || ! $B grep -q "^$MOD " /proc/modules; then
     log "  dmesg: $($B dmesg | $B grep -E 'a5k_nandguard: .*(not loading|REFUSED|abort|mismatch|failed)' | last)"
     fail "insmod failed (rc $rc)"
 fi
+# boot/0031: a load refused while a card bio was still in flight leaves the module resident but
+# INERT (insmod rc 0, nothing patched, NAND path stock). Only "SHADOW active" means the guard is on.
+if ! $B dmesg | $B grep -q 'a5k_nandguard: SHADOW active'; then
+    log "  dmesg: $($B dmesg | $B grep -E 'a5k_nandguard: .*(INERT|TIMED OUT|not loading|REFUSED|abort|failed)' | last)"
+    fail "guard module resident but NOT engaged (load refused with a card I/O in flight): camera stays stock; power-cycle before the next launch"
+fi
 UMOUNTED=0
 $B dmesg | $B grep -E 'a5k_nandguard: (SDSTORE ready|LOVL on|SHADOW active|NOHOT armed)' | while read l; do log "  $l"; done
 # boot/0025: the module refuses to load unless a power-off can be made to end the session (no HOT
@@ -388,8 +402,88 @@ resync() {
     return 0
 }
 
+# ---- 5d. Wi-Fi access points: card copy <-> /android/data under the guard (connectivity/0009) ----
+WPA=/android/data/misc/wifi/wpa_supplicant.conf
+guard_up() {    # the guard is resident and UP: a write to /android/data lands in its shadow
+    $B grep -q "^$MOD " /proc/modules 2>/dev/null && [ -f /proc/a5k_emunand ] || return 1
+    l=; read l < /proc/a5k_emunand
+    case "$l" in "state=UP "*) return 0 ;; esac
+    return 1
+}
+wpa_ok() {      # plausible supplicant file: 1..65536 bytes with the stock ctrl_interface= line
+    set -- "$1" $($B ls -l "$1" 2>/dev/null)
+    [ "${6:-0}" -gt 0 ] 2>/dev/null && [ "$6" -le 65536 ] && $B grep -q '^ctrl_interface=' "$1"
+}
+wpa() {
+    p=; [ -f "$RUN/wpa.pid" ] && read p < "$RUN/wpa.pid"
+    if [ -n "$p" ] && $B grep -q wpasync "/proc/$p/cmdline" 2>/dev/null; then
+        log "WPA: card sync already running (pid $p)"; return 0
+    fi
+    guard_up || { log "*** WPA: guard not UP -- Wi-Fi access points neither restored nor saved to the card ***"; return 0; }
+    if [ ! -f "$RUN/wpa.restored" ]; then      # once per boot: a later run must not undo this session's changes
+        if [ ! -f "$DIR/WPA.CNF" ]; then
+            log "WPA: no $REL/WPA.CNF yet -- the camera's own access point list is used"
+        else
+            $B rm -f "$RUN/wpa.new"
+            $B cp "$DIR/WPA.CNF" "$RUN/wpa.new" && wpa_ok "$RUN/wpa.new" ||
+                { log "*** WPA: $REL/WPA.CNF unreadable or not a supplicant file -- not restored, not synced ***"; $B rm -f "$RUN/wpa.new"; return 0; }
+            m=$(md5of "$RUN/wpa.new")
+            if [ "$m" = "$(md5of "$WPA")" ]; then
+                log "WPA: $REL/WPA.CNF already matches the camera's file"
+            elif [ -f "$WPA" ] && guard_up && cat "$RUN/wpa.new" > "$WPA" && $B sync && [ "$(md5of "$WPA")" = "$m" ]; then
+                # in place: keeps the stock owner (1000:1010) and mode (0660) of the file
+                log "WPA: restored $REL/WPA.CNF ($($B grep -c 'network={' "$WPA") networks) over $WPA (guard shadow)"
+            else
+                log "*** WPA: restoring $REL/WPA.CNF failed (camera file missing or not written) -- not synced this session ***"
+                $B rm -f "$RUN/wpa.new"; return 0
+            fi
+            $B rm -f "$RUN/wpa.new"
+        fi
+        echo restored > "$RUN/wpa.restored"
+        md5of "$WPA" > "$RUN/wpa.md5"          # baseline: only a change in this session is copied
+    fi
+    # The loop runs from tmpfs (no open file on the card) and writes the card only while the guard is
+    # UP, i.e. while the card is in and owned by this session. It copies a changed file once it is
+    # unchanged for one more interval, to WPA.TMP first, then renames it over WPA.CNF.
+    cat > "$RUN/wpasync.sh" <<'EOF'
+B=busybox; WPA=$1; DIR=$2; RUN=$3; LOG=$4
+log() { up=; read up _x < /proc/uptime; echo "$($B date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) up=$up WPA: $*" >> "$LOG" 2>/dev/null; }
+md5of() { set -- $($B md5sum "$1" 2>/dev/null); echo "$1"; }
+saved=; [ -f "$RUN/wpa.md5" ] && read saved < "$RUN/wpa.md5"
+prev=
+while :; do
+    $B sleep 2
+    l=; read l < /proc/a5k_emunand 2>/dev/null
+    case "$l" in "state=UP "*) ;; *) prev=; continue ;; esac
+    m=$(md5of "$WPA")
+    if [ -z "$m" ] || [ "$m" = "$saved" ]; then prev=; continue; fi
+    [ "$m" = "$prev" ] || { prev=$m; continue; }
+    $B rm -f "$RUN/wpa.cap"
+    $B cp "$WPA" "$RUN/wpa.cap" 2>/dev/null && [ "$(md5of "$RUN/wpa.cap")" = "$m" ] || continue
+    if ! $B grep -q '^ctrl_interface=' "$RUN/wpa.cap"; then
+        log "not copied: the camera's file has no ctrl_interface= line"; saved=$m; continue
+    fi
+    $B rm -f "$DIR/WPA.TMP"
+    if $B cp "$RUN/wpa.cap" "$DIR/WPA.TMP" && [ "$(md5of "$DIR/WPA.TMP")" = "$m" ] && $B mv -f "$DIR/WPA.TMP" "$DIR/WPA.CNF"; then
+        saved=$m; echo "$m" > "$RUN/wpa.md5"
+        log "saved to the card ($($B grep -c 'network={' "$RUN/wpa.cap") networks)"
+    else
+        log "card write failed; retrying"; prev=
+    fi
+    $B rm -f "$RUN/wpa.cap"
+done
+EOF
+    sh "$RUN/wpasync.sh" "$WPA" "$DIR" "$RUN" "$LOG" < /dev/null > /dev/null 2>&1 &
+    echo $! > "$RUN/wpa.pid"
+    log "WPA: card sync started (pid $!)"
+}
+
 if [ $DO_EMU = 1 ]; then
     if $B grep -q "^$MOD " /proc/modules 2>/dev/null; then
+        # an engaged guard has its state node (or, if that failed, its "SHADOW active" line); an
+        # INERT one (boot/0031) has neither: the camera is stock, so no UI on top of it
+        [ -f /proc/a5k_emunand ] || $B dmesg | $B grep -q 'a5k_nandguard: SHADOW active' ||
+            fail "guard module resident but NOT engaged (an earlier load was refused with a card I/O in flight): camera is stock; power-cycle before the next launch"
         case "$(usbmode)" in
             03|04) ;;
             *) loud "Resident guard USB mode is unsafe or unverified. Disconnect USB and power-cycle" ;;
@@ -397,8 +491,10 @@ if [ $DO_EMU = 1 ]; then
         log "emuNAND: guard already loaded -- part 1 skipped"; EMU=already
         [ -f "$RUN/bkreload.done" ] && { [ -f "$RUN/resync.done" ] && RSYNC=ok || resync; }
         T=$RUN/a5kstore; [ -x "$T" ] && watcher
+        wpa
     else
         emunand_up
+        wpa
         resync
     fi
 else

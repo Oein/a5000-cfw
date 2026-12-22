@@ -45,6 +45,7 @@ The [digital-level dispatch report](<sensor/0001. orientation-read.md#8-digital-
 verifies both SDCom requests at the native level parser in stock application mode.
 Its [product-gate section](<sensor/0001. orientation-read.md#9-ilce-5000-product-gate-the-digital-level-is-disabled>)
 shows the ILCE-5000 Backup disables the level, so both requests are refused and no angle stream exists.
+The [guard-load timeout fix](<boot/0031. guard-load-card-read-timeout.md>) keeps a refused guard load from freeing buffers a timed-out card read still targets; the launcher now requires `SHADOW active`. [Guarded Wi-Fi AP persistence](<connectivity/0009. guarded-wifi-access-point-persistence.md>) keeps registered access points on the card across guarded cold boots.
 The [stock power-save trace](<boot/0030. stock-power-save-timer-and-shutter-activity.md>)
 traces the Setup timeout extension, the shutter-half stopper and
 the native timer expiry that submits factor-8 power-off.

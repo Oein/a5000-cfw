@@ -28,6 +28,8 @@ The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#r
 The [128 GiB exFAT release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture>) verified the packaged builder's maximum-size profile with native capture, cold overlay reuse, clean filesystem checks and matching guarded NAND.
 The [fresh-catalogue replay](<0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) confirmed native image DB creation, automatic settings resync and capture after a cold boot of the repaired 128 GiB card.
 
+The [guard-load timeout report](<0031. guard-load-card-read-timeout.md>) fixes a refused load after a timed-out card read: the module now waits for the in-flight bio and, if it never completes, stays resident and inert (stock NAND path). A QEMU SD read-stall fixture reproduced the old use-after-free oops and verified the fix.
+
 The [stock power-save timer report](<0030. stock-power-save-timer-and-shutter-activity.md>)
 links the native timeout request and UPM's APO off message to a measured
 factor-8 suspension.

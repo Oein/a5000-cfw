@@ -156,6 +156,7 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
 | `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO`, `A5KRSYNC.SO` and `A5KUSBX.SO`) |
 | `ASSETS/` | UI font/icon atlases (`icons.bin` + `font_*.bin` under their 8.3 aliases `FUI12.BIN`, `FOSD15.BIN`, ...), read by the UI itself at start; absent = built-in 5x7 font |
 | `keymap.conf` | written by the UI when the user saves a custom key map |
+| `WPA.CNF` | card copy of the camera's Wi-Fi access point file (`/android/data/misc/wifi/wpa_supplicant.conf`), written by the launcher's sync loop (step 5d). It holds the access point passwords: treat the card as a secret. `WPA.TMP` is its short-lived staging copy |
 | `MD5SUMS` | `md5  NAME` lines for the executables/modules above (LF line endings) |
 | (tmpfs) `extents`, `watch.log` | `/android/a5k/extents` = the two extents of this session (for the ownership checker); `watch.log` = the checker's log |
 | `LAUNCH.SH` | the launcher |
@@ -233,6 +234,25 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    launcher run starts it again if it is not running. Without it a card removal ends in `DETACHED`
    (the guard writes nothing back to a returned card unless the checker confirmed it).
 
+5d. **Wi-Fi access points** (docs/RE/connectivity/0009). Stock builds its access point list at
+   every Wi-Fi start from `/android/data/misc/wifi/wpa_supplicant.conf`; Backup
+   `0x013E0002`/`0x013E0003` (in `/setting`, so in the card image) only adds metadata to the
+   SSIDs in that file. `/android/data` is outside the overlay: under the guard its writes go to
+   the per-session shadow rows in `EMUNAND.BIN` and are gone at the next session. Right after
+   step 5, and only while `/proc/a5k_emunand` reports `state=UP`, the launcher writes
+   `A5K/WPA.CNF` over that file in place, once per boot (tmpfs marker `wpa.restored`). The
+   write goes through the guard like any other `/android/data` write and never reaches the NAND.
+   A missing card copy leaves the camera's own file. A card copy without the stock
+   `ctrl_interface=` line or larger than 64 KiB is refused. It then starts `wpasync.sh`, which
+   is written to tmpfs and runs from there, so it holds no file open on the card. Every 2 s
+   the loop checks whether the file changed. If so, and the file is unchanged for one more
+   interval with the guard still `UP`, the loop copies it to `A5K/WPA.TMP`, checks the md5
+   and renames it over `WPA.CNF`. A later launcher run in the same boot leaves both alone.
+   None of this is fatal, and nothing runs without a resident guard in `state=UP`. The log
+   lines start with `WPA:` and record only network counts, never the file content. The card
+   copy takes precedence over the camera's own file, as the card's `/setting` image does.
+   An access point registered in a stock session after the card's first guarded session is
+   therefore not seen in guarded sessions.
 5c. **USB channel** (part `usbx`). If `A5KUSBX.SO` is on the card and `a5kusbx` is not yet
    mapped in `im.elf`, it is copied to tmpfs, md5-checked and injected like the UI; it counts as
    up when it is mapped and `/android/a5k/usbx.log` has its `a5kusbx proto` line. Absent file =
@@ -285,6 +305,8 @@ and exits its loop; the `.so` stays mapped, so a re-inject of the same file is n
 a power cycle, and the launcher treats it as "already injected").
 
 Nothing goes to `/setting` except the mount itself. Nothing runs from the card or from `/tmp`.
+The Wi-Fi sync loop (step 5d) writes only `A5K/WPA.CNF` and `A5K/WPA.TMP` on the card, and
+`/android/data/misc/wifi/wpa_supplicant.conf` once at launch, which the guard keeps in its shadow.
 The UI writes only to tmpfs `/android/a5k/` (`ui.log`, `ctor_ran`, `ui_shot.ppm`, debug
 markers) and, when the user saves a key map, to `A5K/keymap.conf` on the card; the opt-in probe
 log goes to `A5K/rprobe.log` on the card or to tmpfs. Settings it changes go through the

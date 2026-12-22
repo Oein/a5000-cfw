@@ -1063,8 +1063,9 @@ static void ounlock(void) { __asm__ __volatile__("dmb" ::: "memory"); g_olk = 0;
  * who: 0 = leaf (lld mutex held), 1 = worker, 2 = overlay path (g_olk held), 3 = init/suspend.
  * Each caller class has its own completion ring, so a leaked bio (no completion within tmo)
  * can only ever write into its own ring slot. 0 = ok, -1 = I/O error, -2 = timeout (bio leaked).
- * Never latches and never changes the card state: the caller decides. */
-struct cdone { volatile int done, err; };
+ * Never latches and never changes the card state: the caller decides. A leaked bio is kept in
+ * its slot (bio, buf) so that a refused load can wait for it (load_refuse, docs/RE/boot/0031). */
+struct cdone { volatile int done, err; void *bio; u8 *buf; };
 static struct cdone g_cdn[4][16];
 static u32 g_cdi[4];
 static void cio_endio(void *bio, int err)
@@ -1083,7 +1084,7 @@ static int cio(int who, void *bd, u32 lba, u32 nsect, u8 *buf, int is_write, u32
         *(u32  *)((u8 *)bio + 0x10) |= 1;                                    /* UPTODATE  */
         *(void **)((u8 *)bio + 0x3c) = (void *)cio_endio;                    /* bi_end_io */
         *(void **)((u8 *)bio + 0x40) = c;                                    /* bi_private */
-        c->done = 0; c->err = 0;
+        c->done = 0; c->err = 0; c->bio = 0; c->buf = buf;
         while (put < left) {
             u8 *va = buf + at + put; u32 off = (u32)(ulong)va & 0xfffu, len = 0x1000u - off; void *pg;
             if (len > left - put) len = left - put;
@@ -1094,7 +1095,7 @@ static int cio(int who, void *bd, u32 lba, u32 nsect, u8 *buf, int is_write, u32
         if (!put) { ks_bio_put(bio); g_sds_ioerr++; return -1; }
         ks_submit_bio(is_write ? 1 : 0, bio);
         for (i = 0; i < tmo && !c->done; i++) ks_msleep(1);
-        if (!c->done) { g_bio_timed_out = 1; g_sds_ioerr++; return -2; }              /* still in flight: leak it */
+        if (!c->done) { c->bio = bio; g_bio_timed_out = 1; g_sds_ioerr++; return -2; } /* still in flight: leak it */
         err = c->err;
         ks_bio_put(bio);
         if (err) { g_sds_ioerr++; return -1; }
@@ -1105,6 +1106,9 @@ static int cio(int who, void *bd, u32 lba, u32 nsect, u8 *buf, int is_write, u32
 }
 #define TMO_LEAF   30000u                          /* polls of msleep(1) (>= 10 ms each at HZ 100) */
 #define TMO_WORKER 1500u
+#ifndef TMO_INIT
+#define TMO_INIT   TMO_LEAF                        /* load-time card I/O; test builds may shorten it (EMUX) */
+#endif
 static u32 sds_lba(u32 row) { return g_sds_base + SDS_HDR_SECT + row * SDS_REC_SECT; }
 /* the held disk is still registered (del_gendisk clears GENHD_FL_UP before the re-attach) */
 static int disk_alive(void *bd)
@@ -1530,7 +1534,7 @@ static int lovl_init(void)
     g_hk[g_nhk].name = "muminblk_request"; g_hk[g_nhk].fn = (void *)lovl_hook; g_hk[g_nhk].addr = p; g_hk[g_nhk].on = 0; g_nhk++;
     g_lovl_on = 0;
     if (!g_sds_cfg.lovl_lba) { printk("a5k_nandguard: LOVL off (tap only)\n"); return 0; }
-    if (cio(3, g_sds_bdev, g_sds_cfg.lovl_lba, 1, h, 0, TMO_LEAF) != 0) return -5;
+    if (cio(3, g_sds_bdev, g_sds_cfg.lovl_lba, 1, h, 0, TMO_INIT) != 0) return -5;
     for (i = 0; i < 12; i++) if (h[i] != (u8)M[i]) { printk("a5k_nandguard: LOVL no image header at lba %u -- not loading\n", g_sds_cfg.lovl_lba); return -19; }
     if ((h[12] | h[13] << 8 | h[14] << 16 | (u32)h[15] << 24) != g_sds_cfg.lovl_lba ||
         (h[16] | h[17] << 8 | h[18] << 16 | (u32)h[19] << 24) != g_sds_cfg.lovl_start ||
@@ -1549,7 +1553,7 @@ static int lovl_init(void)
 /* Open the card and PROVE the extent. 0 = ready; <0 = nothing touched, do not load. */
 static int sds_init(void)
 {
-    void *bd; u8 *h; u32 i, hb, hl;
+    void *bd; u8 *h; u32 i, hb, hl; int r;
     ks_blkdev_get      = (void *)kallsyms_lookup_name("blkdev_get_by_dev");
     ks_bio_alloc       = (void *)kallsyms_lookup_name("bio_alloc");
     ks_bio_add_page    = (void *)kallsyms_lookup_name("bio_add_page");
@@ -1570,12 +1574,16 @@ static int sds_init(void)
     if ((ulong)bd >= (ulong)-4095) {
         printk("a5k_nandguard: SDSTORE no SD card (blkdev_get %x -> %ld) -- not loading, stock behaviour\n",
                g_sds_cfg.dev, (long)bd);
-        k_vfree(g_sds_bounce); return -19;
+        k_vfree(g_sds_bounce); g_sds_bounce = 0; return -19;
     }
     g_sds_bdev = bd;
     for (i = 0; i < NROWS / 32; i++) g_have[i] = 0;
     h = g_sds_bounce;
-    if (cio(3, g_sds_bdev, g_sds_base, SDS_HDR_SECT, h, 0, TMO_LEAF) != 0) goto bad;
+    if ((r = cio(3, g_sds_bdev, g_sds_base, SDS_HDR_SECT, h, 0, TMO_INIT)) != 0) {
+        printk("a5k_nandguard: SDSTORE header read at lba %u %s -- not loading\n",
+               g_sds_base, r == -2 ? "TIMED OUT (bio still in flight)" : "failed");
+        goto bad;
+    }
     for (i = 0; i < 12; i++) if (h[i] != (u8)SDS_MAGIC[i]) goto nohdr;
     hb = h[12] | (h[13] << 8) | (h[14] << 16) | ((u32)h[15] << 24);
     hl = h[16] | (h[17] << 8) | (h[18] << 16) | ((u32)h[19] << 24);
@@ -1590,10 +1598,8 @@ static int sds_init(void)
 nohdr:
     printk("a5k_nandguard: SDSTORE no A5KEMUNAND01 header at lba %u -- not loading, stock behaviour\n", g_sds_base);
 bad:
-    ks_blkdev_put(g_sds_bdev, 3);          /* never keep a handle we do not use (rei/E5) */
-    g_sds_bdev = 0; g_overflow = 0;         /* extent unproven: never write there */
-    k_vfree(g_sds_bounce); g_sds_bounce = 0;
-    return -19;
+    g_overflow = 0;                         /* extent unproven: never write there */
+    return -19;                             /* load_refuse() puts the handle (rei/E5) and the bounce */
 }
 
 /* === CARD AWAY worker (see the CARD AWAY note above) =============================== */
@@ -1930,15 +1936,15 @@ static int away_init(void)
         if (!g_om || !g_odirty) { printk("a5k_nandguard: AWAY overlay mirror alloc (%u KB) failed -- not loading\n", g_lovl_nsect / 2); return -12; }
         for (i = 0; i < (g_lovl_nsect + 31) / 32; i++) g_odirty[i] = 0;
         g_ondirty = 0;
-        if (cio(3, g_sds_bdev, g_lovl_data, g_lovl_nsect, g_om, 0, TMO_LEAF) != 0) { printk("a5k_nandguard: AWAY overlay image read failed -- not loading\n"); return -5; }
+        if (cio(3, g_sds_bdev, g_lovl_data, g_lovl_nsect, g_om, 0, TMO_INIT) != 0) { printk("a5k_nandguard: AWAY overlay image read failed -- not loading\n"); return -5; }
     }
     /* per-session nonce: proves on return that the card is this session's store */
     ks_get_random_bytes(g_nonce, 8);
-    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 0, TMO_LEAF) != 0) return -5;
+    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 0, TMO_INIT) != 0) return -5;
     for (i = 0; i < 8; i++) h[HDR_NONCE + i] = (u8)(g_nonce[i >> 2] >> ((i & 3) * 8));
-    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 1, TMO_LEAF) != 0) { printk("a5k_nandguard: AWAY nonce write failed -- not loading\n"); return -5; }
+    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 1, TMO_INIT) != 0) { printk("a5k_nandguard: AWAY nonce write failed -- not loading\n"); return -5; }
     for (i = 0; i < 512; i++) h[i] = 0;
-    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 0, TMO_LEAF) != 0 || hdr32(h, HDR_NONCE) != g_nonce[0] || hdr32(h, HDR_NONCE + 4) != g_nonce[1]) {
+    if (cio(3, g_sds_bdev, g_sds_base, 1, h, 0, TMO_INIT) != 0 || hdr32(h, HDR_NONCE) != g_nonce[0] || hdr32(h, HDR_NONCE + 4) != g_nonce[1]) {
         printk("a5k_nandguard: AWAY nonce read-back failed -- not loading\n"); return -5; }
     g_wtask = ks_kthread_create(sds_worker, 0, -1, "a5k_sdstore");   /* created, not started: */
     if ((ulong)g_wtask >= (ulong)-4095) { g_wtask = 0; printk("a5k_nandguard: AWAY worker thread failed -- not loading\n"); return -12; }
@@ -2195,21 +2201,76 @@ static void away_start(void)
     g_wgo = 1;
     ks_wake(g_wtask);
 }
-/* undo sds_init/away_init when a later load step refuses (nothing patched yet) */
+/* === LOAD REFUSAL WITH A CARD BIO IN FLIGHT (docs/RE/boot/0031) ============================
+ * cio() leaves a bio that has not completed within its timeout in flight (-2). That bio still
+ * owns its buffer (the card DMA writes those pages when it ends) and its end_io is cio_endio,
+ * which writes g_cdn: both belong to this module. A refused load frees the buffers and then the
+ * kernel frees the module, so a late completion would DMA card data into freed pages and call
+ * freed code (a crash needing a power cycle; no flash write). So every refusal (load_refuse)
+ * first waits for the leaked bios, at most A5K_LOAD_SETTLE polls: several times the mmc_drv
+ * request timeouts (1 s command, 10 s data; RE_STORAGE_USB 3.3), on top of the cio timeout
+ * already spent. Still in flight after that = the module stays resident and INERT: init returns
+ * 0 with nothing patched (no leaf hook, no UDIF node, no syscore hook, no worker, no
+ * /proc/a5k_emunand), so the camera runs stock and the guard never writes the NAND; the buffers
+ * those bios target are kept for good, the rest is freed and the card handle is put. There is no
+ * "SHADOW active" line: the launcher treats the load as refused (LAUNCH.SH step 4). Load-time
+ * cio() calls pass buffer bases, so a buffer is "targeted" when a leaked bio's buf equals it. */
+#ifndef A5K_LOAD_SETTLE
+#define A5K_LOAD_SETTLE 6000u                      /* polls of msleep(10): 20 ms each (2 jiffies at HZ 100), ~2 min */
+#endif
+static u32 load_bios_pending(const u8 *buf)        /* leaked bios still in flight (on buf; 0 = any buffer) */
+{
+    u32 i, n = 0;
+    for (i = 0; i < 4 * 16; i++) {
+        struct cdone *c = &g_cdn[i >> 4][i & 15];
+        if (c->bio && !c->done && (!buf || c->buf == buf)) n++;
+    }
+    return n;
+}
+/* 1 = no leaked bio is in flight (the completed ones are put), 0 = still in flight after the wait */
+static int load_bios_done(void)
+{
+    u32 i, w;
+    if (!g_bio_timed_out) return 1;
+    for (w = 0; w < A5K_LOAD_SETTLE && load_bios_pending(0); w++) ks_msleep(10);
+    if (load_bios_pending(0)) return 0;
+    ks_msleep(100);                                /* the completing context has left cio_endio */
+    for (i = 0; i < 4 * 16; i++) {
+        struct cdone *c = &g_cdn[i >> 4][i & 15];
+        if (c->bio) { ks_bio_put(c->bio); c->bio = 0; }
+    }
+    g_bio_timed_out = 0;
+    printk("a5k_nandguard: load: the timed-out card bio completed after %u polls of 10 ms; releasing\n", w);
+    return 1;
+}
+static void vfree_idle(u8 *p) { if (p && !load_bios_pending(p)) k_vfree(p); }   /* else kept for good */
+/* undo sds_init/away_init when a later load step refuses (nothing patched yet); a buffer that a
+ * leaked bio still targets is not freed */
 static void sds_release(void)
 {
     u32 i;
     if (g_wtask) { ks_kthread_stop(g_wtask); g_wtask = 0; }
     if (g_sds_bdev && ks_blkdev_put) ks_blkdev_put(g_sds_bdev, 3);
     g_sds_bdev = 0;
-    for (i = 0; i < g_mnch; i++) k_vfree(g_mch[i]);
+    for (i = 0; i < g_mnch; i++) vfree_idle(g_mch[i]);
     g_mnch = g_mnfree = 0;
-    if (g_om) k_vfree(g_om);
-    if (g_odirty) k_vfree(g_odirty);
-    if (g_wbounce) k_vfree(g_wbounce);
-    if (g_ohbuf) k_vfree(g_ohbuf);
-    if (g_sds_bounce) k_vfree(g_sds_bounce);
+    vfree_idle(g_om);
+    vfree_idle((u8 *)g_odirty);
+    vfree_idle(g_wbounce);
+    vfree_idle(g_ohbuf);
+    vfree_idle(g_sds_bounce);
     g_om = 0; g_odirty = 0; g_wbounce = 0; g_sds_bounce = 0; g_ohbuf = 0;
+}
+/* every load refusal once sds_init has run: rc after a full release, or 0 = resident INERT */
+static int load_refuse(int rc)
+{
+    int idle = load_bios_done();
+    sds_release();
+    if (idle) return rc;
+    printk("a5k_nandguard: *** REFUSED (rc %d) with %u card bio(s) still in flight after the load timeout: "
+           "staying resident and INERT (nothing patched, stock NAND path, no /proc/a5k_emunand; the bio "
+           "buffers are kept). Power-cycle before the next launch ***\n", rc, load_bios_pending(0));
+    return 0;
 }
 
 /* === SD GATE: keep the card powered until the last NAND user has suspended (docs/RE/boot/0021) ===
@@ -2920,7 +2981,7 @@ int init_module(void)
     }
 #ifdef A5K_GUARD_SDSTORE
     g_sh_count = g_sh_full = g_overflow = 0;
-    { int sr = sds_init(); if (sr != 0) return sr; }   /* no card / no proven extent => stock */
+    { int sr = sds_init(); if (sr != 0) return load_refuse(sr); }   /* no card / no proven extent => stock */
     g_slot = (struct sh_slot *)k_vmalloc(16); g_data = (u8 *)k_vmalloc(16);   /* unused placeholders */
 #else
     g_slot = (struct sh_slot *)k_vmalloc(SH_N * sizeof(struct sh_slot));
@@ -2931,7 +2992,7 @@ int init_module(void)
         if (g_slot) k_vfree(g_slot);
         if (g_data) k_vfree(g_data);
 #if defined(A5K_GUARD_SDSTORE) && !defined(A5K_SHADOW_HOSTTEST)
-        sds_release();
+        return load_refuse(-12);
 #endif
         return -12;
     }
@@ -2954,15 +3015,15 @@ int init_module(void)
                (void *)g_flush, (void *)g_orig_rd_pblk, (void *)g_orig_rd_grp);
         k_vfree(g_slot); k_vfree(g_data);
 #ifdef A5K_GUARD_SDSTORE
-        sds_release();
+        return load_refuse(-22);
 #endif
         return -22;
     }
     printk("a5k_nandguard: STRICT identity OK: %d/%d leaves match stock lld.ko\n", g_nhk, STRICT_N);
 #ifdef A5K_GUARD_SDSTORE
-    { int lr = lovl_init(); if (lr == 0) lr = away_init(); if (lr == 0) lr = nohot_prepare(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); sds_release(); return lr; } }
+    { int lr = lovl_init(); if (lr == 0) lr = away_init(); if (lr == 0) lr = nohot_prepare(); if (lr != 0) { k_vfree(g_slot); k_vfree(g_data); return load_refuse(lr); } }
     /* last fallible step: on success the UDIF list mutex stays held until sdgate_commit() */
-    { int gr = sdgate_prepare(); if (gr != 0) { k_vfree(g_slot); k_vfree(g_data); sds_release(); return gr; } }
+    { int gr = sdgate_prepare(); if (gr != 0) { k_vfree(g_slot); k_vfree(g_data); return load_refuse(gr); } }
 #endif
 #else
     g_nhk = 0;
