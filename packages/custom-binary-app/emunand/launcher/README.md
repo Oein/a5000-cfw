@@ -99,9 +99,13 @@ through the cable session. The CFW's USB management channel uses MTP.
   Remote (04) before it installs the guard.
 - After the settings reload, the launcher retains MTP or PC Remote.
   Other restored values fall back to MTP in the card's settings.
-- The custom UI refuses Auto and Mass Storage while the guard is installed,
-  including after a detach or latch. Those states alone do not certify that
-  all outstanding card I/O has finished.
+- The custom UI offers a confirmed one-time Auto or Mass Storage hand-off
+  from an UP session. Connect and disconnect once in MTP, then return to
+  shooting and select the desired mode with the cable disconnected.
+  The UI asks to end the card session before it saves settings and requests
+  the drain. Connect USB after the prompt. Unplug restores the previous
+  safe live mode. Switch off and relaunch for another guarded session.
+  [Release QEMU evidence](<../../../../docs/RE/usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#52-one-time-usb-storage-export-from-the-card-cfw-menu>)
 
 ## Format during a session
 
@@ -163,8 +167,9 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    `a5k_nandguard` is already in `/proc/modules`, part 1 (steps 1-5) is skipped.
 1. **Checks only; the camera is not touched yet.** It checks that `im.elf` is alive, `/setting` is the stock
    `nflasha2` vfat mount, and `/dev/mmca` is block device 250,10 (the device the module opens).
-   USB Connection (Backup `0x0107001F`, read with `/usr/bin/bk.elf r`) must be MTP (03); Auto (01)
-   and Mass Storage (02) make it exit 1 with the reason (see "USB during a session").
+   USB Connection (Backup `0x0107001F`, read with `/usr/bin/bk.elf r`) must be MTP (03)
+   or PC Remote (04). Auto (01) and Mass Storage (02) make it exit 1 with the reason
+   (see "USB during a session").
    It copies the tool and both modules to tmpfs `/android/a5k/` and checks their md5 against
    `MD5SUMS`. It re-resolves both files from the card filesystem through the whole-disk node
    (`a5kstore resolve`: MBR, then exFAT or FAT32, path walk, O_DIRECT reads); a stored LBA is

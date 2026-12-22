@@ -15,14 +15,22 @@ exit 5, card state and the Mass Storage defence: [docs/RE/boot/0028](<../../docs
   a plain stock camera with nothing of ours loaded.
 - **After switching on, open the app again** and start again. The card keeps the settings and
   files of the earlier sessions; the new session continues from them.
-- **USB: MTP or PC Remote.** Select either mode under MENU > Setup >
-  USB Connection. The launcher and custom UI refuse Auto or Mass Storage
-  while starting or running a protected session. The CFW's USB management
-  channel uses MTP. Format requires ending the card session before the
-  native Format confirmation. If the card is exported as Mass Storage anyway, the guard stops writing the card at
-  once and, if the computer changed the `A5K` files or formatted the card, ends the card part of
-  the session (`DETACHED`, shown as "CARD DETACHED"): the camera goes on, but settings changed
-  from then on are not saved.
+- **USB in MTP or PC Remote mode.** Use either mode under MENU > Setup > USB
+  Connection to start and keep a protected session. The CFW management
+  channel uses MTP.
+- **One-time USB storage export.** On the verified Card CFW QEMU path,
+  connect and disconnect USB in MTP first. If the camera returns to
+  playback, half-press the shutter to return to shooting. Select Auto
+  or Mass Storage and confirm ending the card session with the cable
+  disconnected. Connect USB after the prompt. The camera restores
+  the previous safe USB mode after unplug. Switch off and relaunch
+  emuNAND to start a new protected session.
+- **Format or unexpected export.** Format requires ending the card session
+  before the native Format confirmation. If the card is handed to a
+  computer outside the guarded export flow, the guard stops card writes
+  as soon as it detects the export. A detected loss of ownership ends
+  the session (shown as "CARD DETACHED"). Subsequent setting changes
+  are held for that boot.
 
 The app does not depend on OpenMemories-Tweak. Its root path is the camera's own
 `bootin.elf`: `libb2erootexec.so` posts one OSAL message (queue `0x94020A`, command

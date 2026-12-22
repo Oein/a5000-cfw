@@ -498,10 +498,18 @@ public:
     void commit(App &app) {
         int idx = curItem();
         char raw[24], lab[48];
-        {   // During a guarded session, refuse USB modes that can export the card as a block device.
+        {
             const MenuItem &mi = kMenuItems[idx];
             int eng = (mi.type == MT_ENUM && valSel_ < mi.nOpts) ? mi.opts[valSel_].eng : -1;
-            if (const char *no = menuCardBlock(mi.group, eng, app.model().state().cardSession)) {
+            const int cardSession = app.model().state().cardSession;
+            if (mi.group == 138 && (eng == 0 || eng == 1) && cardSession == CARD_UP) {
+                MenuActionDesc d = { MAK_USB_STORAGE, SYS_USB_STORAGE, eng == 0 ? "auto" : "msc",
+                                     mi.label, "카드 세션을 종료하고 USB로 연결합니다.", mi.group };
+                modal_ = false;
+                startAction(app, d);
+                return;
+            }
+            if (const char *no = menuCardBlock(mi.group, eng, cardSession)) {
                 snprintf(toast_, sizeof toast_, "%s", no);
                 actDesc_.title = mi.label; actModal_ = AMK_TOAST; modal_ = false; dirty_ = true;
                 logf("menu: %s = %d refused: card session (%s)", mi.key, eng, no);
@@ -561,6 +569,12 @@ public:
             dirty_ = true;
             return;
         }
+        if (d.kind == MAK_USB_STORAGE) {
+            confirmSel_ = 0;
+            actModal_ = AMK_CONFIRM;
+            dirty_ = true;
+            return;
+        }
         if (const char *no = menuActionCardBlock(d, cardSession)) {
             snprintf(toast_, sizeof toast_, "%s", no);
             logf("menu-action: %s refused: card session (%s)", d.arg ? d.arg : "?", no);
@@ -606,6 +620,8 @@ public:
                     int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
                     if (actDesc_.kind == MAK_END_CARD_SESSION && r == SA_DONE)
                         snprintf(toast_, sizeof toast_, "%s", "종료 후 포맷을 다시 선택하세요.");
+                    if (actDesc_.kind == MAK_USB_STORAGE && r == SA_DONE)
+                        snprintf(toast_, sizeof toast_, "%s", "USB 케이블을 연결하세요.");
                     actModal_ = AMK_TOAST;
                 } else {
                     actModal_ = AMK_NONE;
@@ -939,7 +955,7 @@ public:
         textL(c, g, GF_UI_27, x0 + 31, top + 43, title, kWhite);
         if (confirm) {
             if (actDesc_.confirm) textL(c, g, GF_UI_24, x0 + 31, top + 80, actDesc_.confirm, kDim);
-            const char *warning = actDesc_.kind == MAK_END_CARD_SESSION
+            const char *warning = (actDesc_.kind == MAK_END_CARD_SESSION || actDesc_.kind == MAK_USB_STORAGE)
                 ? "이후 설정 변경은 카드에 저장되지 않습니다."
                 : "실험 모드에서만 실행됩니다.";
             textL(c, g, GF_UI_20, x0 + 31, top + 108, warning, kAccent);

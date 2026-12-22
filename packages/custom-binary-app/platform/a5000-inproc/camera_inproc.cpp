@@ -817,6 +817,7 @@ public:
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
         storeCheckPoll();
+        pollUsbStorage(eng_);
         // Monitor DISP stores each enabled layout in its own Backup byte.
         const unsigned dispProps[DISP_COUNT] = {
             0x010706DE, 0x010706E2, 0x010706E1, 0x010706DF

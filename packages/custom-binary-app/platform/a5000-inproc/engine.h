@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <signal.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <new>
 #include "uicore/log.h"   // uicore::logf (SdcomClient diagnostics)
@@ -155,11 +156,16 @@ static const unsigned      OSD_ON_BIT = 0x2;
 inline unsigned long find_base(const char *name, unsigned long *endOut = 0) {
     int fd = open("/proc/self/maps", O_RDONLY);
     if (fd < 0) return 0;
+    static pthread_mutex_t mapsLock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mapsLock);
     static char buf[1 << 20];
     int off = 0, r;
     while (off < (int)sizeof buf - 1 && (r = read(fd, buf + off, sizeof buf - 1 - off)) > 0) off += r;
     close(fd);
-    if (off <= 0) return 0;
+    if (off <= 0) {
+        pthread_mutex_unlock(&mapsLock);
+        return 0;
+    }
     buf[off] = 0;
     unsigned long base = 0, end = 0;
     for (char *p = buf; p; ) {
@@ -173,6 +179,7 @@ inline unsigned long find_base(const char *name, unsigned long *endOut = 0) {
         p = nl + 1;
     }
     if (endOut) *endOut = end;
+    pthread_mutex_unlock(&mapsLock);
     return base;
 }
 

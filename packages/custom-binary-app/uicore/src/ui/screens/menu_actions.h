@@ -16,7 +16,8 @@ enum MenuActKind {
     MAK_OPEN_VIEW,        // safe stock view reuse (openView)
     MAK_MODEL_TOGGLE,     // safe stock requestModelExecute toggle (airplane)
     MAK_DESTRUCTIVE,      // gated: confirm modal + EXPERIMENTAL gate required
-    MAK_END_CARD_SESSION  // end card ownership before stock Format can be opened
+    MAK_END_CARD_SESSION, // end card ownership before stock Format can be opened
+    MAK_USB_STORAGE      // end card ownership before a one-time USB storage attachment
 };
 
 struct MenuActionDesc {

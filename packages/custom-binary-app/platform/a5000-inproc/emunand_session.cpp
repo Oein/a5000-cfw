@@ -14,12 +14,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/klog.h>
-#ifdef A5K_DEBUG
 #include "uicore/log.h"
 #include <sys/mman.h>
 #include <poll.h>
 #include <sys/wait.h>
-#endif
 
 namespace a5kinproc {
 
@@ -182,7 +180,6 @@ int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked) {
     return eng->cvpdmGroupWrite(138, value);
 }
 
-#ifdef A5K_DEBUG
 namespace {
 
 // Firmware 1.10 port filter. Its aligned commit instruction and branch
@@ -200,6 +197,7 @@ StartGadget nativeStartGadget;
 StartGadget volatile *startGadgetSlot;
 StartGadget savedStartGadget;
 bool watchingFirstMscOwner;
+bool selectedStorageMode;
 
 typedef int (*SetMediaStatus)(void *, int, int);
 SetMediaStatus nativeSetMediaStatus;
@@ -296,7 +294,7 @@ UsbAttachmentClaim usbClaim = {};
 struct MscAttachment {
     char nonce[17], sequence[9];
     unsigned long long revision;
-    unsigned epoch, mask;
+    unsigned epoch, mask, restoreMode;
     bool armed, started;
 };
 MscAttachment mscAttachment = {};
@@ -493,7 +491,7 @@ bool debugWatchUsbPort(Engine *eng) {
         return false;
     }
     const unsigned long page = target & ~0xfffUL;
-    unsigned code;
+    unsigned code = 0;
     void *stub = MAP_FAILED;
     for (long offset = 0x1000; offset < 0x1000000L && stub == MAP_FAILED; offset += 0x1000) {
         for (int direction = -1; direction <= 1; direction += 2) {
@@ -620,11 +618,12 @@ void debugRemoveMscMediaGate() {
     setMediaStatusSlot = 0;
 }
 
-const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
-                            bool requireAttached) {
+static const char drained[] = "guard drained; USB export disabled";
+
+static const char *prepareUsb(Engine *eng, unsigned mode, unsigned long long expectedRevision,
+                              unsigned epoch, bool claim, UsbGuard *receipt) {
     if (mode != 3 && mode != 4) return "rejected: use safe Backup byte 03 or 04";
-    const unsigned epoch = requireAttached ? debugUsbPortEpoch() : 0;
-    if (requireAttached && !(epoch & 1)) return "rejected: no observed USB attachment";
+    if (epoch && debugUsbPortEpoch() != epoch) return "rejected: USB attachment changed";
     const unsigned long long revision = debugUsbSettingRevision();
     if (revision == ULLONG_MAX || (expectedRevision && expectedRevision != revision))
         return "rejected: USB setting revision changed";
@@ -644,6 +643,7 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
             return "rejected: card changed during save";
         if (!current.dirty && !current.odirty) break;
         if (nowMs() - start >= 5000) return "rejected: pending card writes";
+        uicore::beat();
         usleep(100 * 1000);
     }
     const unsigned savedWrites = current.writes;
@@ -665,15 +665,15 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
         UsbSettingLock lock;
         if (g_usbSettingRevision != revision)
             return "rejected: USB setting revision changed";
-        if (requireAttached && (!usbPortWatching || *usbPortEpoch != epoch))
+        if (epoch && (!usbPortWatching || *usbPortEpoch != epoch))
             return "rejected: USB attachment changed before drain";
         if (!guardCommand(command)) return "rejected: kernel request refused";
     }
     const unsigned long queued = nowMs();
     const char *failure = "rejected: drain or watcher exit unconfirmed";
     while (nowMs() - queued < 5000) {
-        if (requireAttached && debugUsbPortEpoch() != epoch) {
-            failure = "rejected: USB attachment ended during drain";
+        if (epoch && debugUsbPortEpoch() != epoch) {
+            failure = "rejected: USB attachment changed during drain";
             break;
         }
         if (!usbGuard(&current) || !sameOwner(original, current) || strcmp(sequence, current.seq) ||
@@ -688,7 +688,10 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
         if (!strcmp(current.state, "DETACHED") && !strcmp(current.usb, "ready") &&
             !current.dirty && !current.odirty && watcherPid() == pid &&
             kill(pid, 0) < 0 && errno == ESRCH) {
-            if (!requireAttached) return "guard drained; USB export disabled";
+            if (!claim) {
+                if (receipt) *receipt = current;
+                return drained;
+            }
             UsbSettingLock lock;
             if (!usbPortWatching || *usbPortEpoch != epoch || g_usbSettingRevision != revision) {
                 failure = "rejected: USB attachment or setting changed before claim";
@@ -708,6 +711,7 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
             usbClaim.revision = revision;
             return "guard drain claimed; USB export disabled";
         }
+        uicore::beat();
         usleep(100 * 1000);
     }
     snprintf(command, sizeof command, "usb-cancel %s %s", original.nonce, sequence);
@@ -716,40 +720,93 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
     return failure;
 }
 
-const char *debugArmMscStorage(Engine *eng, unsigned mode) {
+#ifdef A5K_DEBUG
+const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long revision,
+                            bool requireAttached) {
+    const unsigned epoch = requireAttached ? debugUsbPortEpoch() : 0;
+    if (requireAttached && !(epoch & 1)) return "rejected: no observed USB attachment";
+    return prepareUsb(eng, mode, revision, epoch, requireAttached, 0);
+}
+#endif
+
+static void cancelUsb(const char *nonce, const char *seq) {
+    char command[48];
+    snprintf(command, sizeof command, "usb-cancel %s %s", nonce, seq);
+    if (!guardCommand(command)) uicore::logf("usb-msc-gate: storage cancellation was not accepted");
+}
+
+static const char armed[] = "armed for next USB attachment";
+
+static const char *armMscStorage(Engine *eng, unsigned mode, bool selectMode) {
     if (mode != 1 && mode != 2) return "rejected: select Auto or Mass Storage";
-    // MTP can load the MSC library without starting its gadget. Require
-    // the start gate to have been installed before any such native owner.
-    if (!watchingFirstMscOwner) return "rejected: native USB storage history unverified";
-    const unsigned epoch = debugUsbPortEpoch();
+    unsigned epoch;
+    unsigned long long revision;
+    {
+        UsbSettingLock lock;
+        if (!watchingFirstMscOwner || !startGadgetSlot || *startGadgetSlot != &denyMscStart)
+            return "rejected: native USB storage history unverified";
+        if (mscAttachment.armed || mscAttachment.started || selectedStorageMode)
+            return "rejected: this process already used a storage hand-off";
+        epoch = usbPortWatching ? *usbPortEpoch : 0;
+        revision = g_usbSettingRevision;
+    }
     if (!epoch || (epoch & 1) || epoch > UINT_MAX - 3)
         return "rejected: no observed disconnected port";
-    const unsigned long long revision = debugUsbSettingRevision();
+    if (revision >= ULLONG_MAX - 1) return "rejected: USB setting revision exhausted";
     const unsigned saved = readUsbMode(eng, 3) ? 3 : 4;
-    const char *prepared = debugUsbPrepare(eng, saved, revision);
-    if (strcmp(prepared, "guard drained; USB export disabled")) return prepared;
+    UsbGuard receipt, guard;
+    const char *prepared = prepareUsb(eng, saved, revision, epoch, false, &receipt);
+    if (prepared != drained) return prepared;
     UsbSettingLock lock;
-    UsbGuard guard;
-    if (!usbGuard(&guard) || strcmp(guard.state, "DETACHED") ||
-        strcmp(guard.usb, "ready") || strcmp(guard.format, "idle"))
-        return "rejected: no clean drain to arm";
-    if (!watchingFirstMscOwner || !usbPortWatching || *usbPortEpoch != epoch ||
-        g_usbSettingRevision != revision) {
-        char command[48];
-        snprintf(command, sizeof command, "usb-cancel %s %s", guard.nonce, guard.seq);
-        guardCommand(command);
+    if (!usbGuard(&guard) || !sameOwner(receipt, guard) || strcmp(receipt.seq, guard.seq) ||
+        strcmp(guard.state, "DETACHED") || strcmp(guard.usb, "ready") || strcmp(guard.format, "idle") ||
+        !watchingFirstMscOwner || !startGadgetSlot || *startGadgetSlot != &denyMscStart ||
+        !usbPortWatching || *usbPortEpoch != epoch || mscAttachment.armed ||
+        mscAttachment.started || selectedStorageMode ||
+        g_usbSettingRevision != revision || !readUsbMode(eng, saved)) {
+        cancelUsb(receipt.nonce, receipt.seq);
         return "rejected: USB attachment, settings or native owner changed while arming";
     }
-    strcpy(mscAttachment.nonce, guard.nonce);
-    strcpy(mscAttachment.sequence, guard.seq);
-    mscAttachment.revision = revision;
+    if (selectMode) {
+        // The card already contains the safe value. Do not perform a Backup
+        // save after this temporary stock menu change.
+        selectedStorageMode = true;
+        mscAttachment.restoreMode = saved;
+        ++g_usbSettingRevision;
+        const int changed = eng->cvpdmGroupWrite(138, mode - 1);
+        if (!changed || !readUsbMode(eng, mode) || *usbPortEpoch != epoch) {
+            cancelUsb(receipt.nonce, receipt.seq);
+            return "rejected: native USB mode selection unconfirmed";
+        }
+    }
+    strcpy(mscAttachment.nonce, receipt.nonce);
+    strcpy(mscAttachment.sequence, receipt.seq);
+    mscAttachment.revision = g_usbSettingRevision;
     mscAttachment.epoch = epoch + 3;  // Next accepted port-0 ON after this OFF.
     mscAttachment.mask = mode == 1 ? 3 : 1;
+    mscAttachment.started = false;
     mscAttachment.armed = true;
-    return "armed for next USB attachment";
+    return armed;
+}
+
+#ifdef A5K_DEBUG
+const char *debugArmMscStorage(Engine *eng, unsigned mode) {
+    return armMscStorage(eng, mode, false);
+}
+#endif
+
+bool requestUsbStorage(Engine *eng, unsigned mode) {
+    const char *result = armMscStorage(eng, mode, true);
+    uicore::logf("usb-storage: %s", result);
+    if (result != armed) pollUsbStorage(eng);
+    return result == armed;
 }
 
 bool debugWatchFirstMscOwner() {
+    {
+        UsbSettingLock lock;
+        if (watchingFirstMscOwner) return true;
+    }
     const unsigned epoch = debugUsbPortEpoch();
     if ((epoch & 1) || find_base("libInfraMscServer.so") || !debugInstallMscStartGate())
         return false;
@@ -760,19 +817,44 @@ bool debugWatchFirstMscOwner() {
     return true;
 }
 
-void debugRevokeMscStorage(bool force) {
+void pollUsbStorage(Engine *eng, bool force) {
     UsbSettingLock lock;
-    if (!mscAttachment.armed) return;
-    const unsigned epoch = usbPortWatching ? *usbPortEpoch : 0;
-    if (!force && g_usbSettingRevision == mscAttachment.revision &&
-        (epoch == mscAttachment.epoch ||
-                   (!mscAttachment.started && epoch == mscAttachment.epoch - 3))) return;
-    char command[48];
-    snprintf(command, sizeof command, "usb-cancel %s %s", mscAttachment.nonce, mscAttachment.sequence);
-    if (!guardCommand(command)) uicore::logf("usb-msc-gate: storage cancellation was not accepted");
-    mscAttachment.armed = false;
+    if (mscAttachment.armed) {
+        const unsigned epoch = usbPortWatching ? *usbPortEpoch : 0;
+        if (!force && g_usbSettingRevision == mscAttachment.revision &&
+            (epoch == mscAttachment.epoch ||
+             (!mscAttachment.started && epoch == mscAttachment.epoch - 3))) return;
+        cancelUsb(mscAttachment.nonce, mscAttachment.sequence);
+        mscAttachment.armed = false;
+    }
+    if (!mscAttachment.restoreMode || !eng) return;
+    if (!readUsbMode(eng, 3) && !readUsbMode(eng, 4)) {
+        eng->cvpdmGroupWrite(138, mscAttachment.restoreMode - 1);
+        if (!readUsbMode(eng, mscAttachment.restoreMode)) return;
+    }
+    mscAttachment.restoreMode = 0;
+    uicore::logf("usb-storage: safe live mode restored");
 }
-#endif
+
+void startUsbStorage(Engine *eng) {
+    if (guardLoaded() && debugWatchUsbPort(eng))
+        uicore::logf("usb-storage: first owner watch %s",
+                     debugWatchFirstMscOwner() ? "active" : "unavailable");
+}
+
+void stopUsbStorage(Engine *eng) {
+    pollUsbStorage(eng, true);
+    {
+        UsbSettingLock lock;
+        // The stock gadget can still finish work after the UI stops.
+        // Keep both gates for the life of this process once a release
+        // hand-off has selected storage.
+        if (selectedStorageMode) return;
+    }
+    debugRemoveMscStartGate();
+    debugRemoveMscMediaGate();
+    debugStopWatchingUsbPort();
+}
 
 const char *sessionStateName(int s) {
     switch (s) {

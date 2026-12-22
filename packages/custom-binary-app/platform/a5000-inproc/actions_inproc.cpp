@@ -299,6 +299,9 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
         }
         case uicore::SYS_END_CARD_SESSION:
             return requestFormatDetach() ? SA_DONE : SA_NOT_AVAILABLE;
+        case uicore::SYS_USB_STORAGE:
+            if (!arg || (strcmp(arg, "auto") && strcmp(arg, "msc"))) return SA_UNSUPPORTED;
+            return requestUsbStorage(eng, !strcmp(arg, "auto") ? 1 : 2) ? SA_DONE : SA_NOT_AVAILABLE;
         case SYS_STOCK_PB: {
             // Menu rows supply group:code. A gallery request appends mode:group:item.
             int g = -1, code = -1, mode = -1, folder = 0, item = 0;

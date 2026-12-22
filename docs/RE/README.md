@@ -142,6 +142,8 @@ The [attachment-bound export trial](<usb/0002. usb-modes-in-emunand-sessions-and
 
 The [first storage owner replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#51-establishing-the-storage-start-gate-before-the-first-owner>) verified export after a watched first MTP connection and refusal of an unobserved prior storage owner.
 
+The release USB Connection menu verified one-time Auto and Mass Storage writes, unplug recovery to MTP, and matching NAND and stored settings on 128 GiB exFAT. [Release menu replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#52-one-time-usb-storage-export-from-the-card-cfw-menu>)
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.

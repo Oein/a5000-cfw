@@ -214,7 +214,7 @@ void *dbgThread(void *arg) {
         usleep(200 * 1000);
         if (__sync_val_compare_and_swap(&debugStop, 0, 0)) break;
         debugRevokeUsbClaim();
-        debugRevokeMscStorage();
+        pollUsbStorage(c->eng);
         int fd = open(kCmd, O_RDWR);
         if (fd < 0) continue;
         char buf[2048];
@@ -246,10 +246,6 @@ void stopDebugChannel() {
     __sync_lock_test_and_set(&debugStop, 1);
     pthread_join(debugThread, 0);
     debugRevokeUsbClaim(true);
-    debugRevokeMscStorage(true);
-    debugRemoveMscStartGate();
-    debugRemoveMscMediaGate();
-    debugStopWatchingUsbPort();
     debugRunning = false;
 }
 } // namespace a5kinproc

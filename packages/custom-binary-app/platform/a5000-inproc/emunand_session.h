@@ -34,21 +34,23 @@ bool stockFormatReady();
 
 class Engine;
 int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked);
+void startUsbStorage(Engine *eng);
+void stopUsbStorage(Engine *eng);
+void pollUsbStorage(Engine *eng, bool force = false);
+bool requestUsbStorage(Engine *eng, unsigned mode);
+
+// Shared with the diagnostic channel.
+bool debugInstallMscMediaGate();
 
 #ifdef A5K_DEBUG
 unsigned long long debugUsbSettingRevision();
 bool debugWatchUsbPort(Engine *eng);
 // Zero before observation. The low bit is the last accepted port-0 VBUS level.
 unsigned debugUsbPortEpoch();
-void debugStopWatchingUsbPort();
 void debugRevokeUsbClaim(bool force = false);
 bool debugInstallMscStartGate();
-void debugRemoveMscStartGate();
-bool debugInstallMscMediaGate();
-void debugRemoveMscMediaGate();
 const char *debugArmMscStorage(Engine *eng, unsigned mode);
 bool debugWatchFirstMscOwner();
-void debugRevokeMscStorage(bool force = false);
 // Diagnostics only. Ends card ownership without authorizing any native export.
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
                             bool requireAttached = false);

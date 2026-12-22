@@ -21,6 +21,7 @@
 #include "uicore/log.h"
 #include "engine.h"
 #include "resync.h"
+#include "emunand_session.h"
 
 #include <pthread.h>
 #include <string.h>
@@ -330,6 +331,7 @@ void *worker(void *) {
         delete app;
         return 0;
     }
+    a5kinproc::startUsbStorage(&eng);
     a5kinproc::startDebugChannel(plat.camera, &eng);           // stub unless built with DEBUG=1
 
     // Own the panel: suppress the stock UI draw (reversible gate 2b). Suppression
@@ -362,6 +364,7 @@ void *worker(void *) {
     // stock UI + input hook (reversibility). Remove the stop file so a freshly
     // injected a5kinproc.so is not immediately torn down by a stale flag.
     a5kinproc::stopDebugChannel();
+    a5kinproc::stopUsbStorage(&eng);
     a5kinproc::handToStock_end();             // force-resume if we quit mid hand-off (restores present state)
     eng.restoreStock();
     if (plat.input) plat.input->shutdown();   // unpatch createEvent hook

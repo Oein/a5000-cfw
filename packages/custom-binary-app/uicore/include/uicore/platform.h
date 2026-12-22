@@ -72,7 +72,8 @@ enum SysAction {
     SYS_STOCK_PB,        // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
                          // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting, 101 = Enlarge).
                          // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
-    SYS_END_CARD_SESSION // request guard detachment before the user separately selects Format
+    SYS_END_CARD_SESSION, // request guard detachment before the user separately selects Format
+    SYS_USB_STORAGE      // end the guarded session and allow one USB storage attachment
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
