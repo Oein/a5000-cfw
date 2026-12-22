@@ -136,6 +136,8 @@ The [single-use drain receipt](<usb/0002. usb-modes-in-emunand-sessions-and-chan
 
 The [native USB start rejection trial](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#48-checked-native-refusal-of-a-storage-gadget-start>) returned the ordinary stock error for Auto and MSC publication and verified subsequent MTP attachment.
 
+The [native USB media rejection trial](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#49-native-media-refusal-before-the-acknowledgement-wait>) rejected writable media before stock acknowledgement wait and preserved a later MTP attachment.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.

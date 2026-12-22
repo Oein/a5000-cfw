@@ -199,12 +199,25 @@ typedef int (*StartGadget)(void *, int, int);
 StartGadget nativeStartGadget;
 StartGadget volatile *startGadgetSlot;
 
+typedef int (*SetMediaStatus)(void *, int, int);
+SetMediaStatus nativeSetMediaStatus;
+SetMediaStatus volatile *setMediaStatusSlot;
+
 int denyMscStart(void *wrapper, int mask, int option) {
     if (mask & 1) {
         uicore::logf("usb-msc-gate: refused native start mask=%d", mask);
         return -EPERM;  // UsbControl sends the normal failed StartGadget completion.
     }
     return nativeStartGadget(wrapper, mask, option);
+}
+
+int denyMscMedia(void *server, int lun, int status) {
+    if (status == 1) {
+        uicore::logf("usb-msc-gate: refused native media activation lun=%d", lun);
+        // The wait routine's native failure result. No pending wait was posted.
+        return 0xffff;
+    }
+    return nativeSetMediaStatus(server, lun, status);
 }
 
 extern "C" const unsigned char a5k_usb_port_stub[], a5k_usb_port_literals[], a5k_usb_port_stub_end[];
@@ -519,6 +532,31 @@ void debugRemoveMscStartGate() {
     if (!startGadgetSlot) return;
     __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, nativeStartGadget);
     startGadgetSlot = 0;
+}
+
+bool debugInstallMscMediaGate() {
+    UsbSettingLock lock;
+    if (setMediaStatusSlot) return true;
+    if (!guardLoaded()) return false;
+    unsigned long end = 0;
+    const unsigned long base = find_base("libInfraMscServer.so", &end);
+    const unsigned long gotOffset = 0x12a60;
+    if (!base || end < base || end - base < gotOffset + sizeof(SetMediaStatus)) return false;
+    static const unsigned char checkedEntry[] = {0x2d, 0xe9, 0xf0, 0x4f, 0x02, 0x2a, 0x83, 0xb0};
+    if (memcmp((const void *)(base + 0x48d0), checkedEntry, sizeof checkedEntry)) return false;
+    SetMediaStatus volatile *slot = (SetMediaStatus volatile *)(base + gotOffset);
+    SetMediaStatus expected = (SetMediaStatus)(base + 0x48d1);
+    nativeSetMediaStatus = expected;
+    if (!__sync_bool_compare_and_swap(slot, expected, &denyMscMedia)) return false;
+    setMediaStatusSlot = slot;
+    return true;
+}
+
+void debugRemoveMscMediaGate() {
+    UsbSettingLock lock;
+    if (!setMediaStatusSlot) return;
+    __sync_bool_compare_and_swap(setMediaStatusSlot, &denyMscMedia, nativeSetMediaStatus);
+    setMediaStatusSlot = 0;
 }
 
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,

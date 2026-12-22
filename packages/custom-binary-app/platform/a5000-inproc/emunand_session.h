@@ -44,6 +44,8 @@ void debugStopWatchingUsbPort();
 void debugRevokeUsbClaim(bool force = false);
 bool debugInstallMscStartGate();
 void debugRemoveMscStartGate();
+bool debugInstallMscMediaGate();
+void debugRemoveMscMediaGate();
 // Diagnostics only. Ends card ownership without authorizing any native export.
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
                             bool requireAttached = false);

@@ -88,7 +88,8 @@ void exec(Ctx *c, char *line) {
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
             "getgroup <group> | apply <item|key> <opt> | readopt <item|key> | "
-            "sysaction <kind> [arg] | usb-revision | usb-watch | usb-port-epoch | usb-msc-gate-test | "
+            "sysaction <kind> [arg] | usb-revision | usb-watch | usb-port-epoch | "
+            "usb-msc-gate-test | usb-msc-media-test | "
             "usb-prepare-test 03|04 [revision] | usb-prepare-attached-test 03|04 [revision] | "
             "avail <group> [v...] | menu <item|key> | help");
     } else if (!strcmp(cmd, "usb-revision") && n == 1) {
@@ -99,6 +100,8 @@ void exec(Ctx *c, char *line) {
         out("usb-port-epoch: %u", debugUsbPortEpoch());
     } else if (!strcmp(cmd, "usb-msc-gate-test") && n == 1) {
         out("usb-msc-gate-test: %s", debugInstallMscStartGate() ? "active" : "unavailable");
+    } else if (!strcmp(cmd, "usb-msc-media-test") && n == 1) {
+        out("usb-msc-media-test: %s", debugInstallMscMediaGate() ? "active" : "unavailable");
     } else if (!strcmp(cmd, "usb-prepare-test") || !strcmp(cmd, "usb-prepare-attached-test")) {
         const bool attached = !strcmp(cmd, "usb-prepare-attached-test");
         unsigned long long revision = 0;
@@ -238,6 +241,7 @@ void stopDebugChannel() {
     pthread_join(debugThread, 0);
     debugRevokeUsbClaim(true);
     debugRemoveMscStartGate();
+    debugRemoveMscMediaGate();
     debugStopWatchingUsbPort();
     debugRunning = false;
 }
