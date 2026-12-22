@@ -116,6 +116,8 @@ The [shared USB Connection policy](<usb/0002. usb-modes-in-emunand-sessions-and-
 
 The [current MTP reattachment replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#39-current-card-cfw-mtp-reattachment-on-128-gib-exfat>) verified two byte-matched JPEG downloads, clean device teardown and guarded NAND integrity on 128 GiB exFAT.
 
+The [USB-drain opener check](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#40-live-opener-check-for-usb-drain>) rejected a live probe and extra open descriptor before accepting a settled 128 GiB exFAT card drain.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)

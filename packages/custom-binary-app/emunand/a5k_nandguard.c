@@ -1113,6 +1113,7 @@ static int disk_alive(void *bd)
 static void *cref_get(void) { void *bd = 0; sds_lock(); if (g_cs == CS_UP && !g_overflow && !g_card_err) { bd = g_sds_bdev; if (bd) g_cref++; } sds_unlock(); return bd; }
 static void cref_put(void)  { sds_lock(); g_cref--; sds_unlock(); }
 static void wkick(void)     { if (g_wtask && ks_wake) ks_wake(g_wtask); }
+static int usb_drain_idle(void *bd);
 
 /* UP -> AWAY: no new card I/O, wait for the in-flight one, put the handle. Process context,
  * neither lock held by the caller. Worker or sdgate_suspend only. DETACHED stays DETACHED. */
@@ -1150,7 +1151,8 @@ static int detach_card(const char *why, int purpose)
         (purpose && (g_cs != CS_UP || !g_sds_bdev || g_req_det || g_susp || g_hold ||
                         g_back_verify || g_vreq || g_card_err || g_bio_timed_out ||
                         g_drop_pending || g_ncardonly || g_mndirty || g_ondirty)) ||
-        (purpose == DRAIN_USB && (g_usb_state != FORMAT_WAITING || g_usb_invalidated || g_omark))) {
+        (purpose == DRAIN_USB && (g_usb_state != FORMAT_WAITING || g_usb_invalidated || g_omark ||
+                                  !usb_drain_idle(g_sds_bdev)))) {
         sds_unlock(); ounlock(); return 0;
     }
     if (purpose) g_req_det = 1;
@@ -1747,6 +1749,14 @@ static volatile int g_bdo, g_bdo_pc, g_bdo_base = -1, g_bdo_said, g_bdo_hi;
 static volatile u32 g_probe_ms;                    /* the ownership checker has the disk open ("probe"), 5 s at most */
 /* openers allowed above the base: the checker's own short read-only open while it says so */
 static int bdo_allow(void) { u32 p = g_probe_ms; return p && now_ms() - p < 5000u ? 1 : 0; }
+/* Check the current opener count under sds_lock, before the drain drops its
+ * handle. The worker's previous sample can predate a new opener. */
+static int usb_drain_idle(void *bd)
+{
+    int base = g_bdo_base;
+    return bd && *(u32 *)bd == g_sds_cfg.dev && base > 0 &&
+           *(volatile int *)((u8 *)bd + 4) == base && !bdo_allow();
+}
 static void bdo_sample(void *bd)
 {
     if (!bd || *(u32 *)bd != g_sds_cfg.dev) { g_bdo = -1; return; }
@@ -2034,7 +2044,8 @@ static int request_usb_detach(const char *b, u32 n)
     if (!__sync_bool_compare_and_swap(&g_drain_owner, DRAIN_NONE, DRAIN_USB)) return -16;
     sds_lock();
     if (g_overflow || g_bio_timed_out) rc = -5;
-    else if (seq <= g_usb_seq || g_cs != CS_UP || g_susp || g_usb_state == FORMAT_READY)
+    else if (seq <= g_usb_seq || g_cs != CS_UP || g_susp || g_usb_state == FORMAT_READY ||
+             !usb_drain_idle(g_sds_bdev))
         rc = -16;
     else {
         g_usb_seq = seq;
