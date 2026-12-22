@@ -120,6 +120,8 @@ The [USB-drain opener check](<usb/0002. usb-modes-in-emunand-sessions-and-channe
 
 The [post-drain block-export trial](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#41-stock-block-export-after-a-terminal-guard-drain>) exercised native Mass Storage and Auto reads and clean unplug after terminal guard release.
 
+The [writable post-drain diagnostic](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#42-writable-stock-block-export-after-a-terminal-drain>) verified scratch-sector writes and restoration in Auto and Mass Storage, plus cold overlay reuse and decoded still capture after Auto.
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
