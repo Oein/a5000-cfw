@@ -1078,12 +1078,15 @@ private:
             rx -= ww + dp(12);
         }
         bool movie = s.movieState != MOVIE_IDLE;
-        if (!movie && s.mediaAbsent) {
+        // Movie mode replaces its remaining time with the same marks (display/0016 s20). A movie
+        // started from a still mode keeps its time: the marks there follow the still rules.
+        const bool cardMarks = !movie || s.modeMark == MODE_MARK_MOVIE;
+        if (cardMarks && s.mediaAbsent) {
             const char *mark = "NO CARD";
             const int w = g.textWidth(GF_OSD_24, mark);
             if (now / 625 % 2 == 0) g.text(c, GF_OSD_24, rx - w, rowCy + 7, mark, rgb(255, 162, 0));
             rx -= w + dp(12);
-        } else if (!movie && (s.mediaMark == MEDIA_MARK_UNAVAILABLE || s.mediaMark == MEDIA_MARK_ERROR)) {
+        } else if (cardMarks && (s.mediaMark == MEDIA_MARK_UNAVAILABLE || s.mediaMark == MEDIA_MARK_ERROR)) {
             // Stock icon variants 2 ("----", e.g. a locked card) and 0 (an unusable card); both blink.
             const char *mark = s.mediaMark == MEDIA_MARK_UNAVAILABLE ? "----" : "CARD ERROR";
             const int w = g.textWidth(GF_OSD_24, mark);

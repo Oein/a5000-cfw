@@ -142,6 +142,43 @@ int main() {
         screen->draw(canvas, app);
         checkLabel(canvas, gfx, GF_OSD_24, x, 48, label, rgb(221, 136, 0), false);
     }
+    // Movie mode shows the same marks in place of its remaining time (display/0016 s20).
+    camera.state.modeMark = MODE_MARK_MOVIE;
+    camera.state.movieState = MOVIE_STANDBY;
+    camera.state.movieRemainSec = -1;
+    for (int mark : {int(MEDIA_MARK_NO_CARD), int(MEDIA_MARK_UNAVAILABLE), int(MEDIA_MARK_ERROR)}) {
+        const char *label = mark == MEDIA_MARK_NO_CARD ? noCard : mark == MEDIA_MARK_UNAVAILABLE ? "----" : "CARD ERROR";
+        const Color color = mark == MEDIA_MARK_NO_CARD ? cardColor : rgb(221, 136, 0);
+        const int x = PANEL_W - 17 - gfx.textWidth(GF_OSD_24, label);
+        camera.state.mediaMark = mark;
+        camera.state.mediaAbsent = mark == MEDIA_MARK_NO_CARD;
+        assert(app.model().refresh());
+        clock.ms -= 625;
+        screen->draw(canvas, app);
+        checkLabel(canvas, gfx, GF_OSD_24, x, 48, label, color, true);
+        clock.ms += 625;
+        screen->draw(canvas, app);
+        checkLabel(canvas, gfx, GF_OSD_24, x, 48, label, color, false);
+    }
+    // A movie recorded from a still mode keeps its time; the still marks do not replace it.
+    camera.state.modeMark = MODE_MARK_NONE;
+    camera.state.movieState = MOVIE_REC;
+    camera.state.movieRemainSec = 600;
+    camera.state.mediaMark = MEDIA_MARK_NONE;
+    camera.state.mediaAbsent = false;
+    assert(app.model().refresh());
+    clock.ms -= 625;
+    screen->draw(canvas, app);
+    Canvas timeOnly;
+    std::memcpy(timeOnly.pixels(), canvas.pixels(), PANEL_W * PANEL_H * 4);
+    camera.state.mediaMark = MEDIA_MARK_UNAVAILABLE;
+    assert(app.model().refresh());
+    screen->draw(canvas, app);
+    assert(!std::memcmp(timeOnly.pixels(), canvas.pixels(), PANEL_W * PANEL_H * 4));
+    clock.ms += 625;
+    camera.state.movieState = MOVIE_IDLE;
+    camera.state.movieRemainSec = -1;
+
     camera.state.mediaMark = MEDIA_MARK_NO_CARD;
     camera.state.mediaAbsent = true;
     assert(app.model().refresh());

@@ -1092,10 +1092,17 @@ public:
             out->shotsRemaining = -1;                                 // no usable card / unread -> hide
         if (out->modeMark != MODE_MARK_MOVIE) {
             // The stock media checks come before the count (display/0016 s19).
-            out->mediaMark = readMediaMark(shotsRead ? shotsOk : -1);
+            out->mediaMark = readMediaMark(shotsRead ? shotsOk : -1, false);
             if (out->mediaMark != MEDIA_MARK_NONE) out->shotsRemaining = -1;
-            out->mediaAbsent = out->mediaMark == MEDIA_MARK_NO_CARD;
+        } else {
+            // ACT_LabelMovieRemain (0x2A827C) shows the same three images in place of the time;
+            // a remaining time of -1 selects "----" (display/0016 s20).
+            int left = 0;
+            const int timeOk = !eng_->readModelParam("@M0D4", 35, 0x303, &left) ? -1 : left == -1 ? 0 : 1;
+            out->mediaMark = readMediaMark(timeOk, true);
+            if (out->mediaMark != MEDIA_MARK_NONE) out->movieRemainSec = -1;
         }
+        out->mediaAbsent = out->mediaMark == MEDIA_MARK_NO_CARD;
         out->flashMark = readFlashMark(rec);
         readMarks(rec, gotMode ? modeD : -1, out);
         out->capturing = a5kinproc::stillCapturing(eng_);
@@ -1568,7 +1575,9 @@ public:
 
     // ACT_LabelStillRemain (viewUnified2 0x2AA044) precedence, display/0016 s8 and s19. Returns
     // MEDIA_MARK_NONE when the counter may show (or, like the stock label, when a status is unread).
-    int readMediaMark(int shotsOk) {
+    // countOk: 1 = the count or time is valid, 0 = it is not (shows "----"), -1 = unread.
+    // The movie label (0x2A827C) hides itself with a present card whose time query fails.
+    int readMediaMark(int countOk, bool movie) {
         unsigned char preference[4] = {};
         int primary = 0, fallback = 0;
         if (storeRead(0x01070A45, preference) && preference[0] <= 1) {
@@ -1580,6 +1589,7 @@ public:
             if (!eng_->readModelBoolIn("@M00A", 64, 0x12000001, fallback, 0x40, &present)) return MEDIA_MARK_NONE;
             return present ? MEDIA_MARK_UNAVAILABLE : MEDIA_MARK_NO_CARD;      // variants 2 and 3
         }
+        if (movie && countOk < 0) return MEDIA_MARK_NONE;
         int medium = 0;                                    // @M096 3 / 0x105, 0 when unread (0x2A9CD4)
         eng_->readModelParamIn("@M096", 3, 0x12000001, primary, 0x105, &medium);
         const int locked = eng_->cautionFlag(22, 238 + medium);                 // set for a locked card
@@ -1589,7 +1599,7 @@ public:
             case 0: return MEDIA_MARK_ERROR;               // variant 0, an unusable card
             case 1: return MEDIA_MARK_UNAVAILABLE;
         }
-        return shotsOk < 0 || shotsOk == 1 ? MEDIA_MARK_NONE : MEDIA_MARK_UNAVAILABLE;   // unread: keep blank
+        return countOk < 0 || countOk == 1 ? MEDIA_MARK_NONE : MEDIA_MARK_UNAVAILABLE;   // unread: keep blank
     }
 
     // 0x2A9A44: groups 83, 84 and 80 of the media model give 0, 1 or 2 (2 = count the shots).
