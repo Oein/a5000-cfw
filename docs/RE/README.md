@@ -144,6 +144,8 @@ The [first storage owner replay](<usb/0002. usb-modes-in-emunand-sessions-and-ch
 
 The release USB Connection menu verified one-time Auto and Mass Storage writes, unplug recovery to MTP, and matching NAND and stored settings on 128 GiB exFAT. [Release menu replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#52-one-time-usb-storage-export-from-the-card-cfw-menu>)
 
+Abrupt stops before cable attach and during an active release export recovered to a fresh guarded session, verified native capture and MTP, and preserved the guarded NAND digests. [USB interruption replays](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#53-abrupt-stop-before-and-during-the-release-usb-export>)
+
 The [mounted-write interruption replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#410-interruption-during-a-mounted-overlay-write>) recovered the written prefix, decoded the additional media pairs, and verified guarded NAND integrity.
 
 The [current release replay](<boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#current-release-replay-with-a-known-write-prefix>) verified the exact recovered bytes, native capture, and guarded NAND integrity.
