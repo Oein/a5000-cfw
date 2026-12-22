@@ -44,6 +44,15 @@ proves the behavior described for that configuration.
 
 ### Card CFW
 
+The first camera check for Card CFW is the stock NOHOT probe.
+It checks the result of an ordinary lever cycle on Sony's
+bootloader with the guard absent. QEMU verifies the hook,
+suspend state and modeled cold wake. The camera outcome requires
+a separate owner-approved test. The bounded guarded lever trial
+described in the acceptance plan follows a passing stock
+probe. [Stock NOHOT probe](RE/boot/0026.%20emunand-nohot-probe-detach-timing-power-cut.md#24-operator-procedure-for-the-camera-not-run)
+· [Guarded lever trial](RE/boot/0025.%20emunand-no-hot-resume-after-guarded-session.md#smallest-safest-real-device-check-for-the-operator-to-decide--not-run)
+
 | Area | Checks | Verified | Open |
 | --- | --- | --- | --- |
 | SD launcher | 5/6 | Packaged launch, guarded FAT32 SDHC and exFAT SDXC startup, guard failure handling, settings resync, cold relaunch. The 8 GiB and 32 GiB FAT32 replays verified still capture and cold reentry. The 8 GiB fragmented settings image was refused. [8 GiB replay](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture) · [32 GiB replay](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture). The packaged 128 GiB exFAT profile also passed capture and cold reentry. [128 GiB replay](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture). A fresh fixture also passed native image DB creation, automatic completion of pending resync and capture after cold boot of the repaired card. [Recovery replay](RE/boot/0029.%20card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue) | Full launcher and media compatibility matrix |

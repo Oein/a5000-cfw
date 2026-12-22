@@ -23,6 +23,8 @@ The current Card CFW restored all 50 confirmed menu values after a cold boot and
 
 Individual Flash Mode, DRO and Self-Portrait changes matched stock through cold restore. The CFW also reproduced all three disabled rows during Multi Frame NR without changing the saved values. [Isolated settings tests](<0014. settings-persistence-sweep-guarded-session.md#isolated-flash-mode-dro-and-self-portrait-settings>)
 
+The ILCE-5000 ISO picker now matches the native 24 choices, including wrap between ISO AUTO and ISO 16000. [ISO choices and regression](<0014. settings-persistence-sweep-guarded-session.md#model-specific-iso-choices>)
+
 ## Open Items
 - The actual ABT_set_state argument sequence on entering tab 4 (on-device observation)
 - The numeric cmd of `requestModelExecute` inside each action view*.so (only needed for direct engine calls; unnecessary if we "openView the stock view")

@@ -1436,6 +1436,12 @@ public:
         if (mi.type != MT_ENUM || opt >= mi.nOpts) return AV_UNKNOWN;
         if (mi.route == MR_PB) return AV_OK;   // stock playback list: the stock menu offers every button
         int v = mi.opts[opt].eng;
+        if (v == 34 && isKey(item, "iso")) {
+            // The ILCE-5000's Type09 picker omits Multi Frame NR, even
+            // when the shared stock Element accepts that raw value.
+            unsigned char model[4];
+            if (storeRead(0x01070316, model) && model[0] == 0x17) return AV_HIDDEN;
+        }
         if (v == 0 && isKey(item, "display-rotation")) {
             // CautionConfig's PlaybackDisplay node omits Auto for these model types.
             unsigned char model[4];

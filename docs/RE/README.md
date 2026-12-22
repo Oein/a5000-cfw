@@ -156,6 +156,8 @@ The current Card CFW settings sweep retained 50 confirmed options in the instrum
 
 The current Card CFW matched stock Flash Mode, DRO and Self-Portrait writes and cold recall. A reversible ISO control reproduced the three unavailable rows from the bulk sweep. [Isolated settings tests](<menu/0014. settings-persistence-sweep-guarded-session.md#isolated-flash-mode-dro-and-self-portrait-settings>)
 
+The ILCE-5000 ISO picker matches the native 24 choices. Physical navigation and the direct apply path were verified independently. [Model-specific ISO choices](<menu/0014. settings-persistence-sweep-guarded-session.md#model-specific-iso-choices>)
+
 The current Card CFW and stock restored Wide and Left after cold boot, with matching Panorama option writes and guarded NAND integrity. [Paired S05/S06 recall](<shooting/0005. sweep-panorama-screen.md#current-release-panorama-size-and-direction-cold-recall>)
 
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
