@@ -1,3 +1,128 @@
+# HANDOFF — 2026-12-22 (UTC)
+
+The owner requested this handoff and cleared the active goal. Emulator work is
+paused here. This session used disposable QEMU images only. The real camera was
+untouched. At handoff there were no QEMU or Gradle processes running. The last
+verified code commit is `b0eb37a`, pushed to `origin/main`. One unfinished,
+uncommitted C change is described below.
+
+The acceptance references are [README.md](README.md),
+[the verification matrix](docs/verification.md), and
+[the progress SVG](docs/assets/re-progress.svg). The overall estimates remain
+Track B 85%, Card CFW 98%, and im.elf-free replacement 99%. These estimates and
+the individual feature counts have different scopes. Full emulator acceptance
+remains open. Keep real-camera experiments deferred. Use the HDD for sparse card
+and NAND images and the home directory for small-file builds and SDK caches.
+
+## Verified since the previous handoff
+
+- **Card CFW startup and capture.** Verified 8 GiB and 32 GiB FAT32 and 128 GiB
+  exFAT, in addition to the existing 64 GiB exFAT result. The fragmented 8 GiB
+  FAT32 settings image was refused. At 128 GiB, native catalogue repair and
+  guarded cold reentry worked. Physical New Folder and File Number Reset
+  produced two new folders and restarted numbering at `_DSC0001`. See
+  [Card CFW acceptance](<docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md>).
+- **emuNAND interruption recovery.** The 128 GiB exFAT return-flush cut left
+  `A5KFLUSH` and changed only two FAT sectors. Cold launch refused without
+  modifying the marked extent. Explicit re-enrollment, two decoded JPEG/ARW
+  pairs, exFAT checks and NOHOT shutdown passed with matching guarded NAND.
+  The synchronized first-enrollment cut left a written FAT boot sector and
+  an empty header. The same card completed enrollment on cold boot and produced
+  two decoded pairs. The first rehearsal had a pre-admission NAND digest
+  change and is excluded from the integrity pass.
+  [Interruption reports, sections 4.7–4.8](<docs/RE/boot/0026. emunand-nohot-probe-detach-timing-power-cut.md>).
+- **Damaged overlay header safety.** The former launcher treated a damaged
+  magic byte as a blank header and overwrote the settings image. `b0eb37a`
+  limits automatic enrollment to an entirely zero eight-sector header area.
+  The fixed ARM package rejected the damaged header before guard admission and
+  preserved the full overlay extent, NAND and media. A blank-header control
+  enrolled normally. A separate clone recovered with explicit
+  `A5K_REENROLL=1` and preserved the guard-up NAND digest through suspension
+  and quit. The host regression covers six cases.
+  [Header fix and native refusal](<docs/RE/boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#49-damaged-nonempty-header-requires-explicit-recovery>).
+- **Mounted overlay write cut.** A 3 MiB scratch write on guarded 128 GiB
+  exFAT was stopped at 1,024 bytes. The marker stayed clear, the cut NAND
+  matched the guard-up digest, and the media manifest was identical. The
+  inner FAT had one copy and its read-only checker showed the same existing
+  volume-label warning as the control. Cold stock had no scratch file in
+  physical `/setting`; the guarded `enroll=0` relaunch recovered the
+  1,024-byte file. Two subsequent JPEG/ARW pairs were present at complete
+  native sizes after suspension and the relaunch NAND digest matched through
+  quit. Strict offline decoding of these two pairs and the formal report
+  remain pending. Evidence is in
+  `state/recovery/card-cfw-exfat-mounted-write-cut.2g2cx8/`.
+- **Shooting HUD.** The replacement displays native typed temperature and
+  database caution inputs in all four DISP modes. A virtual thermistor cycle
+  exercised real stock and replacement warning and recovery. Typed database
+  fixtures verified the model medium input, numeric statuses and six boolean
+  flags. An actual catalogue fault has yet to raise the caution naturally.
+  [Shooting marks](<docs/RE/display/0016. stock-shooting-marks-inventory.md>).
+- **Wireless and Android.** Stock and Card CFW joined an isolated open AP
+  and delivered matching decoded 1920 × 1080 JPEG pixels and JPEG scan bytes
+  to a virtual TV. Both sent Stop. Delivery of a second distinct photo in
+  the same session remains open. The card's AP registry flag and profile
+  metadata survived cold boot, while the test SSID was missing from the
+  separate Android supplicant state. Temporary RAM mounting did not restore
+  the complete cold path. Built-in Application Management completed the
+  round trip to shooting and the CFW menu. The preinstalled ILCE Remote
+  app returned to the application list, then both paths hit the native
+  ScalarDaemon disconnection timeout on exit to shooting. The stock default
+  scheduler reproduced it. The current Android APK built with API 10
+  compatibility checks after fixing minor API parsing in `b5551ff`. An
+  ordinary package-manager trial did not confirm installation of the new APK.
+  [Wireless report](<docs/RE/connectivity/0006. native-open-ap-registration-and-discovery.md>),
+  [Android report](<docs/RE/menu/0016. android-application-list-and-camera-return.md>).
+- **Replacement USB.** Disconnected native provider, worker and callback
+  lifecycle passed. The loopback scratch case read identity and storage
+  information and listed built-in objects. The stock control downloaded
+  a native JPEG byte-for-byte. Guarded replacement SD return passed the
+  native `0x23` transport predicate, with PTP initialization and SICD
+  data/event descriptors still pending. NAND and seeded media matched.
+  Protected Auto and Mass Storage export and complete attached teardown
+  remain open. [USB report](<docs/RE/usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md>).
+- **Movie and imaging.** Native 60i AVCHD saved and decoded in the paired
+  control. Stock 24p FH still wrote an empty clip. The default-scheduler
+  comparison reproduced late delivery through the native source dispatcher
+  before the codec deadline in 24p. HDR reached a populated reference
+  buffer while native statistics stayed zero. Full native HDR blending,
+  scene-derived still effects, flash illumination, and recovery of published
+  partial movies remain open. [Movie report](<docs/RE/movie/0003. record-dataflow-and-playback-paths.md>).
+
+## Pending and resume points
+
+1. **Uncommitted replacement 128 GiB draft.** Only
+   `packages/custom-binary-app/emunand/tools/a5kstore.c` is changed. The
+   draft recognizes the existing 64 GiB and packaged 128 GiB pre-enrolled
+   exFAT geometries and adds a `--layout` output to
+   `exfat-fixture-nonce`. It has yet to be compiled or exercised.
+   `packages/custom-firmware/scripts/continue-replacement.sh` still uses
+   the 64 GiB fixture LBAs. Resume by checking the draft, wiring and validating
+   the exact layout receipt, and running both known layouts and a malformed
+   control. Keep the host's local-QEMU admission check, the two strict extent
+   reads, safe saved USB mode, and unchanged guard-up NAND. Replacement
+   128 GiB [stage and continuation](packages/custom-firmware/scripts/stage-replacement.py)
+   are unverified. The old geometry is `43008 / 1222912`; the packaged
+   128 GiB geometry is `44032 / 1223936`.
+2. Audit and report the mounted-write replay above before deleting its
+   disposable card image. Also finish recording the explicit re-enrollment
+   control in `state/recovery/card-cfw-explicit-enrollment-after-header-fault.JtJvSB/`.
+   Keep receipts and remove stopped disposable image copies after verification.
+3. Use the matrix as the work list for the 101-item integrated comparison,
+   remaining settings and interruption coverage, Guarded HOT, USB transport
+   and ownership, and movie/imaging parity. Do not count fixture preflight,
+   a menu opening, or a scratch-only success as a release pass.
+
+Evidence paths above are relative to `packages/emulator/` and refer to
+local workspace files. Preserve only reviewed summaries in git. A rehearsal
+staged an app diagnostic under the stock guest's NAND-backed `/tmp` and
+changed the disposable NAND image on quit. The clean app replay staged no
+diagnostic and preserved NAND. Verify the mount table before staging into
+guest RAM. Keep temporary APK and native build output on the home volume.
+No Sony binaries, images, captures, packet traces or credentials belong in
+this handoff or its commit.
+
+---
+
 # HANDOFF — 2026-12-20, second
 
 The owner asked for this update and for a stop. No VM, build or agent of this
