@@ -7,6 +7,14 @@
 // id 267 (Int, apertureX100: f/1.8 -> 180). OpenCamera 0x1000 / any state-changing message is
 // NEVER sent: the stock shooting screen already has the camera open. Brick-safety (CLAUDE.md §1): disconnect() is called from the crash
 // handler; object sizes are statically checked.
+//
+// Leaving app mode: ScalarDaemon will not leave app mode while a client is still connected.
+// It enters state 8 (GetSystemState param 69 = 4), waits 10 s for every client to disconnect
+// and then abort()s im.elf (docs/RE/sdcom/0004, "ABT_WORKER abort when leaving app mode").
+// So every read first polls 0x0009 and disconnects at 69 = 4; the core then retries
+// connect() (-5 or -1) until app mode returns. Polling, not the 0x000A event: in the
+// emulator a client subscribed to 0x000A that disconnected in state 8 hung the exit (black
+// screen, no disconnect reply), while a polling client exited cleanly.
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include <stdlib.h>
@@ -67,6 +75,9 @@ public:
         int rc = ipc_->connect(SCALARDAEMON_QUEUE, SDCOM_COMPONENT);
         connected_ = (rc == 0);
         logf("camera: connect = %d%s", rc, rc == -5 ? " (not app mode)" : "");
+        // libsdcom marks the session open whenever the daemon answers, even with a refusal
+        // (-1 while app mode is ending); every later connect() would then fail with -11.
+        if (rc != 0) ipc_->disconnect();
         return connected_;
     }
     void disconnect() {
@@ -77,7 +88,7 @@ public:
     bool dryrun() const { return dryrun_; }
 
     int readInfo(int *ids, int *vals, int max) {
-        if (!connected_) return 0;
+        if (!connected_ || leavingAppMode()) return 0;
         int n = getInts(0x000d, ids, vals, max);
         if (n < 0) n = 0;
         int m = getInts(0x0009, ids + n, vals + n, max - n);
@@ -89,7 +100,7 @@ public:
     // raw = F*100, 0 = unknown -> OSD hides F). Shutter (id 268) is an IntArray [num,den]
     // and is not read yet (follow-up). Settings (has[]) are left untouched.
     bool readState(CameraState *o) {
-        if (!connected_ || !o) return false;
+        if (!connected_ || !o || leavingAppMode()) return false;
         enum { MAXP = 256, ID_APERTURE = 267 };
         int ids[MAXP], vals[MAXP];
         int n = getInts(0x1002, ids, vals, MAXP);
@@ -101,6 +112,20 @@ public:
     }
 
 private:
+    // GetSystemState 0x0009: 69 = 4 means the daemon waits for its clients to disconnect.
+    bool leavingAppMode() {
+        enum { MAXP = 8, P_SYSTEM_STATE = 69, SYS_WAITING_DISCONNECTION = 4 };
+        int ids[MAXP], vals[MAXP];
+        int n = getInts(0x0009, ids, vals, MAXP);
+        for (int i = 0; i < n; i++)
+            if (ids[i] == P_SYSTEM_STATE && vals[i] == SYS_WAITING_DISCONNECTION) {
+                logf("camera: daemon leaving app mode (0x0009 69=4)");
+                disconnect();
+                return true;
+            }
+        return false;
+    }
+
     int getInts(unsigned msgId, int *ids, int *vals, int max) {
         unsigned tx = 0; ipc_->createNewTransactionId(&tx);
         SDComMsg *msg = SDComMsgUtil::createNewMessage(SCALARDAEMON_QUEUE, SDCOM_MSG_REQUEST, tx);

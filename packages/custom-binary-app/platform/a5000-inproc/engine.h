@@ -841,6 +841,12 @@ public:
         if (rep) freeMsg(rep, false);
         freeMsg(msg, false);
         uicore::logf("sdcom: sendSync 0x%04x param %d=%d -> rc=%d", SD_MSG_SETPARAMS, paramId, value, rc);
+        // Connect-per-request: never stay registered with ScalarDaemon between requests.
+        // A registered client that does not disconnect when the daemon leaves app mode
+        // (event 0x000A, param 69 = 4) makes onA2DRequested wait 10 s and then abort()
+        // im.elf (docs/RE/sdcom/0004, "ABT_WORKER abort when leaving app mode").
+        disconnect();
+        uicore::logf("sdcom: disconnected after request");
         return rc == 0 ? SR_OK : SR_REJECT;
     }
 
@@ -875,6 +881,12 @@ private:
              rc == -5 ? " (not app mode)" : "");
         connected_ = (rc == 0);
         if (connected_) installCrashGuard();
+        else {
+            // libsdcom keeps the session open when the daemon answers with a refusal (-1
+            // while app mode is ending); reset it, or every later connect returns -11.
+            typedef int (*dfn)(void *);
+            ((dfn)((base_ + OFF_sd_disconnect) | 1))(ipc_);
+        }
         return connected_;
     }
     unsigned nextTx() {
