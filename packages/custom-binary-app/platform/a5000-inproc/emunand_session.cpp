@@ -195,6 +195,18 @@ unsigned long usbPortTarget;
 volatile unsigned *usbPortEpoch;
 bool usbPortWatching;
 
+typedef int (*StartGadget)(void *, int, int);
+StartGadget nativeStartGadget;
+StartGadget volatile *startGadgetSlot;
+
+int denyMscStart(void *wrapper, int mask, int option) {
+    if (mask & 1) {
+        uicore::logf("usb-msc-gate: refused native start mask=%d", mask);
+        return -EPERM;  // UsbControl sends the normal failed StartGadget completion.
+    }
+    return nativeStartGadget(wrapper, mask, option);
+}
+
 extern "C" const unsigned char a5k_usb_port_stub[], a5k_usb_port_literals[], a5k_usb_port_stub_end[];
 asm(
     ".pushsection .rodata.a5k_usb_port, \"a\"\n"
@@ -482,6 +494,31 @@ void debugRevokeUsbClaim(bool force) {
     if (!guardCommand(usbClaim.cancel))
         uicore::logf("usb-prepare: claim cancellation was not accepted");
     usbClaim.cancel[0] = '\0';
+}
+
+bool debugInstallMscStartGate() {
+    UsbSettingLock lock;
+    if (startGadgetSlot) return true;
+    if (!guardLoaded()) return false;
+    unsigned long end = 0;
+    const unsigned long base = find_base("libUsbControl.so", &end);
+    const unsigned long gotOffset = 0x1e6e8;
+    if (!base || end < base || end - base < gotOffset + sizeof(StartGadget)) return false;
+    static const unsigned char checkedCall[] = {0xf7, 0xf7, 0x76, 0xee, 0x00, 0x28, 0x14, 0xbf};
+    if (memcmp((const void *)(base + 0x11cca), checkedCall, sizeof checkedCall)) return false;
+    StartGadget volatile *slot = (StartGadget volatile *)(base + gotOffset);
+    StartGadget expected = (StartGadget)(base + 0x129ed);
+    nativeStartGadget = expected;
+    if (!__sync_bool_compare_and_swap(slot, expected, &denyMscStart)) return false;
+    startGadgetSlot = slot;
+    return true;
+}
+
+void debugRemoveMscStartGate() {
+    UsbSettingLock lock;
+    if (!startGadgetSlot) return;
+    __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, nativeStartGadget);
+    startGadgetSlot = 0;
 }
 
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
