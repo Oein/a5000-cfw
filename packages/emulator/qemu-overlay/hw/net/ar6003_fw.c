@@ -779,7 +779,14 @@ static void ar6003_ap_commit(AR6003State *s, int vif, const uint8_t *p,
                              uint32_t len)
 {
     AR6003Vif *v = &s->vif[vif];
-    uint8_t ev[22];
+    /*
+     * Own-BSS CONNECT: 16-byte union + three u16 IE lengths (all 0) +
+     * assoc_info[1], i.e. sizeof(struct wmi_connect_event) with 16-bit
+     * lengths = 23.  ath6kl_wmi_control_rx @0x14eec drops a CONNECT with
+     * fw capability bit 16 unless len > 0x16, so a 22-byte event never
+     * reaches ath6kl_connect_ap_mode_bss @0xce6c (netif_carrier_on).
+     */
+    uint8_t ev[23];
 
     if (len < 53) {
         return;
@@ -1143,9 +1150,15 @@ static void ar6003_wmi_cmd(AR6003State *s, const uint8_t *p, uint32_t len)
         }
         break;
     case WMI_AP_SET_MLME_CMDID:
-        /* deauth / disassoc of the virtual client */
-        if (len >= 9 && s->vif[vif].client_joined &&
-            !memcmp(p, s->client_mac, 6)) {
+        /*
+         * deauth / disassoc of the virtual client.  Layout: mac[6],
+         * u16 reason, u8 cmd (ath6kl_wmi_ap_set_mlme @0x14330).  cmd 2/3 =
+         * disassoc / deauth (ath6kl_del_station @0x5c58 sends 3); 4/5 =
+         * authorize / unauthorize the port (ath6kl_change_station @0x5be8),
+         * which hostapd sends around the 4-way handshake: not a disconnect.
+         */
+        if (len >= 9 && (p[8] == 2 || p[8] == 3) &&
+            s->vif[vif].client_joined && !memcmp(p, s->client_mac, 6)) {
             s->vif[vif].client_joined = false;
             ar6003_disconnect_evt(s, vif, s->client_mac, 4, lduw_le_p(p + 6));
         }

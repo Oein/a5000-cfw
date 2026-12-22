@@ -32,7 +32,7 @@
 
 ## Open items
 - ~~getEvent/liveview bytes~~: captured on the Smart Remote Embedded path ([0008](<0008. smart-remote-camera-api-and-pc-remote-ptp.md>)). Remaining: the native orb-server path at runtime (which stock feature raises SID 361/373 through WebApiLauncher.sh) and an EVT/CMD/CMP capture on 127.0.0.1:60884 and :10000 localloopback (static layout in 0008 §4).
-- ar6003 QEMU model: the own-BSS WMI CONNECT event must be at least 23 bytes so ath1 gets carrier; until then host-side Wi-Fi clients of the camera's AP (Smart Remote, Send to Smartphone) cannot be tested in the emulator (0008 §5).
+- ~~ar6003 own-BSS CONNECT~~: fixed (0008 §10) together with a second defect (AP_SET_MLME authorize/unauthorize was treated as deauth). A host-namespace station now joins the camera's AP with WPA2 and DHCP and reaches Smart Remote (:8080, liveview) and Send to Smartphone (:64321). Remaining: the first-attempt "Cannot find access point" in View on TV.
 - Smart Remote Embedded: why Get/SetExposureCompensation and getShutterSpeed return 403, and the NwFatalErrorState after stopRecMode (0008 §2).
 - The wire protocol for "send to smartphone" image transfer (DLNA pull or Sony-specific push) — real device/phone-app capture.
 - The numeric values of the ABT `ANDROID_*` cmds and the production call sequence (`menu/0003` unresolved).
