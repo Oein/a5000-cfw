@@ -44,6 +44,8 @@ proves the behavior described for that configuration.
 
 ### Card CFW
 
+[Remote testing](../packages/tools/scripts/REMOTE_TEST.md) covers authenticated USB status on the host and QEMU panel snapshots and button input.
+
 The first camera check for Card CFW is the stock NOHOT probe.
 It checks the result of an ordinary lever cycle on Sony's
 bootloader with the guard absent. QEMU verifies the hook,

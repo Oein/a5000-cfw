@@ -116,6 +116,8 @@ The [current NOHOT probe replay](<boot/0026. emunand-nohot-probe-detach-timing-p
 
 The [shared USB Connection policy](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#38-shared-usb-connection-write-policy-under-the-guard>) refused Auto and Mass Storage through the guarded settings adapter and preserved the verified PC Remote path.
 
+The remote smoke test verified authenticated MTP status and launched the CFW menu with a QEMU button event and panel snapshot. [Remote status and panel smoke](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#remote-status-and-panel-smoke-test>)
+
 The [current MTP reattachment replay](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#39-current-card-cfw-mtp-reattachment-on-128-gib-exfat>) verified two byte-matched JPEG downloads, clean device teardown and guarded NAND integrity on 128 GiB exFAT.
 
 The [USB-drain opener check](<usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#40-live-opener-check-for-usb-drain>) rejected a live probe and extra open descriptor before accepting a settled 128 GiB exFAT card drain.

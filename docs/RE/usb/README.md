@@ -9,3 +9,6 @@
 
 The [disconnected UsbControl Exit probe](<0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#35-native-usbcontrol-exit-with-no-cable>) observed the original worker and live USB descriptors after the native Exit entry returned.
 The [worker receiver replay](<0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#36-native-usbcontrol-worker-and-manager-release-with-no-cable>) completed worker exit, unregistered the two control callbacks and removed managers 150 and 33 after native Suspend closed the descriptors.
+
+The remote smoke test verified authenticated USB status and QEMU panel
+snapshots with button input. [Remote status and panel smoke](<0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#remote-status-and-panel-smoke-test>)

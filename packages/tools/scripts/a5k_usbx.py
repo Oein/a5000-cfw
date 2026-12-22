@@ -91,6 +91,9 @@ class A5kuCable:
             pass
         self.s.close()
 
+    def close(self):
+        self._unplug()
+
     def _wait_and_enumerate(self, until):
         while time.time() < until:
             with self.cv:
@@ -188,11 +191,16 @@ class A5kuCable:
 
 
 class PyusbCable:
-    def __init__(self):
+    def __init__(self, *, bus=None, address=None, product=None):
         import usb.core
         import usb.util
-        dev = usb.core.find(idVendor=SONY_VID, custom_match=lambda d: any(
-            i.bInterfaceClass == 6 for c in d for i in c))
+        def matches(dev):
+            return ((bus is None or (dev.bus, dev.address) == (bus, address))
+                    and (product is None or dev.idProduct == product)
+                    and any(interface.bInterfaceClass == 6
+                            for config in dev for interface in config))
+
+        dev = usb.core.find(idVendor=SONY_VID, custom_match=matches)
         if dev is None:
             raise SystemExit('no Sony camera in MTP/PTP mode found')
         try:
@@ -204,6 +212,10 @@ class PyusbCable:
         self.dev, self.vid, self.pid, self.if_class = dev, dev.idVendor, dev.idProduct, 6
         self.ep_out = usb.util.find_descriptor(intf, custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT and e.bmAttributes & 3 == 2).bEndpointAddress
         self.ep_in = usb.util.find_descriptor(intf, custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN and e.bmAttributes & 3 == 2).bEndpointAddress
+
+    def close(self):
+        import usb.util
+        usb.util.dispose_resources(self.dev)
 
     def write(self, data):
         self.dev.write(self.ep_out, data, 30000)
