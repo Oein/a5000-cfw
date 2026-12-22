@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <sys/klog.h>
 #ifdef A5K_DEBUG
+#include "uicore/log.h"
+#include <sys/mman.h>
 #include <poll.h>
 #include <sys/wait.h>
 #endif
@@ -183,6 +185,70 @@ int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked) {
 #ifdef A5K_DEBUG
 namespace {
 
+// Firmware 1.10 port filter. Its aligned commit instruction and branch
+// are replaced together with one Thumb-2 branch. The copied stub performs
+// the native store, and only observes accepted port-0 VBUS edges.
+const unsigned long usbPortCommit = 0x9d2704;
+const unsigned long usbPortResume = 0x9d2716;
+const unsigned portCommitCode = 0xe006606b;
+unsigned long usbPortTarget;
+volatile unsigned *usbPortEpoch;
+bool usbPortWatching;
+
+extern "C" const unsigned char a5k_usb_port_stub[], a5k_usb_port_literals[], a5k_usb_port_stub_end[];
+asm(
+    ".pushsection .rodata.a5k_usb_port, \"a\"\n"
+    ".thumb\n"
+    ".balign 4\n"
+    ".global a5k_usb_port_stub, a5k_usb_port_literals, a5k_usb_port_stub_end\n"
+    ".hidden a5k_usb_port_stub, a5k_usb_port_literals, a5k_usb_port_stub_end\n"
+    "a5k_usb_port_stub:\n"
+    "str r3, [r5, #4]\n"
+    "push.w {r0, r1, r12}\n"
+    "mrs r12, APSR\n"
+    "cmp r8, #0\n"
+    "bne 1f\n"
+    "movw r0, #0x400a\n"
+    "movt r0, #0xa\n"
+    "cmp r9, r0\n"
+    "beq 2f\n"
+    "adds r0, #1\n"
+    "cmp r9, r0\n"
+    "bne 1f\n"
+    "2: ldr r0, 3f\n"
+    "ldr r1, [r0]\n"
+    "bic r1, r1, #1\n"
+    "adds r1, #2\n"
+    "orr r1, r1, r3\n"
+    "dmb ish\n"
+    "str r1, [r0]\n"
+    "1: msr APSR_nzcvq, r12\n"
+    "pop.w {r0, r1, r12}\n"
+    "ldr.w pc, 4f\n"
+    ".balign 4\n"
+    "a5k_usb_port_literals:\n"
+    "3: .word 0\n"
+    "4: .word 0\n"
+    "a5k_usb_port_stub_end:\n"
+    ".popsection\n"
+);
+
+bool usbPortBranch(long offset, unsigned *code) {
+    if ((offset & 1) || offset < -0x1000000L || offset >= 0x1000000L) return false;
+    const unsigned v = (unsigned)offset;
+    const unsigned sign = (v >> 24) & 1, i1 = (v >> 23) & 1, i2 = (v >> 22) & 1;
+    const unsigned first = 0xf000 | (sign << 10) | ((v >> 12) & 0x3ff);
+    const unsigned second = 0x9000 | ((1 ^ i1 ^ sign) << 13) | ((1 ^ i2 ^ sign) << 11) |
+                            ((v >> 1) & 0x7ff);
+    *code = first | (second << 16);
+    return true;
+}
+
+void putUsbPortCode(unsigned long target, unsigned code) {
+    *(volatile unsigned *)target = code;
+    __builtin___clear_cache((char *)target, (char *)target + sizeof code);
+}
+
 struct UsbGuard {
     char state[12], sub[8], nonce[17], usb[8], format[8], seq[9];
     unsigned away, back, dirty, odirty, hold, writes;
@@ -326,13 +392,86 @@ bool readSavedUsb(const UsbGuard &guard, char (&range)[4][11], unsigned mode) {
 
 }  // namespace
 
+bool debugWatchUsbPort(Engine *eng) {
+    UsbSettingLock lock;
+    if (usbPortWatching) return true;
+    if (!eng || !eng->ok() || usbPortEpoch) return false;
+    unsigned long end = 0;
+    const unsigned long lib = find_base("libObj.so", &end);
+    if (!lib || lib != eng->libObj() || end < lib || end - lib <= usbPortResume) {
+        uicore::logf("usb-watch: libObj mapping check failed");
+        return false;
+    }
+    const unsigned long target = lib + usbPortCommit;
+    if (*(const unsigned *)target != portCommitCode) {
+        uicore::logf("usb-watch: unexpected port filter instructions");
+        return false;
+    }
+    const unsigned long page = target & ~0xfffUL;
+    unsigned code;
+    void *stub = MAP_FAILED;
+    for (long offset = 0x1000; offset < 0x1000000L && stub == MAP_FAILED; offset += 0x1000) {
+        for (int direction = -1; direction <= 1; direction += 2) {
+            stub = mmap((void *)(page + direction * offset), 0x2000, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (stub == MAP_FAILED) continue;
+            if (usbPortBranch((long)(unsigned long)stub - (long)(target + 4), &code)) break;
+            munmap(stub, 0x2000);
+            stub = MAP_FAILED;
+        }
+    }
+    if (stub == MAP_FAILED) {
+        uicore::logf("usb-watch: no trampoline mapping within branch range");
+        return false;
+    }
+    const size_t stubSize = a5k_usb_port_stub_end - a5k_usb_port_stub;
+    memcpy(stub, a5k_usb_port_stub, stubSize);
+    unsigned char *bytes = (unsigned char *)stub;
+    unsigned *literals = (unsigned *)(bytes + (a5k_usb_port_literals - a5k_usb_port_stub));
+    literals[0] = (unsigned)(bytes + 0x1000);
+    literals[1] = (unsigned)(lib + usbPortResume) | 1;
+    __builtin___clear_cache((char *)stub, (char *)stub + stubSize);
+    if (mprotect(stub, 0x1000, PROT_READ | PROT_EXEC) ||
+        mprotect((void *)page, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+        uicore::logf("usb-watch: trampoline protection failed (%d)", errno);
+        munmap(stub, 0x2000);
+        return false;
+    }
+    usbPortTarget = target;
+    usbPortEpoch = (volatile unsigned *)(bytes + 0x1000);
+    putUsbPortCode(target, code);
+    usbPortWatching = true;
+    mprotect((void *)page, 0x1000, PROT_READ | PROT_EXEC);
+    return true;
+}
+
+unsigned debugUsbPortEpoch() {
+    UsbSettingLock lock;
+    return usbPortWatching ? *usbPortEpoch : 0;
+}
+
+void debugStopWatchingUsbPort() {
+    UsbSettingLock lock;
+    if (!usbPortWatching) return;
+    const unsigned long page = usbPortTarget & ~0xfffUL;
+    if (mprotect((void *)page, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC)) return;
+    putUsbPortCode(usbPortTarget, portCommitCode);
+    mprotect((void *)page, 0x1000, PROT_READ | PROT_EXEC);
+    usbPortWatching = false;
+    // Native work could still be running inside the stub. It only references
+    // this mapping and libObj, so keep the mapping until this process exits.
+}
+
 unsigned long long debugUsbSettingRevision() {
     UsbSettingLock lock;
     return g_usbSettingRevision;
 }
 
-const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision) {
+const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
+                            bool requireAttached) {
     if (mode != 3 && mode != 4) return "rejected: use safe Backup byte 03 or 04";
+    const unsigned epoch = requireAttached ? debugUsbPortEpoch() : 0;
+    if (requireAttached && !(epoch & 1)) return "rejected: no observed USB attachment";
     const unsigned long long revision = debugUsbSettingRevision();
     if (revision == ULLONG_MAX || (expectedRevision && expectedRevision != revision))
         return "rejected: USB setting revision changed";
@@ -373,11 +512,17 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
         UsbSettingLock lock;
         if (g_usbSettingRevision != revision)
             return "rejected: USB setting revision changed";
+        if (requireAttached && (!usbPortWatching || *usbPortEpoch != epoch))
+            return "rejected: USB attachment changed before drain";
         if (!guardCommand(command)) return "rejected: kernel request refused";
     }
     const unsigned long queued = nowMs();
     const char *failure = "rejected: drain or watcher exit unconfirmed";
     while (nowMs() - queued < 5000) {
+        if (requireAttached && debugUsbPortEpoch() != epoch) {
+            failure = "rejected: USB attachment ended during drain";
+            break;
+        }
         if (!usbGuard(&current) || !sameOwner(original, current) || strcmp(sequence, current.seq) ||
             strcmp(current.format, "idle") || !strcmp(current.usb, "failed")) {
             failure = "rejected: kernel did not acknowledge the drain";

@@ -88,10 +88,17 @@ void exec(Ctx *c, char *line) {
     if (!strcmp(cmd, "help")) {
         out("cmds: setparam <id> <val> | setsetting <catalogId> <val> | getparam <id> [selector=15] | "
             "getgroup <group> | apply <item|key> <opt> | readopt <item|key> | "
-            "sysaction <kind> [arg] | usb-revision | usb-prepare-test 03|04 [revision] | avail <group> [v...] | menu <item|key> | help");
+            "sysaction <kind> [arg] | usb-revision | usb-watch | usb-port-epoch | "
+            "usb-prepare-test 03|04 [revision] | usb-prepare-attached-test 03|04 [revision] | "
+            "avail <group> [v...] | menu <item|key> | help");
     } else if (!strcmp(cmd, "usb-revision") && n == 1) {
         out("usb-revision: %llu", debugUsbSettingRevision());
-    } else if (!strcmp(cmd, "usb-prepare-test")) {
+    } else if (!strcmp(cmd, "usb-watch") && n == 1) {
+        out("usb-watch: %s", debugWatchUsbPort(c->eng) ? "active" : "unavailable");
+    } else if (!strcmp(cmd, "usb-port-epoch") && n == 1) {
+        out("usb-port-epoch: %u", debugUsbPortEpoch());
+    } else if (!strcmp(cmd, "usb-prepare-test") || !strcmp(cmd, "usb-prepare-attached-test")) {
+        const bool attached = !strcmp(cmd, "usb-prepare-attached-test");
         unsigned long long revision = 0;
         if (n == 3 && tok[2][0] >= '1' && tok[2][0] <= '9') {
             char *end;
@@ -100,10 +107,10 @@ void exec(Ctx *c, char *line) {
             if (*end || errno) revision = 0;
         }
         if ((n != 2 && (n != 3 || !revision)) || (strcmp(tok[1], "03") && strcmp(tok[1], "04"))) {
-            out("usb-prepare-test: usage 03|04 [revision] (ends card ownership)");
+            out("%s: usage 03|04 [revision] (ends card ownership)", cmd);
             return;
         }
-        out("usb-prepare-test: %s", debugUsbPrepare(c->eng, tok[1][1] - '0', revision));
+        out("%s: %s", cmd, debugUsbPrepare(c->eng, tok[1][1] - '0', revision, attached));
     } else if (!strcmp(cmd, "setparam")) {
         if (n < 3 || !num(tok[1], &a) || !num(tok[2], &b)) { out("setparam: usage <id> <val>"); return; }
         if (!c->sdc) { out("setparam %d %d -> no SdcomClient", a, b); return; }
@@ -226,6 +233,7 @@ void stopDebugChannel() {
     if (!debugRunning) return;
     __sync_lock_test_and_set(&debugStop, 1);
     pthread_join(debugThread, 0);
+    debugStopWatchingUsbPort();
     debugRunning = false;
 }
 } // namespace a5kinproc
