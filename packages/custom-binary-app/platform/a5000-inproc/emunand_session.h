@@ -41,6 +41,7 @@ bool debugWatchUsbPort(Engine *eng);
 // Zero before observation. The low bit is the last accepted port-0 VBUS level.
 unsigned debugUsbPortEpoch();
 void debugStopWatchingUsbPort();
+void debugRevokeUsbClaim(bool force = false);
 // Diagnostics only. Ends card ownership without authorizing any native export.
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
                             bool requireAttached = false);

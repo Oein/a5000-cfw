@@ -937,6 +937,7 @@ static volatile u32 g_cs = CS_AWAY, g_card_err, g_susp, g_wgo;
 enum { FORMAT_IDLE, FORMAT_WAITING, FORMAT_READY, FORMAT_FAILED };
 static volatile u32 g_format_state;                 /* queued by proc; completed by the SD worker */
 enum { DRAIN_NONE, DRAIN_FORMAT, DRAIN_USB };
+enum { USB_CLAIMED = FORMAT_FAILED + 1 };
 static volatile u32 g_drain_owner, g_usb_state;
 static u32 g_usb_seq, g_usb_invalidated;            /* accepted USB request, under sds_lock */
 static volatile u32 g_bio_timed_out;                 /* a leaked BIO may still finish */
@@ -1015,6 +1016,7 @@ static const char *g_latch_why = "";
  *   detach <why>   M1: DETACHED now (the launcher / UI do this before anything hands the card away)
  *   format-detach  queue a strict drain before formatting; poll the format= field
  *   usb-detach <nonce> <seq>  queue an independent drain; poll usb= and usb_seq=
+ *   usb-accept <nonce> <seq>  consume that ready receipt once
  *   usb-cancel <nonce> <seq>  invalidate that accepted drain without reacquiring the card
  *   hold <why>     the card is handed to someone else (USB mass storage): go AWAY, no return attempt
  *   release        that hand-over ended: return attempts resume (with every check below)
@@ -1970,6 +1972,14 @@ static const char *format_status(void)
     default: return "idle";
     }
 }
+/* The caller holds sds_lock. Only an unconsumed, clean drain is ready. */
+static int usb_receipt_ready(void)
+{
+    return !g_usb_invalidated && g_usb_state == FORMAT_READY &&
+           g_cs == CS_DET && !g_susp && !g_overflow && !g_bio_timed_out &&
+           !g_cref && !g_drop_pending && !g_sds_bdev && !g_omark && !g_mndirty && !g_ondirty;
+}
+
 static int proc_line(char *b, u32 n)
 {
     const char *sub = g_overflow || g_cs == CS_DET ? "-" : g_hold ? "hold" : g_vreq ? "verify" : g_back_verify ? "flush" : "-";
@@ -1983,10 +1993,10 @@ static int proc_line(char *b, u32 n)
         usb = "failed";
         if (!g_usb_invalidated && g_usb_state == FORMAT_WAITING)
             usb = "waiting";
-        if (!g_usb_invalidated && g_usb_state == FORMAT_READY &&
-            g_cs == CS_DET && !g_susp && !g_overflow && !g_bio_timed_out &&
-            !g_cref && !g_drop_pending && !g_sds_bdev && !g_omark && !g_mndirty && !g_ondirty)
+        if (usb_receipt_ready())
             usb = "ready";
+        if (!g_usb_invalidated && g_usb_state == USB_CLAIMED && !g_overflow)
+            usb = "claimed";
         sds_unlock();
     }
     return ks_snprintf(b, n, "state=%s sub=%s away=%u back=%u dirty=%u odirty=%u wr=%u rd=%u hdrchk=%u vtok=%u vok=%u hold=%u watch=%d "
@@ -2072,12 +2082,27 @@ static int cancel_usb_detach(const char *b, u32 n)
     if (!usb_request_sequence(b, n, &seq)) return -22;
     sds_lock();
     if (seq == g_usb_seq && !g_usb_invalidated &&
-        (g_usb_state == FORMAT_WAITING || g_usb_state == FORMAT_READY)) {
+        (g_usb_state == FORMAT_WAITING || g_usb_state == FORMAT_READY ||
+         g_usb_state == USB_CLAIMED)) {
         g_usb_invalidated = 1;
         rc = (int)n;
     }
     sds_unlock();
     if (rc >= 0) wkick();
+    return rc;
+}
+
+static int accept_usb_detach(const char *b, u32 n)
+{
+    u32 seq;
+    int rc = -16;
+    if (!usb_request_sequence(b, n, &seq)) return -22;
+    sds_lock();
+    if (seq == g_usb_seq && usb_receipt_ready()) {
+        g_usb_state = USB_CLAIMED;
+        rc = (int)n;
+    }
+    sds_unlock();
     return rc;
 }
 
@@ -2089,6 +2114,7 @@ int a5k_proc_write(void *f, const char *ubuf, u32 n, long long *pos)
     if (ks_copy_from_user(b, ubuf, k)) return -14;
     b[k] = 0;
     if (pfx(b, "usb-detach")) return request_usb_detach(b, n);
+    if (pfx(b, "usb-accept")) return accept_usb_detach(b, n);
     if (pfx(b, "usb-cancel")) return cancel_usb_detach(b, n);
     while (k && (b[k - 1] == '\n' || b[k - 1] == ' ' || b[k - 1] == '\r')) b[--k] = 0;
     if (pfx(b, "ping")) { g_ping_ms = now_ms(); g_pinged = 1; return (int)n; }

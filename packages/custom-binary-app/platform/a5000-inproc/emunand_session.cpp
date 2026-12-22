@@ -254,6 +254,14 @@ struct UsbGuard {
     unsigned away, back, dirty, odirty, hold, writes;
 };
 
+// Accessed by the diagnostic thread, or its stopping caller after join.
+struct UsbAttachmentClaim {
+    char cancel[48];
+    unsigned epoch;
+    unsigned long long revision;
+};
+UsbAttachmentClaim usbClaim = {};
+
 bool usbGuard(UsbGuard *value) {
     char line[512];
     if (readGuardLine(line, sizeof line) || !strchr(line, '\n')) return false;
@@ -467,6 +475,15 @@ unsigned long long debugUsbSettingRevision() {
     return g_usbSettingRevision;
 }
 
+void debugRevokeUsbClaim(bool force) {
+    if (!usbClaim.cancel[0]) return;
+    if (!force && debugUsbPortEpoch() == usbClaim.epoch &&
+        debugUsbSettingRevision() == usbClaim.revision) return;
+    if (!guardCommand(usbClaim.cancel))
+        uicore::logf("usb-prepare: claim cancellation was not accepted");
+    usbClaim.cancel[0] = '\0';
+}
+
 const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expectedRevision,
                             bool requireAttached) {
     if (mode != 3 && mode != 4) return "rejected: use safe Backup byte 03 or 04";
@@ -534,8 +551,27 @@ const char *debugUsbPrepare(Engine *eng, unsigned mode, unsigned long long expec
         }
         if (!strcmp(current.state, "DETACHED") && !strcmp(current.usb, "ready") &&
             !current.dirty && !current.odirty && watcherPid() == pid &&
-            kill(pid, 0) < 0 && errno == ESRCH)
-            return "guard drained; USB export disabled";
+            kill(pid, 0) < 0 && errno == ESRCH) {
+            if (!requireAttached) return "guard drained; USB export disabled";
+            UsbSettingLock lock;
+            if (!usbPortWatching || *usbPortEpoch != epoch || g_usbSettingRevision != revision) {
+                failure = "rejected: USB attachment or setting changed before claim";
+                break;
+            }
+            snprintf(command, sizeof command, "usb-accept %s %s", original.nonce, sequence);
+            if (!guardCommand(command)) {
+                failure = "rejected: USB drain claim refused";
+                break;
+            }
+            if (*usbPortEpoch != epoch) {
+                failure = "rejected: USB attachment changed during claim";
+                break;
+            }
+            snprintf(usbClaim.cancel, sizeof usbClaim.cancel, "usb-cancel %s %s", original.nonce, sequence);
+            usbClaim.epoch = epoch;
+            usbClaim.revision = revision;
+            return "guard drain claimed; USB export disabled";
+        }
         usleep(100 * 1000);
     }
     snprintf(command, sizeof command, "usb-cancel %s %s", original.nonce, sequence);
