@@ -1,4 +1,92 @@
-# HANDOFF — 2026-12-22 (UTC)
+# HANDOFF — 2026-12-22 (UTC), wired tests and automatic entry
+
+The owner requested a handoff after preparing the hardware test kit and
+asked for automatic entry into **the full guarded emuNAND + Card CFW
+session**. The wired test is a menu-navigation test. Once the session is
+up, the host should operate it over USB even with Wi-Fi off. Camera state
+changes and writes to a physical card require separate owner approval.
+All runs in this checkpoint used QEMU or local artifact files.
+
+## Ready and verified
+
+- **Card CFW baseline.** The native Application List opened b2e-8 and
+  launched the default guard, UI and USBX parts on 128 GiB exFAT. The
+  current release saved two JPEG/ARW pairs, restored ISO on cold reentry
+  and preserved guarded NAND through suspend and quit. First enrollment
+  interrupted before header publication recovered on cold boot. A torn
+  SD return flush was refused and recovered on a separate explicitly
+  re-enrolled clone. Startup and capture evidence is in the
+  [acceptance report](<docs/RE/boot/0029. card-cfw-final-acceptance-emulator.md#model-specific-iso-build-with-the-android-starter>)
+  and the [verification matrix](docs/verification.md).
+- **Wired menu navigation.** `7df5b00` added authenticated USBX panel
+  actions. One QEMU attachment with networking disabled navigated to
+  Custom Settings → Focus Assist and back. Unauthenticated input and
+  confirmation on a setting or action row were refused. The remote
+  frames contain the CFW drawing surface. Sony's USB view can still
+  occupy the physical LCD. [Wired report](<docs/RE/usb/0002. usb-modes-in-emunand-sessions-and-channel-hardening.md#wired-cfw-menu-navigation-over-usbx>)
+- **One-command hardware test.** `befa017` added guarded STATUS before
+  and after the same USB session, nine frames and a matching Back frame
+  check. A clone of the prepared 64 GiB exFAT image passed the walk, the
+  modeled NOHOT lever shutdown and NAND digest checks. The local Linux
+  host's bundled USB libraries passed the passive check. The host
+  detected no Sony MTP camera at that check. [Operator guide](packages/tools/scripts/REMOTE_TEST.md)
+
+## Local hardware kit
+
+`~/.cache/a5k-replacement/hardware-test-kit` contains the path of the
+prepared kit directory. Start with its `README.md`. It contains the b2e-8
+APK, the complete exFAT card image, stock NOHOT modules, the Linux x86-64
+USB host runner, QEMU evidence and `evidence/HARDWARE-RESULT.md`.
+`private/wired-hardware-test-kit.tar.gz` bundles those inputs and the
+USBX credential. Keep the archive and key with the test host.
+
+On the approved host, `python3 -I host/run-wired.py --host-check`
+lists Sony MTP devices. After the approved card and app have entered
+a guarded session, `python3 -I host/run-wired.py` runs and records
+the wired test. The normal wired navigation run requires no subsequent
+camera keys. Actual device behavior remains to be measured. Before a
+guarded hardware lever cycle, the separately approved stock NOHOT
+probe must distinguish SS, COLD and HOT. [Stock probe](<docs/RE/boot/0026. emunand-nohot-probe-detach-timing-power-cut.md#24-operator-procedure-for-the-camera-not-run>)
+
+## Full emuNAND automatic entry
+
+`f27c5c3` records the boot review. The persistent settings-NAND hook
+automatically loaded the custom UI on a full QEMU cold boot. The
+camera's HOT and factory-snapshot (SS) resume paths skip that hook.
+QEMU models a non-HOT wake as COLD. The physical bootloader can choose
+SS, so NOHOT alone proves neither a full cold boot nor automatic
+CFW entry. Installing the launcher APK persists the app and retains
+its Application List entry point.
+[Autostart assessment](<docs/RE/boot/0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
+
+The QEMU-only constructor experiment has no tracked implementation.
+Its receipts and staged NAND checkpoint are under
+`packages/emulator/state/recovery/card-cold-autostart.7O0O61ve/`.
+The stock VM staged the constructor and the cold-start settings hook on
+a disposable NAND. The next cold boot ran the constructor and kept camera
+process mappings backed by `/setting`. Its automated card wait ended
+early because this BusyBox has no `seq` applet. The card was present and
+readable during the manual control.
+
+With the preload still mapped, the standard launcher resolved the 64 GiB
+exFAT files and checked the blank enrollment header. It then failed on
+`umount /setting` with device busy, exited 1, and left the guard absent.
+`stage1-owners.log` and `stage1-mount-control.log` record the outcome.
+QEMU stopped, and the disposable running NAND and card clone were removed.
+The separately named `preload-staged.nand` is the intentionally retained
+QEMU checkpoint. The hardware kit image still provides a fresh test card.
+
+A separately mounted writable volume for the bootstrap remains a QEMU
+candidate. Check when it is mounted, whether its files survive the stock
+startup, and whether `/setting` stays unpinned. Fix the polling loop to
+use BusyBox shell arithmetic. Keep the launcher's unmount check and the
+guard-before-UI ordering. Require a complete cold launch with a valid SD
+card and stock startup with missing and invalid cards. Physical flash
+deployment and ordinary power-lever autostart have no acceptance result.
+
+---
+
+# Previous handoff — 2026-12-22 (UTC)
 
 The owner requested this handoff and cleared the active goal. Emulator work is
 paused here. This session used disposable QEMU images only. The real camera was

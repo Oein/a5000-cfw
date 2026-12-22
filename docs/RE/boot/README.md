@@ -68,7 +68,8 @@ verified capture, 10-second automatic shutdown and recall, and the asset directo
 
 The settings-NAND hook loads the custom UI on a full QEMU cold boot.
 The power-lever assessment distinguishes that result from HOT and
-factory-snapshot resume and from the installed app. [Autostart assessment](<0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
+factory-snapshot resume and from the installed app. The full launcher
+control stopped with the settings mount pinned by the preload. [Autostart assessment](<0003. autostart-via-dmode-and-env.md#power-lever-autostart-assessment>)
 
 ## Final acceptance
 
