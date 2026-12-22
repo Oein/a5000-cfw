@@ -19,6 +19,8 @@ Whatever you do, **if there is any chance of bricking the device, do not do it.*
 | Backup raw write / non-menu BKID · `/usr`·`/system`·NAND flash | persistent flash | **highest (real brick)** | **Forbidden** until the replacement-transition phase |
 
 **Device experiment rules:** no flash writes (run from RAM tmpfs `/android/a5k/`), confirm with the user before any state change, a camera crash = physical power reboot required (no remote recovery).
+- **Hidden persistent writes:** av-cam keeps the master copy of the 148 Backup subsystem-0x003 tuning blocks and writes them all back at every clean power-off (`docs/RE/imaging/0018` §7.1). Patching them in av-cam RAM is therefore a persistent Backup write: forbidden on the device.
+- **SDCom clients:** disconnect before app mode ends. A client still registered when ScalarDaemon leaves app mode makes `im.elf` abort after 10 s (crash, power cycle). Never SIGKILL a connected probe (`docs/RE/sdcom/0004`).
 
 ---
 
