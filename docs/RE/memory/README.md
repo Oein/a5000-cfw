@@ -3,6 +3,7 @@
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [RAM Usage and Safe Trim List](0001.%20ram-footprint-and-trim.md) | emulator observed (stock + route-b injection), not confirmed on device |
+| 0004 | [DMM extra-map rules and the lifetime of our OSD plane](0004.%20dmm-extra-map-rules-and-osd-plane-lifetime.md) | derived + stock emulator observed. DmmConfigExtra = extra maps (ids 950–999) gated by a 64-column per-rule quota; loaded only through PMCA MemoryMapConfig → ScalarDaemon op 0x17 + rule 62, unload resets the rule only; stock rule 3 (shooting) / 0 (playback). No per-process ownership: `/dev/stream` 0777 maps any PA uncached. Own OSD plane (0x4092E) held init→shutdown, survives all modes, no leak via stop, not reusable by stock |
 | 0003 | [dmm.ko — Device Memory Manager (unit/extent carve-out allocator)](0003.%20dmm-ko-device-memory-manager.md) | derived (static analysis). No char/ioctl, OSAL op 0x00~0x1b, 3 exports (udif_dmm·dmm_pre_suspend·dmm_direct_call), 9 read-only /proc/udm/dmm_* files |
 
 ## Key Facts
