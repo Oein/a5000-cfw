@@ -21,6 +21,8 @@
 
 The current Card CFW restored all 50 confirmed menu values after a cold boot and a native menu round trip. The release replay retained all 55 changed Backup properties and captured a 3:2 M JPEG in the restored Date Form folder. [Current persistence sweep](<0014. settings-persistence-sweep-guarded-session.md#current-card-cfw-sweep-with-pc-remote-retained>)
 
+Individual Flash Mode, DRO and Self-Portrait changes matched stock through cold restore. The CFW also reproduced all three disabled rows during Multi Frame NR without changing the saved values. [Isolated settings tests](<0014. settings-persistence-sweep-guarded-session.md#isolated-flash-mode-dro-and-self-portrait-settings>)
+
 ## Open Items
 - The actual ABT_set_state argument sequence on entering tab 4 (on-device observation)
 - The numeric cmd of `requestModelExecute` inside each action view*.so (only needed for direct engine calls; unnecessary if we "openView the stock view")

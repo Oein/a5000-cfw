@@ -154,6 +154,8 @@ A mounted overlay write in the Card CFW release preserved the first MiB of numbe
 
 The current Card CFW settings sweep retained 50 confirmed options in the instrumented run and 55 changed Backup properties in the release replay. The release captured a 3:2 M JPEG with restored file numbering and folder format. [Settings persistence sweep](<menu/0014. settings-persistence-sweep-guarded-session.md#current-card-cfw-sweep-with-pc-remote-retained>)
 
+The current Card CFW matched stock Flash Mode, DRO and Self-Portrait writes and cold recall. A reversible ISO control reproduced the three unavailable rows from the bulk sweep. [Isolated settings tests](<menu/0014. settings-persistence-sweep-guarded-session.md#isolated-flash-mode-dro-and-self-portrait-settings>)
+
 The [release Card CFW exFAT trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-64-gib-exfat-sdxc-fixture>)
 verified full UI startup, still capture, timer recall and guarded automatic shutdown.
 The [8 GiB FAT32 release trial](<boot/0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified capture, cold reentry and rejection of a fragmented settings image.
