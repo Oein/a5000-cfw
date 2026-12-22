@@ -43,9 +43,18 @@ half-shutter and shutter.
 
 ## A wired session that preserves the shooting screen
 
-A single-cable implementation needs a USB control path that keeps the stock
-shooting view active. The current authenticated channel runs inside Sony's
-MTP session. A dedicated camera-side transport needs a QEMU proof of
-enumeration and disconnect handling alongside the live shooting pipeline.
-The first end-to-end check should show the actual panel, deliver one button
-event and save a picture while attached, with the SD guard remaining UP.
+The physical test covers camera UI navigation over one USB cable.
+The current authenticated channel runs inside Sony's MTP session.
+The dedicated camera-side transport needs a QEMU proof of enumeration
+and disconnect handling alongside the normal camera UI.
+
+On owner approval, run the physical check from the USB-connected host.
+Record the camera panel before attaching. With the cable still attached,
+fetch the current panel, press MENU, move the selection with a direction key,
+press Centre to open a submenu, then return. Compare the returned panel
+after each input with the physical LCD. Verify ordinary panel operation
+after disconnect. Use menu pages that leave saved settings alone and
+record guard state if the camera is in a guarded session.
+
+HDMI-CEC evidence covers Right in native playback. MENU and Centre in the
+CFW UI require a separate input path. [CEC playback test](../../../docs/RE/emulator/RE_HDMI.md#virtual-tv-right-test)
