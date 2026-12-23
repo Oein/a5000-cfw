@@ -212,6 +212,20 @@ The [ObjRenderer pin trace](display/0011.%20avcam-vdf-runtime-binding-resolved.m
 The [post-return HDMI resolution replay](emulator/RE_HDMI.md#10-hdmi-resolution-after-verified-same-card-return)
 verified the replacement 1080i and live 1080p transitions after the original card returned.
 
+## 2026-12-23 device-free RE sweep
+
+A parallel pass closed or explained the remaining device-free items; each new emulator model is opt-in and leaves default output byte-identical, and every guarded Card CFW run kept the NAND hash unchanged.
+
+- Native still colour: the develop registers (WB gains, colour matrix, chroma gain) and the 96-entry tone curve are modelled ([RE_SA_JPEG](emulator/RE_SA_JPEG.md) §12–§13), with a per-pixel bilinear demosaic (§14); Incandescent WB is Backup `0x01070019`=`09`. The develop is calibrated against three real ILCE-5000 ARWs ([RE_RAW_DEVELOP](emulator/RE_RAW_DEVELOP.md)), and an opt-in `raw-black-reference` puts true black on BlackLevel 512.
+- Lens: SELP1650 power zoom ([RE_EMULATOR_FIDELITY](emulator/RE_EMULATOR_FIDELITY.md) §20.15), the kit-lens correction rows and CaptureDataComm fill (§20.16), and the open-aperture/AE-hunt trace (§20.17; the F3.5-between-ends is firmware behaviour). The CFW shows the focal length beside the zoom bar and reads the model fast while zooming ([display/0016](<display/0016. stock-shooting-marks-inventory.md>) §21–§22); the Clear Image Zoom black band was an emulator RC-strip-bank gap, now modelled.
+- Movie: the MP4 THM takes the scene, clip-end audio is silenced, MP4 VGA and AVCHD 60i FX/FH record and play, and the VGA scene/thumbnail is modelled ([movie/0009](<movie/0009. final-gop-and-thm-thumbnail.md>)–[0011](<movie/0011. vga-scene-thumbnail-and-the-two-avchd-items.md>)). The unplayed last one-picture GOP, the guarded playback "stall" (a stock paused preview) and AVCHD 24p's 0-byte clip are all stock behaviour.
+- Flash: the main-flash light in the saved frame is modelled and the Auto hysteresis measured as 1 EV on this body ([flash/0003](<flash/0003. charge-timing-and-mode-sequences.md>) §14).
+- USB: the storage gate is installed before the guard and kept resident for the whole guarded session, UI or not ([usb/0005](<usb/0005. guarded-mass-storage-and-auto.md>) §8–§9).
+- Connectivity: the first View-on-TV "Cannot find access point" ([connectivity/0010](<connectivity/0010. view-on-tv-first-attempt-last-device-reconnect.md>)) and the Smart Remote 403s ([connectivity/0011](<connectivity/0011. smart-remote-embedded-403-auth-gate-and-fatal-error.md>)) are both stock behaviour.
+- CFW: the quick bar can open the stock Fn grid as a fallback ([input/0003](<input/0003. exposure-dial-and-fn-menu.md>) §2.2.3), and the launcher app reports an inert guard correctly ([boot/0031](<boot/0031. guard-load-card-read-timeout.md>) §6).
+
+The remaining open items in [AI_DOCS/0002.TODO.md](../AI_DOCS/0002.TODO.md) need a real camera (acceptance runs, picture-drop and No-HOT checks, charge time, optical/colour calibration references) or are deep-model follow-ups and a default-promotion decision.
+
 ## Categories
 
 | Category | One-line status | Notes |
