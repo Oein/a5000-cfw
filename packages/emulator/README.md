@@ -65,10 +65,11 @@ The AVCHD scene encoder can expand that surface to full progressive pictures. Na
 
 ### Opt-in test and diagnostic options (integration 2026-12-22)
 
-All of these are off by default; with the defaults the model behaves as before.
+All of these are off by default except `rc-strips`; with the defaults the model behaves as before apart from the default changes listed below.
 `x-avc-scene`, `sa3-aac-encode`, `sa3-ac3-encode`, `avc-decode` and `aac-decode` on `cxd90014-sa` now print one warning at start-up when `ffmpeg` (or `ffprobe`, for the decoders) is not in the host PATH.
 Default change (no option): the CCNR RC develop path uses a copy of the CamCore develop descriptor saved while its RAW and IIB channels ran. A CamCore frame end before the RC start no longer drops a strip and shifts the rest of the frame right by 76 or 52 pixels (`../../docs/RE/imaging/0017. face-detector-model-and-framing-crop.md` §12). Interrupt timing is unchanged.
 The RAW read (ch0) and the IIB channel (ch4) now each copy their descriptor words when they start, so a frame end between the two starts no longer drops strip 1 either (§13).
+Default change (option to turn it off): the RC group models the strip bank at `0xF388B000`, so the Clear Image Zoom live view moves its 16 strips and the lower rows (y 362 and below) are no longer black; MDMA RC strip lists may run to 128 items and end at the strip whose output control has bit 13 clear (`../../docs/RE/display/0016. stock-shooting-marks-inventory.md` §22). `-global cxd90014-aif.rc-strips=off` stops the strip move; the 128-item MDMA rule has no option.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -85,6 +86,7 @@ The RAW read (ch0) and the IIB channel (ch4) now each copy their descriptor word
 | `-global cxd90014-sysctl.ms-present=on` | off | MSIN# reads low (Memory Stick inserted); there is no Memory Stick model |
 | `-global cxd90014-aif.ccnr-atlas-colour=on` (with `-M ccnr-gray=on`) | off | native-path stills in colour: the CamCore develop applies the firmware's WB gains, colour matrix and saturation/B&W chroma gain to an RGB `raw-source` scene; no tone curve, no full demosaic (`../../docs/RE/emulator/RE_SA_JPEG.md` §12) |
 | `-global cxd90014-aif.ccnr-atlas-tone=on` (with `ccnr-atlas-colour=on`) | off | adds the firmware's 96-entry tone curve (0xF3115300, Creative Style contrast included) to the colour develop; `ccnr-atlas-colour=on` alone is unchanged (`../../docs/RE/emulator/RE_SA_JPEG.md` §13) |
+| `-global cxd90014-aif.rc-strips=off` | on | turns off the RC strip bank move used by Clear Image Zoom (see the default change above); trace event `cxd_aif_strip` |
 | trace events `a5k_flash_tx`, `a5k_flash_status`, `cxd_dmac_*` | off | flash request TLVs and FULL/BUSY changes; DMAC starts, chain checks, XDACS writes, drops and aborts |
 
 The DMAC options are documented in `../../docs/RE/binaries/0035. soc-dma-engines-and-driver-dma-map.md` §10.

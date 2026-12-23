@@ -179,9 +179,19 @@ void cxd90014_mdma_set_periph(DeviceState *dev, uint32_t fifo,
 static void mdma_run(MdmaState *s, int k)
 {
     uint32_t *c = mdma_ch(s, k);
-    bool rc_movie = s->movie_rc && k == 0 &&
-                    c[1] == 0xf3886018 && (c[3] & 0xfff) == 1;
-    int item_limit = rc_movie ? 127 : 64;
+    /*
+     * RC strip lists (Movie output 2, Clear Image Zoom live view) begin with
+     * one word to 0xF3886018 and carry one 0x70-byte block per strip to the
+     * strip bank 0xF388B000.  A Clear Image Zoom frame is 66 items (the
+     * 0xF3886018 word, the 0xF3887010 block, then 0xF388D024, 0xF388E024,
+     * 0xF3880044 and 0xF388B000 for each of 16 strips), more than the
+     * general limit (docs/RE/display/0016 s22).  The last strip of a frame
+     * has output control bit 13 clear (RE_MOVIE_STANDBY.md 6.17); its next
+     * link starts the other frame of the native ring and is not followed.
+     */
+    bool rc_list = k == 0 && c[1] == 0xf3886018 && (c[3] & 0xfff) == 1;
+    bool rc_movie = s->movie_rc && rc_list;
+    int item_limit = rc_list ? 127 : 64;
 
     for (int n = 0; ; n++) {
         uint32_t words = c[3] & 0xfff;
@@ -194,11 +204,13 @@ static void mdma_run(MdmaState *s, int k)
         address_space_write(&address_space_memory, c[1],
                             MEMTXATTRS_UNSPECIFIED, buf, len);
         trace_cxd_mdma_copy(k, c[0], c[1], len);
-        /* Movie RC output 2 marks the last strip by clearing bit 13.
-         * The next link starts the other frame of the native ring. */
-        if (rc_movie && c[1] == 0xf388b000 && len == 0x70) {
-            cxd_aif_movie_strip(s->movie_rc, buf);
-            if (ldl_le_p(buf + 0x14) == 0x10803) {
+        /* The last strip of a frame clears output control bit 13 (Movie:
+         * 0x10803).  The next link starts the other frame of the ring. */
+        if (rc_list && c[1] == 0xf388b000 && len == 0x70) {
+            if (rc_movie) {
+                cxd_aif_movie_strip(s->movie_rc, buf);
+            }
+            if (!(ldl_le_p(buf + 0x14) & 0x2000)) {
                 break;
             }
         }

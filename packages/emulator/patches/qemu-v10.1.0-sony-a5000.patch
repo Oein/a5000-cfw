@@ -884,10 +884,10 @@ index cc7810be..50434c1e 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_mdma.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_DMAC', if_true: files('cxd90014_aif.c'))
 diff --git a/hw/dma/trace-events b/hw/dma/trace-events
-index 4c09790f..1ee3c6c4 100644
+index 4c09790f..a399ee73 100644
 --- a/hw/dma/trace-events
 +++ b/hw/dma/trace-events
-@@ -47,3 +47,26 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
+@@ -47,3 +47,27 @@ pl330_iomem_read(uint32_t addr, uint32_t data) "addr: 0x%08"PRIx32" data: 0x%08"
  
  # xilinx_axidma.c
  xilinx_axidma_loading_desc_fail(uint32_t res) "error:%u"
@@ -909,6 +909,7 @@ index 4c09790f..1ee3c6c4 100644
 +cxd_aif_status(uint64_t base, uint32_t v) "group 0x%08" PRIx64 " status read 0x%x"
 +cxd_aif_rot(uint64_t base, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh, uint32_t src, uint32_t dst, int rev) "group 0x%08" PRIx64 " rotate unit %ux%u -> %ux%u src bus 0x%08x dst bus 0x%08x reversed %d"
 +cxd_aif_inject(uint64_t base, int ch, uint32_t addr, uint32_t size, uint32_t lines) "group 0x%08" PRIx64 " ch%d live-view frame at bus 0x%08x, 0x%x B x %u lines"
++cxd_aif_strip(uint32_t src, uint32_t dst, uint32_t bytes, uint32_t in, uint32_t out) "RC strip bus 0x%08x -> 0x%08x, 0x%x B, %u -> %u rows"
 +cxd_mdma_periph_tx(int ch, uint32_t src, uint64_t len) "ch%d 0x%08x -> fifo len %" PRIu64
 +cxd_mdma_periph_done(int ch, int64_t us) "ch%d tx done t=%" PRId64
 +cxd_mdma_periph_rx_arm(int ch, uint32_t dst, uint64_t len) "ch%d fifo -> 0x%08x armed len %" PRIu64

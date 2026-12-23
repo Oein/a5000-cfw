@@ -56,6 +56,32 @@
  * yc-codec=on (board: -M yc-codec=on) writes that buffer the way the RC
  * does, as 2:1 compressed YC 4:2:2 (hw/misc/cxd90014_ycc.h).  bars are then
  * in colour and file: also accepts a PPM (P6).
+ *
+ * Clear Image Zoom live view (docs/RE/display/0016 s22): the RC writes its
+ * pass through ch25 = nibble 1 instead (1024 x 516 at bus 0x1D400000 /
+ * 0x1D800000, writer codec 0xF388C000), and av-cam then runs the RC memory
+ * strip bank at 0xF388B000 (rc-strips, below) from that buffer to the
+ * 1024 x 684 panel buffer.  With lv-source set the frame is written at the
+ * ch25 completion when ch26 is not running.
+ *
+ * RC memory strip bank, 0xF388B000 (rc-strips=on, the default) [H]:
+ *   +0x00 / +0x14  input / output control (bit 11 = IIB, as for a channel)
+ *   +0x04 / +0x18  bus address
+ *   +0x08 / +0x1C  bytes per row
+ *   +0x0C / +0x20  skip after each row (signed)
+ *   +0x10 / +0x24  rows - 1
+ *   +0x44 / +0x48  input / output strip width << 16 | rows
+ *   +0x6C          1 = start
+ *   +0x28..+0x40, +0x4C..+0x68  scaler setup [? not decoded]
+ * Observed per CIZ frame: 16 strips of 0x40 bytes (+0x40 per strip),
+ * 494 rows from row 11 of the RC pass -> 684 rows, the reader codec
+ * 0xF388D000 and the writer codec 0xF388E000 set to 0x40-byte rows; the
+ * firmware never reads the bank and starts the next strip at once.  Movie
+ * uses the output half for its IIB strips (RE_MOVIE_STANDBY.md 6.17).  The
+ * model moves DRAM -> DRAM strips at the start write: rows resampled
+ * nearest-neighbour from the programmed row counts, stored bytes copied (a
+ * compressed row strip stays valid: 8-pixel blocks).  Horizontal scaling
+ * is not modelled; such strips are logged and not moved.
  */
 
 #include "qemu/osdep.h"
@@ -177,6 +203,9 @@ struct AifState {
     bool lv_sweep_vertical;
     bool vfx_primary_irq;
     bool lv_c_warned;
+    bool rc_strips;                 /* model the RC memory strip bank */
+    MemoryRegion strip_mr;          /* RC memory strip bank 0xF388B000 */
+    uint32_t strip[0x70 / 4];
     bool movie_layer;               /* decoded movie picture to the layer */
     bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
     AifReviewBuffer review_buffers[4];
@@ -558,7 +587,9 @@ static void aif_lv_inject(AifState *s, int k)
     }
     trace_cxd_aif_inject(s->base, k, a, sz, (uint32_t)lines);
 
-    bool ycc = s->lv_mode != LV_SWEEP && aif_rc_ycc(s, sz);
+    /* ch26 (nibble 3) has writer codec 0xF388E000, ch25 (nibble 1) 0xF388C000 */
+    bool ycc = s->lv_mode != LV_SWEEP &&
+               aif_ycc_output(s, k == 1 ? 0xf388c000 : 0xf388e000, sz);
     g_autofree uint8_t *row = g_malloc(sz);
     uint64_t addr = 0x80000000ull + a;
     uint32_t y = 0;
@@ -744,6 +775,64 @@ static bool aif_ld_next(AifState *s)
     }
     return true;
 }
+
+/* RC memory strip bank (see the header). */
+static void aif_strip_move(AifState *s)
+{
+    const uint32_t *r = s->strip;
+    uint32_t ic = r[0], ia = r[1], ib = r[2], in = r[4] + 1;
+    uint32_t oc = r[5], oa = r[6], ob = r[7], on = r[9] + 1;
+    int64_t ip = (int64_t)ib + (int32_t)r[3], op = (int64_t)ob + (int32_t)r[8];
+
+    if (((ic | oc) & 0x800) || ia >= 0x20000000 || oa >= 0x20000000) {
+        return;                         /* IIB side: Movie output 2 */
+    }
+    if (!ib || ib != ob || ib > 8192 || in > 4096 || on > 4096 ||
+        ip < ib || op < ob) {
+        qemu_log_mask(LOG_UNIMP, "cxd90014-aif: RC strip not moved (in 0x%x "
+                      "B x %u at 0x%08x, out 0x%x B x %u at 0x%08x)\n",
+                      ib, in, ia, ob, on, oa);
+        return;
+    }
+    trace_cxd_aif_strip(ia, oa, ib, in, on);
+    g_autofree uint8_t *row = g_malloc(ib);
+    int64_t sy_last = -1;
+
+    for (uint32_t y = 0; y < on; y++) {
+        uint32_t sy = ((uint64_t)2 * y + 1) * in / (2 * (uint64_t)on);
+
+        if (sy != sy_last) {
+            address_space_read(&address_space_memory,
+                               0x80000000ull + ia + sy * ip,
+                               MEMTXATTRS_UNSPECIFIED, row, ib);
+            sy_last = sy;
+        }
+        address_space_write(&address_space_memory, 0x80000000ull + oa + y * op,
+                            MEMTXATTRS_UNSPECIFIED, row, ob);
+    }
+}
+
+static uint64_t aif_strip_read(void *opaque, hwaddr off, unsigned size)
+{
+    AifState *s = opaque;
+    return s->strip[off / 4];
+}
+
+static void aif_strip_write(void *opaque, hwaddr off, uint64_t v,
+                            unsigned size)
+{
+    AifState *s = opaque;
+    s->strip[off / 4] = v;
+    if (off == 0x6c && (v & 1) && s->rc_strips) {
+        aif_strip_move(s);
+    }
+}
+
+static const MemoryRegionOps aif_strip_ops = {
+    .read = aif_strip_read, .write = aif_strip_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
 
 static uint64_t aif_ld_read(void *opaque, hwaddr off, unsigned size)
 {
@@ -2312,6 +2401,9 @@ static void aif_complete(AifState *s)
                           s->base, R(CH(1) + 0x20), R(CH(1) + 0x24));
         }
         aif_lv_inject(s, s->lv_ch);
+    } else if (s->lv_mode != LV_NONE && s->lv_ch == 3 && (s->busy & 2)) {
+        /* Clear Image Zoom: the RC pass goes out through ch25 alone */
+        aif_lv_inject(s, 1);
     }
     if (s->rot_unit && (s->busy & 3) == 3) {
         aif_rot_move(s);
@@ -2704,6 +2796,12 @@ static void aif_realize(DeviceState *dev, Error **errp)
                               "aif-rot-loader", AIF_LD_WORDS * 4);
         sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ld_mr);
     }
+    if (s->base == 0xf3881000) {
+        /* region 2: RC memory strip bank, mapped at 0xF388B000 */
+        memory_region_init_io(&s->strip_mr, OBJECT(dev), &aif_strip_ops, s,
+                              "rc-strip-bank", sizeof(s->strip));
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->strip_mr);
+    }
     for (int k = 0; k < AIF_MAXCH; k++) {
         sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq[k]);
     }
@@ -2777,6 +2875,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("yc-codec", AifState, yc_codec, false), /* board */
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
     DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */
+    /* RC group only: move the memory strips of 0xF388B000 (see header) */
+    DEFINE_PROP_BOOL("rc-strips", AifState, rc_strips, true),
 };
 
 static void aif_class_init(ObjectClass *klass, const void *data)

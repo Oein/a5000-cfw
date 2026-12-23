@@ -3116,6 +3116,11 @@ static void a5k_init(MachineState *ms)
                 /* Strip loader at unit +0x9000 (RE_SA_JPEG.md 7.3). */
                 sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 1, base + 0x8000);
             }
+            if (base == 0xF3881000) {
+                /* RC memory strip bank (Clear Image Zoom live view,
+                 * docs/RE/display/0016 s22); was on io-f0 before. */
+                sysbus_mmio_map(SYS_BUS_DEVICE(aif[i]), 2, 0xF388B000);
+            }
             if (aifg[i].irq1) {
                 sysbus_connect_irq(SYS_BUS_DEVICE(aif[i]), 1,
                                    pic[GIC_ID(aifg[i].irq1)]);
