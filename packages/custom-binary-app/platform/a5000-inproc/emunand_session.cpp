@@ -2,6 +2,7 @@
 #include "emunand_session.h"
 #include "resync.h"
 #include "engine.h"
+#include "msc_gate.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -192,10 +193,11 @@ unsigned long usbPortTarget;
 volatile unsigned *usbPortEpoch;
 bool usbPortWatching;
 
-typedef int (*StartGadget)(void *, int, int);
+typedef mscgate::StartGadget StartGadget;
 StartGadget nativeStartGadget;
 StartGadget volatile *startGadgetSlot;
-StartGadget savedStartGadget;
+StartGadget savedStartGadget;    // native, lazy, or the resident gate of a5kresync.so
+bool tookResidentGate;
 bool watchingFirstMscOwner;
 bool selectedStorageMode;
 
@@ -559,33 +561,45 @@ void debugRevokeUsbClaim(bool force) {
     usbClaim.cancel[0] = '\0';
 }
 
+// The resident gate of a5kresync.so (msc_gate.h): a slot value inside that library's mapping.
+static bool residentStartGate(StartGadget value) {
+    unsigned long end = 0;
+    const unsigned long base = find_base("a5kresync.so", &end);
+    const unsigned long address = (unsigned long)value;
+    return base && address >= base && address < end;
+}
+
 bool debugInstallMscStartGate() {
     UsbSettingLock lock;
     if (startGadgetSlot) return true;
     if (!guardLoaded()) return false;
     unsigned long end = 0;
     const unsigned long base = find_base("libUsbControl.so", &end);
-    const unsigned long gotOffset = 0x1e6e8;
-    if (!base || end < base || end - base < gotOffset + sizeof(StartGadget)) return false;
-    static const unsigned char checkedCall[] = {0xf7, 0xf7, 0x76, 0xee, 0x00, 0x28, 0x14, 0xbf};
-    if (memcmp((const void *)(base + 0x11cca), checkedCall, sizeof checkedCall)) return false;
-    StartGadget volatile *slot = (StartGadget volatile *)(base + gotOffset);
-    StartGadget expected = (StartGadget)(base + 0x129ed);
-    const StartGadget lazy = (StartGadget)(base + 0x9278);
-    StartGadget current = *slot;
-    if (current != expected && current != lazy) return false;
-    nativeStartGadget = expected;
-    if (!__sync_bool_compare_and_swap(slot, current, &denyMscStart)) return false;
+    mscgate::StartSlot native;
+    if (!mscgate::findStartSlot(base, end, &native)) return false;
+    StartGadget current = *native.slot;
+    // Take the slot over from the resident refuse-all gate (it goes back on stop), so that
+    // only one of the two gates is ever installed.
+    const bool resident = current != native.native && current != native.lazy &&
+                          residentStartGate(current);
+    if (current != native.native && current != native.lazy && !resident) return false;
+    nativeStartGadget = native.native;
+    if (!__sync_bool_compare_and_swap(native.slot, current, &denyMscStart)) return false;
     savedStartGadget = current;
-    startGadgetSlot = slot;
+    startGadgetSlot = native.slot;
+    tookResidentGate = resident;
     return true;
 }
 
 void debugRemoveMscStartGate() {
     UsbSettingLock lock;
     if (!startGadgetSlot) return;
-    __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, savedStartGadget);
+    const bool restored = __sync_bool_compare_and_swap(startGadgetSlot, &denyMscStart, savedStartGadget);
+    if (tookResidentGate)
+        uicore::logf("usb-storage: storage start gate %s", restored ? "handed back to the resident gate"
+                                                                     : "NOT handed back (slot changed)");
     startGadgetSlot = 0;
+    tookResidentGate = false;
     watchingFirstMscOwner = false;
 }
 
@@ -845,10 +859,18 @@ void startUsbStorage(Engine *eng) {
     // Refuse every unarmed storage start even when the one-time hand-off
     // is unavailable (no port observer, or a storage owner older than this
     // UI). Otherwise the card is exported while the guard owns it.
+    // a5kresync.so keeps a refuse-all gate in the same slot for the whole session; this UI
+    // takes it over while it runs (msc_gate.h).
     const bool start = debugInstallMscStartGate();
     const bool media = find_base("libInfraMscServer.so") && debugInstallMscMediaGate();
-    uicore::logf("usb-storage: storage start gate %s, media gate %s",
-                 start ? "installed" : "UNAVAILABLE", media ? "installed" : "deferred");
+    bool resident;
+    {
+        UsbSettingLock lock;
+        resident = tookResidentGate;
+    }
+    uicore::logf("usb-storage: storage start gate %s%s, media gate %s",
+                 start ? "installed" : "UNAVAILABLE", resident ? " (taken over from the resident gate)" : "",
+                 media ? "installed" : "deferred");
 }
 
 void stopUsbStorage(Engine *eng) {

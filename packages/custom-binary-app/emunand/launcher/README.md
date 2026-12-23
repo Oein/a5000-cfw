@@ -123,15 +123,22 @@ and after the checker exits.
 
 ## USB handover defence
 
-While the custom UI runs in a guarded session, it refuses every native Auto or Mass
-Storage gadget start except the confirmed one-time hand-off. This also covers a mode chosen
-in the stock Setup menu, which the CFW opens after a USB session returns the camera to stock
-playback. The refusal applies when the hand-off is unavailable too (no port observer, or an
-earlier storage export in the same boot). The cable then does not connect. Choose MTP or
-PC Remote. [usb/0005](<../../../../docs/RE/usb/0005. guarded-mass-storage-and-auto.md>)
+A guarded session refuses every native Auto or Mass Storage gadget start while the guard
+owns the card (UP or AWAY), whichever menu chose the mode. The cable then does not connect.
+Choose MTP or PC Remote.
+- `a5kresync.so` (step 5b) installs a refuse-all start gate when the guard is UP and keeps it
+  for the rest of the boot. This covers `A5K_PARTS=emunand`, a launcher that ends with
+  `UI NOT UP`, and a UI stopped through `/android/a5k/stop`. Its lines (`usb-gate: ...`) are in
+  `/android/a5k/resync.log`. Once the guard is DETACHED or LATCHED, it lets starts through.
+- While the custom UI runs, it takes that slot over and refuses every start except its
+  confirmed one-time hand-off. It hands the slot back when it stops. This also covers the stock
+  Setup menu, which the CFW opens after a USB session returns the camera to stock playback,
+  and a session where the hand-off is unavailable (no port observer, or an earlier storage
+  start in the same boot).
+[usb/0005 §8](<../../../../docs/RE/usb/0005. guarded-mass-storage-and-auto.md#8-refuse-all-gate-for-the-whole-guarded-session-7-first-item>)
 
-The defence when Mass Storage happens anyway (stock menu with the UI stopped, or an older UI),
-since boot/0028 [emu]:
+The defence when Mass Storage happens anyway (a card without `A5KRSYNC.SO` and no UI running,
+or an older build), since boot/0028 [emu]:
 - the guard sees the export (the USB gadget opens the card disk: its open count rises) and stops
   every card write at once: `CARD HANDED OVER ... stopping card writes`, state `AWAY`, `sub=hold`;
 - when the cable is pulled it re-reads both headers and the session nonce and then waits for the
@@ -157,7 +164,7 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
 | `EMUNAND.KO` / `BKRELOAD.KO` | `build/a5k_emunand.ko` / `build/a5k_bkreload.ko`, unpatched |
 | `A5KSTORE` | static ARM `build/a5kstore` |
 | `A5KUI.SO` | Track B UI, `platform/a5000-inproc/build/a5kinproc.so` (optional: absent = emuNAND only) |
-| `A5KRSYNC.SO` | one-shot engine resync, `platform/a5000-inproc/build/a5kresync.so` (absent = no resync, exit 4) |
+| `A5KRSYNC.SO` | engine resync and the session's resident USB storage gate, `platform/a5000-inproc/build/a5kresync.so` (absent = no resync and no resident gate, exit 4) |
 | `A5KUSBX.SO` | USB command channel, `usb/build/a5kusbx.so` (optional: absent = no channel; `packages/custom-binary-app/usb/README.md`) |
 | `USBX.KEY` | the channel's shared secret, 16..64 bytes (optional; without it the channel answers only PING/INFO). Not in `MD5SUMS` |
 | `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO`, `A5KRSYNC.SO` and `A5KUSBX.SO`) |

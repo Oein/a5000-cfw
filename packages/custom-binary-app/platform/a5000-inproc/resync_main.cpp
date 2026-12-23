@@ -14,10 +14,19 @@
 //   /android/a5k/resync.done   written by engineResync on success (read by a5kinproc and the launcher)
 // The library then stays mapped and idle (it is never dlclose'd from inside itself). Debug builds
 // keep a small command channel (/android/a5k/rscmd -> rsout) for the emulator measurements.
+//
+// Because it stays mapped for the whole guarded session, it also owns the session's refuse-all
+// USB storage start gate (docs/RE/usb/0005 §8, msc_gate.h): the constructor swaps the
+// libUsbControl.so StartGadget slot to residentStartGate() when the guard is UP or AWAY. That gate
+// refuses every Auto / Mass Storage start while the guard owns the card, whichever menu chose the
+// mode, and passes everything once the guard is DETACHED or LATCHED. The UI takes the slot over
+// while it runs and hands it back when it stops. Log lines "usb-gate: ..." go to resync.log.
 #include "resync.h"
 #include "engine.h"
 #include "dbg_vcall.h"
+#include "msc_gate.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -64,6 +73,77 @@ bool isImElf() {
 }
 
 a5kinproc::Engine g_eng;
+
+// ---- resident USB storage start gate (msc_gate.h) ----
+const char *GUARD_NODE = "/proc/a5k_emunand";
+a5kinproc::mscgate::StartGadget g_nativeStart;
+
+// First line of the guard node into `line`; false when it cannot be read.
+bool guardLine(char *line, int size) {
+    FILE *f = fopen(GUARD_NODE, "r");
+    if (!f) return false;
+    bool ok = fgets(line, size, f) != 0;
+    fclose(f);
+    return ok;
+}
+
+bool guardModuleLoaded() {
+    FILE *f = fopen("/proc/modules", "r");
+    if (!f) return true;   // unknown: fail closed
+    char line[200]; bool hit = false;
+    while (!hit && fgets(line, sizeof line, f))
+        hit = !strncmp(line, "a5k_emunand ", 12) || !strncmp(line, "a5k_nandguard ", 14);
+    fclose(f);
+    return hit;
+}
+
+// Called by libUsbControl.so instead of StartGadget. Mask bit 0 = the mass-storage function
+// (Mass Storage mask 1, Auto mask 3); MTP and PC Remote do not set it.
+int residentStartGate(void *wrapper, int mask, int option) {
+    if (mask & 1) {
+        char line[512];
+        const bool read = guardLine(line, sizeof line);
+        if (a5kinproc::mscgate::guardOwnsCard(read ? line : 0, read || guardModuleLoaded())) {
+            char *sp = read ? strchr(line, ' ') : 0;
+            if (sp) *sp = 0;
+            rlog("usb-gate: refused native start mask=%d (%s)", mask, read ? line : "guard state unreadable");
+            return -EPERM;   // UsbControl sends the normal failed StartGadget completion
+        }
+        rlog("usb-gate: passed native start mask=%d (guard no longer owns the card)", mask);
+    }
+    return g_nativeStart(wrapper, mask, option);
+}
+
+// Constructor time, before the resync worker: install the gate when the guard owns the card.
+void installResidentStartGate() {
+    char line[512];
+    if (!guardLine(line, sizeof line)) { rlog("usb-gate: no guard node -> no resident storage gate"); return; }
+    if (strncmp(line, "state=UP ", 9) && strncmp(line, "state=AWAY ", 11)) {
+        char *sp = strchr(line, ' ');
+        if (sp) *sp = 0;
+        rlog("usb-gate: guard %s -> no resident storage gate", line);
+        return;
+    }
+    unsigned long end = 0;
+    const unsigned long base = a5kinproc::find_base("libUsbControl.so", &end);
+    a5kinproc::mscgate::StartSlot s;
+    if (!a5kinproc::mscgate::findStartSlot(base, end, &s)) {
+        rlog("usb-gate: libUsbControl.so StartGadget slot not verified (base 0x%lx) -> NO resident storage gate", base);
+        return;
+    }
+    a5kinproc::mscgate::StartGadget current = *s.slot;
+    if (current != s.native && current != s.lazy) {
+        rlog("usb-gate: StartGadget slot already redirected (0x%lx) -> resident storage gate not installed",
+             (unsigned long)current);
+        return;
+    }
+    g_nativeStart = s.native;
+    if (!__sync_bool_compare_and_swap(s.slot, current, &residentStartGate)) {
+        rlog("usb-gate: StartGadget slot changed during install -> NO resident storage gate");
+        return;
+    }
+    rlog("usb-gate: resident storage start gate installed (slot was %s)", current == s.native ? "native" : "lazy");
+}
 
 #ifdef A5K_DEBUG
 // Debug channel (emulator measurements, settings/0006): one command per line in /android/a5k/rscmd,
@@ -178,6 +258,7 @@ void a5kresync_ctor() {
     if (!isImElf()) return;
     mkdir("/android/a5k", 0777);
     unlink(RES_PATH);
+    installResidentStartGate();
     pthread_t t;
     pthread_attr_t a; pthread_attr_init(&a);
     pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
