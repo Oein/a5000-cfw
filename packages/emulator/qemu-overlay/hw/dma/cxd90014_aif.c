@@ -128,6 +128,7 @@ struct AifState {
     uint16_t raw_active_tv;          /* IIF frame in progress */
     bool ccnr_rc_crop;
     bool ccnr_atlas_gray;
+    bool ccnr_atlas_colour;             /* develop R/G/B from an RGB RAW */
     bool ccnr_iib_identity;
     AifState *ccnr_receiver;
     AifState *ccnr_thumb;               /* F30A, or F30B for a Fine JPEG */
@@ -162,6 +163,7 @@ struct AifState {
     unsigned movie_parity;
     uint32_t movie_destination;
     uint8_t *still_luma;        /* the frame the still encoder was fed */
+    unsigned still_components;  /* 1 = luma, 3 = R G B (ccnr-atlas-colour) */
     unsigned still_prefix, still_develop, ccnr_develop;
 
     int32_t lv_ch;
@@ -1338,10 +1340,10 @@ static void aif_ccnr_rc_crop(AifState *s)
     }
 }
 
-/* Decode the grayscale scene packets emitted by aif_raw_still_frame.
+/* Decode one 11-bit sample of the ARW2 packets emitted by aif_raw_still_frame.
  * The two parity packets each store a 30-bit header and fourteen deltas.
  */
-static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
+static unsigned aif_arw2_sample(const uint8_t *row, unsigned x)
 {
     const uint8_t *p = row + (x & ~31u) + (x & 1u) * 16;
     const uint32_t header = ldl_le_p(p);
@@ -1371,8 +1373,133 @@ static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
         }
         sample = low + (delta << shift);
     }
+    return sample;
+}
+
+/* Undo the fixture mapping of aif_raw_sample_table(): 128 + 6 x value. */
+static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
+{
+    const unsigned sample = aif_arw2_sample(row, x);
 
     return sample > 128 ? MIN((sample - 128) / 6, 255u) : 0;
+}
+
+/*
+ * Still develop parameters that the firmware programs into the unit-1
+ * CamCore bank before the develop strips start (observed with -d unimp
+ * write traces of stock captures, docs/RE/emulator/RE_SA_JPEG.md section 12;
+ * live view writes the same words in the unit-0 bank, 0xF30xxxxx):
+ *   0xF3111900 +0/+4/+8  white balance gain R, G, B, unsigned Q8
+ *                        (Daylight 0x2CF/0x100/0x195; Incandescent and Auto
+ *                        values in the document); +0xC reads 0.
+ *   0xF311550C .. +0x2C  3 x 3 colour matrix, row-major, signed Q10; every
+ *                        observed row sums to 0x400 (neutral preserved).
+ *   0xF31156A4 .. +0x1C  eight signed words; the four positive ones (+0x08,
+ *                        +0x0C, +0x18, +0x1C) scale with Creative Style
+ *                        saturation (+3: x1.37) and are 0 for B/W, the
+ *                        other four do not follow saturation.  Modelled as
+ *                        one chroma gain, the sum of the four relative to
+ *                        Standard / Daylight (0x54 + 0x63 + 0x53 + 0x56)
+ *                        [H: per-hue role of each word not decoded].
+ * The 96-entry 10-bit curve at 0xF3115300 (tone curve; Creative Style
+ * dependent) is not applied: its input scale relative to the RAW samples is
+ * not decoded [H].
+ */
+enum {
+    CAMCORE1_WB = 0xf3111900,
+    CAMCORE1_MATRIX = 0xf311550c,
+    /* The scene fixture is defined as balanced for the Daylight preset:
+     * its R/G/B equal the developed output when the firmware programs the
+     * Daylight gains below (observed, Q8) [H: fixture convention]. */
+    WB_DAYLIGHT_R = 0x2cf, WB_DAYLIGHT_G = 0x100, WB_DAYLIGHT_B = 0x195,
+    CAMCORE1_CHROMA = 0xf31156a4,
+    CHROMA_STANDARD = 0x54 + 0x63 + 0x53 + 0x56,
+};
+
+typedef struct AifDevelop {
+    float gain[3];              /* relative to the Daylight preset */
+    float matrix[3][3];
+    float chroma;               /* colour-difference gain, Standard = 1 */
+    uint32_t wb[3], mx[9], cg[4];   /* the register words, for the log */
+} AifDevelop;
+
+static void aif_develop_params(AifDevelop *dv)
+{
+    static const unsigned day[3] = {
+        WB_DAYLIGHT_R, WB_DAYLIGHT_G, WB_DAYLIGHT_B,
+    };
+    bool matrix_ok = true;
+
+    for (int c = 0; c < 3; c++) {
+        dv->wb[c] = aif_bus_rd(CAMCORE1_WB + 4 * c) & 0xffff;
+    }
+    for (int c = 0; c < 3; c++) {
+        /* An unprogrammed bank reads 0: keep the fixture neutral. */
+        dv->gain[c] = dv->wb[c] && dv->wb[1] ?
+            ((float)dv->wb[c] / dv->wb[1]) / ((float)day[c] / day[1]) : 1.0f;
+    }
+    for (int i = 0; i < 9; i++) {
+        dv->mx[i] = aif_bus_rd(CAMCORE1_MATRIX + 4 * i);
+    }
+    for (int r = 0; r < 3; r++) {
+        int32_t sum = 0;
+        for (int c = 0; c < 3; c++) {
+            sum += (int32_t)dv->mx[3 * r + c];
+        }
+        matrix_ok &= sum > 0x200 && sum < 0x800;
+    }
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            dv->matrix[r][c] = !matrix_ok ? (r == c) :
+                (int32_t)dv->mx[3 * r + c] / 1024.0f;
+        }
+    }
+    int32_t chroma = 0;
+    for (int i = 0; i < 4; i++) {
+        static const unsigned at[4] = { 0x08, 0x0c, 0x18, 0x1c };
+        dv->cg[i] = aif_bus_rd(CAMCORE1_CHROMA + at[i]);
+        chroma += (int32_t)dv->cg[i];
+    }
+    /* Only a programmed develop pass (valid matrix) can turn chroma off. */
+    dv->chroma = !matrix_ok ? 1.0f :
+                 CLAMP((float)chroma / CHROMA_STANDARD, 0.0f, 4.0f);
+}
+
+/*
+ * Develop one output pixel pair from the RGGB quad under it: R, the mean of
+ * the two greens, B (no interpolation across quads [H]), the programmed white
+ * balance and colour matrix, studio-range BT.601 Cb Y Cr Y, then the chroma
+ * gain.  A neutral input gives the same luma as the grayscale model.
+ */
+static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
+                             const uint8_t *odd, unsigned x, uint8_t *yc)
+{
+    const unsigned at[4] = {
+        aif_arw2_sample(even, x), aif_arw2_sample(even, x + 1),
+        aif_arw2_sample(odd, x), aif_arw2_sample(odd, x + 1),
+    };
+    float v[4], cam[3], rgb[3];
+
+    for (int i = 0; i < 4; i++) {
+        v[i] = at[i] > 128 ? (at[i] - 128) / 6.0f : 0.0f;
+    }
+    cam[0] = v[0] * dv->gain[0];
+    cam[1] = (v[1] + v[2]) / 2 * dv->gain[1];
+    cam[2] = v[3] * dv->gain[2];
+    for (int r = 0; r < 3; r++) {
+        rgb[r] = dv->matrix[r][0] * cam[0] + dv->matrix[r][1] * cam[1] +
+                 dv->matrix[r][2] * cam[2];
+        rgb[r] = CLAMP(rgb[r], 0.0f, 255.0f);
+    }
+    const float y = 16 + (65.481f * rgb[0] + 128.553f * rgb[1] +
+                          24.966f * rgb[2]) / 255;
+    const float cb = 128 + dv->chroma * (-37.797f * rgb[0] - 74.203f * rgb[1] +
+                                         112.0f * rgb[2]) / 255;
+    const float cr = 128 + dv->chroma * (112.0f * rgb[0] - 93.786f * rgb[1] -
+                                         18.214f * rgb[2]) / 255;
+    yc[0] = lrintf(CLAMP(cb, 16.0f, 240.0f));
+    yc[1] = yc[3] = lrintf(CLAMP(y, 16.0f, 235.0f));
+    yc[2] = lrintf(CLAMP(cr, 16.0f, 240.0f));
 }
 
 /*
@@ -1382,6 +1509,8 @@ static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
  * multi-frame scene mode.  This model takes the luma from the RAW samples and
  * leaves the chroma neutral; development, distortion and colour are not
  * modelled, and the columns and rows of the crop are centred [H].
+ * ccnr-atlas-colour=on develops colour instead (aif_develop_pair): white
+ * balance and colour matrix from the unit-1 registers, RGGB quads.
  */
 static void aif_ccnr_gray_atlas(AifState *s)
 {
@@ -1453,12 +1582,50 @@ static void aif_ccnr_gray_atlas(AifState *s)
     const unsigned left = margin + (to - s->atlas_bus) / 2;
     const uint64_t top = s->atlas_raw +
                          (uint64_t)(raw_rows - rows) / 2 * raw_pitch;
-    g_autofree uint8_t *raw = g_malloc(raw_pitch);
+    bool rows_done = false;
+    g_autofree uint8_t *raw = g_malloc(raw_pitch * 2);
     g_autofree uint8_t *yc = g_malloc(bytes);
-    if (top + (uint64_t)rows * raw_pitch > 0xa0000000) {
+    /* The colour path also reads the second row of the last quad. */
+    if (top + (uint64_t)(rows + s->ccnr_atlas_colour) * raw_pitch >
+        0xa0000000) {
         return;
     }
-    for (unsigned y = 0; y < rows; y++) {
+    if (s->ccnr_atlas_colour) {
+        /* Frame row of output row 0; the RAW read starts at frame row 0. */
+        const unsigned first = (raw_rows - rows) / 2;
+        AifDevelop dv;
+        unsigned quad = UINT_MAX;
+
+        aif_develop_params(&dv);
+        for (unsigned y = 0; y < rows; y++) {
+            const unsigned q = (first + y) & ~1u;
+            if (q != quad) {
+                quad = q;
+                address_space_read(&address_space_memory, s->atlas_raw +
+                                   (uint64_t)q * raw_pitch,
+                                   MEMTXATTRS_UNSPECIFIED, raw, raw_pitch * 2);
+            }
+            for (unsigned x = 0; x + 1 < bytes / 2; x += 2) {
+                aif_develop_pair(&dv, raw, raw + raw_pitch,
+                                 MIN((left + x) & ~1u, raw_pitch - 2),
+                                 yc + 2 * x);
+            }
+            address_space_write(&address_space_memory,
+                                0x80000000ull + to + (uint64_t)y * pitch,
+                                MEMTXATTRS_UNSPECIFIED, yc, bytes);
+        }
+        qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: CCNR colour develop, WB "
+                      "0x%x/0x%x/0x%x, chroma %d %d %d %d, "
+                      "matrix %d %d %d / %d %d %d / %d %d %d\n",
+                      dv.wb[0], dv.wb[1], dv.wb[2],
+                      (int32_t)dv.cg[0], (int32_t)dv.cg[1],
+                      (int32_t)dv.cg[2], (int32_t)dv.cg[3],
+                      (int32_t)dv.mx[0], (int32_t)dv.mx[1], (int32_t)dv.mx[2],
+                      (int32_t)dv.mx[3], (int32_t)dv.mx[4], (int32_t)dv.mx[5],
+                      (int32_t)dv.mx[6], (int32_t)dv.mx[7], (int32_t)dv.mx[8]);
+        rows_done = true;
+    }
+    for (unsigned y = 0; y < rows && !rows_done; y++) {
         address_space_read(&address_space_memory, top + y * raw_pitch,
                            MEMTXATTRS_UNSPECIFIED, raw, raw_pitch);
         for (unsigned x = 0; x < bytes / 2; x++) {
@@ -1753,8 +1920,34 @@ static void ccnr_still_collect(AifState *s, const uint8_t *pixels)
     } else if (x <= s->still_prefix) {
         s->still_prefix = MAX(s->still_prefix, x + width);
     }
-    if (!s->still_luma) {
+    if (s->ccnr_atlas_colour) {
+        /* Packed Cb Y Cr Y from aif_develop_pair(), studio-range BT.601;
+         * the strips start on a pixel pair. */
+        if (!s->still_luma || s->still_components != 3) {
+            g_free(s->still_luma);
+            s->still_luma = g_malloc0(APL_STILL_WIDTH * APL_ROWS * 3);
+            s->still_components = 3;
+        }
+        for (unsigned y = 0; y < APL_ROWS; y++) {
+            const uint8_t *in = pixels + y * bytes;
+            uint8_t *out = s->still_luma + (y * APL_STILL_WIDTH + x) * 3;
+            for (unsigned i = 0; i < width; i++) {
+                const float l = 1.164383f * (in[2 * i + 1] - 16);
+                const float cb = in[4 * (i / 2)] - 128;
+                const float cr = in[4 * (i / 2) + 2] - 128;
+                out[3 * i] = lrintf(CLAMP(l + 1.596027f * cr, 0.0f, 255.0f));
+                out[3 * i + 1] = lrintf(CLAMP(l - 0.391762f * cb -
+                                              0.812968f * cr, 0.0f, 255.0f));
+                out[3 * i + 2] = lrintf(CLAMP(l + 2.017232f * cb,
+                                              0.0f, 255.0f));
+            }
+        }
+        return;
+    }
+    if (!s->still_luma || s->still_components != 1) {
+        g_free(s->still_luma);
         s->still_luma = g_malloc0(APL_STILL_WIDTH * APL_ROWS);
+        s->still_components = 1;
     }
     for (unsigned y = 0; y < APL_ROWS; y++) {
         for (unsigned i = 0; i < width; i++) {
@@ -1776,7 +1969,7 @@ bool cxd_aif_pipeline_still(DeviceState *dev, CxdAifScene *scene)
     }
     *scene = (CxdAifScene) {
         .pixels = s->still_luma, .width = APL_STILL_WIDTH,
-        .height = APL_ROWS, .components = 1,
+        .height = APL_ROWS, .components = s->still_components,
     };
     return true;
 }
@@ -2490,6 +2683,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_LINK("ccnr-camcore", AifState, ccnr_camcore,
                      TYPE_CXD_AIF, AifState *),
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
+    /* with ccnr-atlas-gray: develop colour from an RGB raw-source (PPM) */
+    DEFINE_PROP_BOOL("ccnr-atlas-colour", AifState, ccnr_atlas_colour, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
     DEFINE_PROP_UINT16("raw-exposure-reference", AifState,

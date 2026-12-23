@@ -82,6 +82,7 @@ The RAW read (ch0) and the IIB channel (ch4) now each copy their descriptor word
 | `-global cxd90014-dmac.chain-mask=M` | 0 | follow the descriptor chain only when `XDDES & M` (0x8000 keeps every observed chain) |
 | `-global cxd90014-dmac.drop-ch=C` + `drop-nth=N` or `drop-after-ms=T` | -1 / 0 / 0 | one start on global channel C never completes (forced timeout) |
 | `-global cxd90014-sysctl.ms-present=on` | off | MSIN# reads low (Memory Stick inserted); there is no Memory Stick model |
+| `-global cxd90014-aif.ccnr-atlas-colour=on` (with `-M ccnr-gray=on`) | off | native-path stills in colour: the CamCore develop applies the firmware's WB gains, colour matrix and saturation/B&W chroma gain to an RGB `raw-source` scene; no tone curve, no full demosaic (`../../docs/RE/emulator/RE_SA_JPEG.md` §12) |
 | trace events `a5k_flash_tx`, `a5k_flash_status`, `cxd_dmac_*` | off | flash request TLVs and FULL/BUSY changes; DMAC starts, chain checks, XDACS writes, drops and aborts |
 
 The DMAC options are documented in `../../docs/RE/binaries/0035. soc-dma-engines-and-driver-dma-map.md` §10.
