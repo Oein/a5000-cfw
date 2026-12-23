@@ -55,6 +55,7 @@ the scene stays unchanged. A changing scene can use a two-picture
 group with a verified encoder reference.
 The native muxer and audio path produce the MP4. [Scene capture and playback](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#native-gallery-playback-of-the-scene-recording)
 Also add `-global cxd90014-sa.jpeg-input=on`, so the clip's THM thumbnail is encoded from the scene instead of a synthetic grey block. [THM thumbnail](../../docs/RE/movie/0009.%20final-gop-and-thm-thumbnail.md)
+With `movie-play=on`, the AAC and AC-3 playback decoders fill the PCM ring with zeros after each stop and clear it on the setup command `0x07`, so playback ends in silence instead of about 0.2 s of old ring audio. Under `x-avc-scene`, MP4 VGA 3M requests (40 × 30 macroblocks) get the firmware-header test picture instead of failing, because the VGA source comes over the unmodelled IIB; the playback decoder takes the field size from the clip's record, so VGA clips play. Nothing changes without these options. [Clip-end silence and other formats](../../docs/RE/movie/0010.%20clip-end-silence-second-clip-and-other-formats.md)
 
 For AVCHD 60i, use `x-avc-scene=on` with the AVCHD recorder options
 including `avc-interlaced-fixture=on`. The firmware's field headers

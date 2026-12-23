@@ -711,7 +711,7 @@ static void sa_avcd_drop(SaAvcDec *d)
 static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
 {
     uint32_t capacity = sa_avcd_word(submit + 0x54);
-    uint32_t next, source, meta, control, subslots;
+    uint32_t next, source, meta, control, subslots, field_luma;
     uint8_t es[0x34];
     SaAvcQueued *q = &d->queue[(d->head + d->queued) % SA_AVCD_QUEUE];
 
@@ -730,12 +730,17 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
     meta = ldl_le_p(q->record + 0x50);
     control = ldl_le_p(q->record + 0x4c);
     subslots = (q->record[0x28] | 1) + 1;
+    /*
+     * The ARM sizes the surfaces for the clip: 0xFF000 per luma field for
+     * 1440 x 1080 and 1920 x 1080, 0x25800 (640 x 240) for MP4 VGA.
+     */
+    field_luma = ldl_le_p(q->record + 0x0c);
     if (lduw_le_p(q->record) != 1 || q->record[0x2b] >= 16 ||
-        ldl_le_p(q->record + 0x0c) != SA_AVCD_FIELD_LUMA ||
+        !field_luma || field_luma > SA_AVCD_FIELD_LUMA || (field_luma & 31) ||
         !sa_avcd_bus_range(ldl_le_p(q->record + 4),
-                           subslots * SA_AVCD_FIELD_LUMA) ||
+                           subslots * field_luma) ||
         !sa_avcd_bus_range(ldl_le_p(q->record + 8),
-                           subslots * SA_AVCD_FIELD_LUMA / 2) ||
+                           subslots * field_luma / 2) ||
         !sa_avcd_bus_range(control, 0x1c) ||
         !sa_avcd_bus_range(meta, sizeof(es))) {
         goto refused;
@@ -748,7 +753,8 @@ static void sa_avcd_ingest(SaAvcDec *d, uint32_t submit)
     uint32_t base = ldl_le_p(es + 0x2c), size = ldl_le_p(es + 0x30);
 
     if (!width || width > SA_AVCD_MAX_WIDTH || !height || (height & 31) ||
-        height > SA_AVCD_MAX_HEIGHT || size < 0x1000 ||
+        height > SA_AVCD_MAX_HEIGHT || width * height / 2 > field_luma ||
+        size < 0x1000 ||
         !sa_avcd_bus_range(base, size) || cursor < base ||
         cursor - base >= size) {
         goto refused;

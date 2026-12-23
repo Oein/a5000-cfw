@@ -24,6 +24,19 @@
  * Replies:  0x24 ready, 0x70 cut done, 0x72 resume done, 0x66 stop done,
  *   0x68 end of stream, 0x74 samples dropped (the ARM ignores it).
  * Sample numbers count stereo frames from the start command.
+ *
+ * Idle (event 3, callback 0x10A0): every stop of the decoder (0x4F30 0x68,
+ * 0x4DE2 0x66) or of the silence worker (0x6700 0x68, 0x6740 0x66) queues
+ * event 3.  Entered from decoding or silence, it calls 0x52FC on each loop
+ * pass: memset 0 (0x84F0) of the PCM ring from the write cursor up to one
+ * byte before the ARM's reader, advancing +0x24, until one ring size has been
+ * written; then it clears its state and posts [0x77, 8] (0x6A04).  So the
+ * reader plays silence, not old ring data, between the last sample and the
+ * ARM's 0x65 target.  0x65 in this state is dropped without a reply
+ * (0x6E3C..0x6E44).  Batch command 0x07 (0x7050) zeroes the whole PCM ring
+ * (0x21A0) and replies [0x08, 8].  The ARM ignores 0x08 and 0x77 (default
+ * case 0x4389E588).  D601 has the same 0x77 sender (0x5C64) [H: its fill was
+ * not traced].  docs/RE/movie/0010 section 1.
  */
 #define SA_AACD_UNIT        1024        /* frames per access unit */
 #define SA_AACD_UNIT_AC3    1536
@@ -106,6 +119,66 @@ static bool sa_aacd_consume(SaAacDec *d)
     return true;
 }
 
+/* Batch command 0x07 (DSP 0x7050 -> 0x21A0): zero the whole PCM ring. */
+static void sa_aacd_clear_ring(SaAacDec *d)
+{
+    static const uint8_t zero[4096];
+    const CxdSaAacRing *ring = &d->rings.pcm;
+
+    for (uint32_t at = 0; at < ring->size; at += sizeof(zero)) {
+        cpu_physical_memory_write(ring->base + at, zero,
+                                  MIN(sizeof(zero), ring->size - at));
+    }
+}
+
+/*
+ * Idle state 3 (DSP 0x10A0 -> 0x52FC): zero what the reader has played, from
+ * the write cursor up to just before the read cursor.  The DSP leaves one
+ * byte; four keep +0x24 on a frame [H].  The first pass runs at once, so the
+ * zeros are in place before the reader passes the last sample.
+ */
+static void sa_aacd_fill(SaAacDec *d)
+{
+    static const uint8_t zero[4096];
+    const CxdSaAacRing *ring = &d->rings.pcm;
+    uint32_t read, free, n;
+
+    if (!sa_aacd_offset(ring, sa_rd32(d->workspace + 4), &read)) {
+        return;
+    }
+    free = (read + ring->size - d->pcm_write) % ring->size;
+    if (!free) {
+        free = ring->size;      /* nothing unread is left */
+    }
+    n = MIN(free - MIN(free, 4), ring->size - d->filled) & ~3u;
+    while (n) {
+        uint32_t part = MIN(MIN(n, ring->size - d->pcm_write), sizeof(zero));
+
+        cpu_physical_memory_write(ring->base + d->pcm_write, zero, part);
+        d->pcm_write = (d->pcm_write + part) % ring->size;
+        d->filled += part;
+        n -= part;
+    }
+    sa_aac_write_word(d->workspace + 0x24, ring->base + d->pcm_write);
+    if (d->filled >= ring->size) {
+        /*
+         * 0x54C8: state cleared, [0x77, 8].  The reader must play a whole
+         * ring first, so this is rare; not posted, since a stale slot could
+         * hold back the next 0x24 [H].
+         */
+        d->filling = false;
+    }
+}
+
+/* A stop reply (0x66 or 0x68) queues event 3. */
+static void sa_aacd_idle(SaAacDec *d)
+{
+    d->playing = d->cut = d->resume = d->stop = false;
+    d->filling = true;
+    d->filled = 0;
+    sa_aacd_fill(d);
+}
+
 static void sa_aacd_start(SaAacDec *d, const uint8_t *command)
 {
     uint32_t offset;
@@ -120,6 +193,7 @@ static void sa_aacd_start(SaAacDec *d, const uint8_t *command)
     d->playing = true;
     d->silent = !ldl_le_p(command + 0x14);
     d->cut = d->resume = d->stop = d->ended = d->dropping = false;
+    d->filling = false;
     d->drop = 0;
     g_byte_array_set_size(d->history, 0);
     g_byte_array_set_size(d->held, 0);
@@ -169,13 +243,18 @@ static void sa_aacd_commands(SaAacDec *d)
         value = length >= 12 ? ldl_le_p(command + 8) : 0;
         if (opcode == 0x23) {
             memset(&d->rings, 0, sizeof(d->rings));
-            d->playing = false;
+            d->playing = d->filling = false;
             setup = true;
         } else if ((opcode == 1 || opcode == 3 || opcode == 5) &&
                    length == 24) {
             setup &= sa_aacd_setup(d, command, opcode);
+        } else if (opcode == 0x07 && length == 8 && d->rings.pcm.size) {
+            sa_aacd_clear_ring(d);
+            sa_aacd_reply(d, 0x08, 0);  /* ignored by the ARM; best effort */
         } else if (opcode == 0x61 && length == 0x38 && d->rings.pcm.size) {
             sa_aacd_start(d, command);
+        } else if (d->filling && (opcode == 0x65 || opcode == 0x69)) {
+            /* state 3: no target, no reply */
         } else if (opcode == 0x69 && length == 0x10) {
             d->cut = true;
             d->cut_at = value;
@@ -340,6 +419,10 @@ static void sa_aacd_produce(SaAacDec *d)
                     SA_AACD_LEAD;
     bool *request = NULL;
 
+    if (d->filling) {
+        sa_aacd_fill(d);
+        return;
+    }
     if (!d->playing || !sa_aacd_consume(d)) {
         return;
     }
@@ -377,12 +460,14 @@ static void sa_aacd_produce(SaAacDec *d)
         if (sa_aacd_reply(d, opcode, 0)) {
             *request = false;
             d->silent = opcode == 0x70;
-            d->playing = opcode != 0x66;
+            if (opcode == 0x66) {
+                sa_aacd_idle(d);
+            }
         }
     } else if (d->ended && !d->silent && !d->held->len) {
         /* DSP 0x5D3E..0x5D8A: the decoder stops itself at the end mark. */
         if (sa_aacd_reply(d, 0x68, d->progress)) {
-            d->playing = false;
+            sa_aacd_idle(d);
         }
     }
 }

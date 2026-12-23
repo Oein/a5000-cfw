@@ -211,6 +211,8 @@ typedef struct SaAacDec {
     uint32_t last_poll, heartbeat;
     unsigned reply;
     bool playing, silent, ended, cut, resume, stop, dropping;
+    bool filling;                   /* idle state 3: zero the consumed ring */
+    uint32_t filled;                /* bytes of zeros written since the stop */
     uint32_t cut_at, resume_at, stop_at;    /* samples since start */
     uint32_t progress, consumed;
     uint32_t drop;                  /* samples of the stream to leave out */
@@ -2975,8 +2977,9 @@ static void sa_publish_avc_picture(CxdSaState *s, uint32_t input,
 
     uint64_t slot = zj_pa(input) + SA_AVCE_SLOTS +
                     (index % 8) * SA_AVCE_SLOT_SIZE;
-    bool encoded = s->avc_scene && s->avc_mp4_spans ?
-                   sa_avce_scene(s, slot, index, unit, report) :
+    bool scene = s->avc_scene && s->avc_mp4_spans &&
+                 sa_avce_scene_size(s, slot, index);
+    bool encoded = scene ? sa_avce_scene(s, slot, index, unit, report) :
                    sa_avce_access_unit(s, slot, unit, report);
 
     if (!encoded || unit->len > capacity) {

@@ -812,6 +812,28 @@ static bool sa_avce_scene_same_reference(GBytes *before, GBytes *after)
     return true;
 }
 
+/*
+ * The scene encoder covers the 1440 x 1080 MP4 request (90 x 68 macroblocks)
+ * only.  MP4 VGA asks for 40 x 30 macroblocks; its source is the 640 x 480
+ * output of resize unit 0xF30A1000, which goes over the IIB (channel 1 bit
+ * 11) and is not modelled (docs/RE/movie/0010 section 3).  Such requests get
+ * the test picture of sa_avce_access_unit, so the file is still complete.
+ */
+static bool sa_avce_scene_size(CxdSaState *s, uint64_t slot, uint32_t index)
+{
+    uint32_t width = sa_rd32(slot + 0x174), height = sa_rd32(slot + 0x178);
+
+    if (width == SA_SCENE_WIDTH / 16 && height == 68) {
+        return true;
+    }
+    if (!index) {
+        qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc scene: %ux%u macroblocks "
+                      "from 0x%08x, test picture instead\n", width, height,
+                      sa_rd32(slot));
+    }
+    return false;
+}
+
 static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
                           GByteArray *out, uint8_t *report)
 {
