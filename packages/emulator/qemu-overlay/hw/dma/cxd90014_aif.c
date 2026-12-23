@@ -138,6 +138,7 @@ struct AifState {
     AifState *ccnr_camcore;             /* RC: CamCore group feeding the atlas */
     bool develop_latch;                 /* CamCore: keep the descriptor below */
     bool develop_latched;               /* CamCore: not yet taken by the RC */
+    uint8_t develop_seen;               /* CamCore: ch0/ch4 started this strip */
     uint32_t develop[9];                /* CamCore: RAW ch0 and IIB ch4 */
     uint32_t atlas_bus, atlas_pitch, atlas_next, atlas_raw;
     uint32_t iram_lo, iram_hi;          /* RC: atlas bytes copied to on-chip RAM */
@@ -2165,20 +2166,34 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             }
             s->busy |= 1u << k;
             R(off + 4) |= 0x80000000u;
-            if (s->develop_latch) {
-                /* A new RAW read starts a new develop strip. */
+            if (s->develop_latch && (k == 0 || k == 4)) {
+                /*
+                 * Copy each channel's descriptor at its own start.  The
+                 * RAW read (ch0) can retire on the frame end before the
+                 * IIB channel (ch4) is started, so the two channels need
+                 * not be busy at the same time.  A new RAW read starts a
+                 * new develop strip.
+                 */
                 if (k == 0) {
                     s->develop_latched = false;
-                }
-                if ((s->busy & 0x11) == 0x11) {
-                    const unsigned at[9] = {
+                    s->develop_seen = 0;
+                    const unsigned at[5] = {
                         CH(0), CH(0) + 0x20, CH(0) + 0x24, CH(0) + 0x28,
-                        CH(0) + 0x2c, CH(4), CH(4) + 0x20, CH(4) + 0x24,
-                        CH(4) + 0x2c,
+                        CH(0) + 0x2c,
                     };
                     for (int i = 0; i < ARRAY_SIZE(at); i++) {
                         s->develop[i] = R(at[i]);
                     }
+                } else {
+                    const unsigned at[4] = {
+                        CH(4), CH(4) + 0x20, CH(4) + 0x24, CH(4) + 0x2c,
+                    };
+                    for (int i = 0; i < ARRAY_SIZE(at); i++) {
+                        s->develop[5 + i] = R(at[i]);
+                    }
+                }
+                s->develop_seen |= 1u << k;
+                if (s->develop_seen == 0x11) {
                     s->develop_latched = true;
                 }
             }
@@ -2251,6 +2266,7 @@ static void aif_reset(DeviceState *dev)
     s->iram_lo = s->iram_hi = 0;
     s->atlas_next = s->still_prefix = 0;
     s->develop_latched = false;
+    s->develop_seen = 0;
     timer_del(s->strip_timer);
     if (s->base == 0xf3811000) {
         apl_irq_update(s);
