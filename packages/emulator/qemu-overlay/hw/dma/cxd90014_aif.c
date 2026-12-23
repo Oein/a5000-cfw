@@ -152,6 +152,8 @@ struct AifState {
     uint16_t raw_exposure_reference;
     uint16_t raw_pending_tv;         /* CA exposure end, waiting for IIF */
     uint16_t raw_active_tv;          /* IIF frame in progress */
+    double raw_pending_flash;        /* main flash of the CA exposure */
+    double raw_active_flash;         /* ... of the IIF frame in progress */
     bool ccnr_rc_crop;
     bool ccnr_atlas_gray;
     bool ccnr_atlas_colour;             /* develop R/G/B from an RGB RAW */
@@ -1257,6 +1259,13 @@ void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code)
     s->raw_pending_tv = code;
 }
 
+void cxd_aif_raw_flash(DeviceState *dev, double gain)
+{
+    AifState *s = CXD_AIF(dev);
+
+    s->raw_pending_flash = gain;
+}
+
 static bool aif_raw_still_layout(AifState *s)
 {
     const unsigned ch = CH(AIF_RAW_CH);
@@ -1272,11 +1281,15 @@ static bool aif_raw_still_layout(AifState *s)
 }
 
 static void aif_raw_sample_table(uint16_t table[256], uint16_t reference,
-                                 uint16_t tv)
+                                 uint16_t tv, double flash)
 {
-    /* The PGM/PPM fixture models signal above the fixed black pedestal. */
-    const double gain = reference && tv ? exp2((reference - tv) / 256.0)
-                                        : 1.0;
+    /*
+     * The PGM/PPM fixture models signal above the fixed black pedestal.
+     * A main flash adds light in proportion to the scene value (its
+     * reflectance), independent of the shutter time (cxd_aif_raw_flash).
+     */
+    const double gain = (reference && tv ? exp2((reference - tv) / 256.0)
+                                         : 1.0) + flash;
 
     for (unsigned i = 0; i < 256; i++) {
         double sample = 128 + (6 * i * gain + 0.5);
@@ -1297,7 +1310,7 @@ static void aif_raw_still_frame(AifState *s)
     }
 
     aif_raw_sample_table(samples_by_value, s->raw_exposure_reference,
-                         s->raw_active_tv);
+                         s->raw_active_tv, s->raw_active_flash);
     g_autofree uint8_t *image = g_malloc0(size);
     const unsigned components = s->scene_components;
     for (unsigned y = 0; y < height; y++) {
@@ -1325,6 +1338,11 @@ static void aif_raw_still_frame(AifState *s)
                       "cxd90014-aif: synthetic RAW done 0x%08" PRIx64
                       " Tv 0x%04x reference 0x%04x\n",
                       dst, s->raw_active_tv, s->raw_exposure_reference);
+    }
+    if (s->raw_active_flash) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "cxd90014-aif: synthetic RAW done 0x%08" PRIx64
+                      " with main flash x%.4f\n", dst, s->raw_active_flash);
     }
     qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: still scene DMA to 0x%08" PRIx64
                   " size %zu returned %d\n", dst, size, rc);
@@ -2596,6 +2614,12 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
                               R(off + 0x20), s->raw_active_tv,
                               s->raw_exposure_reference);
             }
+            if (k == AIF_RAW_CH && (s->raw_pending_flash ||
+                                    s->raw_active_flash) &&
+                aif_raw_still_layout(s)) {
+                s->raw_active_flash = s->raw_pending_flash;
+                s->raw_pending_flash = 0;
+            }
             /* Capture matching RC and CamCore descriptors while both are
              * armed. CamCore can retire before the RC completion timer. */
             aif_ccnr_gray_atlas(s);
@@ -2612,6 +2636,7 @@ static void aif_write(void *opaque, hwaddr off, uint64_t v, unsigned size)
             R(off + 4) &= ~0x80000000u;
             if (k == AIF_RAW_CH) {
                 s->raw_active_tv = 0;
+                s->raw_active_flash = 0;
             }
         }
         return;

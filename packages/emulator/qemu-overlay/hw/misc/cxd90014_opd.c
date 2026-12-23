@@ -769,6 +769,9 @@ static void opd_init(Object *obj)
     /* scene brightness can be changed while the guest runs (qom-set) */
     object_property_add_uint32_ptr(obj, "x-live-metering", &s->live_metering,
                                    OBJ_PROP_FLAG_READWRITE);
+    /* the prefire (and main flash, -M flash-light) scene constant, likewise */
+    object_property_add_uint32_ptr(obj, "x-flash-level", &s->flash_level,
+                                   OBJ_PROP_FLAG_READWRITE);
 }
 
 static const Property opd_props[] = {

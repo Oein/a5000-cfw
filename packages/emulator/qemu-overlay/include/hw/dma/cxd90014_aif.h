@@ -14,6 +14,11 @@ typedef struct CxdAifScene {
 
 /* Set the CA Tv code for the next synthetic still RAW frame, or clear it. */
 void cxd_aif_raw_exposure_end(DeviceState *dev, uint16_t code);
+/*
+ * Main flash light for the next synthetic still RAW frame, as a multiple of
+ * the scene's own signal at the fixture exposure (0 = no flash).
+ */
+void cxd_aif_raw_flash(DeviceState *dev, double gain);
 
 /* Borrow the still-scene pixels configured on the AIF device. */
 bool cxd_aif_still_scene(DeviceState *dev, CxdAifScene *scene);

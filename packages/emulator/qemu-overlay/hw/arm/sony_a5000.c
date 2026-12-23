@@ -49,6 +49,7 @@
 #include "hw/sd/sdhci.h"
 #include "hw/misc/cxd90014_adc.h"
 #include "hw/misc/cxd90014_jog.h"
+#include "hw/misc/cxd90014_lens.h"
 #include "hw/misc/cxd90014_opd.h"
 #include "ui/input.h"
 #include "hw/misc/cxd90014_sio.h"
@@ -256,6 +257,8 @@ struct A5KMachineState {
     int64_t flash_charge_at;        /* virtual ms of the last charge update */
     uint8_t flash_tx_last[3][5];    /* trace: last slot-B TLV 0x03/08/0A */
     uint8_t flash_st_last;          /* trace: last FULL/BUSY byte + 0x80 */
+    bool flash_light;               /* -M flash-light: main flash in RAW */
+    int flash_main;                 /* main output code of this capture, -1 */
     bool panel_flipped;
     bool key_panel;
     GICState *gic;                  /* MPCore distributor (a5k_gic_keep) */
@@ -1204,6 +1207,15 @@ static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
         if (s->flash_prefire && len > 1 && (d[1] & 0x14)) {
             s->flash_drained = s->flash_recharge;   /* fires this frame */
         }
+        if (s->flash_light) {
+            /*
+             * Output code without a prefire (later burst frames): byte 6
+             * (docs/RE/flash/0003 section 4.2, D).  MainfireValueNotify
+             * replaces it when the prefire runs.
+             */
+            s->flash_main = s->flash_prefire && len > 6 && (d[1] & 0x14) ?
+                            d[6] : -1;
+        }
         memcpy(s->ca_setting, d, MIN(len, (int)sizeof(s->ca_setting)));
         if (s->flash_prefire && len > 1 && (d[1] & 0x80)) {
             int slot = s->ca_qn;
@@ -1223,6 +1235,9 @@ static void a5k_ca_received(A5KMachineState *s, int cmd, const uint8_t *d,
         a5k_ca_post(s, 9, 0, a5k_ca_room(1), SCALE_MS);
         a5k_ca_post(s, 8, 2, 10, SCALE_MS);
     } else if (cmd == 8) {
+        if (s->flash_light && s->flash_main >= 0 && len > 1) {
+            s->flash_main = d[1];       /* MainfireValueNotify byte 1 */
+        }
         a5k_ca_exposure_info(s);
     }
 }
@@ -1253,6 +1268,44 @@ static int64_t a5k_ca_exposure_ns(A5KMachineState *s)
     return MIN((int64_t)t, A5K_CA_TV_MAX_NS) + 2 * SCALE_MS;
 }
 
+/*
+ * Main flash light in the still RAW (-M flash-light=on, needs flash-prefire
+ * and a raw-source), docs/RE/flash/0003 section 14.  The output code is
+ * 0x90 - M / 32 with M in 1/256 EV below the largest output, so the light
+ * grows by 2^(code / 8) [D: 0003 section 5.3].  Its absolute scale is the
+ * prefire scene constant of the metering model (cxd90014-opd flash-level,
+ * the cell level a code-0 flash adds to a mid-grey subject at the open
+ * aperture) [H: model unit, no camera measurement].  Relative to a correct
+ * exposure of the fixture (still cell level 344 = the flash target
+ * 0x0003006A +0x08 = 0x56 x 4, 0003 section 5.3), each RAW sample gains
+ *   flash-level x 2^(code / 8) x iris transmission / 344
+ * times its own scene value, whatever the shutter time; ISO gain is not in
+ * the fixture [H].  Light from the prefire and the red-eye flashes is not
+ * added: the prefire falls in its own frames.  Rear sync fires in the last
+ * frame period of the exposure; one RAW frame with a still scene is the
+ * same picture.  The values sent to the micro (and so Exif and the
+ * MakerNote) do not change.
+ */
+#define A5K_FLASH_TARGET 344.0
+
+static void a5k_flash_light(A5KMachineState *s)
+{
+    double gain = 0;
+
+    if (s->flash_main >= 0) {
+        uint32_t level = s->opd_dev ?
+            object_property_get_uint(OBJECT(s->opd_dev), "x-flash-level",
+                                     &error_abort) : 0;
+
+        gain = level * exp2(s->flash_main / 8.0) / A5K_FLASH_TARGET *
+               (s->lens_dev ? a5k_lens_transmission(s->lens_dev) : 1.0);
+    }
+    trace_a5k_flash_light(s->flash_main, (uint32_t)MIN(gain * 1e4, 4e9),
+                          qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL));
+    cxd_aif_raw_flash(s->still_aif, gain);
+    s->flash_main = -1;
+}
+
 /* the exposure sequence the micro runs after ExposureReady */
 static void a5k_ca_exp_cb(void *opaque)
 {
@@ -1274,6 +1327,9 @@ static void a5k_ca_exp_cb(void *opaque)
         if (s->raw_exposure_reference && s->still_aif) {
             cxd_aif_raw_exposure_end(s->still_aif, s->ca_raw_tv);
             s->ca_raw_tv = 0;
+        }
+        if (s->flash_light && s->still_aif) {
+            a5k_flash_light(s);
         }
         s->ca_readout = true;
         a5k_ca_post(s, 3, 0, 10, SCALE_US);
@@ -2311,6 +2367,7 @@ static void a5k_boot_reset(void *opaque)
     s->key_shutter_shift_s = false;
     s->key_shutter_space = false;
     s->ca_raw_tv = 0;
+    s->flash_main = -1;
 
     /*
      * The SS boot runs in two steps, like the bootloader's own work: first
@@ -3738,6 +3795,17 @@ static void a5k_set_flash_prefire(Object *o, bool enabled, Error **errp)
     A5K_MACHINE(o)->flash_prefire = enabled;
 }
 
+static bool a5k_get_flash_light(Object *o, Error **errp)
+{
+    return A5K_MACHINE(o)->flash_light;
+}
+
+static void a5k_set_flash_light(Object *o, bool enabled, Error **errp)
+{
+    A5K_MACHINE(o)->flash_light = enabled;
+    A5K_MACHINE(o)->flash_main = -1;
+}
+
 static bool a5k_get_ca_exposure_data(Object *o, Error **errp)
 {
     return A5K_MACHINE(o)->ca_exposure_data;
@@ -4248,6 +4316,11 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
         "flash charging time in ms after a fire (with flash-prefire)");
     object_class_property_set_description(oc, "flash-prefire",
         "flash ready at capture and the prefire command exchange");
+    object_class_property_add_bool(oc, "flash-light", a5k_get_flash_light,
+                                   a5k_set_flash_light);
+    object_class_property_set_description(oc, "flash-light",
+        "add the main flash light to the still RAW (with flash-prefire and "
+        "cxd90014-aif.raw-source; default off)");
     object_class_property_add_bool(oc, "ccnr-gray", a5k_get_ccnr_gray,
                                    a5k_set_ccnr_gray);
     object_class_property_set_description(oc, "ccnr-gray",

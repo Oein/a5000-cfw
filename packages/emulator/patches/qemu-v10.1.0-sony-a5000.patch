@@ -667,10 +667,10 @@ index dc683913..02fcce7e 100644
  hw_common_arch += {'arm': arm_common_ss}
 +arm_common_ss.add(when: 'CONFIG_SONY_A5000', if_true: files('sony_a5000.c'))
 diff --git a/hw/arm/trace-events b/hw/arm/trace-events
-index f3386bd7..d4d86828 100644
+index f3386bd7..e3143d04 100644
 --- a/hw/arm/trace-events
 +++ b/hw/arm/trace-events
-@@ -79,3 +79,13 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
+@@ -79,3 +79,14 @@ z2_aer915_event(int8_t event, int8_t len) "i2c event =0x%x len=%d bytes"
  
  # bcm2838.c
  bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
@@ -684,6 +684,7 @@ index f3386bd7..d4d86828 100644
 +a5k_ca_line(int pin, int level) "CPU line p7.%d = %d"
 +a5k_flash_tx(int id, int len, const char *hex, int64_t ms) "slot-B TX TLV 0x%02x len %d: %s at %" PRId64 " ms"
 +a5k_flash_status(int full, int busy, uint32_t drained, int64_t ms) "flash FULL %d BUSY %d drained %u at %" PRId64 " ms"
++a5k_flash_light(int code, uint32_t gain_e4, int64_t ms) "main flash code %d RAW gain %u/10000 at %" PRId64 " ms"
 diff --git a/hw/block/Kconfig b/hw/block/Kconfig
 index 737dbcdb..c28b38be 100644
 --- a/hw/block/Kconfig
