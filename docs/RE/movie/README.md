@@ -53,6 +53,7 @@ A replay with deterministic scheduling disabled reproduced the three- and zero-i
 | [0008](<0008. interrupted-mp4-card-return.md>) | Interrupted MP4 card return | Native recovery confirmation after verified card return, same-session recording and NOHOT suspension. Stock and the guarded replacement leave the partial MP4 unchanged when the card is removed during first publication. |
 | [0009](<0009. final-gop-and-thm-thumbnail.md>) | Final GOP and THM thumbnail | The last one-picture IDR group not being played is stock libmpr behaviour (SetPlayEnd's backward sync search). The THM was an emulator gap (resize refused the compressed surface, JPEG ignored its input), fixed on inner `eng-movie-tail-thm`. The guarded-CFW "playback stall" is the stock paused preview after our hand-off, not a regression (§4). |
 | [0010](<0010. clip-end-silence-second-clip-and-other-formats.md>) | Clip-end silence, second clip, other formats | Emulator gaps fixed (opt-in): silence after a clip's end, MP4 VGA record/play, AVCHD 60i FX/FH, two clips per session; AVCHD fast forward 1–4 works. Open: VGA scene/thumbnail, AVCHD 24p and bitrate. |
+| [0011](<0011. vga-scene-thumbnail-and-the-two-avchd-items.md>) | VGA scene/thumbnail and the two AVCHD items | MP4 VGA shows the scene and a real thumbnail (opt-in). AVCHD 24p's 0-byte clip is a stock SDF frame-number race (not a model gap); the ~35 Mbit/s AVCHD bitrate is a model simplification (no rate control). |
 
 ## One-Line Conclusions (per-feature control id + mechanism + route-b)
 | Feature | control | Engine mechanism | route-b |
