@@ -129,6 +129,7 @@ struct AifState {
     bool ccnr_rc_crop;
     bool ccnr_atlas_gray;
     bool ccnr_atlas_colour;             /* develop R/G/B from an RGB RAW */
+    bool ccnr_atlas_tone;               /* + the programmed tone curve */
     bool ccnr_iib_identity;
     AifState *ccnr_receiver;
     AifState *ccnr_thumb;               /* F30A, or F30B for a Fine JPEG */
@@ -1390,20 +1391,33 @@ static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
  * write traces of stock captures, docs/RE/emulator/RE_SA_JPEG.md section 12;
  * live view writes the same words in the unit-0 bank, 0xF30xxxxx):
  *   0xF3111900 +0/+4/+8  white balance gain R, G, B, unsigned Q8
- *                        (Daylight 0x2CF/0x100/0x195; Incandescent and Auto
- *                        values in the document); +0xC reads 0.
+ *                        (Daylight 0x2CF/0x100/0x195, Incandescent
+ *                        0x1AD/0x100/0x2EE; others in the document); +0xC
+ *                        reads 0.
  *   0xF311550C .. +0x2C  3 x 3 colour matrix, row-major, signed Q10; every
  *                        observed row sums to 0x400 (neutral preserved).
- *   0xF31156A4 .. +0x1C  eight signed words; the four positive ones (+0x08,
- *                        +0x0C, +0x18, +0x1C) scale with Creative Style
- *                        saturation (+3: x1.37) and are 0 for B/W, the
- *                        other four do not follow saturation.  Modelled as
- *                        one chroma gain, the sum of the four relative to
+ *   0xF31156A4 .. +0x1C  eight words from one av-cam parameter block of
+ *                        four signed and four unsigned bytes (setter
+ *                        0x43AD2152): the unsigned ones (+0x08, +0x0C,
+ *                        +0x18, +0x1C) scale with Creative Style saturation
+ *                        (+3: x1.37) and are 0 for B/W; the signed ones do
+ *                        not follow saturation.  Both sets change with the
+ *                        WB preset and the style.  Modelled as one chroma
+ *                        gain, the sum of the unsigned four relative to
  *                        Standard / Daylight (0x54 + 0x63 + 0x53 + 0x56)
  *                        [H: per-hue role of each word not decoded].
- * The 96-entry 10-bit curve at 0xF3115300 (tone curve; Creative Style
- * dependent) is not applied: its input scale relative to the RAW samples is
- * not decoded [H].
+ *   0xF3115300 .. +0x17C  tone curve, 96 unsigned 10-bit outputs.  The
+ *                        input is the 12-bit linear signal above black (the
+ *                        black level words 0xF3111188.. and 0xF3114100.. read
+ *                        0x80, the fixture pedestal): six segments of 16
+ *                        entries with steps of 8, 8, 16, 32, 64 and 128
+ *                        counts, i.e. 0..128, ..256, ..512, ..1024, ..2048,
+ *                        ..4096, one octave per segment above 256.  Entry k
+ *                        is the output at the end of its step; the curve
+ *                        starts at 0.  Contrast and B/W reprogram only this
+ *                        table; contrast pivots on output 0x1DA (8-bit 118,
+ *                        the sRGB value of 18 % grey), at input ~300.
+ *                        Applied only with ccnr-atlas-tone=on.
  */
 enum {
     CAMCORE1_WB = 0xf3111900,
@@ -1416,14 +1430,58 @@ enum {
     CHROMA_STANDARD = 0x54 + 0x63 + 0x53 + 0x56,
 };
 
+enum {
+    CAMCORE1_CURVE = 0xf3115300,
+    CURVE_ENTRIES = 96, CURVE_FULL = 4096,
+};
+
 typedef struct AifDevelop {
     float gain[3];              /* relative to the Daylight preset */
     float matrix[3][3];
     float chroma;               /* colour-difference gain, Standard = 1 */
+    bool tone;                  /* curve[] valid and enabled */
+    float curve[CURVE_FULL + 1];    /* 12-bit input -> 8-bit output */
     uint32_t wb[3], mx[9], cg[4];   /* the register words, for the log */
+    uint32_t tc[CURVE_ENTRIES];
 } AifDevelop;
 
-static void aif_develop_params(AifDevelop *dv)
+/*
+ * Expand the programmed 96-entry curve to one output per 12-bit input
+ * (linear between entries).  An unprogrammed or non-monotonic table leaves
+ * the linear model in place.
+ */
+static void aif_develop_curve(AifDevelop *dv)
+{
+    unsigned x0 = 0, prev = 0;
+    float y0 = 0;
+
+    for (int k = 0; k < CURVE_ENTRIES; k++) {
+        dv->tc[k] = aif_bus_rd(CAMCORE1_CURVE + 4 * k);
+        if (dv->tc[k] > 0x3ff || dv->tc[k] < prev) {
+            dv->tone = false;
+            return;
+        }
+        prev = dv->tc[k];
+    }
+    if (prev < 0x200) {
+        dv->tone = false;
+        return;
+    }
+    dv->curve[0] = 0;
+    for (int k = 0; k < CURVE_ENTRIES; k++) {
+        const unsigned step = k < 32 ? 8 : 16u << (k / 16 - 2);
+        const float y1 = dv->tc[k] * (255.0f / 1023);
+
+        for (unsigned i = 1; i <= step; i++) {
+            dv->curve[x0 + i] = y0 + (y1 - y0) * i / step;
+        }
+        x0 += step;
+        y0 = y1;
+    }
+    assert(x0 == CURVE_FULL);
+}
+
+static void aif_develop_params(AifDevelop *dv, bool tone)
 {
     static const unsigned day[3] = {
         WB_DAYLIGHT_R, WB_DAYLIGHT_G, WB_DAYLIGHT_B,
@@ -1463,6 +1521,10 @@ static void aif_develop_params(AifDevelop *dv)
     /* Only a programmed develop pass (valid matrix) can turn chroma off. */
     dv->chroma = !matrix_ok ? 1.0f :
                  CLAMP((float)chroma / CHROMA_STANDARD, 0.0f, 4.0f);
+    dv->tone = tone && matrix_ok;
+    if (dv->tone) {
+        aif_develop_curve(dv);
+    }
 }
 
 /*
@@ -1470,6 +1532,8 @@ static void aif_develop_params(AifDevelop *dv)
  * the two greens, B (no interpolation across quads [H]), the programmed white
  * balance and colour matrix, studio-range BT.601 Cb Y Cr Y, then the chroma
  * gain.  A neutral input gives the same luma as the grayscale model.
+ * With the tone curve the matrix output stays in 12-bit counts above black
+ * (the fixture's 6 counts per 8-bit step, 0..1530) and the curve maps it.
  */
 static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
                              const uint8_t *odd, unsigned x, uint8_t *yc)
@@ -1480,8 +1544,11 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
     };
     float v[4], cam[3], rgb[3];
 
+    const float unit = dv->tone ? 1.0f : 6.0f;
+    const float top = dv->tone ? CURVE_FULL : 255.0f;
+
     for (int i = 0; i < 4; i++) {
-        v[i] = at[i] > 128 ? (at[i] - 128) / 6.0f : 0.0f;
+        v[i] = at[i] > 128 ? (at[i] - 128) / unit : 0.0f;
     }
     cam[0] = v[0] * dv->gain[0];
     cam[1] = (v[1] + v[2]) / 2 * dv->gain[1];
@@ -1489,7 +1556,12 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
     for (int r = 0; r < 3; r++) {
         rgb[r] = dv->matrix[r][0] * cam[0] + dv->matrix[r][1] * cam[1] +
                  dv->matrix[r][2] * cam[2];
-        rgb[r] = CLAMP(rgb[r], 0.0f, 255.0f);
+        rgb[r] = CLAMP(rgb[r], 0.0f, top);
+        if (dv->tone) {
+            const unsigned i = MIN((unsigned)rgb[r], CURVE_FULL - 1u);
+            rgb[r] = dv->curve[i] + (dv->curve[i + 1] - dv->curve[i]) *
+                     (rgb[r] - i);
+        }
     }
     const float y = 16 + (65.481f * rgb[0] + 128.553f * rgb[1] +
                           24.966f * rgb[2]) / 255;
@@ -1510,7 +1582,8 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
  * leaves the chroma neutral; development, distortion and colour are not
  * modelled, and the columns and rows of the crop are centred [H].
  * ccnr-atlas-colour=on develops colour instead (aif_develop_pair): white
- * balance and colour matrix from the unit-1 registers, RGGB quads.
+ * balance and colour matrix from the unit-1 registers, RGGB quads;
+ * ccnr-atlas-tone=on adds the programmed tone curve.
  */
 static void aif_ccnr_gray_atlas(AifState *s)
 {
@@ -1593,10 +1666,10 @@ static void aif_ccnr_gray_atlas(AifState *s)
     if (s->ccnr_atlas_colour) {
         /* Frame row of output row 0; the RAW read starts at frame row 0. */
         const unsigned first = (raw_rows - rows) / 2;
-        AifDevelop dv;
+        AifDevelop dv = { 0 };
         unsigned quad = UINT_MAX;
 
-        aif_develop_params(&dv);
+        aif_develop_params(&dv, s->ccnr_atlas_tone);
         for (unsigned y = 0; y < rows; y++) {
             const unsigned q = (first + y) & ~1u;
             if (q != quad) {
@@ -1623,6 +1696,15 @@ static void aif_ccnr_gray_atlas(AifState *s)
                       (int32_t)dv.mx[0], (int32_t)dv.mx[1], (int32_t)dv.mx[2],
                       (int32_t)dv.mx[3], (int32_t)dv.mx[4], (int32_t)dv.mx[5],
                       (int32_t)dv.mx[6], (int32_t)dv.mx[7], (int32_t)dv.mx[8]);
+        if (s->ccnr_atlas_tone) {
+            GString *t = g_string_new(NULL);
+            for (int k = 0; k < CURVE_ENTRIES; k++) {
+                g_string_append_printf(t, " %x", dv.tc[k]);
+            }
+            qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: CCNR tone curve %s:"
+                          "%s\n", dv.tone ? "applied" : "not applied", t->str);
+            g_string_free(t, true);
+        }
         rows_done = true;
     }
     for (unsigned y = 0; y < rows && !rows_done; y++) {
@@ -2685,6 +2767,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("ccnr-atlas-gray", AifState, ccnr_atlas_gray, false),
     /* with ccnr-atlas-gray: develop colour from an RGB raw-source (PPM) */
     DEFINE_PROP_BOOL("ccnr-atlas-colour", AifState, ccnr_atlas_colour, false),
+    /* with ccnr-atlas-colour: apply the programmed tone curve */
+    DEFINE_PROP_BOOL("ccnr-atlas-tone", AifState, ccnr_atlas_tone, false),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
     DEFINE_PROP_UINT16("raw-exposure-reference", AifState,
