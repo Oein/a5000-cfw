@@ -51,7 +51,7 @@ A replay with deterministic scheduling disabled reproduced the three- and zero-i
 | [0006](<0006. recording-state-and-times-on-the-panel.md>) | Recording state and times on the panel | Model `@M0D4`: state, elapsed time, remaining time. Our shooting screen shows them. MOVIE closes every screen |
 | [0007](<0007. native-apl-setup-and-completion.md>) | Native APL setup and completion | Movie P input selector, output-ring record, address registers, compressed YC writer and VPH reader, and separate IRQ path |
 | [0008](<0008. interrupted-mp4-card-return.md>) | Interrupted MP4 card return | Native recovery confirmation after verified card return, same-session recording and NOHOT suspension. Stock and the guarded replacement leave the partial MP4 unchanged when the card is removed during first publication. |
-| [0009](<0009. final-gop-and-thm-thumbnail.md>) | Final GOP and THM thumbnail | The last one-picture IDR group not being played is stock libmpr behaviour (SetPlayEnd's backward sync search). The THM was an emulator gap (resize refused the compressed surface, JPEG ignored its input), fixed on inner `eng-movie-tail-thm`. Found a guarded-CFW playback stall regression (TODO). |
+| [0009](<0009. final-gop-and-thm-thumbnail.md>) | Final GOP and THM thumbnail | The last one-picture IDR group not being played is stock libmpr behaviour (SetPlayEnd's backward sync search). The THM was an emulator gap (resize refused the compressed surface, JPEG ignored its input), fixed on inner `eng-movie-tail-thm`. The guarded-CFW "playback stall" is the stock paused preview after our hand-off, not a regression (§4). |
 
 ## One-Line Conclusions (per-feature control id + mechanism + route-b)
 | Feature | control | Engine mechanism | route-b |
