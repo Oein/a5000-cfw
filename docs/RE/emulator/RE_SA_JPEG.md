@@ -2544,3 +2544,24 @@ example `raw-exposure-reference`. Open items:
 * a full demosaic;
 * a balanced ARW for the same scene;
 * a camera-calibrated fixture scale.
+
+### 12.5 / 13.8 note: calibration against three real ILCE-5000 ARWs (2026-12-23)
+
+Three real ILCE-5000 ARWs supplied with the project were parsed (LibRaw/ExifTool)
+and the §12/§13 develop constants reconciled against them; full detail in
+`RE_RAW_DEVELOP.md` ("User-supplied ILCE-5000 RAW calibration"). Findings:
+
+* The develop white-balance registers (`0xF3111900`) and colour matrix
+  (`0xF311550C`) read by the model are the camera's own values, so they need no
+  change: the real ARWs' embedded matrix is neutral-preserving (rows sum 1024)
+  and shares its green row with the register matrix, and the model's neutral
+  patches already decode exactly neutral (§12.3). The embedded SR2 `ColorMatrix`
+  (`1292 -180 -88 / -44 1340 -272 / -24 -108 1156`, the DNG-path matrix) is more
+  saturated than the register (JPEG-path) matrix, as expected for a path that
+  also applies the tone curve and the separate chroma gain.
+* The fixture pedestal of 128 (ARW2 packed) was found to decode to ~256, half
+  the real BlackLevel of 512. A new opt-in `cxd90014-aif.raw-black-reference`
+  (default 0 = legacy 128, byte-identical) sets it to the camera black (256
+  packed = 512 after LibRaw). It changes only the saved ARW's dark floor, not
+  the developed JPEG (the develop subtracts the same pedestal), so §12/§13 JPEG
+  references are unchanged with the option off.

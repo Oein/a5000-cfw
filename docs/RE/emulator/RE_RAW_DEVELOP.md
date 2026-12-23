@@ -876,3 +876,117 @@ a right trim below 44. All 88 strips complete, the firmware encodes the 1920 x 1
 Results with the S28 options (`RE_SA_JPEG`, menu/0012): stock and the guarded CFW each saved one ARW of 20,512,768 bytes and no JPEG. RAW+JPEG
 still saves both. Our gallery shows the thumbnail and the embedded preview of the RAW-only file. NAND was byte-identical. Both menus grey
 out Image Size while Quality is RAW.
+
+## User-supplied ILCE-5000 RAW calibration against three real captures (2026-12-23)
+
+Three real ILCE-5000 ARW files supplied with the project were parsed with
+LibRaw 0.21 (rawpy 0.28) and ExifTool, and the model's RAW->Bayer and the
+native JPEG develop (§12/§13 of `RE_SA_JPEG.md`) were reconciled against them.
+This is device-free: the ARWs are reference captures on disk. Only derived
+numbers (levels, ratios, matrices) are quoted here.
+
+### Real ARW parameters
+
+| | A (_DSC4895) | B (_DSC6691) | C (_DSC4898) |
+|---|---|---|---|
+| ISO / f / Tv / focal | 125 / 3.5 / 1-2000 / 35 mm | 1600 / 4.5 / 1-10 / 26 mm | 125 / 3.5 / 1-2000 / 35 mm |
+| White balance | Colour Temp 4000 K | Auto | Colour Temp 4000 K |
+| BlackLevel (SR2SubIFD) | 512 512 512 512 | 512 512 512 512 | 512 512 512 512 |
+| WhiteLevel (SR2SubIFD) | 15360 | 15360 | 15360 |
+| LibRaw black / white | 512 / 16383 | 512 / 16383 | 512 / 16383 |
+| WB_RGGBLevels | 2296 1024 1024 2108 | 2208 1024 1024 2044 | 2296 1024 1024 2108 |
+| AsShotNeutral (R,G,B) | 0.446 1.0 0.486 | 0.464 1.0 0.501 | 0.446 1.0 0.486 |
+| CFA / bits / dims | RGGB (0 1 1 2) / 12 / 5504 x 3656 | same | same |
+
+* `ColorMatrix` (SR2SubIFD, signed Q10, rows sum 1024) is identical in all
+  three: `1292 -180 -88 / -44 1340 -272 / -24 -108 1156`.
+* LibRaw's built-in `daylight_whitebalance` for the ILCE-5000 is
+  `2.672 0.922 1.242` (R,G,B), i.e. R/G 2.898, B/G 1.347 normalised to green.
+* Camera-faithful develop (camera WB + the embedded matrix) renders the
+  near-neutral regions of each file to equal R=G=B within 1 level (e.g. file A
+  neutral mean 22.4 22.3 22.6), confirming the embedded WB/matrix pair is
+  neutral-preserving.
+
+### Reconciliation with the model
+
+| Quantity | Model | Real ARW | Verdict |
+|---|---|---|---|
+| ARW BlackLevel tag | 512 (firmware-written) | 512 | match (same firmware) |
+| ARW WhiteLevel tag | 15360 (firmware-written) | 15360 | match |
+| ARW ColorMatrix tag | `1292 -180 -88 / -44 1340 -272 / -24 -108 1156` | identical | match |
+| CFA / bits / dims | RGGB / 12 / 5504 x 3656 | identical | match |
+| WB_RGGBLevels tag | scene-dependent as-shot (e.g. 2348/1024/1024/2032) | 2208..2296 / 2044..2108 | same family (as-shot, scene-driven) |
+| develop WB divisor (Daylight) | `0xF3111900` regs `0x2CF/0x100/0x195` (R/G/B Q8) = R/G 2.81, B/G 1.58 | camera's own register value; cross-checks against LibRaw daylight 2.90/1.35 and as-shot 2.24/2.06 | register-authoritative; neutral stays neutral |
+| develop colour matrix | `0xF311550C` regs (JPEG path) Std/Daylight `911 253 -140 / -44 1340 -272 / -25 -48 1097` | embedded SR2 matrix (DNG path) `1292 -180 -88 / ... / -24 -108 1156` | both neutral-preserving (rows sum 1024), same colour direction; green row identical; R/B rows differ as JPEG (tone+chroma) vs DNG |
+| develop full scale (clamp) | `CURVE_FULL` 4096 (12-bit) | LibRaw 16383 (14-bit) = 4096 (12-bit); SR2 effective white 15360 = 3840 (12-bit) | within the top 6%, immaterial (tone saturates at input 3072) |
+| **fixture black pedestal** | **128 (ARW2 packed) -> ~256 (14-bit)** | **BlackLevel 512 (14-bit); measured dark floor ~512** | **a factor of 2 low -> opt-in calibration below** |
+
+The container tags (black, white, colour matrix, CFA, dimensions) are written by
+the stock firmware and are byte-identical between the emulator's saved ARW and
+the real files. `WB_RGGBLevels` is the as-shot AWB result and so is scene-driven;
+the emulator's value sits in the same family as the real captures.
+
+### The one measured discrepancy: the fixture black pedestal
+
+LibRaw unpacks the a5000 ARW2 stream at about 2x near black (confirmed at two
+points: the emulator floor 256 = 2 x the packed pedestal 128, and a grey-128
+scene's packed median ~893 = 2 x ...). The legacy fixture pedestal of 128 in the
+packed domain therefore decodes to ~256, which is **half** the firmware-written
+BlackLevel of 512. Every real ARW's dark regions sit at the black level (512,
+most-common values 520-540); the emulator's synthetic RAW sits at 256, below the
+declared black, so an external converter clips the bottom ~8% of the fixture's
+tone range (scene values 0..~21) to black. The JPEG develop subtracts the same
+pedestal it produced with, so this never affected the developed JPEG; it is a
+RAW-container-only defect.
+
+`-global cxd90014-aif.raw-black-reference=256` (default 0 = legacy 128,
+byte-identical) raises the producer pedestal and the develop subtraction
+together to 256, so a true-black scene lands on the real black level 512 and the
+full shadow range is preserved. Because producer and develop shift together the
+developed JPEG is unchanged; only the ARW's packed bytes / decoded dark floor
+change. The constant 256 is the real BlackLevel 512 expressed in the ARW2 packed
+domain (512 / 2).
+
+### Verification (QEMU `eng-raw-calib` on `7bc634f`, inner commit; build SHA-256 `39a158ba…`)
+
+The native colour/tone develop (`ccnr-atlas-colour=on`, `ccnr-atlas-tone=on`),
+the 12-patch chart scene and the `col/cap.sh` harness of §12.3/§13.5 were reused
+(Daylight WB, P/Fine, shell 48351 / HMP 56351).
+
+* **Default byte-identical.** Options off: the decoded JPEG RGB hash is
+  `83bc440d…`, the established default reference (§12.3/§13.5).
+* **Neutral stays neutral, colour moves the right way.** Calibrated colour+tone
+  (Daylight): decoded RGB hash `8bbd223e…`, byte-identical to the §13.5 Daylight
+  reference, so `raw-black-reference` does not change the JPEG. Neutral patches
+  decode neutral — grey 128 -> 189/189/189, white 220 -> 222/222/222, dark 40 ->
+  100/100/100 — and the saturated patches follow the camera's direction: red
+  200,40,40 -> 212,87,93; green 40,180,40 -> 146,222,87; blue 40,40,200 ->
+  54,0,220; the same rendering the camera's embedded matrix gives (R/G/B
+  primaries map to strong same-channel with the expected cross terms).
+* **ARW tags match the real files.** The emulator's saved ARW reports
+  BlackLevel 512, WhiteLevel 15360, `ColorMatrix 1292 -180 -88 / -44 1340 -272 /
+  -24 -108 1156`, CFA RGGB (0 1 1 2), 12 bits, 5504 x 3656 - byte-identical
+  metadata to the three real captures (the stock firmware writes the SR2SubIFD).
+  `WB_RGGBLevels` is the as-shot AWB result (scene-driven), here 2876/1024/1024/
+  1620, in the real family.
+* **Black calibration, direct A/B (same scene and NAND).** Control
+  `raw-black-reference=0`: LibRaw ARW min 616, grey-96 background median 1408.
+  Calibrated `raw-black-reference=256`: min 872, median 1664. The whole RAW
+  shifts up by +256 in the 14-bit domain = the 128 -> 256 packed pedestal
+  (background 96: 2 x (128+6 x 96)=1408 vs 2 x (256+6 x 96)=1664). A true-black
+  scene (value 0) therefore lands on 512 (the real BlackLevel) instead of 256.
+* **Guarded Card CFW (brick-safety).** A guarded session was built with the
+  canonical `mkcard.py` after rebuilding `a5kresync.so` with the g++ 4.6 SDK
+  (`~/.cache/a5k-cross-precise`), carrying the calibrated binary with
+  `raw-black-reference=256`. The launcher returned 0 with the guard UP; one full
+  press saved a new JPEG in 9 s; the guard was still UP before the lever; lever
+  OFF reached suspended; and the emuNAND NAND SHA-256 (`8c750e1b…`) was
+  byte-identical at guard-up, at lever suspension and after quit. A companion
+  guarded run that also turned the colour/tone atlas on kept the guard UP and
+  the NAND byte-identical (`c7d332a6…`) across the same three points, but its
+  capture did not finish saving within the 240 s window under host load (the
+  known host-load engine race, `RE_ENGINE_OOPS.md`); the calibration never
+  disturbs the guarded NAND.
+
+The `raw-black-reference` option is off by default, so every existing reference
+(default and the §12/§13 opt-in colour/tone references) is unchanged.
