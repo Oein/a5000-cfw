@@ -224,7 +224,8 @@ A parallel pass closed or explained the remaining device-free items; each new em
 - Connectivity: the first View-on-TV "Cannot find access point" ([connectivity/0010](<connectivity/0010. view-on-tv-first-attempt-last-device-reconnect.md>)) and the Smart Remote 403s ([connectivity/0011](<connectivity/0011. smart-remote-embedded-403-auth-gate-and-fatal-error.md>)) are both stock behaviour.
 - CFW: the quick bar can open the stock Fn grid as a fallback ([input/0003](<input/0003. exposure-dial-and-fn-menu.md>) §2.2.3), and the launcher app reports an inert guard correctly ([boot/0031](<boot/0031. guard-load-card-read-timeout.md>) §6).
 
-The remaining open items in [AI_DOCS/0002.TODO.md](../AI_DOCS/0002.TODO.md) need a real camera (acceptance runs, picture-drop and No-HOT checks, charge time, optical/colour calibration references) or are deep-model follow-ups and a default-promotion decision.
+- Deep-model follow-ups closed device-free: the AE gain-limit hunt is reached in av-cam and explained — the sub-half-stop fine-trim gain at the 8× AGC ceiling is applied in engine firmware with no modellable hardware carrier, so the model is left byte-identical ([RE_EMULATOR_FIDELITY](emulator/RE_EMULATOR_FIDELITY.md) §20.18); an opt-in Malvar gradient-corrected demosaic cuts slant-edge false colour (−18.6% peak) with the default and the §13.5 patch table unchanged ([RE_SA_JPEG](emulator/RE_SA_JPEG.md) §15); and the Clear Image strip-bank scaler words are decoded so the zoom view is resampled horizontally, non-zoom frames byte-identical ([display/0016](<display/0016. stock-shooting-marks-inventory.md>) §23).
+- The remaining open items in [AI_DOCS/0002.TODO.md](../AI_DOCS/0002.TODO.md) need a real camera (acceptance runs, picture-drop and No-HOT checks, charge time, optical/colour calibration references) or are a default-promotion decision.
 
 ## Categories
 
