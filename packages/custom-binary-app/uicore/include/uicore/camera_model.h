@@ -75,7 +75,8 @@ private:
     int  inFlight_, sigBefore_;
     bool dirty_, half_, fullHeld_;
     long cdEndMs_, lastCaptureMs_;
-    long fastUntil_;                        // fast reads until then (after a shutter edge)
+    long fastUntil_;                        // fast reads until then (after a shutter edge or zoom move)
+    int  zoomSig_;                          // zoom bar / focal length / magnification at the last read
     unsigned captures_;
     unsigned reads_;
     int  lastEvent_;

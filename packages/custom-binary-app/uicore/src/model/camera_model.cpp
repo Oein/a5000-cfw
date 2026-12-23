@@ -34,11 +34,18 @@ const long kConnectRetryMs = 2000;
 // state change within a few frames. Read at once and then every kFastReadMs for this long,
 // instead of waiting up to kIdleReadMs (display/0017).
 const long kShutterFastMs = 1500;
+// The zoom bar and its focal length follow the lens while the lever is held: read fast from the
+// first lever event, and for this long after the last lever event or the last read that saw the
+// zoom position move (display/0016 s22). The stock bar shows for 2 s after the last move.
+const long kZoomFastMs = 1500;
+int zoomSignature(const CameraState &s) {
+    return ((s.zoomPermille + 1) * 1000 + s.focalMm) * 1000 + s.zoomMag10 * 4 + s.zoomKind;
+}
 }
 
 CameraModel::CameraModel()
     : wifi_(0), wifiOwned_(false), nfc_(0), cam_(0), clock_(0), nextRead_(0), nextConnect_(0), pollUntil_(0), sentMs_(0), focusSetMs_(0),
-      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), fastUntil_(0), captures_(0), reads_(0), lastEvent_(0) {
+      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), fastUntil_(0), zoomSig_(0), captures_(0), reads_(0), lastEvent_(0) {
     for (int i = 0; i <= AXIS_PROGRAM; i++) pend_[i] = 0;
 }
 
@@ -253,6 +260,10 @@ void CameraModel::drainEvents(long now) {
             case CEV_CAPTURE_DONE: dirty_ = true; nextRead_ = now; lastCaptureMs_ = now; captures_++; break;
             case CEV_LINK_LOST: st_.valid = false; break;
             case CEV_SHUTTER: dirty_ = true; nextRead_ = now; fastUntil_ = now + kShutterFastMs; break;
+            case CEV_ZOOM:                        // a held lever repeats: read at once only when not already fast
+                if (now >= fastUntil_) nextRead_ = now;
+                if (fastUntil_ < now + kZoomFastMs) fastUntil_ = now + kZoomFastMs;
+                break;
             default: break;
         }
     }
@@ -296,6 +307,13 @@ void CameraModel::tick() {
     if (now >= nextRead_ || (dirty_ && now >= nextRead_)) {
         bool ok = refresh();
         dirty_ = false;
+        // The lens can move without a lever event here (a long move, momentum, a remote): keep reading
+        // fast while the zoom position changes from one read to the next.
+        const int zs = zoomSignature(st_);
+        if (ok && zs != zoomSig_) {
+            if (zoomSig_ && fastUntil_ < now + kZoomFastMs) fastUntil_ = now + kZoomFastMs;
+            zoomSig_ = zs;
+        }
         // Fast while the flash charges too, so the blinking mark ends with the charge as on stock.
         long iv = (inFlight_ >= 0 || st_.sweepPermille >= 0 || now < fastUntil_ ||
                    st_.flashMark == FLASH_MARK_CHARGING) ? kFastReadMs

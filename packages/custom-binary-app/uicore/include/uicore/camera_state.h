@@ -27,9 +27,11 @@ enum CameraEventKind {
     CEV_FOCUS_DONE,        // a = 1 focused, 0 failed
     CEV_CAPTURE_DONE,      // still stored
     CEV_LINK_LOST,         // connection dropped
-    CEV_SHUTTER            // shutter half/full press or release edge (a = 1 pressed): the
+    CEV_SHUTTER,           // shutter half/full press or release edge (a = 1 pressed): the
                            // flash and focus marks change with it, so read at once and then
                            // at the fast rate for a short while (display/0017)
+    CEV_ZOOM               // zoom lever event (passed to the camera): the bar and the focal
+                           // length move with it, so read at the fast rate (display/0016 s22)
 };
 // OSD Wi-Fi status icon: NONE draws nothing (and takes no space).
 enum WifiStatus { WIFI_NONE = 0, WIFI_CONNECTING, WIFI_CONNECTED, WIFI_AP };

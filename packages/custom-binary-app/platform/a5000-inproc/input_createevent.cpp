@@ -40,6 +40,9 @@ using namespace uicore;
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
 namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+// Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
+// model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
+namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
 // <linux/input.h> because that header's EV_KEY macro clashes with uicore's
@@ -232,6 +235,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             if (code == 0x05u) { g_moviePressMs = now; a5kinproc::g_moviePress++; }
             if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
+        if (code == 0x22u || code == 0x23u) a5kinproc::g_zoomLever++;
         if (!app) {                               // the app has this key; our UI must not act on it too
             unsigned i = g_head;
             g_ringMs[i & 511] = now;

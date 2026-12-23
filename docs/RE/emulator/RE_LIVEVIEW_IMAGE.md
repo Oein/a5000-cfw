@@ -385,6 +385,11 @@ C channel: in a `-trace cxd_aif_start -d unimp` run of the RC group `0xF3881000`
 input) and ch3 (= ch26, ctrl `0x3`, output) are started. ch1 (= ch25) never starts, and the C-plane warning never
 appears, so the firmware programs no chroma channel in this mode (§3, possibility A or B still open).
 
+Clear Image Zoom (2026-12-23, [display/0016 §22](<../display/0016. stock-shooting-marks-inventory.md#22-clear-image-zoom-live-view-and-zoom-bar-timing>)):
+ch25 does start, alone, as the RC output (1024 × 516 into `0x9D400000` / `0x9D800000`, writer codec `0xF388C000`). It
+is not a C plane. The RC memory strip bank at `0xF388B000` then builds the 1024 × 684 panel buffer in 16 strips, fed
+by an MDMA list. Branch `eng-ciz-liveview` models the bank and injects the frame at the ch25 completion.
+
 Notes:
 * In some runs the UI is slow or stalls (once the boot never enabled the panel layers, once the menu stopped
   drawing after one tile). The same happens with the unmodified pre-change binary (a baseline run stopped with an
