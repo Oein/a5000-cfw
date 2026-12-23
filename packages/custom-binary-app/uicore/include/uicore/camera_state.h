@@ -115,7 +115,7 @@ struct CameraState {
     int  movieFormat, movieRecSetting; // engine values of the menu rows movie-format / movie-rec, -1 unknown
     bool movieAudioOff, movieWindCut;  // Audio Recording Off / Wind Noise Reduction On
     int  zoomPermille;                 // 0 wide .. 1000 tele, -1 = lens has no zoom info
-    int  focalMm;                      // current focal length, 0 unknown
+    int  focalMm;                      // focal length of a power zoom lens (stock bar readout), 0 hidden
     int  zoomKind;                     // 0 none, 1 smart, 2 clear image, 3 digital
     int  zoomMag10;                    // magnification x10 (18 = x1.8), 0 unknown
     int  mfBarPermille;                // focus distance bar (MF / DMF): 0 near .. 1000 far, -1 = not shown

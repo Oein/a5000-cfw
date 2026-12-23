@@ -749,6 +749,8 @@ public:
         if (eng_->readModelParam("@M00B", 7, 0x110, &elec) && elec >= 0 && elec <= 15 &&
             (!power || (eng_->readModelParam("@M00B", 7, 0x10F, &opt) && opt >= 0 && opt <= 31)))
             out->zoomPermille = power ? opt * 500 / 31 + elec * 500 / 15 : elec * 1000 / 15;
+        // ACT_BarZoom_C (viewUnified2 0x24B138): focal length numerator 143/0x3CD over 10, power zoom only.
+        if (power && eng_->readModelParam("@M00B", 143, 0x3CD, &v) && v >= 10) out->focalMm = v / 10;
     }
     bool readZoomKind(int *kind) { return eng_->readModelParam("@M00B", 7, 0x2E2, kind); }
 

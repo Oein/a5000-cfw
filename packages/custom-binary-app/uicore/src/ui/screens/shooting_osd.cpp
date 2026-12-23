@@ -1360,13 +1360,14 @@ private:
             if (zoomSeen_ >= 0 && s.zoomPermille >= 0) zoomUntil_ = now + kZoomShowMs;
             zoomSeen_ = s.zoomPermille;
         }
-        char t[24];
+        char mark[16], t[32];
         const char *kind = s.zoomKind == 1 ? "S" : s.zoomKind == 2 ? "C" : "D";
-        if (s.zoomKind) snprintf(t, sizeof t, "%s x%d.%d", kind, s.zoomMag10 / 10, s.zoomMag10 % 10);
+        if (s.zoomKind) snprintf(mark, sizeof mark, "%s x%d.%d", kind, s.zoomMag10 / 10, s.zoomMag10 % 10);
         if (s.zoomKind && now >= zoomUntil_ && disp_ != DISP_NO_INFO)
-            g.text(c, GF_OSD_26, (PANEL_W - g.textWidth(GF_OSD_26, t)) / 2, y, t, kWhite);
-        if (s.zoomPermille >= 0 && now < zoomUntil_) {
-            if (s.zoomKind) {}
+            g.text(c, GF_OSD_26, (PANEL_W - g.textWidth(GF_OSD_26, mark)) / 2, y, mark, kWhite);
+        if (s.zoomPermille >= 0 && now < zoomUntil_) {      // stock: "50mm" then the kind mark (display/0016 s21)
+            if (s.zoomKind && s.focalMm > 0) snprintf(t, sizeof t, "%dmm  %s", s.focalMm, mark);
+            else if (s.zoomKind) snprintf(t, sizeof t, "%s", mark);
             else if (s.focalMm > 0 && s.zoomMag10 > 0) snprintf(t, sizeof t, "%dmm  x%d.%d", s.focalMm, s.zoomMag10 / 10, s.zoomMag10 % 10);
             else if (s.focalMm > 0) snprintf(t, sizeof t, "%dmm", s.focalMm);
             else t[0] = 0;
