@@ -2669,3 +2669,117 @@ is now **done** (bilinear). Remaining open items are unchanged: a
 gradient-corrected (Malvar) demosaic if edge colour fidelity is ever needed,
 the per-sector `0xF31156A4` roles, the `0xF3115900` block, AWB from colour OPD
 zone ratios, and a camera-calibrated fixture scale.
+
+## 15. Native-path colour: opt-in Malvar gradient-corrected demosaic (2026-12-23)
+
+§14 replaced the per-quad colour sampler with a per-pixel **bilinear** demosaic
+of the RGGB Bayer field.  Bilinear interpolation of a missing colour ignores the
+high-frequency content of the channel that *is* known at that site, so at a
+luminance edge the interpolated colours drift apart and the develop chain turns
+that drift into visible chroma fringing (false colour).  This section adds, as a
+new opt-in, the **Malvar-He-Cutler (2004)** gradient-corrected linear demosaic
+("High-Quality Linear Interpolation for Demosaicing of Bayer-Patterned Color
+Images"), which corrects each interpolated colour by a fraction of the discrete
+Laplacian of the known channel.  The WB → matrix → tone chain (§12/§13) is
+unchanged; only the demosaic step changes.  The default stays bilinear, so every
+existing reference is unchanged.
+
+### 15.1 What changed
+
+`cxd90014_aif.c`, colour branch of `aif_ccnr_gray_atlas()`:
+
+* **New property `demosaic`** (`-global cxd90014-aif.demosaic=…`): `bilinear`
+  (default, = §14) or `malvar`.  Any other value is rejected at realize.  It is
+  read only on the colour-develop path; the grayscale path and the default
+  colour path are untouched.
+* **`aif_demosaic_malvar()`** — the paper's four 5×5 filters, each normalised by
+  1/8: green at an R/B site (plus-shaped Laplacian of the site colour); the
+  opposite colour at an R/B site (diagonal, distance-2 Laplacian); and the two
+  chroma values at a green site (one filter for the horizontal-neighbour colour,
+  one for the vertical-neighbour colour).  Absolute row/column parity selects the
+  site exactly as `aif_demosaic()` does; columns are mirrored reflect-101.  A
+  rolling **5-row** window (rr-2 … rr+2, rows replicated at the frame edges)
+  feeds it, versus the 3-row window bilinear uses.
+* Because every filter sums to 8, a flat neighbourhood gives each colour the
+  known value and every Laplacian term is zero, so **flat interiors and neutral
+  regions reproduce the per-quad bytes exactly** — the same invariant bilinear
+  has.  A correction term can drive an estimate below zero; the value domain is
+  non-negative, so the result is clamped to 0 (bilinear never went negative).
+* `aif_develop_rgb()` / `aif_pack_ycbcr()` and `ccnr_still_collect()` are reused
+  unchanged.
+
+### 15.2 Verification (QEMU `eng-malvar` on `96c6f93`, build `v10.1.0-30-g96c6f934`, SHA-256 `39952409aebfe6c1…`)
+
+Daylight seeded NAND (WB 02, Standard, Fine, 16:9), the §12.3/§13.5/§14 chart
+scene and `patches.py`/`jdec` harness, plus a new sensor-resolution slant
+fixture (below).  Guest shell 48381 / HMP 56381.
+
+* **Default byte-identical.**  Options off → decoded JPEG RGB hash
+  `83bc440d5f1a01ae`, the established default reference.  The `demosaic`
+  property does nothing when colour is off.
+* **Bilinear colour path unchanged.**  `ccnr-atlas-colour=on ccnr-atlas-tone=on`
+  with the default (bilinear) demosaic reproduced the §14 Daylight full-frame
+  hash `af33060b98143d5d` and the §13.5 Daylight/Standard patch table exactly
+  (red 212/87/93, green 146/222/87, blue 54/0/220, gray 189/189/189, white
+  222/222/222, dark 100/100/100, …).
+* **Malvar patch table = §13.5, neutrals exact.**  With `demosaic=malvar` the
+  inner-60 % mean of all twelve patches is **identical to the bilinear column to
+  the printed level (0.0 difference over all 36 channels)**: flat patch
+  interiors are invariant, as predicted, so the §13.5 patch table is unchanged
+  and neutral patches stay exactly neutral (gray 189/189/189, white 222/222/222,
+  dark 100/100/100, R=G=B).  The full-frame hash moves to `ab7da45d74c3cb35`
+  (from the bilinear `af33060b…`): the only pixels that change are within ~2 px
+  of a patch/background edge.  Because Malvar leaves the patch table within
+  tolerance (exactly 0 here), the default could in principle stay bilinear or
+  move to Malvar without touching §13.5; per the task the **default remains
+  bilinear**.
+* **Less chroma fringing at a slanted edge.**  A **5504 × 3656 (1:1 with the
+  Bayer field)** neutral slant fixture — two neutral levels (scene 60/210) split
+  by a shallow diagonal boundary (x = 2300 + 0.25·y) so the edge crosses the
+  RGGB grid at a fine angle.  Every scene pixel is neutral, so the colour matrix
+  (rows sum 1024) develops it to neutral and the **ideal decoded chroma is zero
+  everywhere**; any residual chroma is demosaic false colour.  Per pixel,
+  `sat = max(R,G,B) − min(R,G,B)` over the whole 5456 × 3064 decoded JPEG:
+
+  | demosaic | mean sat | total sat | max sat | frac sat>8 | coloured px |
+  |---|---|---|---|---|---|
+  | bilinear | 0.03060 | 511 547 | 59 | 0.0957 % | 56 362 |
+  | **Malvar** | **0.02880** | **481 525** | **48** | **0.0902 %** | **53 146** |
+  | change | −5.9 % | −5.9 % | **−18.6 %** | −5.7 % | −5.7 % |
+
+  Malvar lowers the mean and total false colour by ~6 %, the **peak edge fringe
+  by ~19 % (max sat 59 → 48)**, and colours ~6 % fewer pixels.  Both modes
+  develop the two neutral plateaus to exactly R=G=B (130 and 219), confirming the
+  fixture developed (not a grayscale fallback) and that neutral stays neutral.
+  (A coarse 640 × 480 fixture, nearest-neighbour upscaled ~8.6× to the sensor,
+  is *not* a representative edge: it yields hard 1-column steps with flat 8-px
+  treads, the worst case for any Laplacian-based correction, where Malvar rings
+  slightly worse than bilinear.  The 1:1 fixture is the correct test.)
+
+### 15.3 Guarded Card CFW (brick-safety)
+
+
+The guarded Card CFW session (boot/0029) was built with the canonical
+`mkcard.py` after rebuilding `a5kresync.so` and `a5kinproc.so` with the g++ 4.6
+precise SDK (`~/.cache/a5k-cross-precise`) and the emunand modules
+(`a5k_emunand.ko`, `a5k_bkreload.ko`), carrying the `eng-malvar` binary with
+both colour options on and `demosaic=malvar` (Daylight).  The launcher came up
+with the guard UP (`state=UP sub=-`, `dirty=0`), the guard was still UP before
+the lever, lever OFF reached suspended, and the emuNAND SHA-256
+(`eb8e41f7…`) was **byte-identical at guard-up, at lever suspension and after
+quit**.  The CFW capture saved within the window and decoded to the same RGB
+hash `ab7da45d…` as the non-CFW Malvar capture (§15.2), with neutrals exact.
+The Malvar demosaic is host-side develop math and never touches the guarded
+NAND.
+
+### 15.4 References and open items
+
+The default demosaic stays bilinear, so no existing reference changes;
+`demosaic=malvar` is opt-in and, on the colour path, changes only pixels within
+~2 px of an edge (full-frame Daylight hash `af33060b…` → `ab7da45d…`), leaving
+the §12.3/§13.5 patch table invariant.  The "optionally a gradient-corrected
+(Malvar) demosaic for edge colour" open item of §14.4 is now **done** (opt-in).
+Remaining open items are unchanged: the per-sector `0xF31156A4` roles, the
+`0xF3115900` block, AWB from colour OPD zone ratios, a camera-calibrated fixture
+scale, a balanced colour ARW for the chart scene, and promotion of the opt-in
+colour/tone path (and a demosaic choice) to default.
