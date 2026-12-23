@@ -149,6 +149,8 @@ struct AifState {
     char *lv_source;
     char *sweep_source;
     char *raw_source;                /* still scene: 8-bit PGM or sensor RGB PPM */
+    char *demosaic;                  /* colour develop demosaic: NULL/"bilinear"
+                                      * (default) or "malvar" */
     uint16_t raw_exposure_reference;
     uint16_t raw_black_reference;    /* fixture black in the ARW2 packed domain
                                       * (0 = legacy 128; 256 = camera-calibrated,
@@ -162,6 +164,7 @@ struct AifState {
     bool ccnr_atlas_gray;
     bool ccnr_atlas_colour;             /* develop R/G/B from an RGB RAW */
     bool ccnr_atlas_tone;               /* + the programmed tone curve */
+    bool demosaic_malvar;               /* colour: Malvar instead of bilinear */
     bool ccnr_iib_identity;
     AifState *ccnr_receiver;
     AifState *ccnr_thumb;               /* F30A, or F30B for a Fine JPEG */
@@ -1742,6 +1745,98 @@ static void aif_demosaic(const uint8_t *above, const uint8_t *mid,
 }
 
 /*
+ * Mirror a Bayer column index into [0, cmax] with reflect-101 (the edge pixel
+ * is not repeated: -1 -> 1, cmax + 1 -> cmax - 1), matching the distance-1
+ * mirroring aif_demosaic() does with its cl/cr.
+ */
+static unsigned aif_mir_col(int c, unsigned cmax)
+{
+    if (c < 0) {
+        c = -c;
+    }
+    if (c > (int)cmax) {
+        c = 2 * (int)cmax - c;
+    }
+    return (unsigned)c;
+}
+
+/*
+ * Malvar-He-Cutler (2004) gradient-corrected linear demosaic
+ * ("High-Quality Linear Interpolation for Demosaicing of Bayer-Patterned
+ * Color Images").  Each interpolated colour is the bilinear estimate corrected
+ * by a fraction of the discrete Laplacian of the channel known at that site,
+ * using the paper's four 5 x 5 filters (all normalised by 1/8):
+ *
+ *   G at R/B        opposite at R/B    chroma at G,         chroma at G,
+ *   (plus)          (diagonal)         horizontal target    vertical target
+ *       -1               -3/2                 1/2                -1
+ *     2  4  2         2   6   2          -1   0  -1          -1  4  -1
+ *       -1          -3/2  6 -3/2         -1   4   5   4  -1  1/2  0  5  0 1/2
+ *       2  4  2         2   6   2          -1   0  -1          -1  4  -1
+ *       -1               -3/2                 1/2                -1
+ *
+ * This corrects colour at luminance edges, reducing the chroma fringing the
+ * bilinear aif_demosaic() leaves there.  The site is selected from absolute
+ * row/column parity exactly as in aif_demosaic().  band[0..4] are five Bayer
+ * rows (rr-2 .. rr+2, replicated at the frame's top/bottom by the caller);
+ * columns are mirrored with reflect-101.  Every filter sums to 8, so on a flat
+ * neighbourhood (all Laplacians zero) each colour equals the known value: flat
+ * interiors and neutral regions reproduce the per-quad bytes exactly, like the
+ * bilinear path.  A correction term can push an estimate below zero; the value
+ * domain is non-negative (bilinear never was), so the result is clamped to 0.
+ */
+static void aif_demosaic_malvar(uint8_t *const band[5], unsigned c,
+                                unsigned cmax, bool row_odd, unsigned pedestal,
+                                float unit, float cam[3])
+{
+    const unsigned cl1 = aif_mir_col((int)c - 1, cmax);
+    const unsigned cr1 = aif_mir_col((int)c + 1, cmax);
+    const unsigned cl2 = aif_mir_col((int)c - 2, cmax);
+    const unsigned cr2 = aif_mir_col((int)c + 2, cmax);
+    const bool col_odd = c & 1u;
+
+#define SV(ROW, COL) aif_sv(band[ROW], (COL), pedestal, unit)
+    const float C  = SV(2, c);                       /* site value (mid row) */
+    const float L1 = SV(2, cl1), R1 = SV(2, cr1);    /* horizontal distance 1 */
+    const float L2 = SV(2, cl2), R2 = SV(2, cr2);    /* horizontal distance 2 */
+    const float U1 = SV(1, c),   D1 = SV(3, c);      /* vertical distance 1 */
+    const float U2 = SV(0, c),   D2 = SV(4, c);      /* vertical distance 2 */
+    const float UL = SV(1, cl1), UR = SV(1, cr1);    /* diagonal distance 1 */
+    const float DL = SV(3, cl1), DR = SV(3, cr1);
+#undef SV
+    const float cross = U2 + D2 + L2 + R2;    /* distance-2 plus arm */
+    const float diag  = UL + UR + DL + DR;    /* distance-1 x arm */
+    const float g_at_rb  = (4 * C + 2 * (U1 + D1 + L1 + R1) - cross) / 8;
+    const float opp_diag = (6 * C + 2 * diag - 1.5f * cross) / 8;
+    /* chroma at a green site: horizontal-neighbour (hpair) or vertical (vpair) */
+    const float hpair = (5 * C + 4 * (L1 + R1) - (L2 + R2) - diag
+                         + 0.5f * (U2 + D2)) / 8;
+    const float vpair = (5 * C + 4 * (U1 + D1) - (U2 + D2) - diag
+                         + 0.5f * (L2 + R2)) / 8;
+
+    if (!row_odd && !col_odd) {             /* R site */
+        cam[0] = C;
+        cam[1] = g_at_rb;
+        cam[2] = opp_diag;
+    } else if (row_odd && col_odd) {        /* B site */
+        cam[2] = C;
+        cam[1] = g_at_rb;
+        cam[0] = opp_diag;
+    } else if (!row_odd && col_odd) {       /* Gr site: R left/right, B up/down */
+        cam[1] = C;
+        cam[0] = hpair;
+        cam[2] = vpair;
+    } else {                                /* Gb site: B left/right, R up/down */
+        cam[1] = C;
+        cam[2] = hpair;
+        cam[0] = vpair;
+    }
+    cam[0] = MAX(cam[0], 0.0f);
+    cam[1] = MAX(cam[1], 0.0f);
+    cam[2] = MAX(cam[2], 0.0f);
+}
+
+/*
  * The develop chain of RE_SA_JPEG.md section 12/13, unchanged: white balance
  * gain, the 3 x 3 colour matrix, and (with ccnr-atlas-tone) the tone curve.
  * Input and output stay in the value domain / 8-bit (or 12-bit with the curve).
@@ -1798,10 +1893,11 @@ static void aif_pack_ycbcr(const float rgb0[3], const float rgb1[3],
  * multi-frame scene mode.  This model takes the luma from the RAW samples and
  * leaves the chroma neutral; development, distortion and colour are not
  * modelled, and the columns and rows of the crop are centred [H].
- * ccnr-atlas-colour=on develops colour instead: a per-pixel bilinear demosaic
- * of the RGGB Bayer field (aif_demosaic), then white balance and the colour
- * matrix from the unit-1 registers (aif_develop_rgb); luma is per output pixel.
- * ccnr-atlas-tone=on adds the programmed tone curve.
+ * ccnr-atlas-colour=on develops colour instead: a per-pixel demosaic of the
+ * RGGB Bayer field (bilinear aif_demosaic by default; the Malvar
+ * gradient-corrected aif_demosaic_malvar with demosaic=malvar), then white
+ * balance and the colour matrix from the unit-1 registers (aif_develop_rgb);
+ * luma is per output pixel.  ccnr-atlas-tone=on adds the programmed tone curve.
  */
 static void aif_ccnr_gray_atlas(AifState *s)
 {
@@ -1892,6 +1988,41 @@ static void aif_ccnr_gray_atlas(AifState *s)
                                              : AIF_RAW_PEDESTAL_LEGACY;
         const float unit = dv.tone ? 1.0f : 6.0f;
 
+        if (s->demosaic_malvar) {
+            /*
+             * Malvar needs the 5 x 5 neighbourhood, so a rolling FIVE-row
+             * window (rr-2 .. rr+2), the top/bottom two rows replicated.
+             */
+            g_autofree uint8_t *win = g_malloc((size_t)raw_pitch * 5);
+            uint8_t *band[5] = {
+                win, win + raw_pitch, win + 2 * raw_pitch,
+                win + 3 * raw_pitch, win + 4 * raw_pitch,
+            };
+            for (unsigned y = 0; y < rows; y++) {
+                const int rr = (int)first + (int)y;
+                for (int b = 0; b < 5; b++) {
+                    const int r = CLAMP(rr - 2 + b, 0, (int)raw_rows - 1);
+                    address_space_read(&address_space_memory, s->atlas_raw +
+                                       (uint64_t)r * raw_pitch,
+                                       MEMTXATTRS_UNSPECIFIED, band[b],
+                                       raw_pitch);
+                }
+                const bool row_odd = rr & 1;
+                for (unsigned x = 0; x + 1 < bytes / 2; x += 2) {
+                    float cam0[3], cam1[3], rgb0[3], rgb1[3];
+                    aif_demosaic_malvar(band, MIN(left + x, cmax), cmax,
+                                        row_odd, dv.pedestal, unit, cam0);
+                    aif_demosaic_malvar(band, MIN(left + x + 1, cmax), cmax,
+                                        row_odd, dv.pedestal, unit, cam1);
+                    aif_develop_rgb(&dv, cam0, rgb0);
+                    aif_develop_rgb(&dv, cam1, rgb1);
+                    aif_pack_ycbcr(rgb0, rgb1, dv.chroma, yc + 2 * x);
+                }
+                address_space_write(&address_space_memory,
+                                    0x80000000ull + to + (uint64_t)y * pitch,
+                                    MEMTXATTRS_UNSPECIFIED, yc, bytes);
+            }
+        } else {
         /*
          * A rolling three-row window over the ARW2 Bayer field (above / mid /
          * below) feeds the per-pixel bilinear demosaic.  mid is the frame row
@@ -1925,9 +2056,11 @@ static void aif_ccnr_gray_atlas(AifState *s)
                                 0x80000000ull + to + (uint64_t)y * pitch,
                                 MEMTXATTRS_UNSPECIFIED, yc, bytes);
         }
-        qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: CCNR colour develop, WB "
+        }
+        qemu_log_mask(LOG_GUEST_ERROR, "cxd90014-aif: CCNR colour develop%s, WB "
                       "0x%x/0x%x/0x%x, chroma %d %d %d %d, "
                       "matrix %d %d %d / %d %d %d / %d %d %d\n",
+                      s->demosaic_malvar ? " (Malvar)" : " (bilinear)",
                       dv.wb[0], dv.wb[1], dv.wb[2],
                       (int32_t)dv.cg[0], (int32_t)dv.cg[1],
                       (int32_t)dv.cg[2], (int32_t)dv.cg[3],
@@ -2997,6 +3130,15 @@ static void aif_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "cxd90014-aif: nch must be 1..%d", AIF_MAXCH);
         return;
     }
+    if (s->demosaic && *s->demosaic) {
+        if (!strcmp(s->demosaic, "malvar")) {
+            s->demosaic_malvar = true;
+        } else if (strcmp(s->demosaic, "bilinear")) {
+            error_setg(errp, "cxd90014-aif: demosaic must be 'bilinear' "
+                       "(default) or 'malvar' (got '%s')", s->demosaic);
+            return;
+        }
+    }
     s->lv_mode = LV_NONE;
     if (s->lv_source && *s->lv_source) {
         const char *path;
@@ -3122,6 +3264,8 @@ static const Property aif_props[] = {
     DEFINE_PROP_BOOL("ccnr-atlas-colour", AifState, ccnr_atlas_colour, false),
     /* with ccnr-atlas-colour: apply the programmed tone curve */
     DEFINE_PROP_BOOL("ccnr-atlas-tone", AifState, ccnr_atlas_tone, false),
+    /* with ccnr-atlas-colour: "bilinear" (default) or "malvar" */
+    DEFINE_PROP_STRING("demosaic", AifState, demosaic),
     DEFINE_PROP_BOOL("ccnr-rc-crop", AifState, ccnr_rc_crop, false),
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
     DEFINE_PROP_UINT16("raw-exposure-reference", AifState,
