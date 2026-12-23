@@ -21,8 +21,9 @@ Layout (8.3 names, upper case, short entries only):
     A5K/A5KSTORE      static ARM a5kstore
     A5K/LAUNCH.SH     the launcher
     A5K/A5KUI.SO      Track B custom UI, a5kinproc.so (omitted with --no-ui)
-    A5K/A5KRSYNC.SO   one-shot engine resync after the settings reload, a5kresync.so
-                      (docs/RE/settings/0005; omitted with --no-resync)
+    A5K/A5KRSYNC.SO   engine resync after the settings reload and the session's USB storage gate,
+                      a5kresync.so (docs/RE/settings/0005, usb/0005 §9). Required for the emuNAND:
+                      without it the launcher refuses part 1 (omitted with --no-resync, tests only)
     A5K/A5KUSBX.SO    USB command channel a5kusbx.so (packages/custom-binary-app/usb; docs/RE/usb/0002;
                       default usb/build/a5kusbx.so when it exists, omitted with --no-usbx)
     A5K/USBX.KEY      shared secret of the USB channel (--usbx-key FILE; 16..64 bytes, never md5-listed)
@@ -302,7 +303,7 @@ if __name__ == '__main__':
     ap.add_argument('--ui-inject', default=os.path.join(REPO, 'packages', 'emulator', 'tools', 'a5kinject'))
     ap.add_argument('--no-ui', action='store_true', help='no A5KUI.SO / ASSETS (emuNAND only)')
     ap.add_argument('--resync-so', default=os.path.join(EMUNAND, '..', 'platform', 'a5000-inproc', 'build', 'a5kresync.so'))
-    ap.add_argument('--no-resync', action='store_true', help='no A5KRSYNC.SO (the launcher then exits 4)')
+    ap.add_argument('--no-resync', action='store_true', help='no A5KRSYNC.SO (tests only: the launcher then refuses part 1, camera stays stock)')
     ap.add_argument('--usbx', default=os.path.join(EMUNAND, '..', 'usb', 'build', 'a5kusbx.so'))
     ap.add_argument('--no-usbx', action='store_true', help='no A5KUSBX.SO (USB channel)')
     ap.add_argument('--usbx-key', help='file with the USB channel secret -> A5K/USBX.KEY')

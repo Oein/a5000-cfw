@@ -16,11 +16,18 @@
 // keep a small command channel (/android/a5k/rscmd -> rsout) for the emulator measurements.
 //
 // Because it stays mapped for the whole guarded session, it also owns the session's refuse-all
-// USB storage start gate (docs/RE/usb/0005 §8, msc_gate.h): the constructor swaps the
-// libUsbControl.so StartGadget slot to residentStartGate() when the guard is UP or AWAY. That gate
+// USB storage start gate (docs/RE/usb/0005 §8-§9, msc_gate.h). The launcher injects it in its
+// checks phase, BEFORE it loads the guard, and refuses to load the guard unless the constructor
+// logged the gate as installed. The constructor swaps the libUsbControl.so StartGadget slot to
+// residentStartGate() when no guard is loaded yet, or when the guard is UP or AWAY. The gate
 // refuses every Auto / Mass Storage start while the guard owns the card, whichever menu chose the
-// mode, and passes everything once the guard is DETACHED or LATCHED. The UI takes the slot over
-// while it runs and hands it back when it stops. Log lines "usb-gate: ..." go to resync.log.
+// mode, and passes everything while there is no guard or once it is DETACHED or LATCHED. The UI
+// takes the slot over while it runs and hands it back when it stops. Log lines "usb-gate: ..."
+// go to resync.log.
+//
+// Injected that early, the worker first waits (no time limit) for the launcher's reload marker
+// (bkreload.done), and while /android/a5k/resync.hold exists (test knob A5K_FAULT=resync, released
+// by a later launcher run). Then it runs the resync as before.
 #include "resync.h"
 #include "engine.h"
 #include "dbg_vcall.h"
@@ -41,6 +48,7 @@ namespace {
 
 const char *LOG_PATH = "/android/a5k/resync.log";
 const char *RES_PATH = "/android/a5k/resync.res";
+const char *HOLD_PATH = "/android/a5k/resync.hold";
 
 void rlog(const char *fmt, ...) {
     char b[512];
@@ -57,6 +65,14 @@ void result(const char *tag, const char *why) {
     char b[200];
     int n = snprintf(b, sizeof b, "%s %s\n", tag, why);
     int fd = open(RES_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { ssize_t w = write(fd, b, n); (void)w; close(fd); }
+}
+
+// One line in the launcher's progress file (resync.h RESYNC_STATE_FILE), as resyncWatch writes it.
+void stateLine(const char *tag, const char *why) {
+    char b[200];
+    int n = snprintf(b, sizeof b, "%s %s\n", tag, why);
+    int fd = open(a5kinproc::RESYNC_STATE_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { ssize_t w = write(fd, b, n); (void)w; close(fd); }
 }
 
@@ -109,16 +125,22 @@ int residentStartGate(void *wrapper, int mask, int option) {
             rlog("usb-gate: refused native start mask=%d (%s)", mask, read ? line : "guard state unreadable");
             return -EPERM;   // UsbControl sends the normal failed StartGadget completion
         }
-        rlog("usb-gate: passed native start mask=%d (guard no longer owns the card)", mask);
+        rlog("usb-gate: passed native start mask=%d (the guard does not own the card)", mask);
     }
     return g_nativeStart(wrapper, mask, option);
 }
 
-// Constructor time, before the resync worker: install the gate when the guard owns the card.
+// Constructor time, before the resync worker: install the gate when no guard is loaded yet (the
+// launcher's checks phase) or when the guard owns the card. The launcher requires the
+// "installed" line before it loads the guard.
 void installResidentStartGate() {
     char line[512];
-    if (!guardLine(line, sizeof line)) { rlog("usb-gate: no guard node -> no resident storage gate"); return; }
-    if (strncmp(line, "state=UP ", 9) && strncmp(line, "state=AWAY ", 11)) {
+    const bool read = guardLine(line, sizeof line);
+    if (!read && guardModuleLoaded()) {
+        rlog("usb-gate: guard module loaded without a readable state node -> NO resident storage gate");
+        return;
+    }
+    if (read && strncmp(line, "state=UP ", 9) && strncmp(line, "state=AWAY ", 11)) {
         char *sp = strchr(line, ' ');
         if (sp) *sp = 0;
         rlog("usb-gate: guard %s -> no resident storage gate", line);
@@ -142,7 +164,8 @@ void installResidentStartGate() {
         rlog("usb-gate: StartGadget slot changed during install -> NO resident storage gate");
         return;
     }
-    rlog("usb-gate: resident storage start gate installed (slot was %s)", current == s.native ? "native" : "lazy");
+    rlog("usb-gate: resident storage start gate installed (slot was %s, %s)", current == s.native ? "native" : "lazy",
+         read ? "guard owns the card" : "no guard yet: passes until the guard is UP");
 }
 
 #ifdef A5K_DEBUG
@@ -242,6 +265,17 @@ void *worker(void *) {
 #ifdef A5K_DEBUG
     { pthread_t t; if (pthread_create(&t, 0, dbgThread, 0) == 0) pthread_detach(t); }
 #endif
+    // Injected before the guard: wait for the settings reload, and for a test hold to be released.
+    for (int waited = 0; access(a5kinproc::RESYNC_RELOAD_MARKER, F_OK) != 0 || access(HOLD_PATH, F_OK) == 0; ) {
+        const int now = access(a5kinproc::RESYNC_RELOAD_MARKER, F_OK) != 0 ? 1 : 2;
+        if (now != waited) {
+            waited = now;
+            const char *why = now == 1 ? "waiting for the settings reload" : "held by the launcher (A5K_FAULT=resync)";
+            rlog("a5kresync: %s", why);
+            stateLine("WAIT", why);
+        }
+        struct timespec t = { 0, 300000000L }; nanosleep(&t, 0);
+    }
     char why[160] = "";
     int r = a5kinproc::resyncWatch(&g_eng, rlog, why, sizeof why, 10, true);
     if (r < 0) { rlog("a5kresync: no settings reload recorded in this boot (no %s) -> nothing to do", a5kinproc::RESYNC_RELOAD_MARKER);

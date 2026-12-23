@@ -126,19 +126,22 @@ and after the checker exits.
 A guarded session refuses every native Auto or Mass Storage gadget start while the guard
 owns the card (UP or AWAY), whichever menu chose the mode. The cable then does not connect.
 Choose MTP or PC Remote.
-- `a5kresync.so` (step 5b) installs a refuse-all start gate when the guard is UP and keeps it
-  for the rest of the boot. This covers `A5K_PARTS=emunand`, a launcher that ends with
-  `UI NOT UP`, and a UI stopped through `/android/a5k/stop`. Its lines (`usb-gate: ...`) are in
-  `/android/a5k/resync.log`. Once the guard is DETACHED or LATCHED, it lets starts through.
+- `a5kresync.so` (step 1b, injected **before** the guard loads) installs a refuse-all start
+  gate and keeps it for the rest of the boot. It lets starts through while no guard is loaded,
+  refuses them from the moment the guard owns the card, and lets them through again once the
+  guard is DETACHED or LATCHED. There is no window without the gate. This covers
+  `A5K_PARTS=emunand`, a launcher that ends with `UI NOT UP`, and a UI stopped through
+  `/android/a5k/stop`. Its lines (`usb-gate: ...`) are in `/android/a5k/resync.log`. Without the
+  gate payload, or when the gate does not report itself installed, the launcher does not load
+  the guard (exit 1, camera stock).
 - While the custom UI runs, it takes that slot over and refuses every start except its
   confirmed one-time hand-off. It hands the slot back when it stops. This also covers the stock
   Setup menu, which the CFW opens after a USB session returns the camera to stock playback,
   and a session where the hand-off is unavailable (no port observer, or an earlier storage
   start in the same boot).
-[usb/0005 §8](<../../../../docs/RE/usb/0005. guarded-mass-storage-and-auto.md#8-refuse-all-gate-for-the-whole-guarded-session-7-first-item>)
+[usb/0005 §8-§9](<../../../../docs/RE/usb/0005. guarded-mass-storage-and-auto.md#8-refuse-all-gate-for-the-whole-guarded-session-7-first-item>)
 
-The defence when Mass Storage happens anyway (a card without `A5KRSYNC.SO` and no UI running,
-or an older build), since boot/0028 [emu]:
+The defence when Mass Storage happens anyway (an older build), since boot/0028 [emu]:
 - the guard sees the export (the USB gadget opens the card disk: its open count rises) and stops
   every card write at once: `CARD HANDED OVER ... stopping card writes`, state `AWAY`, `sub=hold`;
 - when the cable is pulled it re-reads both headers and the session nonce and then waits for the
@@ -164,10 +167,10 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
 | `EMUNAND.KO` / `BKRELOAD.KO` | `build/a5k_emunand.ko` / `build/a5k_bkreload.ko`, unpatched |
 | `A5KSTORE` | static ARM `build/a5kstore` |
 | `A5KUI.SO` | Track B UI, `platform/a5000-inproc/build/a5kinproc.so` (optional: absent = emuNAND only) |
-| `A5KRSYNC.SO` | engine resync and the session's resident USB storage gate, `platform/a5000-inproc/build/a5kresync.so` (absent = no resync and no resident gate, exit 4) |
+| `A5KRSYNC.SO` | the session's resident USB storage gate and the engine resync, `platform/a5000-inproc/build/a5kresync.so`. **Required** for the emuNAND: absent or bad md5 = exit 1, camera stock |
 | `A5KUSBX.SO` | USB command channel, `usb/build/a5kusbx.so` (optional: absent = no channel; `packages/custom-binary-app/usb/README.md`) |
 | `USBX.KEY` | the channel's shared secret, 16..64 bytes (optional; without it the channel answers only PING/INFO). Not in `MD5SUMS` |
-| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO`, `A5KRSYNC.SO` and `A5KUSBX.SO`) |
+| `A5KINJ` | static ARM `packages/emulator/tools/a5kinject` (needed by `A5KUI.SO`, `A5KRSYNC.SO` and `A5KUSBX.SO`; required for the emuNAND) |
 | `ASSETS/` | UI font/icon atlases (`icons.bin` + `font_*.bin` under their 8.3 aliases `FUI12.BIN`, `FOSD15.BIN`, ...), read by the UI itself at start; absent = built-in 5x7 font |
 | `keymap.conf` | written by the UI when the user saves a custom key map |
 | `WPA.CNF` | card copy of the camera's Wi-Fi access point file (`/android/data/misc/wifi/wpa_supplicant.conf`), written by the launcher's sync loop (step 5d). It holds the access point passwords: treat the card as a secret. `WPA.TMP` is its short-lived staging copy |
@@ -202,6 +205,12 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    re-creates it (no data lost: the store keeps nothing across sessions). See "Power cut during a
    guarded session". Finally it patches the tmpfs copy of the module (`a5kstore patch`) and checks
    the patch output.
+1b. **USB storage gate** (usb/0005 §9). Still before any change: `A5KRSYNC.SO` and `A5KINJ` are
+   copied to tmpfs and md5-checked, and `a5kresync.so` is injected into `im.elf`
+   (`a5kinject ... c37cc`). Its constructor installs the refuse-all start gate (see "USB
+   handover defence") and logs `usb-gate: resident storage start gate installed`. A missing or
+   bad payload, a failed inject or a missing line is exit 1 with the camera stock: the guard is
+   never loaded without its gate. A rerun in the same boot does not inject it again.
 2. `sync; umount /setting`. If this fails, nothing has changed.
 3. First run only, **enroll**: copy `/dev/nflasha2` into `SETTING.IMG` through the card
    filesystem (`a5kstore fput`: no create, no truncate). Then compare the raw sectors at the
@@ -223,10 +232,10 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
    continuing to resync and payload loading.
 5b. **Engine resync.** `im.elf` built its setting models from the internal NAND at boot, so after
    the reload the camera still shows the NAND values, and the next setting change (stock menu or
-   ours) would store some of them back over the card values (docs/RE/settings/0005 §3). The
-   launcher copies `A5KRSYNC.SO` and `A5KINJ` to tmpfs, checks their md5 and injects
-   `a5kresync.so` into `im.elf` (`a5kinject ... c37cc`, as for the UI). Its constructor starts a
-   thread that waits for the shooting screen and calls the stock set-init for the
+   ours) would store some of them back over the card values (docs/RE/settings/0005 §3).
+   `a5kresync.so` is already in `im.elf` (step 1b). Its worker thread waits for the reload marker
+   `/android/a5k/bkreload.done` that part 1 writes last, then waits for the shooting screen and
+   calls the stock set-init for the
    current mode, `CmnViewBigModelUtil::setInitForRec(view, 0, 1, 2)`: the call the stock mode
    selector makes. It re-reads the store and writes nothing of the old engine state back (the
    only store write is the init-state flag `0x10708B9 = 2`, the value a stock mode selection
@@ -305,7 +314,7 @@ protected), or `im.elf` was lost during the inject; a power-off (which ends the 
 returns the camera to stock.
 3 = the UI is not up (copy, md5, inject or verification failed) while `im.elf` is alive; part 1
 is unaffected (the emuNAND stays up). 4 = everything requested is up, but the engine was not
-re-synced after the reload (`A5KRSYNC.SO` absent, or its inject or the resync failed, and the UI
+re-synced after the reload (the resync failed or was held by `A5K_FAULT=resync`, and the UI
 did not manage it either): the camera shows the internal-NAND values and a setting change in the
 stock menu would store them over the card values. The card values stay intact until such a
 change. Selecting a shooting mode in the stock mode selector also re-syncs.
@@ -331,8 +340,10 @@ overlay is the card image.
 
 Test-only knob: `A5K_FAULT=insmod` patches a wrong store LBA, so the module refuses after the
 umount. `A5K_FAULT=enroll` fails right after the enroll copy. Both exercise the stock-restore
-path. `A5K_FAULT=resync` skips step 5b (exit 4); a later run of the launcher (part 1 is then
-skipped) does the resync, so a test can capture the stale state in between.
+path. `A5K_FAULT=resync` injects the gate library as usual but holds its resync (tmpfs
+`/android/a5k/resync.hold`, exit 4); a later run of the launcher (part 1 is then skipped)
+releases the hold and collects the resync, so a test can capture the stale state in between.
+The USB storage gate is active throughout.
 
 ## Emulator
 

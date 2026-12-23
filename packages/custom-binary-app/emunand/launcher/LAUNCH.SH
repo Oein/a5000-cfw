@@ -15,6 +15,11 @@
 #      contiguous + big enough + not overlapping, store header valid at the resolved LBA,
 #      overlay header valid (or absent = first run) and its flush marker clear (set = the
 #      last flush was interrupted -> refuse unless A5K_REENROLL=1), .ko copy patched.
+#   1b. resident USB storage gate (docs/RE/usb/0005 s9): A5KRSYNC.SO + A5KINJ are md5-checked
+#      and a5kresync.so is injected into im.elf. Its constructor installs a refuse-all Auto /
+#      Mass Storage start gate (passes while no guard is loaded, refuses while the guard owns
+#      the card). Missing payload, failed inject or no "gate installed" line = exit 1, stock:
+#      the guard is never loaded without its gate.
 #   2. sync; umount /setting                    (fails -> nothing changed, exit 1)
 #   3. first run only: enroll = copy nflasha2 into SETTING.IMG through the card FS, verify
 #      the raw sectors at the resolved LBA, then write the overlay header (commit mark)
@@ -40,8 +45,8 @@
 #      ends in DETACHED (logged loudly; not a launch failure).
 #   5b. engine resync (docs/RE/settings/0005, 0006): the camera built its setting models from the
 #      NAND at boot, so right after the reload it still shows -- and on the next setting change
-#      would store back -- the NAND values. A5KRSYNC.SO (one-shot) is injected into im.elf with
-#      a5kinject; it calls the stock set-init for the current mode (what the stock mode selector
+#      would store back -- the NAND values. a5kresync.so (injected in step 1b) waits for the
+#      reload marker written here; it then calls the stock set-init for the current mode (what the stock mode selector
 #      does), which re-reads the reloaded store. It waits without a time limit for a shooting
 #      screen; its progress is in /android/a5k/resync.state (WAIT / OK / FAIL), its outcome in
 #      resync.res. Still WAITing after A5K_RESYNC_WAIT s = pending (exit 5, not a failure: it
@@ -73,7 +78,7 @@
 #           inject); power cycle returns the camera to stock
 #       3 = UI not up (copy / md5 / inject / verify failed), im.elf alive; part 1 unaffected
 #       4 = everything requested is up, but the engine was NOT re-synced after the settings
-#           reload (A5KRSYNC.SO absent, or its inject / resync failed): the camera shows the
+#           reload (the resync failed, or A5K_FAULT=resync): the camera shows the
 #           internal-NAND values, and a setting change in the stock menu would store them over
 #           the card values. The card values are intact until then. Our UI re-tries the resync
 #           before its first setting write and refuses the write if it still fails. Selecting
@@ -91,8 +96,9 @@
 # A5K_REENROLL=1 (re-enroll the overlay image from the camera's /setting, discarding the card's
 # /setting contents; the way out after an interrupted flush),
 # A5K_FAULT=enroll|insmod (TEST ONLY: inject a failure after the umount to exercise the
-# stock-restore path), A5K_FAULT=resync (TEST ONLY: skip the engine resync; a later run of the
-# launcher does it, which lets a test capture the stale state in between).
+# stock-restore path), A5K_FAULT=resync (TEST ONLY: hold the engine resync -- the gate is still
+# installed; a later run of the launcher releases it, which lets a test capture the stale state
+# in between).
 
 B=busybox
 CARD=${A5K_CARD:-/android/mnt/sdcard}
@@ -204,6 +210,40 @@ watcher() {
     l=; read l < /proc/a5k_emunand; log "  guard: ${l%% why=*}"
 }
 
+# ---- 1b. resident USB storage gate (docs/RE/usb/0005 §9), still in the checks phase ---------
+# a5kresync.so stays mapped in im.elf for the boot. Its constructor installs a refuse-all Auto /
+# Mass Storage start gate that passes while no guard is loaded and refuses while the guard owns
+# the card. It is injected here, before the guard, so there is no window without the gate, and
+# the guard is not loaded without it (a card export under the guard is never possible). Its
+# engine resync waits for the reload marker written at the end of part 1 (step 5b collects it).
+# Failure here is before any change: the camera stays stock.
+EARLY=0
+gate() {
+    o=$(stage A5KRSYNC.SO a5kresync.so) || fail "USB storage gate payload unusable: $o -- the guard is not loaded without its gate"
+    o=$(stage A5KINJ a5kinject) || fail "USB storage gate payload unusable: $o -- the guard is not loaded without its gate"
+    if [ "$A5K_FAULT" = resync ]; then echo hold > "$RUN/resync.hold"; log "TEST FAULT: engine resync held (the gate is still installed)"
+    else $B rm -f "$RUN/resync.hold"; fi
+    if $B grep -q a5kresync "/proc/$PID/maps" 2>/dev/null; then
+        log "GATE: a5kresync.so already mapped in im.elf (earlier run in this boot)"
+    else
+        log "GATE: injecting $RUN/a5kresync.so into im.elf pid $PID (before the guard)"
+        "$RUN/a5kinject" $PID "$RUN/a5kresync.so" $DLOPEN > "$RUN/inject.out" 2>&1; rc=$?
+        while read x; do log "  $x"; done < "$RUN/inject.out"
+        n=; read n < "/proc/$PID/comm" 2>/dev/null
+        [ "$n" = im.elf ] || fail "im.elf pid $PID is gone after the gate inject (now: $(imelf || echo none)); nothing else was changed"
+        $B grep -q 'handle=0x0*[1-9a-f]' "$RUN/inject.out" || fail "gate inject failed (a5kinject rc $rc, no dlopen handle) -- the guard is not loaded without its gate"
+    fi
+    i=0; g=
+    while [ $i -lt 10 ]; do
+        g=; [ -f "$RUN/resync.log" ] && while read x; do case "$x" in *"usb-gate: "*) g=$x ;; esac; done < "$RUN/resync.log"
+        case "$g" in *"usb-gate: resident storage start gate installed"*) break ;; esac
+        $B sleep 1; i=$((i + 1))
+    done
+    case "$g" in *"usb-gate: resident storage start gate installed"*) log "GATE: ${g#*usb-gate: }" ;;
+        *) fail "resident USB storage gate not installed (${g:-no usb-gate line in $RUN/resync.log}) -- the guard is not loaded without it" ;; esac
+    EARLY=1
+}
+
 emunand_up() {
 # ---- 1. checks (camera untouched) ---------------------------------------------------------
 PID=$(imelf) || fail "im.elf is not running"
@@ -277,6 +317,7 @@ fi
 PL=$E; [ "$A5K_FAULT" = insmod ] && PL=$((E + 1)) && log "TEST FAULT: patching a wrong store lba"
 o=$(tool patch "$RUN/emunand.ko" $PL $L $ST $NS) || fail "patch failed: $o$(terr)"
 case "$o" in *"base_lba=$PL lovl_lba=$L start=$ST nsect=$NS"*) ;; *) fail "patch output unexpected: $o" ;; esac
+gate
 log "checks passed; im.elf pid $PID; touching the camera now"
 
 # ---- 2. unmount /setting ------------------------------------------------------------------
@@ -359,6 +400,10 @@ stage() {
 resync() {
     RSYNC=failed
     if [ "$A5K_FAULT" = resync ]; then log "TEST FAULT: resync skipped"; RSYNC=skipped; return 0; fi
+    if [ $EARLY = 1 ]; then         # injected in step 1b; it starts now that bkreload.done exists
+        PID=$(imelf) || { log "RESYNC FAIL: im.elf is not running"; return 0; }
+        resync_wait; return 0
+    fi
     if [ ! -f "$DIR/A5KRSYNC.SO" ]; then
         log "*** RESYNC: $REL/A5KRSYNC.SO absent -- the camera keeps the internal-NAND values until a mode is selected ***"
         RSYNC=absent; return 0
@@ -367,6 +412,10 @@ resync() {
     o=$(stage A5KINJ a5kinject) || { log "RESYNC FAIL: $o"; return 0; }
     PID=$(imelf) || { log "RESYNC FAIL: im.elf is not running"; return 0; }
     if $B grep -q a5kresync "/proc/$PID/maps" 2>/dev/null; then   # dlopen would not run it again
+        if [ -f "$RUN/resync.hold" ]; then     # an earlier A5K_FAULT=resync run held it: release
+            $B rm -f "$RUN/resync.hold"; log "RESYNC: releasing the resync held by an earlier A5K_FAULT=resync run"
+            resync_wait; return 0
+        fi
         r=; [ -f "$RUN/resync.res" ] && read r < "$RUN/resync.res"
         st=; [ -f "$RUN/resync.state" ] && read st < "$RUN/resync.state"
         case "$r:$st" in
@@ -382,6 +431,9 @@ resync() {
     n=; read n < "/proc/$PID/comm" 2>/dev/null
     [ "$n" = im.elf ] || loud "im.elf pid $PID is gone after the resync inject (now: $(imelf || echo none))"
     $B grep -q 'handle=0x0*[1-9a-f]' "$RUN/inject.out" || { log "RESYNC FAIL: a5kinject rc $rc: no dlopen handle"; return 0; }
+    resync_wait
+}
+resync_wait() {     # collect the outcome of the injected a5kresync.so ($PID = im.elf)
     i=0; r=
     while [ $i -lt $RSWAIT ]; do
         [ -f "$RUN/resync.res" ] && { read r < "$RUN/resync.res"; [ -n "$r" ] && break; }
