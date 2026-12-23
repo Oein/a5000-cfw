@@ -154,6 +154,9 @@ public class MainActivity extends Activity {
                     if (usbOnly != null) b.append("[down]   ").append(usbOnly).append('\n');
                     if (!s.guardLoaded) b.append("Switching the camera off (or auto power-off) ends the session;\n"
                             + "after switching on, open this app again: the card keeps your settings and files.\n");
+                } else if (s.guardLoaded && !s.guardActive) {
+                    b.append("The guard module is resident but not engaged: nothing can start in this boot.\n"
+                            + "Switch the camera off and on, then open this app again.\n");
                 } else if (!s.cardPresent) {
                     b.append("No card: nothing to start. The camera stays stock.\n");
                 } else if (s.payloadOk && s.rootProblem == null && !s.launcherBusy && !s.guardLoaded

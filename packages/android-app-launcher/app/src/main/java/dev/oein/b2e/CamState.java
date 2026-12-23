@@ -37,7 +37,9 @@ final class CamState {
     boolean uiPayload;          // A5KUI.SO + A5KINJ on the card
     boolean resyncPayload;      // A5KRSYNC.SO on the card
     String rootProblem;         // null = root exec available
-    boolean guardLoaded;
+    boolean guardLoaded;        // a5k_nandguard resident (possibly INERT, boot/0031)
+    boolean guardActive;        // engaged: NAND path patched (GuardStatus)
+    boolean guardOwnsCard;      // engaged and the card UP or AWAY (not DETACHED / LATCHED)
     boolean reloadDone;
     boolean resyncDone;
     boolean resyncPending;      // resync.state "WAIT ...": a5kresync.so waits for a shooting screen (launcher exit 5)
@@ -124,25 +126,18 @@ final class CamState {
     }
 
     private void readRuntime() {
-        List<String> mods = readLines(new File("/proc/modules"), 400);
-        if (mods != null) {
-            for (String m : mods) if (m.startsWith("a5k_nandguard ")) guardLoaded = true;
-        }
         reloadDone = new File(RUN, "bkreload.done").isFile();
+        // the guard's state node (docs/RE/boot/0028): one line "state=.. sub=.. ... why=<text>"
+        GuardStatus g = GuardStatus.parse(readLines(new File("/proc/modules"), 400),
+                readLines(new File("/proc/a5k_emunand"), 2), reloadDone);
+        guardLoaded = g.loaded;
+        guardActive = g.active;
+        guardOwnsCard = g.ownsCard();
+        guardState = g.state;
+        guardWhy = g.why;
         resyncDone = new File(RUN, "resync.done").isFile();
         List<String> rs = readLines(new File(RUN, "resync.state"), 2);
         resyncPending = !resyncDone && rs != null && !rs.isEmpty() && rs.get(0).startsWith("WAIT");
-        // the guard's state node (docs/RE/boot/0028): one line "state=.. sub=.. ... why=<text>"
-        List<String> gl = readLines(new File("/proc/a5k_emunand"), 2);
-        if (gl != null && !gl.isEmpty()) {
-            String l = gl.get(0);
-            int i = l.indexOf("state="), w = l.indexOf(" why=");
-            if (i >= 0) {
-                int e = l.indexOf(' ', i);
-                guardState = l.substring(i + 6, e < 0 ? l.length() : e);
-                guardWhy = w >= 0 ? l.substring(w + 5).trim() : "";
-            }
-        }
         // The UI logs "uicore UI running" when it comes up and "loop ended" when it stops (the
         // stop file /a5k/stop asks it to; it deletes that file on the way out). Only the last of
         // the two lines counts. A stopped UI stays injected, so the launcher will not start it
@@ -182,9 +177,9 @@ final class CamState {
             if (lastResult != null) {
                 double now = uptime();
                 // the line's uptime is larger than ours: certainly an earlier boot; without the guard
-                // loaded a launcher result other than "STOCK" cannot be from this boot either
+                // engaged (boot/0031: resident is not enough) a launcher result other than "STOCK" cannot be from this boot either
                 lastEarlierBoot = (resultUp >= 0 && now >= 0 && resultUp > now)
-                        || (!guardLoaded && lastResult.contains("emuNAND up"));
+                        || (!guardActive && lastResult.contains("emuNAND up"));
                 lastWhen = lastEarlierBoot ? "an earlier boot (that session ended when the camera was switched off)"
                         : "LAUNCH.LOG on the card";
             }
@@ -204,6 +199,7 @@ final class CamState {
     String startOffer() {
         if (!cardPresent || !payloadOk || rootProblem != null) return null;
         if (launcherBusy) return null;
+        if (guardLoaded && !guardActive) return null;   // INERT (boot/0031): the launcher refuses until a power cycle
         if (!guardLoaded && usbMode != null && !usbModeOk) return null;   // the launcher would refuse
         if (guardLoaded && (uiRunning || !uiPayload) && (resyncDone || !resyncPayload)) {
             return "OK: run the launcher again (everything is up; it only re-checks)";
@@ -267,12 +263,17 @@ final class CamState {
 
     String summary() {
         if (launcherBusy) return "launcher running now";
+        if (guardLoaded && !guardActive) {
+            return (uiRunning ? "custom UI up, " : "") + "emuNAND NOT up: the guard module is resident but NOT"
+                    + " engaged (its load was refused with a card I/O in flight), internal NAND in use;"
+                    + " switch the camera off and on before the next start";
+        }
         if (!guardLoaded) {
             if (uiRunning) return "custom UI up, emuNAND NOT up (internal NAND in use)";
             return lastEarlierBoot ? "stock (the last session ended at power-off; start again to continue with the card)"
                     : "stock (internal NAND, no custom UI)";
         }
-        StringBuilder b = new StringBuilder("emuNAND up");
+        StringBuilder b = new StringBuilder(guardOwnsCard ? "emuNAND up" : "emuNAND engaged (NAND protected), card NOT owned");
         b.append(reloadDone ? ", settings reloaded" : "");
         b.append(resyncDone ? ", engine re-synced"
                 : resyncPending ? ", engine re-sync pending (it runs by itself once the shooting screen is in front)"
@@ -284,6 +285,8 @@ final class CamState {
                         .append(guardWhy != null && guardWhy.length() > 0 ? ": " + guardWhy : "").append(')');
             else if ("AWAY".equals(guardState))
                 b.append(" (put the card back within 2 minutes)");
+        } else {
+            b.append(", card state unknown (no /proc/a5k_emunand)");
         }
         b.append(uiRunning ? ", custom UI up"
                 : uiStopped ? ", custom UI stopped (back after switching off and on and starting again)"
