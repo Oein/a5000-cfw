@@ -2285,3 +2285,262 @@ developed at quad resolution. Open items:
 * the Backup White Balance value for Incandescent;
 * AWB with a colour live-view fixture;
 * a balanced ARW for the same scene.
+
+## 13. Native-path colour, continued: tone curve, Creative Style and the Incandescent preset
+
+This section continues §12. It decodes the tone-curve input and applies the
+curve as a second opt-in, `cxd90014-aif.ccnr-atlas-tone`. It also traces
+Creative Style contrast and the other styles, finds the Incandescent
+White Balance value and maps where the `0xF31156A4` words come from.
+Method as in §12.1: stock captures of the same chart, `bk.elf` settings
+in an earlier boot, and HMP `log unimp` during the capture. The new
+register traces (Incandescent, contrast ±3, Vivid, Portrait, Landscape,
+Sunset) ran on the integ build, source `aaf3906`. The Daylight,
+Fluorescent, saturation +3 and B/W traces are those of §12.1. The
+results ran on `eng-spica-tone` `5a6054f`.
+
+### 13.1 Incandescent is Backup White Balance `0x09` [V]
+
+`libcamera.so` maps each HAL `whitebalance` value to an SDCom `s_wbMode`
+value (the `D=` column of
+[`settings_sdcom_map.tsv`](<../../../packages/android-app/docs/settings_sdcom_map.tsv>)).
+These `D` values equal the Backup `0x01070019` values already known from
+§12.1 and menu/0011 (auto 1, daylight 2, cloudy 3, shade 4, flash 10,
+colour temperature 14, underwater 18). By the same table, incandescent is 9,
+and the four fluorescent presets are cool white 5, day white 6,
+daylight 7 and warm white 8. A disposable NAND seeded with `09` gave
+MakerNote `0x0115` = Tungsten. The firmware wrote these gains:
+
+| Preset | `0xF3111900/04/08` (Q8) | `0xF3111400/0C` (Q14) | R, B relative to Daylight |
+|---|---|---|---|
+| Daylight (`02`) | `0x2CF/0x100/0x195` | `0x16C9/0x2874` | 1, 1 |
+| Incandescent (`09`) | `0x1AD/0x100/0x2EE` | `0x2630/0x15D8` | 0.60, 1.85 |
+
+The R gain drops and the B gain nearly doubles. This compensates warm
+light, so a Daylight-balanced scene renders blue (13.5). The preset also
+rewrote the `0xF31156A4` words (13.4).
+
+### 13.2 Tone curve input [V: structure and anchor; H: fixture scale]
+
+The curve at `0xF3115300…0x547C` has 96 unsigned 10-bit entries. The
+traces show:
+
+* Its input is the 12-bit linear signal above black. The unit-1 black
+  words (`0xF311118C…0xF31111A8`, `0xF3114100…0C`) all read `0x80`.
+  This equals the fixture's RAW pedestal of 128, so the develop works in
+  the same 12-bit domain as the RAW samples.
+* The entries form six segments of 16, with steps of 8, 8, 16, 32, 64
+  and 128 counts. Segment ends are 128, 256, 512, 1024, 2048 and 4096.
+  Above 256 each segment is one octave. Entry `k` is the output at the
+  end of its step, and the curve starts at 0. For example, Standard
+  entry 0 is 15 and the next steps are 15, 17 and 20.
+* Evidence for the steps: with this spacing, the slope per input count
+  changes by a factor of 0.82–1.04 across the boundaries at entries 32, 48
+  and 64. This holds for all eleven traced curves. With equal spacing
+  the factor would be 1.65–2.09, a kink at every boundary.
+* Anchor: contrast +3 and −3, B/W, Portrait, Vivid and Landscape all cross
+  the Standard curve at input 299–315. The output there is 469–483/1023,
+  or 117–120 in 8 bits, which is the sRGB value of 18 % grey (118). This
+  places middle grey about 3.7 EV below the 12-bit signal full scale
+  (300 of ~3968).
+* The curve reaches 1023 at entry 87 (input 3072) in every style.
+
+`ccnr-atlas-tone=on` (with `ccnr-atlas-colour=on`) applies it. The
+matrix output stays in 12-bit counts, `(sample − 128) × gain_rel`,
+clamped to 0…4096. The curve is interpolated linearly between entries
+and scaled to 8 bits. The rest is as in §12.2. A table that is not
+monotonic, exceeds `0x3FF` or ends below `0x200` leaves the linear §12
+model in place. The fixture's scale of 6 counts per 8-bit step is a
+convention [H]. Scene value 255 is 1530 counts (≈ 2.4 EV above middle grey
+at scene 50), so the chart renders bright. Its grey 128 decodes as 189.
+
+### 13.3 Creative Style and contrast [V]
+
+All styles used Daylight. Each was confirmed by MakerNote `0xB020`
+(Standard, Vivid, Portrait, Landscape, Sunset, BW) and, for contrast,
+Exif `0xA408` (2 hard, 1 soft). The Backup `0x01070175` values follow
+the SDCom `s_colorModeType2` column: Standard 1, Vivid 2, Portrait 4,
+Landscape 5, B/W 6 and Sunset 10. Contrast is `0x01070178` (signed,
+`03`/`FD`). Relative to Standard:
+
+| Setting | Tone curve | Matrix `0xF311550C` | `0xF31156A4` words | Other |
+|---|---|---|---|---|
+| Contrast +3 | steeper S, entries 0–3: `8 15 23 32` | same | same | – |
+| Contrast −3 | flatter, entries 0–3: `33 61 85 109` | same | same | – |
+| Vivid | own curve, entries 0–3: `11 21 31 46` | `911 270 −157 / −44 1400 −332 / −25 −46 1095` | changed | `0xF3115900` block enabled |
+| Portrait | own curve, entries 0–3: `23 46 67 93` | same as Standard | changed | `0xF3115900` block enabled |
+| Landscape | as Vivid | `911 230 −117 / −44 1360 −292 / −25 −47 1096` | changed | `0xF3115900` block enabled; `0xF3115AC4` `0x9CAB`, `0xF3115C10` `0x4C` |
+| Sunset | as Landscape | as Landscape | as Landscape | `0xF3115900` block off; `0xF3115C10` `0x4C` |
+| B/W | own curve, entries 0–3: `11 23 34 48` | `732 292 0 / 0 1024 0 / 0 42 982` | unsigned four 0, `+0x00` `−74`, `0xF31156D0` 1 | – |
+
+* Contrast changes only the curve. With the Daylight preset, Sunset
+  programs the same develop words as Landscape except for the
+  `0xF3115900` block and `0xF3115AC4`. Its warmer rendering is not
+  visible in these words.
+* The `0xF3115900` block is identical for Vivid, Portrait and Landscape:
+  `+0x04` 1, `+0x18/+0x28/+0x30/+0x48` 1 → 0, and the signed words
+  `−18 8 −9 23 −24 7 −8 10` at `+0x1C…+0x38` [H: role].
+* 8-bit outputs of the curves for scene values 16, 32, 64, 96, 128, 192
+  and 255 (inputs 96…1530): Standard `48 84 135 167 188 214 229`,
+  contrast +3 `31 77 141 179 202 225 238`, contrast −3
+  `58 89 131 156 174 200 215`, Vivid/Landscape/Sunset
+  `41 80 136 170 191 217 232`, Portrait `55 87 133 162 183 209 225`,
+  B/W `39 82 136 170 192 218 233`.
+
+### 13.4 The `0xF31156A4` words [V: source and layout; H: per-hue role]
+
+A temporary, uncommitted QEMU build logged the guest PC of selected
+unit-1 writes. Each writer is in av-cam:
+
+| Register | Writer PC | Caller (LR) |
+|---|---|---|
+| `0xF3111900` (WB) | `0x43ACF348` | `0x43ACF411` |
+| `0xF311550C` (matrix) | `0x43AD0356` | `0x43AD0461` |
+| `0xF31156A4` | `0x43AD1F26` | `0x43AD2165` |
+| `0xF3115BB0` | `0x43AD1440` | `0x43AD186F` |
+| `0xF3115300`, `0xF3115B18` | `0x4394AA04`/`0C` (word copy) | – |
+
+The tone curve and the `0xF3115B18` table are block copies of a runtime
+table, so their source is not visible at the write. Live view copies the
+unit-0 curve on every frame. `FUN_43AD2152` programs the eight words
+from one parameter block. It takes four signed bytes `s0…s3` (block
+`+0x66…+0x69`) and four unsigned bytes `u0…u3` (`+0x6A…+0x6D`), and
+writes them as follows:
+
+| Register | `+0xA4` | `+0xA8` | `+0xAC` | `+0xB0` | `+0xB4` | `+0xB8` | `+0xBC` | `+0xC0` |
+|---|---|---|---|---|---|---|---|---|
+| Field | s0 | s2 | u0 | u2 | s3 | s1 | u3 | u1 |
+| Standard, Daylight | −64 | −96 | 84 | 99 | −44 | −48 | 83 | 86 |
+| Standard, Fluorescent | −80 | −92 | 88 | 102 | −34 | −54 | 71 | 77 |
+| Standard, Incandescent | −67 | −56 | 82 | 99 | −58 | −60 | 85 | 91 |
+| Saturation +3 | −64 | −96 | 116 | 136 | −44 | −48 | 114 | 118 |
+| Vivid | −68 | −80 | 92 | 112 | −38 | −58 | 87 | 90 |
+| Portrait | −88 | −64 | 96 | 112 | −32 | −56 | 96 | 96 |
+| Landscape, Sunset | −68 | −80 | 88 | 116 | −32 | −52 | 95 | 90 |
+| B/W | −74 | −96 | 0 | 0 | −44 | −48 | 0 | 0 |
+
+* The unsigned bytes are gains. Saturation scales all four by the same
+  factor and B/W zeroes them. The signed bytes do not follow saturation.
+  Both sets change with the WB preset and the style. The hardware groups
+  them as two quadruples `{s0, s2, u0, u2}` and `{s3, s1, u3, u1}`.
+  `0xF3115680` is `0x40` in every trace, which suggests a Q6 unit
+  (64 = 1.0).
+* A per-hue reading fits the data: four colour-difference sectors, each
+  with a gain `u` and a signed `s` [H]. Landscape raises `u2` (+17 %) and
+  `u3` (+14 %) most, and Portrait raises all four by 12–16 % and moves
+  `s0` and `s2` the most. Which sector each pair covers, and what the
+  signed value does, cannot be decided from the register values alone.
+  Two things would settle it: the code that fills the block (a global
+  parameter block read by `FUN_437E4354` and its siblings, filled
+  elsewhere) or a reference photo from a real camera. The model keeps the
+  single chroma gain of §12.2. It now also includes the Vivid, Portrait
+  and Landscape gains (sum of `u`/352 = 1.08, 1.14, 1.11).
+
+### 13.5 Results (QEMU `eng-spica-tone` `5a6054f`)
+
+Same chart and patch method as §12.3, with `ccnr-atlas-colour=on` and
+`ccnr-atlas-tone=on`. The "worst prediction error" is the largest
+difference over all patches and channels, in 8-bit levels, between the
+decoded mean and the 13.2 model. The model was computed in Python from
+the register words and the 96 curve entries logged by the run. White
+Balance, Standard style:
+
+| Patch | Scene | Daylight | Auto | Incandescent | Fluorescent |
+|---|---|---|---|---|---|
+| red | 200, 40, 40 | 212, 87, 93 | 212, 87, 93 | 175, 75, 147 | 200, 80, 126 |
+| green | 40, 180, 40 | 146, 222, 87 | 146, 222, 87 | 124, 221, 140 | 140, 220, 123 |
+| blue | 40, 40, 200 | 54, 0, 220 | 54, 0, 220 | 0, 0, 250 | 7, 2, 229 |
+| gray | 128, 128, 128 | 189, 189, 189 | 189, 189, 189 | 136, 171, 227 | 175, 180, 212 |
+| cyan | 40, 180, 200 | 120, 210, 218 | 120, 210, 218 | 44, 194, 247 | 96, 201, 233 |
+| magenta | 200, 40, 200 | 201, 0, 218 | 201, 0, 218 | 136, 0, 248 | 184, 5, 231 |
+| yellow | 200, 190, 40 | 222, 224, 78 | 222, 224, 78 | 195, 223, 136 | 215, 222, 119 |
+| white | 220, 220, 220 | 222, 222, 222 | 222, 222, 222 | 180, 208, 248 | 213, 215, 240 |
+| orange | 220, 120, 30 | 223, 195, 60 | 223, 195, 60 | 194, 192, 117 | 216, 193, 97 |
+| skin | 200, 150, 120 | 217, 202, 181 | 217, 202, 181 | 178, 191, 225 | 207, 195, 207 |
+| sky | 90, 130, 210 | 154, 177, 221 | 154, 177, 221 | 72, 135, 248 | 135, 158, 236 |
+| dark | 40, 40, 40 | 100, 100, 100 | 100, 100, 100 | 59, 83, 147 | 87, 91, 129 |
+| chroma gain | | 1.000 | 1.000 | 1.014 | 0.960 |
+| worst prediction error | | 1.8 | 1.8 | 2.3 | 1.7 |
+| decoded RGB hash | | `8bbd223e…` | `8bbd223e…` | `443beb9e…` | `e7b9cde5…` |
+
+Creative Style and contrast, Daylight:
+
+| Patch | Scene | Contrast +3 | Contrast −3 | Vivid | Portrait | Landscape | Sunset | B/W | Saturation +3 |
+|---|---|---|---|---|---|---|---|---|---|
+| red | 200, 40, 40 | 222, 81, 89 | 198, 91, 97 | 222, 81, 89 | 218, 84, 91 | 225, 79, 89 | 225, 79, 89 | 130, 130, 130 | 243, 74, 81 |
+| green | 40, 180, 40 | 156, 232, 80 | 140, 209, 92 | 150, 231, 76 | 137, 222, 77 | 140, 230, 72 | 140, 230, 72 | 185, 185, 185 | 131, 237, 51 |
+| blue | 40, 40, 200 | 37, 0, 228 | 63, 0, 205 | 39, 0, 237 | 60, 0, 238 | 58, 0, 242 | 58, 0, 242 | 113, 113, 113 | 57, 0, 255 |
+| gray | 128, 128, 128 | 201, 201, 201 | 175, 175, 175 | 191, 191, 191 | 183, 183, 183 | 191, 191, 191 | 191, 191, 191 | 192, 192, 192 | 189, 189, 189 |
+| cyan | 40, 180, 200 | 120, 222, 227 | 118, 195, 203 | 114, 215, 225 | 111, 208, 217 | 114, 215, 225 | 114, 215, 225 | 197, 197, 197 | 96, 220, 230 |
+| magenta | 200, 40, 200 | 216, 0, 231 | 188, 1, 204 | 214, 1, 233 | 213, 0, 232 | 221, 0, 238 | 221, 0, 238 | 144, 144, 144 | 246, 1, 255 |
+| yellow | 200, 190, 40 | 233, 234, 70 | 209, 211, 86 | 227, 230, 63 | 220, 221, 65 | 223, 229, 59 | 223, 229, 59 | 206, 206, 206 | 228, 231, 30 |
+| white | 220, 220, 220 | 232, 232, 232 | 208, 208, 208 | 225, 225, 225 | 217, 217, 217 | 225, 225, 225 | 225, 225, 225 | 226, 226, 226 | 222, 222, 222 |
+| orange | 220, 120, 30 | 232, 208, 48 | 208, 180, 70 | 227, 201, 44 | 221, 190, 50 | 228, 200, 41 | 228, 200, 41 | 185, 185, 185 | 236, 197, 14 |
+| skin | 200, 150, 120 | 227, 214, 195 | 203, 187, 171 | 220, 205, 182 | 212, 195, 175 | 222, 206, 183 | 222, 206, 183 | 205, 205, 205 | 221, 201, 174 |
+| sky | 90, 130, 210 | 165, 190, 231 | 147, 164, 207 | 155, 177, 226 | 149, 172, 222 | 157, 179, 229 | 157, 179, 229 | 191, 191, 191 | 147, 177, 237 |
+| dark | 40, 40, 40 | 95, 95, 95 | 104, 104, 104 | 99, 99, 99 | 102, 102, 102 | 99, 99, 99 | 99, 99, 99 | 99, 99, 99 | 100, 100, 100 |
+| chroma gain | | 1.000 | 1.000 | 1.082 | 1.136 | 1.105 | 1.105 | 0 | 1.375 |
+| worst prediction error | | 2.5 | 2.7 | 2.2 | 2.2 | 2.5 | 2.5 | 0.7 | 1.8 |
+| decoded RGB hash | | `58849c69…` | `ceac6a73…` | `0fb5239f…` | `8b0101d9…` | `ff0e50f9…` | `ff0e50f9…` | `691fb0fe…` | `1e6ecbe4…` |
+
+* Neutrals follow the curve: grey 128 → 189 for Standard, 201 for contrast
+  +3, 175 for contrast −3. Dark 40 → 100, 95 and 104, so contrast
+  pivots between the two. Auto still equals Daylight, because the
+  live-view fixture is grey (§12.1).
+* Incandescent turns the chart blue (grey → `136, 171, 227`, white →
+  `180, 208, 248`), the expected result of tungsten compensation on a
+  Daylight-balanced scene. Fluorescent shifts it less (grey →
+  `175, 180, 212`).
+* Vivid, Portrait and Landscape raise chroma through their matrix and
+  gain words (red `212, 87, 93` → `222, 81, 89`, `218, 84, 91`,
+  `225, 79, 89`). B/W gives R = G = B through its own curve (grey 192).
+  Sunset decodes identically to Landscape, because the only develop
+  difference, the `0xF3115900` block, is not modelled.
+* Every run matched the model within 2.7 levels.
+* Unchanged paths, same binary: `ccnr-atlas-colour=on` alone (Daylight)
+  decoded to `3460999c…` with the same main scan (SHA-256 `548b9ae1…`) as
+  the §12.3 run. The default path (both options off) decoded to
+  `83bc440d…`, again with the same main scan (`210cdef0…`) as §12.3.
+* Guarded Card CFW (Daylight, both options on; launcher pinned to the
+  outer `ad94009` version as in §12.3): the launcher returned 0 with the
+  guard UP, and the guard was still UP before the lever. The CFW JPEG
+  has the same main scan (445,771 bytes, `337a3d0c…`) and decoded RGB
+  (`8bbd223e…`) as stock. The NAND SHA-256 (`5841db35…`) was the same at
+  guard-up, at lever suspension and after quit. Both FAT copies agreed,
+  and the four seeded media files kept their hashes.
+
+The QEMU binary was built from `aaf3906` plus the working tree that
+became `5a6054f`. The two differ only in one comment and the embedded
+version string. Evidence is in local `state/recovery/spica-tone.*/`.
+It holds the register traces, the PC trace, the debug patch, the
+scripts and the tables. The NAND and card images were deleted.
+
+### 13.6 AWB with a colour live-view fixture (not done)
+
+This was not cheap. The live-view fixture (`lv-source`) is written after
+develop, as the RC output. AWB reads the OPD result block instead. Per
+zone, the firmware derives two colour ratios from `+0x78C` (`a·0x2000/n`,
+`b·0x2000/n`; `hw/misc/cxd90014_opd.c`). The OPD model always writes
+unity ratios, so AWB returns the Daylight gains. Modelling it needs
+three things: per-zone ratios computed from a colour fixture, a decoded
+meaning of `a` and `b`, and live metering on.
+
+### 13.7 References and open items
+
+Both options are off by default, so no existing reference changes.
+`ccnr-atlas-colour=on` alone is byte-identical to §12. Turning on
+`ccnr-atlas-tone` changes every colour-path pixel. The chart renders
+brighter (grey 128 → 189), because the fixture scale puts scene 128 at
+768 counts, about 1.4 EV above the curve's middle grey (~300). A default-on decision would need the jpeg-pipeline references
+refreshed (§12.4), and probably a fixture exposure convention, for
+example `raw-exposure-reference`. Open items:
+
+* the per-sector role of the `0xF31156A4` words and the code that fills
+  their parameter block;
+* the `0xF3115900` block (Vivid, Portrait and Landscape) and the
+  `0xF3115B18`/`0xF3115BB0` tables;
+* Sunset rendering under Daylight;
+* AWB from colour OPD zone ratios (13.6);
+* a full demosaic;
+* a balanced ARW for the same scene;
+* a camera-calibrated fixture scale.
