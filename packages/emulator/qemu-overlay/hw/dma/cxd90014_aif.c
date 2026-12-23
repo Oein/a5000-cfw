@@ -641,7 +641,15 @@ static void aif_lv_inject(AifState *s, int k)
  * pixels) and writes the pixels in the channel's address order.  No data
  * moved before this.  Unit registers are read from the bus (register file).
  * The move happens when both channels complete (aif_timer).
- * Not decoded: filter taps, steps other than 1.0, other pixel formats.
+ * Compressed input: the unit's YC reader at rot_unit + 0xD000 (the
+ * 0xF30BD000 entry of the av-cam unit object, RE_SA_JPEG.md 7.1) is
+ * programmed like the panel readers (cxd90014_ycc.h): +0x24 bypass 0 and
+ * +0x28 = the channel's bytes per line mean 1 stored byte per pixel.  Seen
+ * when Movie REC starts: the movie surface (1440 x 1080, 0x5C0 B per line)
+ * is reduced to the 180 x 135 thumbnail source on unit 0xF30B0000
+ * (docs/RE/movie/0009) [H: the reader's other registers are not decoded].
+ * Not decoded: filter taps (sampling is nearest-neighbour), other pixel
+ * formats.
  */
 static uint32_t aif_bus_rd(uint64_t a)
 {
@@ -668,9 +676,14 @@ static void aif_rot_move(AifState *s)
     uint32_t ho = aif_bus_rd(s->rot_unit + 0x2020);
     uint32_t vo = aif_bus_rd(s->rot_unit + 0x2024);
     bool d0 = c0 & 8, d1 = c1 & 8;
+    uint64_t reader = s->rot_unit + 0xD000;
+    bool compressed = s->yc_codec && lb0 && !(lb0 % CXD_YCC_BLOCK) &&
+                      !(aif_bus_rd(reader + CXD_YCC_BYPASS) & 1) &&
+                      aif_bus_rd(reader + CXD_YCC_BYTES) == lb0;
+    uint32_t in_bytes = compressed ? iw : iw * 2;
 
     if ((c0 & 0x800) || (c1 & 0x800) || a0 >= 0x20000000 || a1 >= 0x20000000 ||
-        !iw || !ih || !ow || !oh || iw * 2 > lb0 || ow * 2 > lb1 ||
+        !iw || !ih || !ow || !oh || in_bytes > lb0 || ow * 2 > lb1 ||
         lb0 > 16384 || lb1 > 16384 || n0 < ih || n1 < oh || d0 || iw < 2 ||
         !hs || !vs) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-aif: 0x%08" PRIx64 " rotate unit "
@@ -680,7 +693,8 @@ static void aif_rot_move(AifState *s)
         return;
     }
     trace_cxd_aif_rot(s->base, iw, ih, ow, oh, a0, a1, d1);
-    g_autofree uint8_t *src = g_malloc(lb0);
+    g_autofree uint8_t *src = g_malloc(2 * lb0);
+    g_autofree uint8_t *code = compressed ? g_malloc(lb0) : NULL;
     g_autofree uint8_t *yv = g_malloc(ow), *cb = g_malloc(ow), *cr = g_malloc(ow);
     g_autofree uint8_t *line = g_malloc(ow * 2);
     int64_t da = 0x80000000ll + a1;
@@ -690,8 +704,16 @@ static void aif_rot_move(AifState *s)
         uint32_t sy = MIN((vo + (uint64_t)y * vs) >> 12, ih - 1);
         if (sy != sy_last) {
             int64_t la = 0x80000000ll + a0 + (int64_t)sy * ((int64_t)lb0 + sk0);
-            address_space_read(&address_space_memory, la,
-                               MEMTXATTRS_UNSPECIFIED, src, iw * 2);
+            if (compressed) {
+                address_space_read(&address_space_memory, la,
+                                   MEMTXATTRS_UNSPECIFIED, code, lb0);
+                for (uint32_t x = 0; x < lb0; x += CXD_YCC_BLOCK) {
+                    cxd_ycc_unpack(code + x, src + 2 * x);
+                }
+            } else {
+                address_space_read(&address_space_memory, la,
+                                   MEMTXATTRS_UNSPECIFIED, src, iw * 2);
+            }
             for (uint32_t x = 0; x < ow; x++) {
                 uint32_t sx = MIN((ho + (uint64_t)x * hs) >> 12, iw - 1);
                 uint32_t p = MIN(sx & ~1u, iw - 2);

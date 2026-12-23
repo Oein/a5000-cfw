@@ -250,6 +250,7 @@ struct CxdSaState {
     DeviceState *sweep_aif;
     bool jpeg_scene;
     bool jpeg_pipeline;         /* encode the frame the pipeline delivered */
+    bool jpeg_input;            /* plain encode reads its YC input (+0x34) */
     bool apollo_motion;
     bool apollo_vertical;
     bool apollo_jpeg_scene;
@@ -1459,6 +1460,53 @@ static void zj_report(uint32_t rpt, size_t n, uint32_t size)
 }
 
 /*
+ * Plain encode input [H: layout] (jpeg-input=on).  Command +0x34 is the bus
+ * address of a packed YC 4:2:2 picture (Cb Y Cr Y, 2 bytes per pixel, the
+ * fill 0x13 value 0x00800080 is black), +0x20 its pitch in pixels.  The
+ * movie THM job uses it: two fills write the 160 x 15 bars at +0x34 and
+ * +0x34 + 105 * pitch * 2, and the resize unit writes the 160 x 90 picture
+ * between them, then 0x14 encodes the whole 160 x 120 (docs/RE/movie/0009).
+ * Streamed inputs (0x65000000 still strips, 0x62000000 panorama) are not
+ * DRAM addresses and keep the other sources.  Returns the YCbCr pixels, one
+ * byte per component, or NULL.
+ */
+static uint8_t *zj_input_scene(uint64_t cb, const ZjHdr *h, ZjScene *scene)
+{
+    uint32_t in = sa_rd32(cb + 0x34);
+    uint32_t pitch = sa_rd32(cb + 0x20);
+    uint32_t offset = in & 0x1fffffff;
+
+    if (!h->w || !h->h || h->w > 8192 || h->h > 8192 || pitch < h->w ||
+        pitch > 8192 || (in & 0x60000000) || offset < 0x100000 ||
+        (uint64_t)pitch * 2 * h->h > 0x20000000 - offset) {
+        return NULL;
+    }
+    uint8_t *pixels = g_malloc((size_t)h->w * h->h * 3);
+    g_autofree uint8_t *row = g_malloc(pitch * 2);
+
+    for (unsigned y = 0; y < h->h; y++) {
+        cpu_physical_memory_read(zj_pa(in) + (uint64_t)y * pitch * 2, row,
+                                 pitch * 2);
+        for (unsigned x = 0; x < h->w; x++) {
+            uint8_t *p = pixels + ((size_t)y * h->w + x) * 3;
+            unsigned pair = (x & ~1u) * 2;
+
+            p[0] = row[2 * x + 1];
+            p[1] = row[pair];
+            p[2] = row[pair + 2];
+        }
+    }
+    *scene = (ZjScene) {
+        .source = { .pixels = pixels, .width = h->w, .height = h->h,
+                    .components = 3 },
+        .width = h->w,
+        .height = h->h,
+        .luma_pitch = h->w * 3,
+    };
+    return pixels;
+}
+
+/*
  * Encode 0x14/0x16 and tanz strip encode 0x19 (command buffer
  * 43AB67A6 / 43AB69EE, same layout).  A strip (0x19, one vertical strip of
  * +0x18 MCU columns, input streamed from SPICA, +0x34 = 0x65000000 for a
@@ -1482,6 +1530,26 @@ static void zj_jpeg(CxdSaState *s, uint64_t cb, unsigned type)
     if (type == 0x19) {
         zj_command_hdr(cb, &h);
         found = h.w && h.h;
+    }
+    if (found && type != 0x19 && s->jpeg_input && !s->jpeg_scene &&
+        !s->jpeg_pipeline) {
+        ZjScene input;
+        g_autofree uint8_t *pixels = zj_input_scene(cb, &h, &input);
+        size_t scan_cap = cap > o ? cap - o : 0;
+        bool buffer_full = true;
+
+        /* Like the stock re-encode, drop detail until the scan fits. */
+        for (unsigned limit = 64; pixels && !n && buffer_full && limit;
+             limit /= 2) {
+            input.coefficient_limit = limit;
+            n = zj_encode(s, &h, opa + o, scan_cap, &input, 0, &buffer_full);
+        }
+        if (pixels) {
+            trace_cxd_sa_jpeg(s->index, type, h.w, h.h, (uint32_t)(opa + o),
+                              (uint32_t)n, rpt);
+            zj_report(rpt, n, o + n);
+            return;
+        }
     }
     if (found) {
         size_t scan_cap = cap > o ? cap - o : 0;
@@ -3274,6 +3342,8 @@ static const Property sa_props[] = {
                      DeviceState *),
     /* needs -M ccnr-gray=on; falls back to the choice above without a frame */
     DEFINE_PROP_BOOL("jpeg-pipeline", CxdSaState, jpeg_pipeline, false),
+    /* plain encodes read the YC input the command names (movie THM) */
+    DEFINE_PROP_BOOL("jpeg-input", CxdSaState, jpeg_input, false),
     /* hypothesis: real SA run time unknown (RE_SA_DSP §7 q1) */
     DEFINE_PROP_UINT32("delay-us", CxdSaState, delay_us, 100),
     DEFINE_PROP_UINT32("strip-delay-us", CxdSaState, strip_delay_us, 8000),

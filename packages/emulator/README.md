@@ -54,6 +54,7 @@ native scene buffer as a closed group of up to 30 pictures while
 the scene stays unchanged. A changing scene can use a two-picture
 group with a verified encoder reference.
 The native muxer and audio path produce the MP4. [Scene capture and playback](../../docs/RE/movie/0007.%20native-apl-setup-and-completion.md#native-gallery-playback-of-the-scene-recording)
+Also add `-global cxd90014-sa.jpeg-input=on`, so the clip's THM thumbnail is encoded from the scene instead of a synthetic grey block. [THM thumbnail](../../docs/RE/movie/0009.%20final-gop-and-thm-thumbnail.md)
 
 For AVCHD 60i, use `x-avc-scene=on` with the AVCHD recorder options
 including `avc-interlaced-fixture=on`. The firmware's field headers
@@ -70,6 +71,7 @@ All of these are off by default except `rc-strips`; with the defaults the model 
 Default change (no option): the CCNR RC develop path uses a copy of the CamCore develop descriptor saved while its RAW and IIB channels ran. A CamCore frame end before the RC start no longer drops a strip and shifts the rest of the frame right by 76 or 52 pixels (`../../docs/RE/imaging/0017. face-detector-model-and-framing-crop.md` §12). Interrupt timing is unchanged.
 The RAW read (ch0) and the IIB channel (ch4) now each copy their descriptor words when they start, so a frame end between the two starts no longer drops strip 1 either (§13).
 Default change (option to turn it off): the RC group models the strip bank at `0xF388B000`, so the Clear Image Zoom live view moves its 16 strips and the lower rows (y 362 and below) are no longer black; MDMA RC strip lists may run to 128 items and end at the strip whose output control has bit 13 clear (`../../docs/RE/display/0016. stock-shooting-marks-inventory.md` §22). `-global cxd90014-aif.rc-strips=off` stops the strip move; the 128-item MDMA rule has no option.
+Default change with `-M yc-codec=on` only (yc-codec is off by default): the resize/rotate unit reads the compressed 1 B/px YC surface when its reader (`unit + 0xD000`) has bypass 0 and +0x28 equal to channel 0's bytes per line. At Movie REC the 1440 × 1080 → 180 × 135 THM job is now moved instead of refused (`../../docs/RE/movie/0009. final-gop-and-thm-thumbnail.md` §2).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -87,6 +89,7 @@ Default change (option to turn it off): the RC group models the strip bank at `0
 | `-global cxd90014-aif.ccnr-atlas-colour=on` (with `-M ccnr-gray=on`) | off | native-path stills in colour: the CamCore develop applies the firmware's WB gains, colour matrix and saturation/B&W chroma gain to an RGB `raw-source` scene; no tone curve, no full demosaic (`../../docs/RE/emulator/RE_SA_JPEG.md` §12) |
 | `-global cxd90014-aif.ccnr-atlas-tone=on` (with `ccnr-atlas-colour=on`) | off | adds the firmware's 96-entry tone curve (0xF3115300, Creative Style contrast included) to the colour develop; `ccnr-atlas-colour=on` alone is unchanged (`../../docs/RE/emulator/RE_SA_JPEG.md` §13) |
 | `-global cxd90014-aif.rc-strips=off` | on | turns off the RC strip bank move used by Clear Image Zoom (see the default change above); trace event `cxd_aif_strip` |
+| `-global cxd90014-sa.jpeg-input=on` | off | the plain 0x14/0x16 encodes use their packed YC 4:2:2 input (command +0x34, a DRAM bus address, pitch +0x20) when `jpeg-scene` and `jpeg-pipeline` are off, so the movie THM shows the scene; streamed still strips and panorama input keep their sources, and still encode sizes are unchanged (movie/0009 §2.3) |
 | trace events `a5k_flash_tx`, `a5k_flash_status`, `cxd_dmac_*` | off | flash request TLVs and FULL/BUSY changes; DMAC starts, chain checks, XDACS writes, drops and aborts |
 
 The DMAC options are documented in `../../docs/RE/binaries/0035. soc-dma-engines-and-driver-dma-map.md` §10.
