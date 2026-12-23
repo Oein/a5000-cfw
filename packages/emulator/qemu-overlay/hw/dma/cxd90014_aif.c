@@ -72,16 +72,24 @@
  *   +0x10 / +0x24  rows - 1
  *   +0x44 / +0x48  input / output strip width << 16 | rows
  *   +0x6C          1 = start
- *   +0x28..+0x40, +0x4C..+0x68  scaler setup [? not decoded]
+ *   +0x34          horizontal source step per output column [V: docs 0016 s23]
+ *   +0x58          horizontal source accumulator (rises by ib*step per strip)
+ *   +0x38          vertical step; +0x34/+0x38 = 8.326 (H/V isotropic)
+ *   +0x28..+0x30, +0x3C..+0x40, +0x4C..+0x54, +0x5C..+0x68  config / taps
  * Observed per CIZ frame: 16 strips of 0x40 bytes (+0x40 per strip),
  * 494 rows from row 11 of the RC pass -> 684 rows, the reader codec
  * 0xF388D000 and the writer codec 0xF388E000 set to 0x40-byte rows; the
  * firmware never reads the bank and starts the next strip at once.  Movie
  * uses the output half for its IIB strips (RE_MOVIE_STANDBY.md 6.17).  The
  * model moves DRAM -> DRAM strips at the start write: rows resampled
- * nearest-neighbour from the programmed row counts, stored bytes copied (a
- * compressed row strip stays valid: 8-pixel blocks).  Horizontal scaling
- * is not modelled; such strips are logged and not moved.
+ * nearest-neighbour from the programmed row counts.  Horizontal scaling
+ * (rc-hscale, default on): for a non-identity centred crop the strip is
+ * resampled horizontally from +0x34 / +0x58, with the horizontal unit
+ * U = step + acc0/512 recovered from the centred crop (docs 0016 s23); the
+ * source column of output column m is (acc + m*step) / U.  A compressed YC
+ * row is unpacked, resampled and repacked (8-pixel blocks).  The identity
+ * crop (acc0 = 0: magnifier entry, non-zoom) and non-compressed strips keep
+ * the verbatim row copy, so those frames stay byte-identical.
  */
 
 #include "qemu/osdep.h"
@@ -215,8 +223,14 @@ struct AifState {
     bool vfx_primary_irq;
     bool lv_c_warned;
     bool rc_strips;                 /* model the RC memory strip bank */
+    bool rc_hscale;                 /* resample the strip horizontally (CIZ) */
     MemoryRegion strip_mr;          /* RC memory strip bank 0xF388B000 */
     uint32_t strip[0x70 / 4];
+    bool strip_frame_seen;          /* CIZ strip-bank horizontal frame tracking */
+    uint32_t strip_last_oa;         /* previous strip's output bus address */
+    uint32_t strip_in_base;         /* input bus address of the frame's strip 0 */
+    uint32_t strip_acc0;            /* +0x58 horizontal accumulator at strip 0 */
+    int64_t strip_hu;               /* horizontal scale unit U (centred crop) */
     bool movie_layer;               /* decoded movie picture to the layer */
     bool yc_codec;                  /* RC output = compressed YC 4:2:2 */
     AifReviewBuffer review_buffers[4];
@@ -829,6 +843,76 @@ static void aif_strip_move(AifState *s)
         return;
     }
     trace_cxd_aif_strip(ia, oa, ib, in, on);
+
+    /*
+     * Horizontal scaler (docs/RE/display/0016 s23).  The 16 strips of one
+     * Clear Image / focus-magnifier frame arrive with the output address
+     * rising by one strip (ib) each; a break restarts the frame.  +0x34 is
+     * the per-output-column source step and +0x58 the running source
+     * accumulator (it rises by ib * step per strip).  The crop is centred,
+     * so the horizontal unit is U = step + acc0 / 512 (from
+     * 2*acc0 + 1024*step = 1024*U).  The source column of output column m of
+     * this strip is (acc + m*step) / U, acc being the strip's own +0x58.
+     */
+    uint32_t step = s->strip[0x34 / 4];
+    uint32_t acc = s->strip[0x58 / 4];
+
+    if (!s->strip_frame_seen || oa != s->strip_last_oa + ib) {
+        s->strip_in_base = ia;
+        s->strip_acc0 = acc;
+        s->strip_hu = (int64_t)step + acc / 512;
+        s->strip_frame_seen = true;
+    }
+    s->strip_last_oa = oa;
+
+    /*
+     * Engage only for a non-identity centred crop (acc0 != 0) of a
+     * compressed YC strip.  The identity case (acc0 == 0, e.g. the
+     * magnifier entry and every non-zoom use) and non-compressed strips
+     * fall through to the verbatim row copy, so those frames stay
+     * byte-identical.
+     */
+    if (s->rc_hscale && s->strip_acc0 && step && s->strip_hu > (int64_t)step &&
+        !(ib % CXD_YCC_BLOCK) &&
+        aif_ycc_output(s, 0xf388d000, ib) && aif_rc_ycc(s, ob)) {
+        uint32_t W = 16 * ib;           /* CIZ active width (16 strips) */
+        g_autofree uint8_t *code = g_malloc(W);
+        g_autofree uint8_t *px = g_malloc(2 * W);
+        g_autofree uint8_t *outpx = g_malloc(2 * ob);
+        g_autofree uint8_t *outcode = g_malloc(ob);
+        int64_t sy_last = -1;
+
+        for (uint32_t y = 0; y < on; y++) {
+            uint32_t sy = ((uint64_t)2 * y + 1) * in / (2 * (uint64_t)on);
+
+            if ((int64_t)sy != sy_last) {
+                address_space_read(&address_space_memory,
+                                   0x80000000ull + s->strip_in_base +
+                                   (uint64_t)sy * ip, MEMTXATTRS_UNSPECIFIED,
+                                   code, W);
+                for (uint32_t x = 0; x < W; x += CXD_YCC_BLOCK) {
+                    cxd_ycc_unpack(code + x, px + 2 * x);
+                }
+                for (uint32_t m = 0; m < ob; m++) {
+                    uint32_t sx = ((uint64_t)acc + (uint64_t)m * step) /
+                                  s->strip_hu;
+                    uint32_t p = MIN(sx & ~1u, W - 2);
+                    sx = MIN(sx, W - 1);
+                    outpx[2 * m] = (m & 1) ? px[p * 2 + 2] : px[p * 2];
+                    outpx[2 * m + 1] = px[sx * 2 + 1];
+                }
+                for (uint32_t x = 0; x < ob; x += CXD_YCC_BLOCK) {
+                    cxd_ycc_pack(outpx + 2 * x, outcode + x);
+                }
+                sy_last = sy;
+            }
+            address_space_write(&address_space_memory,
+                                0x80000000ull + oa + (uint64_t)y * op,
+                                MEMTXATTRS_UNSPECIFIED, outcode, ob);
+        }
+        return;
+    }
+
     g_autofree uint8_t *row = g_malloc(ib);
     int64_t sy_last = -1;
 
@@ -857,8 +941,16 @@ static void aif_strip_write(void *opaque, hwaddr off, uint64_t v,
 {
     AifState *s = opaque;
     s->strip[off / 4] = v;
-    if (off == 0x6c && (v & 1) && s->rc_strips) {
-        aif_strip_move(s);
+    if (off == 0x6c && (v & 1)) {
+        const uint32_t *r = s->strip;
+        trace_cxd_aif_strip_regs(r[0x28/4], r[0x2c/4], r[0x30/4], r[0x34/4],
+                                 r[0x38/4], r[0x3c/4], r[0x40/4], r[0x44/4],
+                                 r[0x48/4]);
+        trace_cxd_aif_strip_regs2(r[0x4c/4], r[0x50/4], r[0x54/4], r[0x58/4],
+                                  r[0x5c/4], r[0x60/4], r[0x64/4], r[0x68/4]);
+        if (s->rc_strips) {
+            aif_strip_move(s);
+        }
     }
 }
 
@@ -3003,6 +3095,7 @@ static void aif_reset(DeviceState *dev)
     AifState *s = CXD_AIF(dev);
 
     s->movie_strip_at = UINT_MAX;
+    s->strip_frame_seen = false;
     s->movie_source_ready = false;
     s->movie_source_cached = false;
     s->movie_output_cached = 0;
@@ -3280,6 +3373,7 @@ static const Property aif_props[] = {
     DEFINE_PROP_UINT64("rot-unit", AifState, rot_unit, 0), /* board */
     /* RC group only: move the memory strips of 0xF388B000 (see header) */
     DEFINE_PROP_BOOL("rc-strips", AifState, rc_strips, true),
+    DEFINE_PROP_BOOL("rc-hscale", AifState, rc_hscale, true),
 };
 
 static void aif_class_init(ObjectClass *klass, const void *data)
