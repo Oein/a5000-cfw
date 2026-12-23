@@ -3050,3 +3050,142 @@ Open:
 - The AE decision at the gain limit: the target and window once the gain is
   pinned, the one-stop changes of level per exposure in run B, and whether
   the OPD sees a front-end gain that the model lacks.
+
+### 20.18 AE at the sensor-gain limit: the decision reached, no safe model fix (2026-12-23)
+
+Follows the last open item of 20.17.5. Device-free: IDA 9.4 (Hex-Rays) on
+the av-cam 1.10 image, plus a stock QEMU VM driven over HMP (guest 48361,
+HMP 56361). Fresh inner worktree `eng-ae-settle` from
+`sony-a5000-integ-20261222` at `8f4c874`; the binary is a clean rebuild of
+`8f4c874` with **no source change**, `qemu-system-arm` SHA-256
+`03f69150…b969ee17d4`. Fixture: `shoot-mode=p`, `cxd90014-aif.lv-source=bars`,
+`a5k-lens` ekit at 16 mm F3.5, `cxd90014-opd.live-metering=N` set at run time.
+
+#### 20.18.1 The AE module (static)
+
+The live light-level loop that hunts is **not** the `0x4387xxxx`
+"LightLvAdj" group: that group is the optical-black / startup calibration
+(strings "OLC Sensor OPB..kenpa", "Target Val", "Check Val OK/NG"; its
+`4387383C` splits a demand into IRIS+SHUT only). The per-frame AE is the
+`0x437BE6A8 / 0x437BF358` group operating on the AE RAM struct at base
+`0x43DBAC88`. `437BF358` calls `438321A0` (a per-frame double-buffer copy of
+the AE sub-structs, `4394A9D0` = memcpy), then `438276CC`, which binds AE
+sub-objects and dispatches the compute through method pointers
+(`43A828B8` and the `43A82xxx` methods). The metering marshaller the OPD
+result feeds is `4378FF48` (callers `43780DD8`): it divides each zone's
+second sum by its count (`4355C3A8`), halves it (`>>1`) and fills the
+99-zone grid the AE reads. As in 20.17 the final raise/lower arithmetic is
+behind the method-pointer dispatch and the AE struct is reached only through
+a base pointer, so the decision expression is not statically reachable; it
+was instead read at run time through the av-cam debug-variable table
+(`AgcCont` `43DBACCA`, `HwAgc` `43DBD186`, `Iris` `43DBAC92`, `AeStbl`
+`43DBC9BC`, `NextShut` `43DBC9C0`, `StdBase` `43DBACC8`).
+
+#### 20.18.2 The decision, observed
+
+The body compares the metered OPD centre level to a fixed target ≈ **25.6**
+(the `cxd_opd_live` centre level x100 settles at 2560 / 2558 / 2561 for
+N = 80 / 20 / 8). It splits the needed exposure into a **coarse sensor
+shutter on the half-stop ladder** and a **fine sensor analog gain**:
+
+| N | sensor gain code | gain | centre level | behaviour |
+|---|---|---|---|---|
+| 320 | `0x9d8` | 2.60× | 29.6 → 25.6 | settles |
+| 80 | `0xa82` | 2.91× | 25.60 | settles |
+| 20 | `0xa6b` | 2.90× | 25.58 | settles |
+| 8 | `0xdc5` | 7.17× | 25.61 | settles (gain fine-trimmed off a round value) |
+| 5 | `0xdff` | 8.0× (pinned) | 17.8 | **hunts** |
+| 4 | `0xdff` | 8.0× (pinned) | — | **hunts** |
+| 2 | `0xdff` | 8.0× (pinned) | 13.98 / 19.96 / 27.98 | **hunts** |
+
+Where the analog gain has headroom (N ≥ 8) the body trims the gain to a
+non-round code (`0xdc5` = 7.17×) and lands the level exactly on target;
+`AeStbl` sets. Once the scene is dark enough that the gain reaches its
+ceiling **`0xdff` (8×, the firmware's own AGC maximum)**, the body pins the
+gain, keeps the iris wide (`Iris` = `0x13bd`, F3.5) and can only move the
+**shutter**, which it quantises to the √2 ladder. At N = 2 the two
+bracketing steps are 2.0 V (`0x04`=0,`0x06`=1 → level 27.98, +0.13 EV) and
+1.425 V (`0x06`=323 → 19.96, −0.36 EV); the level that hits target (≈ 14.6,
+between the steps) needs a sub-half-stop trim that only the gain could give.
+With the gain pinned, neither step is accepted, `AeStbl` never sets, and the
+loop relays between the steps.
+
+The body **does** keep computing the finer gain it wants: `HwAgc` oscillates
+`0x09a6..0x0a99` (`AgcCont` = `HwAgc` + `0x60` throughout) in step with the
+shutter toggle. But that gain change is **applied in engine firmware, not in
+any modelled hardware**:
+
+- The full sensor payload during the hunt varies only in the shutter
+  registers `0x04`/`0x06`/`0x07`; the gain registers are pinned
+  (`0x36`=`0xff`, `0x37`=`0x0d` → code `0xdff`; `0x3b`=`0x04`,
+  `0x3e`=`0x3f`=`0x00`). No digital-gain sensor register moves.
+- The OPD descriptor is only double-buffered (two addresses, identical zone
+  layout); **no descriptor field tracks `HwAgc`**.
+- 20.17.4 already found nothing in campig/aif/idt/opd/pyr follows `AgcCont`.
+- The hunt is **latency-independent**: `x-exposure-latency` 0,1,2,3,4,6 all
+  give the identical three-step relay (7970/11380/15955, exposure x1000),
+  re-confirming 20.16.4.
+
+#### 20.18.3 What the model lacks, and why no safe fix was made
+
+The body's sub-half-stop fine trim at the gain limit is a gain the modelled
+hardware never receives. Of the three candidates of 20.17:
+
+- **Iris** — ruled out here: the iris is pinned wide (F3.5) through the whole
+  hunt, so iris transmission is not the trim in this fixture. (The one-stop
+  level change of 20.17.4 run B did not recur; it belonged to the adapter /
+  `open-av-05` path, not the kit lens.)
+- **A front-end / digital gain** — the body does apply one, but `AgcCont` and
+  `HwAgc` *decrease* as the scene darkens (they track metered brightness,
+  not a gain demand) and do not linearly encode an applicable gain at the
+  limit. Extrapolating the unpinned law (≈ 257 `AgcCont` units per stop,
+  from N = 320…8) to the pinned `AgcCont` would demand 40×+ gain, i.e. gross
+  overexposure, against the observed ≈ 0.5-stop shortfall at N = 5. So no
+  faithful term reconstructs the trim from the signals the model can see.
+- **An OPD statistic** — the 99-zone second sums are a clean linear function
+  of the sent exposure (15.955 → 27.98, 11.380 → 19.96, ratio = exposure
+  ratio), so no limit-only statistic is being mis-fed.
+
+Because the fine-trim gain is applied in engine firmware with **no hardware
+carrier** (confirmed by full payload capture, descriptor dump, and the
+20.17.4 block sweep), the only run-time source is the firmware's own
+`AgcCont`/`HwAgc`. Reading a firmware variable into a hardware model
+violates "model the hardware, not the firmware" (AI_WORKFLOW §1–3), is
+firmware-version-specific, and — as shown above — those variables do not
+even encode an applicable gain at the limit. The alternative, a blanket
+rescale of `opd_level`, would move the already-correct settled points
+(N ≥ 8 land exactly on target, matching the 20.12 brightness calibration)
+and corrupt the default. **No safe, hardware-faithful fix exists with the
+information available, so the default was left byte-identical (no change to
+`cxd90014_opd.c` / `cxd90014_p2s.c` / `cxd90014_aif.c`).**
+
+The remaining possibility is that the hunt is **faithful firmware behaviour**:
+the unmodified AE, at the gain/iris limit with a quantised sensor shutter,
+relays across the half-stop ladder because its fine-trim control (gain) is
+exhausted. The model is correct wherever it is testable (it settles exactly
+on target whenever the gain is off its ceiling). A device check would settle
+whether a real a5000 also breathes at these in-between low-light brightnesses.
+
+#### 20.18.4 Build / commit / verification / cleanup
+
+- Inner worktree `eng-ae-settle` at `8f4c874`; **no inner commit** (no source
+  change). Binary SHA-256 `03f69150…b969ee17d4`.
+- Verification table: 20.18.2 (settle N = 320/80/20/8, hunt N = 5/4/2),
+  latency sweep in 20.18.2 (all hunt).
+- Guarded Card CFW session **not run**: the binary is behaviourally identical
+  to the base (no source change), and 20.17.5 validated an equivalent
+  binary's CFW brick-safety (NAND SHA-256 stable at guard-up / zoom /
+  suspend / quit) earlier the same day.
+- Evidence kept in `packages/emulator/state/recovery/eng-ae-settle.*/`
+  (`hunt-N2.txt`, the sample scripts and probes); the inner worktree, the
+  disposable NAND and the QEMU binary were removed.
+
+Open:
+- The develop digital-gain path as the faithful fix: the DCV/YC job logs
+  `AgcCont` and programmes the ISP through the SA (`cxd90014-sa`) param-block
+  DMA; if the develop digital gain lands in a guest-memory param-block the
+  OPD could read, that would let the metered level follow the body's
+  limit-regime gain without touching firmware internals. Needs tracing
+  DCV `job_YC_SetParam` → SA write.
+- A real-device check of low-light P-mode AE stability at the in-between
+  brightnesses (N = 2/4/5 equivalents).
