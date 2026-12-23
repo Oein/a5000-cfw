@@ -52,4 +52,22 @@ void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *descriptor);
 /* Wire a Movie producer to the panel consuming its packed surface. */
 void cxd_aif_set_movie_panel(DeviceState *dev, DeviceState *vph);
 
+/*
+ * Downscale the current progressive Movie scene to w x h planar YUV 4:2:0
+ * (Y, then U, then V).  Stands in for the unmodelled IIB resize that feeds the
+ * VGA movie encoder.  @out needs w*h + 2*(w/2)*(h/2) bytes.  False when no
+ * progressive Movie scene is ready.
+ */
+bool cxd_aif_movie_scene_planar(DeviceState *dev, unsigned w, unsigned h,
+                                uint8_t *out);
+
+/*
+ * Downscale the current progressive Movie scene to w x h interleaved YCbCr
+ * 4:4:4 (Y, Cb, Cr), the JPEG thumbnail encoder's input format.  Stands in
+ * for the unmodelled IIB resize that fills the VGA movie THM.  @out needs
+ * w*h*3 bytes.  False when no progressive Movie scene is ready.
+ */
+bool cxd_aif_movie_scene_ycc(DeviceState *dev, unsigned w, unsigned h,
+                             uint8_t *out);
+
 #endif

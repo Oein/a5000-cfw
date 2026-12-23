@@ -191,6 +191,8 @@ struct AifState {
     bool movie_source_ready;
     bool movie_source_cached;
     const AifMovieGeometry *movie_geometry;
+    /* geometry of the last complete movie_yc frame, for the VGA exports */
+    const AifMovieGeometry *movie_scene_geometry;
     unsigned movie_output_cached;
     unsigned movie_output_rows;
     unsigned movie_parity;
@@ -535,6 +537,7 @@ void cxd_aif_movie_strip(DeviceState *dev, const uint8_t *desc)
     s->movie_strip_at += bytes;
     if (last) {
         s->movie_source_ready = true;
+        s->movie_scene_geometry = s->movie_geometry;
         s->movie_source_cached = s->lv_mode != LV_RAMP;
         s->lv_frame++;
     }
@@ -2452,6 +2455,102 @@ void cxd_aif_set_movie_panel(DeviceState *dev, DeviceState *vph)
     CXD_AIF(dev)->movie_panel = vph;
 }
 
+/*
+ * Downscale the current progressive Movie scene (movie_yc, packed YC 4:2:2
+ * Cb Y Cr Y, row stride 2 * geometry width) to w x h planar YUV 4:2:0.  The
+ * stock VGA movie reduces the 1440 x 1080 recorded frame to 640 x 480 on
+ * resize unit 0xF30A1000, whose output goes over the IIB and is not modelled
+ * (docs/RE/movie/0010 section 3, 0011); this reuses the scene the Movie
+ * preview already reconstructed to stand in for that transfer.  @out needs
+ * w*h + 2*(w/2)*(h/2) bytes.  Returns false when no progressive Movie scene
+ * is ready.
+ */
+bool cxd_aif_movie_scene_planar(DeviceState *dev, unsigned w, unsigned h,
+                                uint8_t *out)
+{
+    AifState *s = dev ? CXD_AIF(dev) : NULL;
+    const AifMovieGeometry *geo = s ? s->movie_scene_geometry : NULL;
+
+    /*
+     * Any complete frame in the current geometry will do: the SA0 request
+     * can land while the next frame's strips are being written
+     * (movie_source_ready false), which must not fail the recording.
+     */
+    if (!s || !s->movie_yc || !geo || geo != s->movie_geometry || geo->fields ||
+        !w || !h || (w & 1) || (h & 1)) {
+        return false;
+    }
+
+    unsigned sw = geo->width, sh = geo->rows, stride = 2 * sw;
+    uint8_t *yp = out, *up = out + (size_t)w * h;
+    uint8_t *vp = up + (size_t)(w / 2) * (h / 2);
+
+    for (unsigned oy = 0; oy < h; oy++) {
+        unsigned sy = MIN(oy * sh / h, sh - 1);
+        const uint8_t *src = s->movie_yc + (size_t)sy * stride;
+
+        for (unsigned ox = 0; ox < w; ox++) {
+            unsigned sx = MIN(ox * sw / w, sw - 1);
+
+            yp[(size_t)oy * w + ox] = src[2 * sx + 1];
+        }
+    }
+    for (unsigned cy = 0; cy < h / 2; cy++) {
+        unsigned sy = MIN(2 * cy * sh / h, sh - 1);
+        const uint8_t *src = s->movie_yc + (size_t)sy * stride;
+
+        for (unsigned cx = 0; cx < w / 2; cx++) {
+            unsigned sx = MIN(2 * cx * sw / w, sw - 2) & ~1u;
+
+            up[(size_t)cy * (w / 2) + cx] = src[2 * sx];
+            vp[(size_t)cy * (w / 2) + cx] = src[2 * sx + 2];
+        }
+    }
+    return true;
+}
+
+/*
+ * Downscale the current progressive Movie scene to w x h interleaved YCbCr
+ * 4:4:4 (one byte each, in Y Cb Cr order), the format the JPEG thumbnail
+ * encoder reads.  Stands in for the unmodelled IIB resize that fills the VGA
+ * movie THM picture (docs/RE/movie/0009, 0011).  @out needs w*h*3 bytes.
+ * Returns false when no progressive Movie scene is ready.
+ */
+bool cxd_aif_movie_scene_ycc(DeviceState *dev, unsigned w, unsigned h,
+                             uint8_t *out)
+{
+    AifState *s = dev ? CXD_AIF(dev) : NULL;
+    const AifMovieGeometry *geo = s ? s->movie_scene_geometry : NULL;
+
+    /*
+     * Any complete frame in the current geometry will do: the SA0 request
+     * can land while the next frame's strips are being written
+     * (movie_source_ready false), which must not fail the recording.
+     */
+    if (!s || !s->movie_yc || !geo || geo != s->movie_geometry || geo->fields ||
+        !w || !h) {
+        return false;
+    }
+
+    unsigned sw = geo->width, sh = geo->rows, stride = 2 * sw;
+
+    for (unsigned oy = 0; oy < h; oy++) {
+        unsigned sy = MIN(oy * sh / h, sh - 1);
+        const uint8_t *src = s->movie_yc + (size_t)sy * stride;
+
+        for (unsigned ox = 0; ox < w; ox++) {
+            unsigned sx = MIN(ox * sw / w, sw - 1);
+            unsigned pair = (sx & ~1u) * 2;
+            uint8_t *p = out + ((size_t)oy * w + ox) * 3;
+
+            p[0] = src[2 * sx + 1];
+            p[1] = src[pair];
+            p[2] = src[pair + 2];
+        }
+    }
+    return true;
+}
+
 /* The movie APL is armed before SPICA ends. Publish only after the
  * matching selector-1 read and selector-2 write have both completed.
  * The RC buffer stays valid for another SPICA pass until RC starts
@@ -2776,6 +2875,7 @@ static void aif_reset(DeviceState *dev)
     s->movie_output_cached = 0;
     s->movie_output_rows = 0;
     s->movie_geometry = NULL;
+    s->movie_scene_geometry = NULL;
     s->movie_destination = 0;
     memset(s->r, 0, sizeof(s->r));
     memset(s->review_buffers, 0, sizeof(s->review_buffers));

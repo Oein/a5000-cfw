@@ -694,16 +694,37 @@ enum {
     SA_SCENE_PIXELS = SA_SCENE_WIDTH * SA_SCENE_HEIGHT,
     SA_SCENE_SOURCE = SA_SCENE_PITCH * SA_SCENE_HEIGHT,
     SA_SCENE_GOP = 30,
+    SA_VGA_WIDTH = 640,
+    SA_VGA_HEIGHT = 480,
+    /* Coded macroblocks: height rounds up (1080 -> 68, 480 -> 30). */
+    SA_SCENE_MB_W = SA_SCENE_WIDTH / 16,
+    SA_SCENE_MB_H = (SA_SCENE_HEIGHT + 15) / 16,
+    SA_VGA_MB_W = SA_VGA_WIDTH / 16,
+    SA_VGA_MB_H = (SA_VGA_HEIGHT + 15) / 16,
 };
 
+/* planar YUV 4:2:0 bytes for one @width x @height frame. */
+static inline unsigned sa_avce_frame_size(unsigned width, unsigned height)
+{
+    return width * height * 3 / 2;
+}
+
+/*
+ * Encode one or two already-planar YUV 4:2:0 frames with libx264.  @first and
+ * @second each hold sa_avce_frame_size(width, height) bytes.  The 1440 x 1080
+ * MP4 scene and the opt-in 640 x 480 VGA scene share this path; only the frame
+ * geometry differs.
+ */
 static GBytes *sa_avce_encode_scene(GBytes *first, GBytes *second,
-                                   unsigned frames)
+                                   unsigned frames, unsigned width,
+                                   unsigned height)
 {
     g_autofree char *num_frames = g_strdup_printf("%u", frames);
+    g_autofree char *video_size = g_strdup_printf("%ux%u", width, height);
     const char *const args[] = {
         "ffmpeg", "-nostdin", "-v", "error", "-threads", "1",
         "-f", "rawvideo", "-pixel_format", "yuv420p", "-color_range", "pc",
-        "-video_size", "1440x1080",
+        "-video_size", video_size,
         "-framerate", "30000/1001", "-stream_loop", "-1", "-i", "@in",
         "-frames:v", num_frames,
         "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast",
@@ -713,21 +734,17 @@ static GBytes *sa_avce_encode_scene(GBytes *first, GBytes *second,
                         "repeat-headers=1:aud=1",
         "-f", "h264", "-y", "@out", NULL,
     };
-    unsigned frame_size = SA_SCENE_PIXELS * 3 / 2;
+    unsigned frame_size = sa_avce_frame_size(width, height);
     unsigned input_size = second ? 2 * frame_size : frame_size;
     g_autoptr(GByteArray) planes = g_byte_array_sized_new(input_size);
     gsize length;
     char *encoded;
 
     g_byte_array_set_size(planes, input_size);
-    sa_avce_scene_planes(g_bytes_get_data(first, NULL), planes->data,
-                         SA_SCENE_WIDTH, SA_SCENE_HEIGHT, SA_SCENE_PITCH,
-                         SA_SCENE_HEIGHT, SA_SCENE_HEIGHT);
+    memcpy(planes->data, g_bytes_get_data(first, NULL), frame_size);
     if (second) {
-        sa_avce_scene_planes(g_bytes_get_data(second, NULL),
-                             planes->data + frame_size, SA_SCENE_WIDTH,
-                             SA_SCENE_HEIGHT, SA_SCENE_PITCH, SA_SCENE_HEIGHT,
-                             SA_SCENE_HEIGHT);
+        memcpy(planes->data + frame_size, g_bytes_get_data(second, NULL),
+               frame_size);
     }
     encoded = sa_host_tool(args, planes, &length);
     return encoded ? g_bytes_new_take(encoded, length) : NULL;
@@ -813,32 +830,93 @@ static bool sa_avce_scene_same_reference(GBytes *before, GBytes *after)
 }
 
 /*
- * The scene encoder covers the 1440 x 1080 MP4 request (90 x 68 macroblocks)
- * only.  MP4 VGA asks for 40 x 30 macroblocks; its source is the 640 x 480
- * output of resize unit 0xF30A1000, which goes over the IIB (channel 1 bit
- * 11) and is not modelled (docs/RE/movie/0010 section 3).  Such requests get
- * the test picture of sa_avce_access_unit, so the file is still complete.
+ * Build the planar YUV 4:2:0 source for one scene request, or NULL when the
+ * request is not a modelled scene.  The 1440 x 1080 MP4 request (90 x 68
+ * macroblocks) reads and unpacks the compressed-YC surface the firmware placed
+ * in DRAM.  The opt-in VGA request (40 x 30 macroblocks, 640 x 480) has no
+ * DRAM surface the model fills: the stock camera reduces the recorded frame on
+ * resize unit 0xF30A1000, whose output goes over the IIB (channel 1 bit 11)
+ * and is not modelled (docs/RE/movie/0010 section 3, 0011).  With
+ * x-avc-scene-vga set, that transfer is stood in for by downscaling the Movie
+ * scene the preview already reconstructed.  Other sizes return NULL, so
+ * sa_avce_access_unit still produces a complete file with its test picture.
  */
-static bool sa_avce_scene_size(CxdSaState *s, uint64_t slot, uint32_t index)
+/* True when the request is a scene the model encodes, so sa_publish_avc_picture
+ * routes it to sa_avce_scene instead of the test picture. */
+static bool sa_avce_scene_applies(CxdSaState *s, uint64_t slot)
 {
-    uint32_t width = sa_rd32(slot + 0x174), height = sa_rd32(slot + 0x178);
+    uint32_t mb_w = sa_rd32(slot + 0x174), mb_h = sa_rd32(slot + 0x178);
 
-    if (width == SA_SCENE_WIDTH / 16 && height == 68) {
+    if (mb_w == SA_SCENE_MB_W && mb_h == SA_SCENE_MB_H) {
         return true;
+    }
+    return s->avc_scene_vga && mb_w == SA_VGA_MB_W && mb_h == SA_VGA_MB_H;
+}
+
+/*
+ * @key receives the bytes that decide whether the scene changed since the
+ * previous request: the packed DRAM surface for 1440 x 1080 (as before the
+ * VGA scene, so that path stays byte-identical even when two packed surfaces
+ * unpack to the same planar frame), the planar frame itself for VGA.
+ */
+static GBytes *sa_avce_scene_source(CxdSaState *s, uint64_t slot,
+                                    uint32_t index, unsigned *width,
+                                    unsigned *height, GBytes **key)
+{
+    uint32_t mb_w = sa_rd32(slot + 0x174), mb_h = sa_rd32(slot + 0x178);
+
+    if (mb_w == SA_SCENE_MB_W && mb_h == SA_SCENE_MB_H) {
+        uint32_t source = sa_rd32(slot);
+        g_autofree uint8_t *packed = NULL;
+        uint8_t *planar;
+
+        if (source < 0x100000 || source > 0x20000000 - SA_SCENE_SOURCE ||
+            (source & 0x1fffff)) {
+            return NULL;
+        }
+        packed = g_malloc(SA_SCENE_SOURCE);
+        cpu_physical_memory_read(zj_pa(source), packed, SA_SCENE_SOURCE);
+        planar = g_malloc(sa_avce_frame_size(SA_SCENE_WIDTH, SA_SCENE_HEIGHT));
+        sa_avce_scene_planes(packed, planar, SA_SCENE_WIDTH, SA_SCENE_HEIGHT,
+                             SA_SCENE_PITCH, SA_SCENE_HEIGHT, SA_SCENE_HEIGHT);
+        *width = SA_SCENE_WIDTH;
+        *height = SA_SCENE_HEIGHT;
+        *key = g_bytes_new_take(g_steal_pointer(&packed), SA_SCENE_SOURCE);
+        return g_bytes_new_take(planar, sa_avce_frame_size(SA_SCENE_WIDTH,
+                                                           SA_SCENE_HEIGHT));
+    }
+    if (s->avc_scene_vga && s->sweep_aif &&
+        mb_w == SA_VGA_MB_W && mb_h == SA_VGA_MB_H) {
+        unsigned size = sa_avce_frame_size(SA_VGA_WIDTH, SA_VGA_HEIGHT);
+        uint8_t *planar = g_malloc(size);
+        GBytes *frame;
+
+        if (!cxd_aif_movie_scene_planar(s->sweep_aif, SA_VGA_WIDTH,
+                                        SA_VGA_HEIGHT, planar)) {
+            g_free(planar);
+            return NULL;
+        }
+        frame = g_bytes_new_take(planar, size);
+        *width = SA_VGA_WIDTH;
+        *height = SA_VGA_HEIGHT;
+        *key = g_bytes_ref(frame);
+        return frame;
     }
     if (!index) {
         qemu_log_mask(LOG_UNIMP, "cxd90014-sa0: avc scene: %ux%u macroblocks "
-                      "from 0x%08x, test picture instead\n", width, height,
+                      "from 0x%08x, test picture instead\n", mb_w, mb_h,
                       sa_rd32(slot));
     }
-    return false;
+    return NULL;
 }
 
 static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
                           GByteArray *out, uint8_t *report)
 {
-    uint32_t source = sa_rd32(slot);
-    g_autoptr(GBytes) input = NULL;
+    unsigned width = 0, height = 0;
+    g_autoptr(GBytes) key = NULL;
+    g_autoptr(GBytes) input = sa_avce_scene_source(s, slot, index,
+                                                   &width, &height, &key);
     g_autoptr(GBytes) encoded = NULL;
     SaScenePicture picture = { 0 };
     GBytes *group = s->avc_scene_group;
@@ -846,38 +924,33 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
     unsigned frames = s->avc_scene_group_size;
     unsigned count = 0;
     bool unchanged;
-    uint8_t *packed;
 
-    if (!s->avc_mp4_spans || sa_rd32(slot + 0x174) != 90 ||
-        sa_rd32(slot + 0x178) != 68 || source < 0x100000 ||
-        source > 0x20000000 - SA_SCENE_SOURCE || (source & 0x1fffff)) {
+    if (!s->avc_mp4_spans || !input) {
         return false;
     }
-    packed = g_malloc(SA_SCENE_SOURCE);
-    cpu_physical_memory_read(zj_pa(source), packed, SA_SCENE_SOURCE);
-    input = g_bytes_new_take(packed, SA_SCENE_SOURCE);
-    unchanged = s->avc_scene_input && g_bytes_equal(s->avc_scene_input, input);
+    unchanged = s->avc_scene_key && g_bytes_equal(s->avc_scene_key, key);
 
     if (!index || !group || selected >= SA_SCENE_GOP ||
         (frames == 2 && selected == 2) || (!unchanged && selected != 1)) {
         selected = 0;
         if (!group || !unchanged || frames == 2) {
             frames = 1;
-            encoded = sa_avce_encode_scene(input, NULL, frames);
+            encoded = sa_avce_encode_scene(input, NULL, frames, width, height);
         }
     } else if (selected == 1 && !unchanged) {
         frames = 2;
-        encoded = sa_avce_encode_scene(s->avc_scene_input, input, frames);
+        encoded = sa_avce_encode_scene(s->avc_scene_input, input, frames,
+                                       width, height);
     } else if (selected == 1 && frames == 1) {
         frames = SA_SCENE_GOP;
-        encoded = sa_avce_encode_scene(input, NULL, frames);
+        encoded = sa_avce_encode_scene(input, NULL, frames, width, height);
     }
 
     if (selected && encoded && !sa_avce_scene_same_reference(group, encoded)) {
         g_clear_pointer(&encoded, g_bytes_unref);
         selected = 0;
         frames = 1;
-        encoded = sa_avce_encode_scene(input, NULL, frames);
+        encoded = sa_avce_encode_scene(input, NULL, frames, width, height);
     }
     if (!encoded && (!group || !unchanged || frames != s->avc_scene_group_size)) {
         return false;
@@ -911,6 +984,8 @@ static bool sa_avce_scene(CxdSaState *s, uint64_t slot, uint32_t index,
     }
     g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
     s->avc_scene_input = g_steal_pointer(&input);
+    g_clear_pointer(&s->avc_scene_key, g_bytes_unref);
+    s->avc_scene_key = g_steal_pointer(&key);
     s->avc_scene_picture = selected + 1;
     s->avc_scene_group_size = frames;
     return true;

@@ -267,7 +267,9 @@ struct CxdSaState {
     bool avc_mp4_spans;
     bool avc_interlaced_fixture;
     bool avc_scene;
+    bool avc_scene_vga;
     GBytes *avc_scene_input;
+    GBytes *avc_scene_key;           /* change test for avc_scene_input */
     GBytes *avc_scene_group;
     unsigned avc_scene_picture;
     unsigned avc_scene_group_size;
@@ -1472,7 +1474,8 @@ static void zj_report(uint32_t rpt, size_t n, uint32_t size)
  * DRAM addresses and keep the other sources.  Returns the YCbCr pixels, one
  * byte per component, or NULL.
  */
-static uint8_t *zj_input_scene(uint64_t cb, const ZjHdr *h, ZjScene *scene)
+static uint8_t *zj_input_scene(CxdSaState *s, uint64_t cb, const ZjHdr *h,
+                               ZjScene *scene)
 {
     uint32_t in = sa_rd32(cb + 0x34);
     uint32_t pitch = sa_rd32(cb + 0x20);
@@ -1497,6 +1500,16 @@ static uint8_t *zj_input_scene(uint64_t cb, const ZjHdr *h, ZjScene *scene)
             p[1] = row[pair];
             p[2] = row[pair + 2];
         }
+    }
+    /*
+     * The VGA movie THM (160 x 120) is filled over the IIB from the same
+     * resize path as the VGA movie picture, which the model does not carry;
+     * its DRAM buffer stays zero (a green thumbnail).  With x-avc-scene-vga
+     * set, stand that transfer in by downscaling the Movie scene the preview
+     * reconstructed (docs/RE/movie/0011).
+     */
+    if (s && s->avc_scene_vga && s->sweep_aif && h->w == 160 && h->h == 120) {
+        cxd_aif_movie_scene_ycc(s->sweep_aif, h->w, h->h, pixels);
     }
     *scene = (ZjScene) {
         .source = { .pixels = pixels, .width = h->w, .height = h->h,
@@ -1536,7 +1549,7 @@ static void zj_jpeg(CxdSaState *s, uint64_t cb, unsigned type)
     if (found && type != 0x19 && s->jpeg_input && !s->jpeg_scene &&
         !s->jpeg_pipeline) {
         ZjScene input;
-        g_autofree uint8_t *pixels = zj_input_scene(cb, &h, &input);
+        g_autofree uint8_t *pixels = zj_input_scene(s, cb, &h, &input);
         size_t scan_cap = cap > o ? cap - o : 0;
         bool buffer_full = true;
 
@@ -2978,7 +2991,7 @@ static void sa_publish_avc_picture(CxdSaState *s, uint32_t input,
     uint64_t slot = zj_pa(input) + SA_AVCE_SLOTS +
                     (index % 8) * SA_AVCE_SLOT_SIZE;
     bool scene = s->avc_scene && s->avc_mp4_spans &&
-                 sa_avce_scene_size(s, slot, index);
+                 sa_avce_scene_applies(s, slot);
     bool encoded = scene ? sa_avce_scene(s, slot, index, unit, report) :
                    sa_avce_access_unit(s, slot, unit, report);
 
@@ -3210,6 +3223,7 @@ static void sa_reset(DeviceState *dev)
     s->avc_initialized = false;
     s->avc_report_count = 0;
     g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_key, g_bytes_unref);
     g_clear_pointer(&s->avc_scene_group, g_bytes_unref);
     s->avc_drained = false;
     s->sa3_aac_shared = 0;
@@ -3321,6 +3335,7 @@ static void sa_finalize(Object *obj)
     CxdSaState *s = CXD_SA(obj);
     g_free(s->mosaic);
     g_clear_pointer(&s->avc_scene_input, g_bytes_unref);
+    g_clear_pointer(&s->avc_scene_key, g_bytes_unref);
     g_clear_pointer(&s->avc_scene_group, g_bytes_unref);
     sa_avcd_reset(s);
     sa_aacd_reset(s);
@@ -3360,6 +3375,7 @@ static const Property sa_props[] = {
                      avc_interlaced_fixture, false),
     DEFINE_PROP_BOOL("avc-mp4-spans", CxdSaState, avc_mp4_spans, false),
     DEFINE_PROP_BOOL("x-avc-scene", CxdSaState, avc_scene, false),
+    DEFINE_PROP_BOOL("x-avc-scene-vga", CxdSaState, avc_scene_vga, false),
     DEFINE_PROP_BOOL("avc-decode", CxdSaState, avc_decode, false),
     DEFINE_PROP_BOOL("aac-decode", CxdSaState, aac_decode, false),
     DEFINE_PROP_BOOL("sa3-install-source-c", CxdSaState,
