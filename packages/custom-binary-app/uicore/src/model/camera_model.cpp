@@ -45,7 +45,7 @@ int zoomSignature(const CameraState &s) {
 
 CameraModel::CameraModel()
     : wifi_(0), wifiOwned_(false), nfc_(0), cam_(0), clock_(0), nextRead_(0), nextConnect_(0), pollUntil_(0), sentMs_(0), focusSetMs_(0),
-      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), fastUntil_(0), zoomSig_(0), captures_(0), reads_(0), lastEvent_(0) {
+      inFlight_(-1), sigBefore_(0), dirty_(true), half_(false), fullHeld_(false), cdEndMs_(0), lastCaptureMs_(0), fastUntil_(0), zoomSig_(0), prepGen_(0), captures_(0), reads_(0), lastEvent_(0) {
     for (int i = 0; i <= AXIS_PROGRAM; i++) pend_[i] = 0;
 }
 
@@ -297,6 +297,10 @@ void CameraModel::tick() {
         return;
     }
     drainEvents(now);
+    // A stock screen that closed (the platform bumps menuPrepGen on the hand-off return) can have changed
+    // any setting, e.g. ISO and WB in the stock Fn grid: read at once instead of up to kIdleReadMs later.
+    const int gen = cam_->menuPrepGen();
+    if (gen != prepGen_) { prepGen_ = gen; nextRead_ = now; }
     if (cdEndMs_ && now >= cdEndMs_) {            // self-timer elapsed: fire the shot
         cdEndMs_ = 0;
         logf("model: self-timer fired");

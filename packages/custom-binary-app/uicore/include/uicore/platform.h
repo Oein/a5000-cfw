@@ -122,7 +122,8 @@ public:
     // The menu opens (and re-reads after a stock screen): the platform makes the preparation the stock
     // menu makes when it opens, so itemAvail answers as in the stock menu (a5000: docs/RE/menu/0013).
     virtual void menuOpened() {}
-    // Changes when preparation completes or a stock view can have changed cached menu rows.
+    // Changes when preparation completes or a stock view can have changed cached menu rows. The model
+    // re-reads its state when it changes (a stock screen such as the Fn grid can change any setting).
     virtual int  menuPrepGen() { return 0; }
     // Relative exposure step command (shutter / aperture / program shift are camera-side
     // shifts and apply asynchronously; steps = signed detent count, +1 = faster shutter /

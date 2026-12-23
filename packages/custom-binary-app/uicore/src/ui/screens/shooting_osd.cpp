@@ -119,6 +119,10 @@ void fmtEv(int ev, char *out, int n) {      // 1/3 EV steps
 // everyday dials the task calls out (drive / ISO / metering); EV is left out because the OSD already
 // adjusts it on the wheel via the RIGHT target. All six are catalog-backed and apply through the model
 // (CameraModel::setSetting -> SDCom), so RAM-only and brick-safe.
+// The last cell is not a setting: OK on it opens the stock Fn grid (all 12 stock Fn items, view/FNMENU)
+// as a fallback. The platform hands the panel and keys to it and takes them back when it closes; the
+// model re-reads then, so values changed there show at once (docs/RE/input/0003 s2.2.2, s2.2.3).
+const int QB_STOCK_FN = -1;
 struct QbSlot { int id; const char *name; };
 const QbSlot kQbSlots[] = {
     { SET_DRIVE,      "\xeb\x93\x9c\xeb\x9d\xbc\xec\x9d\xb4\xeb\xb8\x8c" },               // 드라이브
@@ -127,6 +131,7 @@ const QbSlot kQbSlots[] = {
     { SET_METERING,   "\xec\xb8\xa1\xea\xb4\x91" },                                       // 측광
     { SET_FOCUS_AREA, "\xec\xb4\x88\xec\xa0\x90\xec\x98\x81\xec\x97\xad" },               // 초점영역
     { SET_FOCUS_MODE, "\xec\xb4\x88\xec\xa0\x90\xeb\xaa\xa8\xeb\x93\x9c" },               // 초점모드
+    { QB_STOCK_FN,    "\xec\x88\x9c\xec\xa0\x95 Fn" },                                    // 순정 Fn
 };
 const int kQbCount = (int)(sizeof kQbSlots / sizeof kQbSlots[0]);
 
@@ -181,6 +186,7 @@ int qbCycle(const SettingDef *d, int cur, int dir) {
 }
 
 void qbValueLabel(int id, int val, char *out, int n) {
+    if (id == QB_STOCK_FN) { snprintf(out, n, "\xec\x97\xb4\xea\xb8\xb0"); return; }   // 열기
     const char *k = qbKoLabel(id, val);
     if (k) { snprintf(out, n, "%s", k); return; }
     const char *l = catalogLabel(id, val);
@@ -500,7 +506,14 @@ public:
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
     // the wheel (rotation or UP/DOWN) changes the selected value inline, OK/MENU/Fn close.
+    // OK on the stock Fn cell closes the bar and opens the stock Fn grid instead.
     void quickBarAction(Action a, CameraModel &m) {
+        if (a == ACT_CONFIRM && kQbSlots[qbSel_].id == QB_STOCK_FN) {
+            qbOpen_ = false;
+            int r = m.systemAction(SYS_OPEN_VIEW, "view/FNMENU");
+            logf("osd: stock Fn grid -> %d", r);
+            return;
+        }
         switch (a) {
             case ACT_NAV_RIGHT: qbSel_ = (qbSel_ + 1) % kQbCount; break;
             case ACT_NAV_LEFT:  if (qbSel_ > 0) qbSel_--; else qbOpen_ = false; break;
@@ -873,8 +886,10 @@ private:
             g.text(c, lf, cx + (cw[i] - lw) / 2, cellTop + 22, nm,     sel ? kSelLabel : kLabel);
             g.text(c, vf, cx + (cw[i] - vw) / 2, cellTop + cellH - 12, val[i], sel ? kBlack : kWhite);
         }
-        // hint: "◀▶ 항목   WHEEL 값   ●/MENU 닫기"
-        const char *hint = "\xe2\x97\x80\xe2\x96\xb6 \xed\x95\xad\xeb\xaa\xa9    WHEEL \xea\xb0\x92    \xe2\x97\x8f/MENU \xeb\x8b\xab\xea\xb8\xb0";
+        // hint: "◀▶ 항목   WHEEL 값   ●/MENU 닫기"; on the stock Fn cell "◀▶ 항목   ● 열기   MENU 닫기"
+        const char *hint = kQbSlots[qbSel_].id == QB_STOCK_FN
+            ? "\xe2\x97\x80\xe2\x96\xb6 \xed\x95\xad\xeb\xaa\xa9    \xe2\x97\x8f \xec\x97\xb4\xea\xb8\xb0    MENU \xeb\x8b\xab\xea\xb8\xb0"
+            : "\xe2\x97\x80\xe2\x96\xb6 \xed\x95\xad\xeb\xaa\xa9    WHEEL \xea\xb0\x92    \xe2\x97\x8f/MENU \xeb\x8b\xab\xea\xb8\xb0";
         int hw = g.textWidth(hf, hint);
         g.text(c, hf, (PANEL_W - hw) / 2, PANEL_H - 8, hint, kHint);
     }

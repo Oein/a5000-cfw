@@ -77,6 +77,8 @@ private:
     long cdEndMs_, lastCaptureMs_;
     long fastUntil_;                        // fast reads until then (after a shutter edge or zoom move)
     int  zoomSig_;                          // zoom bar / focal length / magnification at the last read
+    int  prepGen_;                          // CameraControl::menuPrepGen at the last tick: a change (a stock
+                                            // screen closed, e.g. the stock Fn grid) means values may have moved
     unsigned captures_;
     unsigned reads_;
     int  lastEvent_;
