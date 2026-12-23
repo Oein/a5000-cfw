@@ -1041,10 +1041,10 @@ index b1d8d8e5..59652c03 100644
 +system_ss.add(when: 'CONFIG_CXD90014_DDRC', if_true: files('cxd90014_ddrc.c'))
 +system_ss.add(when: 'CONFIG_CXD90014_HDMI', if_true: files('cxd90014_cec.c'))
 diff --git a/hw/misc/trace-events b/hw/misc/trace-events
-index e3f64c0f..91e99342 100644
+index e3f64c0f..c232916a 100644
 --- a/hw/misc/trace-events
 +++ b/hw/misc/trace-events
-@@ -403,3 +403,78 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
+@@ -403,3 +403,81 @@ ivshmem_flat_interrupt_peer(uint16_t peer_id, uint16_t vector_id) "Interrupting
  i2c_echo_event(const char *id, const char *event) "%s: %s"
  i2c_echo_recv(const char *id, uint8_t data) "%s: recv 0x%02" PRIx8
  i2c_echo_send(const char *id, uint8_t data) "%s: send 0x%02" PRIx8
@@ -1069,6 +1069,8 @@ index e3f64c0f..91e99342 100644
 +# cxd90014_p2s.c
 +cxd_p2s_start(uint32_t cnt, uint32_t b0, uint32_t b1, uint32_t b2, uint32_t b3) "start cnt 0x%02x payload %08x %08x %08x %08x"
 +cxd_p2s_done(void) "transfer done, IRQ 38"
++cxd_p2s_reg(uint32_t reg, uint32_t val) "sensor reg 0x%02x = 0x%02x"
++cxd_p2s_exposure(int64_t ms, uint32_t frame, uint32_t skip, uint32_t lines, uint32_t gain, uint32_t exposure_m) "t=%" PRId64 " ms frame 0x%02x skip 0x%02x lines %u gain 0x%x -> exposure x1000 %u"
 +
 +# cxd90014_campig.c
 +cxd_campig_frame(uint64_t base, uint32_t paths) "0x%08" PRIx64 " frame done, status |= 0x%08x"
@@ -1098,6 +1100,7 @@ index e3f64c0f..91e99342 100644
 +# cxd90014_opd.c
 +cxd_opd_start(uint32_t ctrl, uint32_t en0, uint32_t en1, uint32_t en2, uint32_t en3) "start, +0x00C 0x%x, unit enables 0x%02x 0x%02x 0x%02x 0x%02x"
 +cxd_opd_done(uint32_t units) "done, status bit 0 set in units 0x%x"
++cxd_opd_live(int64_t ms, uint32_t exposure_m, uint32_t level_c) "t=%" PRId64 " ms live pass, sensor exposure x1000 %u, centre level x100 %u"
 +cxd_opd_wr(uint32_t pa, uint32_t v, uint32_t m) "wr 0x%08x = 0x%08x (mask 0x%08x)"
 +# cxd90014_cec.c
 +cxd90014_cec_tx(unsigned len, unsigned hdr, int op, unsigned result) "TX len %u hdr 0x%02x op %d -> status 0x%x"

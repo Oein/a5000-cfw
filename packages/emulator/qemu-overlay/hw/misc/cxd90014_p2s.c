@@ -123,6 +123,7 @@ static void p2s_track(P2SState *s)
             uint8_t reg = b[i + 3] + k;
 
             s->sensor[reg] = b[i + 4 + k];
+            trace_cxd_p2s_reg(reg, b[i + 4 + k]);
             timing |= reg == 0x06;
         }
         i += 2 + len;
@@ -131,6 +132,11 @@ static void p2s_track(P2SState *s)
         memmove(s->exposure + 1, s->exposure,
                 sizeof(s->exposure) - sizeof(s->exposure[0]));
         s->exposure[0] = p2s_sensor_exposure(s);
+        trace_cxd_p2s_exposure(qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL),
+                               s->sensor[0x02], s->sensor[0x04],
+                               lduw_le_p(s->sensor + 0x06),
+                               lduw_le_p(s->sensor + 0x36),
+                               (uint32_t)(s->exposure[0] * 1000 + 0.5));
     }
 }
 

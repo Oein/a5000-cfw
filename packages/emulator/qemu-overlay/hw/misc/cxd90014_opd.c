@@ -532,6 +532,12 @@ static void opd_write_live(CxdOpdState *s)
     stw_le_p(b + OPD_RES_KIND, OPD_MODE_ZONES);
     address_space_write(&address_space_memory, res, MEMTXATTRS_UNSPECIFIED,
                         b, OPD_RES_KIND + 2);
+    if (trace_event_get_state_backends(TRACE_CXD_OPD_LIVE)) {
+        trace_cxd_opd_live(qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL),
+                           lrint(cxd_p2s_exposure(s->sensor) * 1000),
+                           ldl_le_p(b + (4 * OPD_ZCOLS + 5) * 12 + 8) * 100 /
+                           OPD_LEVEL_B);
+    }
 }
 
 void cxd_opd_prefire(DeviceState *dev, uint8_t code)

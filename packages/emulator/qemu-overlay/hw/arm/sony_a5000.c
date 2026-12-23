@@ -51,6 +51,7 @@
 #include "hw/misc/cxd90014_jog.h"
 #include "hw/misc/cxd90014_lens.h"
 #include "hw/misc/cxd90014_opd.h"
+#include "hw/misc/cxd90014_lens.h"
 #include "ui/input.h"
 #include "hw/misc/cxd90014_sio.h"
 #include "hw/misc/a5k_nfc.h"
@@ -167,6 +168,7 @@ struct A5KMachineState {
     bool ca_req_pending;            /* S2REQ seen during a read-out */
     uint8_t ca_setting[22];         /* last CaptureSettingNotfy */
     uint16_t ca_raw_tv;             /* Tv for the current CA exposure */
+    uint32_t ca_shutter_count;      /* exposures the micro ran this session */
     uint16_t raw_exposure_reference;
     DeviceState *still_aif;
     bool ca_exposure_data;          /* -M ca-exposure-data: Tv/Av echo */
@@ -1306,6 +1308,56 @@ static void a5k_flash_light(A5KMachineState *s)
     s->flash_main = -1;
 }
 
+/*
+ * -M ca-exposure-data=on: the CaptureDataComm payload (cmd 5, 0x608 bytes)
+ * from the modelled state (docs/RE/emulator/RE_EMULATOR_FIDELITY.md 20.16).
+ * Readers in av-cam 1.10 [V: static]:
+ *   +0x10..0x13  AF points used, only when the lens system word 0x43EA84A4
+ *                is 2 (43A6333E); 0x940E from +0x20, 0x4B0 bytes, same
+ *                condition (43A6377E).  Not an E-mount lens: left zero.
+ *   +0x17..0x1F  exposure-control feedback (4380CF44 -> 0x43E4DF72..76,
+ *                0x43E7222A..30, then the EC record 0x43DD9364 at the next
+ *                release, 4380BDD0); meaning unknown, left zero.
+ *   +0x20..0x4F  MakerNote 0x9406 bytes 1..0x30 after the 02 (43A91560);
+ *                battery data (ExifTool Tag9406), source unknown, zero.
+ *   +0x50..0x14F MakerNote 0x9050 bytes 0..0xFF (43A7D228).  Filled here,
+ *                offsets of ExifTool Tag9050a:
+ *     0x31 FlashStatus: bits 7:6 the flash class the micro sent in
+ *          CaptureStartRes byte 1 (1 = built-in), bit 0 fired (the
+ *          setting's fire bits 0x14) [H: same encoding as ExifTool's list]
+ *     0x32, 0x4C ShutterCount, ShutterCount2: exposures run this session [H:
+ *          the real count lives in the micro]
+ *     0x3A SonyExposureTime: the setting's Tv (the time the micro holds the
+ *          shutter with ca-exposure-hold)
+ *     0x3C SonyFNumber: the aperture the lens reports, else the setting's Av
+ *     0x3F, 0x67 ReleaseMode2: setting byte 7, the engine's shot type
+ *          (+0x1C8, 4385E73C), the same code as the body's own ReleaseMode2
+ *     0x51 SonyDateTime2: the micro's clock (UTC), yy mm dd hh mm ss
+ *   The shutter curtain words (0x20) and the serial number (0x7C) stay zero.
+ */
+static void a5k_ca_capture_data(A5KMachineState *s, uint8_t *d)
+{
+    uint8_t *m = d + 0x50;
+    uint16_t av = s->lens_dev ? a5k_lens_av(s->lens_dev) : 0;
+    uint8_t flash = 0;
+
+    if (s->flash_prefire) {
+        flash = 0x40 | ((s->ca_setting[1] & 0x14) == 0x14);
+    }
+    m[0x31] = flash;
+    stl_le_p(m + 0x32, s->ca_shutter_count);
+    memcpy(m + 0x3a, s->ca_setting + 2, 2);
+    if (av) {
+        stw_le_p(m + 0x3c, av);
+    } else {
+        memcpy(m + 0x3c, s->ca_setting + 4, 2);
+    }
+    m[0x3f] = s->ca_setting[7];
+    stl_le_p(m + 0x4c, s->ca_shutter_count);
+    a5k_rtc_now(s, m + 0x51);
+    m[0x67] = s->ca_setting[7];
+}
+
 /* the exposure sequence the micro runs after ExposureReady */
 static void a5k_ca_exp_cb(void *opaque)
 {
@@ -1324,6 +1376,7 @@ static void a5k_ca_exp_cb(void *opaque)
                   a5k_ca_exposure_ns(s));
         break;
     case 2:     /* shutter closed */
+        s->ca_shutter_count++;
         if (s->raw_exposure_reference && s->still_aif) {
             cxd_aif_raw_exposure_end(s->still_aif, s->ca_raw_tv);
             s->ca_raw_tv = 0;
@@ -1354,19 +1407,7 @@ static void a5k_ca_line(void *opaque, int n, int level)
 
         a5k_ca_post(s, 5, 0, 0x608, SCALE_MS);
         if (s->ca_exposure_data && s->ca_qn > slot) {
-            /*
-             * The engine copies CaptureDataComm data + 0x50, 0x100 bytes,
-             * verbatim into MakerNote tag 0x9050 (0x4380CF44 ->
-             * 0x43A7D228, source offset 0x43A3DC2A = 0x50) [V: static].
-             * The micro reports the exposure it ran: tag 0x9050 +0x3A
-             * SonyExposureTime and +0x3C SonyFNumber, the same units as the
-             * setting (ExifTool Sony Tag9050a) [H: an echo of the request;
-             * the real micro's measured value is not known].  The rest of
-             * the payload stays zero: shutter counters, curtain words and
-             * the flash status are unknown.
-             */
-            memcpy(s->ca_q[slot].data + 0x50 + 0x3a, s->ca_setting + 2, 2);
-            memcpy(s->ca_q[slot].data + 0x50 + 0x3c, s->ca_setting + 4, 2);
+            a5k_ca_capture_data(s, s->ca_q[slot].data);
         }
         a5k_ca_post(s, 12, 0, a5k_ca_room(14), SCALE_MS);
     }
@@ -4296,8 +4337,9 @@ static void a5k_class_init(ObjectClass *oc, const void *data)
                                    a5k_get_ca_exposure_data,
                                    a5k_set_ca_exposure_data);
     object_class_property_set_description(oc, "ca-exposure-data",
-        "CaptureDataComm reports the requested Tv/Av (MakerNote 0x9050 "
-        "SonyExposureTime/SonyFNumber); default off = zero payload");
+        "CaptureDataComm from the modelled state (MakerNote 0x9050 "
+        "exposure, lens F-number, release mode, flash, count, clock); "
+        "default off = zero payload");
     object_class_property_add_bool(oc, "ca-exposure-hold",
                                    a5k_get_ca_exposure_hold,
                                    a5k_set_ca_exposure_hold);

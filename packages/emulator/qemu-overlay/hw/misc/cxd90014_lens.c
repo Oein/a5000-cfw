@@ -209,6 +209,9 @@ struct LensState {
     bool pz_ack;                /* "1E 00" ahead of the next block 06 */
     bool pz_ack_on;             /* x-pz-ack: send "1E 00" at all */
     uint32_t poff_turn_us;      /* x-poff-turn-us: 0 = LENS_POFF_TURN_NS */
+    bool optics;                /* property: SELP1650 optical rows */
+    uint8_t rows[2][2];         /* 2F requests, newest first */
+    uint8_t rows_req;           /* 2F requests seen (max 2) */
 };
 
 /* block table at 0x43ED86E0 (3.2): {A body->lens, B lens->body}, id incl. */
@@ -547,8 +550,8 @@ static void lens_in(void *opaque, int n, int level)
  * SELP1650 reference at 16 mm has 0, github weiziqian/E-mount-protocol-RE
  * docs/msg_0x06.md].  Linear in the focal length [H: the real cam curve is
  * not known].  The open aperture moves from f/3.5 at 16 mm to f/5.6 at 50 mm
- * (Sony specification), linear in the position [H]; 0x150B is f/5.6 in the
- * SEL2870 capture.
+ * (Sony specification); 0x150B is f/5.6 in the SEL2870 capture.  In between
+ * it follows lens_av_knots (RE_EMULATOR_FIDELITY.md 20.16).
  */
 #define LENS_FL_WIDE        160         /* mm x 10 */
 #define LENS_FL_TELE        500
@@ -650,14 +653,142 @@ static uint16_t lens_zoom_pos(const LensState *s)
            (LENS_FL_TELE - LENS_FL_WIDE);
 }
 
+/*
+ * Widest stop against the focal length (RE_EMULATOR_FIDELITY.md 20.16).  The
+ * published SELP1650 table of the 1/3-stop maximum aperture that the camera
+ * reports (the-digital-picture.com review: 16-17 mm f/3.5, 18-22 mm f/4.0,
+ * 23-28 mm f/4.5, 29-34 mm f/5.0, 35-50 mm f/5.6) is met by an Av code that
+ * reaches each 1/3-stop grid value (0x1400 = Av 4, + 0x55 per 1/3 stop) at
+ * the first focal length of its range, one code past it.  Interpolated
+ * linearly in log2(focal length) between the knots [H: the curve between the
+ * knots, and that the body truncates the code to the 1/3-stop grid; the end
+ * codes 0x13DB / 0x150B are the captured ones].
+ */
+static const struct { uint16_t fl10, av; } lens_av_knots[] = {
+    { 160, LENS_AV_OPEN }, { 180, 0x1401 }, { 230, 0x1456 },
+    { 290, 0x14ab }, { 350, 0x1501 }, { 500, LENS_AV_OPEN_TELE },
+};
+
 /* widest stop at the current zoom (Av code, larger = smaller opening) */
 static uint16_t lens_av_open(const LensState *s)
 {
+    int fl;
+
     if (!lens_zooms(s)) {
         return LENS_AV_OPEN;
     }
-    return LENS_AV_OPEN + (LENS_AV_OPEN_TELE - LENS_AV_OPEN) *
-           lens_zoom_pos(s) / 0x4000;
+    fl = CLAMP(lens_fl10(s), LENS_FL_WIDE, LENS_FL_TELE);
+    for (int i = 1; i < ARRAY_SIZE(lens_av_knots); i++) {
+        int f0 = lens_av_knots[i - 1].fl10, f1 = lens_av_knots[i].fl10;
+        int a0 = lens_av_knots[i - 1].av, a1 = lens_av_knots[i].av;
+
+        if (fl <= f1) {
+            return a0 + (uint16_t)lrint((a1 - a0) * log2((double)fl / f0) /
+                                        log2((double)f1 / f0));
+        }
+    }
+    return LENS_AV_OPEN_TELE;
+}
+
+/*
+ * SELP1650 optical data (property "optics"), from the public A6000 capture at
+ * 16 mm (github weiziqian/E-mount-protocol-RE docs/optical_data.md, msg_0x05,
+ * msg_0x06; RE_EMULATOR_FIDELITY.md 20.16).  Block 05: slot A (pl[32..37],
+ * shading) is one row; slot B (pl[38..43]) alternates between a type-0 row
+ * (byte 0 bit 7 clear, pupil curve) and a type-1 row; slots C / D
+ * (pl[83..88] / pl[89..94]) carry the rows the body named in its 2F block two
+ * cycles earlier, echoed in pl[77..78], with pl[80] looked up from pl[78].
+ * On the a5000 the decoded rows are the MakerNote VignettingCorrParams (slot
+ * A), DistortionCorrParams (row 0x15) and ChromaticAberrationCorrParams (rows
+ * 0x16, 0x17) [V: the SEL2870 template's rows in earlier files].  Only the
+ * 16 mm rows are public; every focal length uses them [H].
+ */
+static const uint8_t selp1650_slot_a[6] = {
+    0xa0, 0xea, 0x70, 0x49, 0x1e, 0x0f,
+};
+static const uint8_t selp1650_slot_b[2][6] = {
+    { 0x14, 0x0a, 0xe0, 0xfe, 0x18, 0x04 },     /* type 0 */
+    { 0xe1, 0xb9, 0x12, 0xa6, 0xe1, 0xf6 },     /* type 1 */
+};
+static const struct { uint8_t row, d[6]; } selp1650_rows[] = {
+    { 0x13, { 0x90, 0x08, 0xb6, 0x0d, 0xf1, 0xe5 } },
+    { 0x14, { 0xa0, 0x00, 0xce, 0xdf, 0xd0, 0xa4 } },
+    { 0x15, { 0xde, 0xf2, 0xb6, 0xb9, 0xc2, 0xd3 } },   /* distortion */
+    { 0x16, { 0xd0, 0xf3, 0x5a, 0x54, 0x33, 0x13 } },   /* lateral colour */
+    { 0x17, { 0xdf, 0x7e, 0x82, 0xc7, 0xac, 0xdc } },
+};
+/* pl[80] = table[pl[78] - 7] for row tags 7..0x14, else 0 (msg_0x05) */
+static const uint8_t lens_row_pl80[14] = {
+    0x06, 0x06, 0x0c, 0x0c, 0x12, 0x12, 0x0a, 0x0a, 0x14, 0x14, 0x1e, 0x1e,
+    0x32, 0x32,
+};
+
+static void lens_put_row(uint8_t *o, uint8_t row)
+{
+    memset(o, 0, 6);
+    for (int i = 0; i < ARRAY_SIZE(selp1650_rows); i++) {
+        if (selp1650_rows[i].row == row) {
+            memcpy(o, selp1650_rows[i].d, 6);
+        }
+    }
+}
+
+/* 2F rowC rowD: the rows the body wants in slots C / D (msg_0x03) */
+static void lens_row_request(LensState *s, const uint8_t *b, size_t n,
+                             size_t pos)
+{
+    while (pos + 3 <= n - 3) {
+        uint8_t id = b[pos];
+        size_t len = id < ARRAY_SIZE(lens_blk) ? lens_blk[id][0] : 0;
+
+        if (!len || pos + len > n - 3) {
+            return;
+        }
+        if (id == 0x2f) {
+            s->rows[1][0] = s->rows[0][0];
+            s->rows[1][1] = s->rows[0][1];
+            s->rows[0][0] = b[pos + 1];
+            s->rows[0][1] = b[pos + 2];
+            s->rows_req = MIN(s->rows_req + 1, 2);
+        }
+        pos += len;
+    }
+}
+
+/* focal length as the lens's first focal word (pl[24..25]) */
+static uint16_t lens_fl10_actual(const LensState *s)
+{
+    /* SELP1650 at 16 mm: 165 against the nominal 160 [V]; scaled [H] */
+    return s->optics ? (lens_fl10(s) * 33 + 16) / 32 : lens_fl10(s);
+}
+
+static void lens_fill_optics_05(LensState *s, uint8_t *o)
+{
+    uint8_t *pl = o + 1;
+    uint8_t c, d;
+
+    pl[5] = 0x1e;                       /* SELP1650 value, meaning unknown */
+    pl[22] = 0x98;
+    stw_le_p(pl + 28, 0x0100);          /* minimum focus 0.25 m, code 256 */
+    stw_le_p(pl + 30, 0);
+    memcpy(pl + 32, selp1650_slot_a, 6);
+    memcpy(pl + 38, selp1650_slot_b[s->sync_frames & 1], 6);
+    if (s->rows_req >= 2) {
+        c = s->rows[1][0];
+        d = s->rows[1][1];
+    } else if (s->sync_frames) {
+        c = 0x13;                       /* the lens's own tag before a request */
+        d = 0x14;
+    } else {
+        c = d = 0;
+    }
+    pl[77] = c;
+    pl[78] = d;
+    pl[79] = 0;
+    pl[80] = d >= 7 && d - 7 < sizeof(lens_row_pl80) ? lens_row_pl80[d - 7] : 0;
+    lens_put_row(pl + 83, c);
+    lens_put_row(pl + 89, d);
+    pl[95] = 0x11;
 }
 
 static void lens_fill_05(LensState *s, uint8_t *o)
@@ -680,9 +811,12 @@ static void lens_fill_05(LensState *s, uint8_t *o)
     /* distance code 0x93 (0.3 m) .. 0xFF (inf), linear in the position [H] */
     o[1 + 23] = 0x93 + (code - LENS_CODE_NEAR) * (0xFF - 0x93) /
                 (LENS_CODE_INF - LENS_CODE_NEAR);
-    stw_le_p(o + 1 + 24, fl);
+    stw_le_p(o + 1 + 24, lens_fl10_actual(s));
     stw_le_p(o + 1 + 26, fl);
     o[0x3d] = s->ring;          /* docs/RE/focus/0004 section 4.2 */
+    if (s->optics) {
+        lens_fill_optics_05(s, o);
+    }
 }
 
 static void lens_fill_06(LensState *s, uint8_t *o)
@@ -696,6 +830,18 @@ static void lens_fill_06(LensState *s, uint8_t *o)
     if (s->power_zoom) {
         /* pl[4..5] = pl[11..12] + 0x1000 on the Sony captures [V] */
         stw_le_p(o + 0x05, lens_zoom_pos(s) + 0x1000);
+    }
+    if (s->optics) {
+        /*
+         * SELP1650 at 16 mm (msg_0x06): pl[15..19], pl[24] and pl[26..27]
+         * (510); meanings unknown.  The focus limits and the defocus scale
+         * stay the AF model's.
+         */
+        static const uint8_t f15[5] = { 0x14, 0x47, 0x47, 0xeb, 0x08 };
+
+        memcpy(o + 1 + 15, f15, sizeof(f15));
+        o[1 + 24] = 0x27;
+        stw_le_p(o + 1 + 26, 510);
     }
     if (s->focus_rate) {
         o[0x02] = 0x02;                 /* 02 while driven [H] */
@@ -713,6 +859,24 @@ double a5k_lens_transmission(DeviceState *dev)
 
     return s->iris_av ? exp2((LENS_AV_OPEN - MAX(s->iris_av, lens_av_open(s))) /
                              256.0) : 1.0;
+}
+
+/*
+ * The aperture the lens reports now (block 05 pl[0..1], Info1 Av code), or 0
+ * when the lens reports none.  The release's CaptureDataComm uses it.
+ */
+uint16_t a5k_lens_av(DeviceState *dev)
+{
+    LensState *s = A5K_LENS(dev);
+
+    if (!s->aperture || !s->focal_length) {
+        return 0;
+    }
+    if (s->iris_av) {
+        return MAX(s->iris_av, lens_av_open(s));
+    }
+    return MAX((uint16_t)lrint((2.0 * log2(s->aperture / 100.0) + 16.0) *
+                               256.0), lens_zooms(s) ? lens_av_open(s) : 0);
 }
 
 /*
@@ -1007,6 +1171,10 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
         if (s->power_zoom) {
             o[1 + (0x1e - 1) / 8] |= 1 << ((0x1e - 1) % 8);
         }
+        if (s->optics) {
+            /* row select 2F (the public SELP1650 bitmap declares it) */
+            o[1 + (0x2f - 1) / 8] |= 1 << ((0x2f - 1) % 8);
+        }
         if (s->autofocus) {
             static const uint8_t focus[] = { 0x1c, 0x1d, 0x1f, 0x22, 0x2f };
 
@@ -1086,6 +1254,20 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
 
             stw_le_p(o + 5, focal_tenths);
             stw_le_p(o + 7, focal_tenths);
+            if (s->optics) {
+                /*
+                 * msg_0x28: pl[0..1] / pl[3] the 05 distance fields, pl[11..16]
+                 * slot A, pl[17..22] the type-0 slot B row (a zero row would
+                 * replace the body's slot B table at each capture).
+                 */
+                uint16_t code = lens_focus_code(s);
+
+                stw_le_p(o + 1, code);
+                o[4] = 0x93 + (code - LENS_CODE_NEAR) * (0xFF - 0x93) /
+                       (LENS_CODE_INF - LENS_CODE_NEAR);
+                memcpy(o + 12, selp1650_slot_a, 6);
+                memcpy(o + 18, selp1650_slot_b[0], 6);
+            }
         }
         break;
     }
@@ -1264,6 +1446,9 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
                 s->iris_av = applied;
             }
         }
+    }
+    if (s->optics && (b[5] == 0x03 || b[5] == 0x04)) {
+        lens_row_request(s, b, n, 5 + lens_blk[b[5]][0]);
     }
     if (b[5] != 0x04) {
         return;             /* Info1: no answer */
@@ -1474,6 +1659,8 @@ static void lens_reset(DeviceState *dev)
     s->iris_av = 0;
     s->pz_speed = 0;            /* the zoom group stays where it is */
     s->pz_ack = false;
+    s->rows_req = 0;
+    memset(s->rows, 0, sizeof(s->rows));
 }
 
 static void lens_init(Object *obj)
@@ -1524,6 +1711,8 @@ static const Property lens_props[] = {
     DEFINE_PROP_BOOL("power-zoom", LensState, power_zoom, false),
     /* diagnostic: answer 1E with "1E 00" when the drive ends [H] */
     DEFINE_PROP_BOOL("x-pz-ack", LensState, pz_ack_on, true),
+    /* SELP1650 optical rows of the public 16 mm capture (needs the fixture) */
+    DEFINE_PROP_BOOL("optics", LensState, optics, false),
     DEFINE_PROP_UINT32("x-poff-turn-us", LensState, poff_turn_us, 0),
 };
 
