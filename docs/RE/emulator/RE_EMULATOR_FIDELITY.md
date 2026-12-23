@@ -2852,3 +2852,201 @@ Open:
   scale and the zoom cam curve.
 - AE hunting between sensor steps at pinned gain: the meaning of register
   0x04 and the gain law, or the body's limit-gain statistic.
+
+### 20.17 Open aperture source and the AE step ladder (2026-12-23)
+
+Follows the two open items of 20.16.3 and 20.16.4. Static work used the
+av-cam 1.10 decompile, objdump and IDA 9.4 (Hex-Rays). Dynamic work used the
+QEMU gdbstub on a stock VM (hardware breakpoints and watchpoints; the
+av-cam virtual addresses equal the kernel map, so watchpoints on av-cam data
+work as is). Inner branch `eng-open-av-ae` from `sony-a5000-integ-20261222`
+at `6232b13`:
+
+| Commit | Change |
+|---|---|
+| `b625ddb` | a5k-lens: opt-in `open-av-05`, the zoom's open stop in the block 05 aperture descriptor |
+
+Binary `qemu-system-arm` SHA-256 `111c0680…16fd842979`. Runs D, E and F
+used `584ff7d9…a5a927cafc`, the same code before a comment-only change. Default behaviour is unchanged: the new bytes are
+written only with `open-av-05=on` and `zoom` (or `power-zoom`).
+
+#### 20.17.1 Where the open F-number comes from
+
+Memory diffs of a stock VM at 16, 35, 35.1 and 50 mm (P, `zoom=on`,
+`lens-id=32793`) found the open F × 100 (350, then 560 only at 50 mm) in a
+lens-state record. A write watchpoint on it stopped in `43788560` at
+`43789C6E`. The value is
+
+```
+F×100 = table(open Av)            table 43B4AAFA, via 437855A4 / 43785DC8
+        replaced by the wide F of block 08 if focal <= wide end
+        replaced by the tele F of block 08 if focal >= tele end (43A5F808)
+```
+
+The ends are the BCD bytes of block 08 (pl[20] wide, pl[21] tele; record
++0x542 / +0x544 = 350 / 560 next to the wide / tele / current focal words at
++0x568 / +0x56A / +0x566). That is the "equality with the tele end" of
+20.16.3. Exif MaxApertureValue is copied from the same chain (capture
+record +0x1184 from the engine context +0x2C38).
+
+The open Av comes from `436C63BC`. It switches on a mode word that the image
+initialises to 2 on this body (`436D750C` returns it, `436C7CA4` installs
+it). Modes 0 and 1 interpolate a 33-point zoom-indexed Av table
+(`436C6464`, `43A4B860`); in mode 2 `436C6464` returns 0 and `436C63BC`
+returns the u16 at pl[0..1] of the body's copy of block 08. That copy has
+two writers:
+
+- `436CE154`: the one memcpy from the lens record at lens start (block 08 is
+  requested only by the start state machine `436B8B10`, through `436B89EC`
+  in its states 0x15, 0x1E, 0x1F and the 0x2B confirmation);
+- `436CE848`: every frame, pl[0..1] = `43A4C254`(block 05 pl[44]) and
+  pl[2..3] = `43A4C254`(pl[52]), from the newest entry of the block 05 field
+  ring. Only when `436CE2A4` holds: lens drive type 5, protocol version above
+  3, and lens system 1. `43A4C254` is Av = 32 (v − 8) + 0x1000.
+
+Drive type 5 is set by `436B4864` for the adapter class: block 07 pl[0]
+class 2 with block 09 drive mode 1 (`436B7EF8`), or the block 0x2B
+confirmation with pl[1] & 3 = 1. A native lens gets type 4 (`436B7E5C`).
+The public captures have zero in block 05 pl[44..57] on all eight native
+lenses, and fill it on Viltrox and TECHART adapters.
+
+So on firmware 1.10 a native lens has no field that gives the open aperture
+between the zoom ends. The body uses the block 08 open Av sent at lens
+start, and the BCD wide and tele values at the two ends. The intermediate
+open stops are reachable only on the adapter class. Whether the real a5000
+shows F3.5 at 23 mm with the kit lens is not checked here (no device
+access); the code path says it does, for the open-aperture fields.
+
+#### 20.17.2 Model and runs
+
+`open-av-05=on` fills block 05 pl[44] = pl[46] = pl[51] = v, pl[48] = 0xA0
+and pl[52] = 0x50 (F22.6, the block 08 minimum), with
+v = 8 + floor((open Av − 0x1000) / 32) from `lens_av_open()` (20.16.3).
+The floor puts each knot on its 1/3-stop value: 23 mm v = 42, 35 mm v = 48.
+
+| Run | Fixture | Drive type | Engine open F × 100 at 23 / 35 mm | Exif MaxApertureValue, OSD |
+|---|---|---|---|---|
+| E | native: `zoom`, `lens-id=32793`, `open-av-05`, N = 4 | 4 | 350 / 350 | F3.5 at 23 and 35 mm (JPEG FNumber 3.5) |
+| D | adapter: `power-class=2`, `drive-mode=1`, + E's, N = 80 | 5 | 450 / 560 (block 08 copy `40 14` / `00 15`) | 16 mm 5.6, 29 mm 8.0, 35 and 50 mm 9.0 |
+| F | as D, N = 4 | 5 | 450 / 560 | 23 mm F7.1, 35 mm F9.0 (OSD and Exif) |
+
+- The native run confirms the static result: the bytes are ignored.
+- On the adapter class the engine's open F follows the published curve
+  (F4.5 at 23 mm, F5.6 at 35 mm). The OSD and Exif show 1.3 stops less light
+  (F7.1 and F9.0) at every focal length. `436CE848` also computes an Av
+  offset from a table (record +0x30 = 0x1A00 − 256 log2 x) and adapter
+  limits; this term is not modelled.
+- The adapter fixture also wrote the second JPEG of each release with
+  F1.1 and 1/4000 s, and SonyExposureTime "Bulb". It is a synthetic class
+  (boot/0029), not the kit lens, so its Exif is not a reference.
+
+`open-av-05` is therefore a diagnostic of the adapter path, not a fix for
+the kit lens. The kit-lens fixture keeps F3.5 between the ends, which is
+what the firmware's own code path gives.
+
+#### 20.17.3 Sensor gain register and register 0x04
+
+**Gain.** The per-frame register builder `436B0658` calls eight fillers and
+then the sender `436AFF98`. `436B0180` writes the gain: reg 0x36 =
+(v >> 2) & 0xFF and the low three bits of reg 0x37 = (v >> 10) & 7, from a
+u16 v in the sensor-control record. Bit 3 of reg 0x37 is kept, and it was
+set in every packet of these runs (0x37 = 0x09..0x0D). The 12-bit code the
+model reads is therefore 0x800 | h, with h the 11-bit gain. The model's
+4096 / (4096 − g) equals 2 × 2048 / (2048 − h) for every such code, which is
+the usual 11-bit law with a ×2 stage on bit 11 [H]. Both readings give the
+same gain for all observed codes, so the law is not the cause of the hunt.
+The upper limit seen is h = 0x5FF (8× in total).
+
+**Register 0x04.** In the hunt the body used only r06 = 276, 162 and 1 in a
+1-V exposure and r06 = 323 in a 2-V one. With the model's formula
+(0x02 + 1 − 0x04) × 562 − 0x06 lines these are 0.509, 0.712, 1.000, 1.425
+and 2.000 V: a half-stop ladder (1/60, 1/45, 1/30, 1/20, 1/15 s). Any
+offset in 0x04 or in the line unit would break the √2 ratios. This supports
+0x04 = whole V units skipped and 562 lines per V. The model is unchanged.
+
+#### 20.17.4 What the body does at the gain limit
+
+- **Debug variable table.** av-cam has a table of 16-byte entries
+  {name, size, 0, address} from `43EBF554` to `43EC0434` (239 entries).
+  It gives `us_AgcCont` at `43DBACCA`, `us_HardwareAgcCont` at `43DBD186`
+  and `AgcContStdBase` at `43DBACC8`.
+- **Sampled at N = 10, 4, 3 and 2 (run C).** AgcCont − HardwareAgcCont was
+  0x60 in every settled and hunting sample; only samples taken during a
+  change differed. AgcCont drops as the scene darkens (0xDDA at N = 10,
+  0xAEF at N = 4). In the hunt HardwareAgcCont toggled between 0x9A4..0x9B8
+  and 0xA83..0xA9E, about 250 units per half stop. StdBase rose with the
+  gain.
+- **No fine term in a modelled register.** Twenty samples of campig, aif,
+  idt, OPD, pyr and the second campig window during the N = 2 hunt varied
+  only in the double-buffer toggles and the OPD descriptor addresses.
+  Nothing followed AgcCont.
+- **OPD reader.** A read watchpoint on the centre cell's second sum (bus
+  `0x11D4A254`, physical alias `0x91D4A254`) stopped in a copy loop at
+  `4394AA08` that copies the result into two RAM buffers. The copy is read
+  by `4378FF48`, which divides each sum by the count, halves it and fills the
+  99-zone grid used by the metering.
+- **Latency 0.** With `x-exposure-latency=0` the cycle was 2 V × 3 packets,
+  1.425 V × 1, 1 V × 2–3, 1.425 V × 1, as in 20.16.4.
+
+Levels in run B (one VM, N stepped 10, 4, 2, 1 about 10 s apart; centre
+level of the `cxd_opd_live` trace):
+
+| N | Sensor exposure | Centre level | Against 25.6 | Result |
+|---|---|---|---|---|
+| 10 | 0.438 V, gain 2.6 | 25.9 | 0 | settled |
+| 4 | 0.509 V, gain 5.7 | 25.6 | 0 | settled |
+| 2 | 0.509 / 0.712 / 1 V, gain 8 | 14.3 / 19.9 / 28.0 | −0.85 / −0.36 / +0.13 EV | hunt |
+| 1 | 1 / 1.425 / 2 V, gain 8 | 14.0 / 20.0 / 28.0 | −0.87 / −0.36 / +0.13 EV | hunt, then below |
+| 1 | 2.9 V in a 4-V frame, gain 8 | 20.3 | −0.33 EV | settled |
+
+The level per unit of exposure halved twice in this run while N was
+constant: between the N = 1 hunt and the settled N = 1 state, and in the
+latency-0 repeat at N = 2, which gave the N = 1 numbers. A one-stop change
+of the iris transmission would do this; it was not traced.
+
+At the gain limit the body moves the live-view shutter only along the
+half-stop ladder and keeps the sensor gain at its limit. It accepted
+−0.33 EV in the 4-V frame, but left the +0.13 EV step and the −0.36 EV step
+of the ladder. The numbers fit a target that falls once the gain is at its
+limit, with a window that contains neither neighbouring step; they do not
+prove it. Neither the time law nor the gain law of the model is wrong for
+the codes seen, and no modelled register carries a term between the steps.
+The remaining candidates are an unmodelled front-end gain that the OPD
+sees, the iris step above, or a limit statistic of the body's metering. No
+model change was made. The AE decision code is not reached yet: the `b1_`
+names are trace descriptors (imaging/0009 §1.1), and the chain from
+`4378FF48` to the gain word of the sensor-control record was not followed.
+
+#### 20.17.5 Guarded CFW
+
+Run G used the new binary with the property off. The card was built from
+outer `HEAD` `1efda3e` with the SDK g++ 4.6 and `mkcard.py --no-usbx`: UI
+`a5kinproc.so` `d07c7f08…c4efc898`, resync `a5kresync.so` `b664de66…2d06e137`
+(as in 20.16.5), EMUNAND.KO MD5 `6b315e0f…`, BKRELOAD.KO `8a01c4ac…`,
+A5KSTORE `5b335a1a…`. Fixture: `-M ca-exposure-data=on`, `zoom`,
+`power-zoom`, `lens-id=32793`, `optics=on`.
+
+- The launcher returned 0, the guard reported `state=UP sub=-`, and the UI
+  logged "uicore UI running".
+- T, Shift+T and Shift+W drove the lens 16 → 26.5 → 50 → 16 mm. The guard
+  stayed `UP` after the zoom.
+- One release at 16 mm wrote two JPEGs, F6.3 1/160, MaxApertureValue 3.5,
+  ShutterCount 1 and 2, as in 20.16.5.
+- The NAND SHA-256 was `963a4099…1a6682b0` at pre-launch, guard-up, after
+  the zoom, at suspend and after quit, all identical.
+
+Evidence is in `packages/emulator/state/recovery/open-av-ae.766gfe/`:
+D, E, F (open-aperture runs: half-press sheets, JPEGs), C (`aevars1.txt`,
+`regsamp1.txt`), G (guarded session), and the probe scripts in `tools/`
+(`rsp.py` gdbstub client, `aevars.py`, `regsamp.py`). The NAND and card
+images, the qemu logs, the memory dumps of the diff runs and the ARW files
+were deleted.
+
+Open:
+- The adapter-class F offset of about 1.3 stops in the OSD and Exif with
+  `open-av-05` (the `436CE848` table term).
+- Whether a real a5000 with the kit lens reports F3.5 between the zoom ends
+  in Exif and the OSD (device check; the firmware path says yes).
+- The AE decision at the gain limit: the target and window once the gain is
+  pinned, the one-stop changes of level per exposure in run B, and whether
+  the OPD sees a front-end gain that the model lacks.
