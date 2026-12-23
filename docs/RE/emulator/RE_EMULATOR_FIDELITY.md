@@ -2418,3 +2418,169 @@ Open:
 Evidence is in `packages/emulator/state/recovery/exif-zoom.g1DYmT/`
 (runs A–H: crops, audits, traces, JPEGs). The NAND, card images, ARW
 files and screendumps were deleted.
+
+### 20.15 Power zoom for the kit lens (2026-12-23)
+
+Model commit `0d699a3` on local inner branch `eng-power-zoom`, on top of
+`sony-a5000-integ-20261222` (`6080f78`). Build:
+`packages/emulator/state/recovery/power-zoom.oMBM4u/src/build/qemu-system-arm`
+(SHA-256 `080527d091dba466…`). One new option, off by default:
+`-global a5k-lens.power-zoom=on`. It implies `zoom=on`, lens ID 0x8019,
+f/3.5 and 16 mm. The §20.14 gap "lever = digital zoom" is closed for
+this fixture.
+
+**What marks a power zoom lens (static, av-cam).** Block 08 byte 9
+(lensInfo +0x4D, the public notes' pl[8]) carries the zoom type in its
+low nibble. `0x436BAD48` turns it into a zoom status:
+
+| Condition | Status |
+|---|---|
+| no lens | 2 |
+| drive type (`0x436B4878`) not 4 or 5, or `0x436B4810()` < 2 | 3 |
+| low nibble 1 | 0 (power zoom, body drive) |
+| low nibble 2 | 1, decided further by `0x436BB6FC` |
+| otherwise: tele focal word (block 08 bytes 0x13..0x14) non-zero / zero | 2 / 3 |
+
+`0x4374E3D0` builds NID_LENS_ZOOM_INFO `0x206A` (handler
+`0x4375F58D`): bytes 8..11 are ZoomStatus, ZoomFromBody_Support,
+ZoomSpeedAdjustable_Support and SmoothMovieRec_Support, `0,0,0,0` for
+status 0. libObj `0x86E048` maps status 0/1/2 to
+PARAMID_LENS_ZOOM_STATUS `0x995C` = `0x422`/`0x423`/`0x424` (POWER,
+MANUAL, INVALID). The UI reads it as `@M00B` 155 / `0x403` = 0, which
+display/0016 row 16 already names as "power zoom lens". The §20.14
+fixture left the nibble at 0 with a tele focal word, so it fell into
+the zoom-without-body-drive case.
+
+**The drive command (static, then observed).** The lens must declare
+block 0x1E in the block 01 bitmap. The public SELP1650 bitmap does, and
+the SEL55210 bitmap does not. The body sends, after block 04 of each
+Info2 exchange:
+
+    1E | u16 target | u16 speed          (block table A = 5, B = 2)
+
+- Builder: `0x436BC528`, which queues the block through `0x43A4AAE8`
+  and marks it sent in the command table at `0x43EA84B0`.
+- Caller: `0x436BE8AC(target, speed)`, from the lever job at
+  `0x436D7284` once per V.
+- Target: 0xFFFF toward tele, 0 toward wide. Speed 0 means stop.
+- Speed: lower + (upper − lower) × level / 7. Upper is block 07
+  pl[19..20] (lensInfo +0x35), lower is pl[21..22] (+0x37). The public
+  notes read the same two words as the record-1E operand bounds. When
+  the lever struct's speed-type byte (+0x84) is set, the ratio of +0x88
+  and +0x8C is used instead. These are probably the fixed numerator and
+  denominator of message `0x40DD` (stored at +0x384..+0x38C) [H].
+- End check: before sending, `0x436BE8AC` compares the block 05 second
+  focal word (pl[26..27], at `0x43D71474` + 0x12) with the wide and
+  tele ends that come from the block 08 descriptors. At the end in the
+  lever's direction it sends nothing.
+
+The lever path from the UI:
+
+1. libObj ExeZoomDrive (`+0x3D312C`) sends MSGID_SYNC_ZOOM_DRIVE_CMD.
+   While the lever is held, it repeats about every 0.25 s.
+2. The converter `+0x86D5C0` packs it as av-cam message `0x4003`:
+   byte 8 is the direction, 9 the speed level, 10 the trigger.
+3. av-cam `0x43760010` stores these at `0x43D800B4` + 0x2B4, 0x2B8 and
+   0x2BC.
+4. `0x43709F4C` copies them into the lever struct `0x43D10478` through
+   the setters `0x436C3F00` (direction) and `0x436C3F5C` (speed).
+
+The zoom-assign message `0x40DC` (`+0x380`) with value 1 or 2 forces
+direction 0 and speed 0, so optical drive stops. It read 0 throughout.
+
+The body never marks a lens answer to 1E: the command table's "answered"
+setter `0x436BC58C` is called only for 0x1D and 0x1F. The model answers
+a stop with `1E 00` [H]. A run with `x-pz-ack=off` behaved the same.
+
+**Model.**
+
+| Field | Value |
+|---|---|
+| Block 08 byte 9 | `0x01` |
+| Block 01 bitmap | 0x1E added |
+| Block 07 speed bounds | upper `0x0100`, lower `0x0040` [H] |
+| Zoom position | 0..0x4000; drives block 06 +0x0C and pl[4..5] = position + 0x1000 (the relation in the Sony captures), and the focal length of blocks 05 / 0x28 (linear 16..50 mm [H], as in §20.14) |
+| Travel time, virtual clock | 1.6 s for the full range at the upper bound [H] |
+| `x-focal-length` | still writable at run time; the drive continues from the new position |
+
+At these bounds the slow T band (level 0) sends speed `0x40`, a 6.4 s
+full sweep. The fast band (Shift, level 1) sends `0x5B`, 4.5 s.
+
+**Stock results.** These are P mode runs with the §20 fixture flags
+and `power-zoom=on`.
+
+- **Live view (RAW+JPEG, run A).** Holding T sent `1E FFFF speed` in
+  every V and the release sent `1E 0000 0000`. The stock OSD showed the
+  power-zoom bar "W ▮▮ T" with the focal length (16, 19, 29, 33, 37,
+  50 mm). The lens stopped at 0x4000. At the tele end the body sent no
+  more 1E. W drove it back to 16 mm. No RAW+JPEG caution appeared.
+- **Files (run A).** Exif FocalLength was 16.0 / 39.5 / 50.0 mm. Sony
+  LensZoomPosition was 0 / 69 / 100 %. MaxApertureValue was 3.5 at
+  16 mm and 5.6 at 50 mm. LensType2 read "Sony E PZ 16-50mm F3.5-5.6
+  OSS".
+- **Fine JPEG + Digital Zoom (run F).** Settings were `01070013` and
+  `01070AA9` = 00 and `0107000B` = 05, written with `bk.elf w`, then
+  power lever off and reboot. A `bk.elf` write followed by a hard quit
+  does not persist.
+  - Optical first: at 50 mm the OSD showed "50mm" with the bar's
+    optical half full.
+  - Then Clear Image Zoom: "C ×1.2 … ×1.9", with an electronic segment
+    in the bar.
+  - W went back through C to optical and to 16 mm.
+
+  | Release | FocalLength | 35 mm | LensZoomPosition | DigitalZoomRatio |
+  |---|---|---|---|---|
+  | wide | 16.0 mm | 24 mm | 0 % | 1 |
+  | mid | 24.1 mm | 36 mm | 24 % | 1 |
+  | tele, lever just past the end | 50.0 mm | 75 mm | 100 % | 1.3125 |
+  | beyond tele | 50.0 mm | 75 mm | 100 % | 1.875 |
+
+  Digital enlargement started only at the optical end. The live view
+  showed F4.5 1/80 halfway through the zoom. The "D" range (above 2×)
+  was not reached in this run.
+- **Movie (run F).** Pressing R started REC. T during recording showed
+  "W ▮ T 19mm → 29mm" and drove the lens (`1E … 0000 0000` on release).
+  Live view is black while recording in this fixture.
+- **Default off (run H).** The §20.14 fixture (`zoom=on`, `lens-id`,
+  no `power-zoom`) still opened the "RAW+JPEG" caution on T and sent no
+  1E.
+
+**Guarded Card CFW (run G3).** The card was built from git HEAD
+`981c4db` with `mkcard.py` (UI `a5kinproc.so` `25eae504…`, resync
+`b664de66…`, no usbx). The fresh card first needs the stock "create
+image database" confirmation. The launcher returned 0, the guard was UP
+and "uicore UI running" was logged.
+
+- T, Shift+T and Shift+W under our UI drove the lens: 16 → 26.7 → 50 →
+  16 mm.
+- Our panel showed its W–T bar with the marker moving over the optical
+  half: the middle at 50 mm, as `0x10F` / 31 → 500 ‰. It also showed
+  the open aperture moving F3.5 → F5.6 on the exposure scale. The bar
+  hid when idle.
+- **CFW gap:** the panel has no focal-length readout. The stock OSD shows
+  "16mm … 50mm" next to the bar.
+- The NAND SHA-256 was `f06e1eff…` at pre-launch, guard-up, after the
+  zoom, at suspend and after quit, all identical.
+
+**Method note: the input backlog.** Several early runs looked as if the
+lever "latched" after an end: W or T seemed ignored for minutes. That
+was not firmware behaviour. HMP `sendkey` holds are queued and timed on
+the guest clock. Under `-icount shift=1` (and slower still with a TCG
+plugin) the guest clock runs well behind the host, so key holds issued
+seconds apart pile up. They then execute late and in order. The QEMU log
+file is also buffered. Read the lens state (`qom-get … x-focal-length`)
+and wait until it starts moving and settles before the next input.
+
+Open:
+- The real SELP1650 speed bounds (block 07 pl[19..22]), the travel time
+  and the cam curve.
+- The lens's real answer to 1E (B = 2), and the meaning of block 08
+  byte 9 nibble 2 and of the high nibble (Lens Information `0x2053`
+  byte 10).
+- The SmoothMovieRec and speed-adjustable bits (all 0 for status 0),
+  and the stock zoom-speed setting path through `0x40DD`.
+
+Evidence is in `packages/emulator/state/recovery/power-zoom.oMBM4u/`.
+Runs A (RAW+JPEG), E (no ack), F (Fine + Digital Zoom, Movie), G3
+(guarded CFW) and H (default off) have screen sheets, key logs, lens
+timelines and Exif audits. NAND and card images were deleted.
