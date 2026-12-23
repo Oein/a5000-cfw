@@ -1677,34 +1677,83 @@ static void aif_develop_params(AifDevelop *dv, bool tone)
 }
 
 /*
- * Develop one output pixel pair from the RGGB quad under it: R, the mean of
- * the two greens, B (no interpolation across quads [H]), the programmed white
- * balance and colour matrix, studio-range BT.601 Cb Y Cr Y, then the chroma
- * gain.  A neutral input gives the same luma as the grayscale model.
- * With the tone curve the matrix output stays in 12-bit counts above black
- * (the fixture's 6 counts per 8-bit step, 0..1530) and the curve maps it.
+ * One Bayer sample in the value domain: the ARW2 count above the fixture black
+ * pedestal, divided by the fixture's counts-per-step (6, or 1 when the tone
+ * curve keeps 12-bit counts).  Below black reads 0.
  */
-static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
-                             const uint8_t *odd, unsigned x, uint8_t *yc)
+static float aif_sv(const uint8_t *row, unsigned c, unsigned pedestal,
+                    float unit)
 {
-    const unsigned at[4] = {
-        aif_arw2_sample(even, x), aif_arw2_sample(even, x + 1),
-        aif_arw2_sample(odd, x), aif_arw2_sample(odd, x + 1),
-    };
-    float v[4], cam[3], rgb[3];
+    const unsigned s = aif_arw2_sample(row, c);
 
-    const float unit = dv->tone ? 1.0f : 6.0f;
-    const float top = dv->tone ? CURVE_FULL : 255.0f;
+    return s > pedestal ? (s - pedestal) / unit : 0.0f;
+}
 
-    for (int i = 0; i < 4; i++) {
-        v[i] = at[i] > dv->pedestal ? (at[i] - dv->pedestal) / unit : 0.0f;
+/*
+ * Per-pixel bilinear demosaic of the RGGB Bayer field (even rows R/G, odd rows
+ * G/B; absolute column/row parity, as the fixture encoder lays the samples down
+ * in aif_raw_still_frame()).  Output pixel (row rr, column c) carries one Bayer
+ * sample; the two missing colours are interpolated from the 3 x 3 neighbourhood
+ * (above / mid / below rows), the borders mirrored.  This replaces the earlier
+ * per-quad sampling (one R, one mean-G, one B per 2 x 2 block, flagged [H]),
+ * so developed luma is now per output pixel, not per quad.  Returns R, G, B in
+ * the value domain of aif_sv() (white balance, matrix and tone follow in
+ * aif_develop_rgb()).  A flat neighbourhood gives exactly the per-quad result,
+ * so neutral and interior-of-patch pixels are unchanged.
+ */
+static void aif_demosaic(const uint8_t *above, const uint8_t *mid,
+                         const uint8_t *below, unsigned c, unsigned cmax,
+                         bool row_odd, unsigned pedestal, float unit,
+                         float cam[3])
+{
+    const unsigned cl = c > 0 ? c - 1 : 1;
+    const unsigned cr = c < cmax ? c + 1 : cmax - 1;
+    const bool col_odd = c & 1u;
+    const float C  = aif_sv(mid, c, pedestal, unit);
+    const float L  = aif_sv(mid, cl, pedestal, unit);
+    const float Rr = aif_sv(mid, cr, pedestal, unit);
+    const float U  = aif_sv(above, c, pedestal, unit);
+    const float D  = aif_sv(below, c, pedestal, unit);
+    const float UL = aif_sv(above, cl, pedestal, unit);
+    const float UR = aif_sv(above, cr, pedestal, unit);
+    const float DL = aif_sv(below, cl, pedestal, unit);
+    const float DR = aif_sv(below, cr, pedestal, unit);
+
+    if (!row_odd && !col_odd) {             /* R site */
+        cam[0] = C;
+        cam[1] = (U + D + L + Rr) / 4;
+        cam[2] = (UL + UR + DL + DR) / 4;
+    } else if (row_odd && col_odd) {        /* B site */
+        cam[2] = C;
+        cam[1] = (U + D + L + Rr) / 4;
+        cam[0] = (UL + UR + DL + DR) / 4;
+    } else if (!row_odd && col_odd) {       /* Gr site: R left/right, B up/down */
+        cam[1] = C;
+        cam[0] = (L + Rr) / 2;
+        cam[2] = (U + D) / 2;
+    } else {                                /* Gb site: B left/right, R up/down */
+        cam[1] = C;
+        cam[2] = (L + Rr) / 2;
+        cam[0] = (U + D) / 2;
     }
-    cam[0] = v[0] * dv->gain[0];
-    cam[1] = (v[1] + v[2]) / 2 * dv->gain[1];
-    cam[2] = v[3] * dv->gain[2];
+}
+
+/*
+ * The develop chain of RE_SA_JPEG.md section 12/13, unchanged: white balance
+ * gain, the 3 x 3 colour matrix, and (with ccnr-atlas-tone) the tone curve.
+ * Input and output stay in the value domain / 8-bit (or 12-bit with the curve).
+ */
+static void aif_develop_rgb(const AifDevelop *dv, const float cam[3],
+                            float rgb[3])
+{
+    const float top = dv->tone ? CURVE_FULL : 255.0f;
+    const float c[3] = {
+        cam[0] * dv->gain[0], cam[1] * dv->gain[1], cam[2] * dv->gain[2],
+    };
+
     for (int r = 0; r < 3; r++) {
-        rgb[r] = dv->matrix[r][0] * cam[0] + dv->matrix[r][1] * cam[1] +
-                 dv->matrix[r][2] * cam[2];
+        rgb[r] = dv->matrix[r][0] * c[0] + dv->matrix[r][1] * c[1] +
+                 dv->matrix[r][2] * c[2];
         rgb[r] = CLAMP(rgb[r], 0.0f, top);
         if (dv->tone) {
             const unsigned i = MIN((unsigned)rgb[r], CURVE_FULL - 1u);
@@ -1712,15 +1761,31 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
                      (rgb[r] - i);
         }
     }
-    const float y = 16 + (65.481f * rgb[0] + 128.553f * rgb[1] +
-                          24.966f * rgb[2]) / 255;
-    const float cb = 128 + dv->chroma * (-37.797f * rgb[0] - 74.203f * rgb[1] +
-                                         112.0f * rgb[2]) / 255;
-    const float cr = 128 + dv->chroma * (112.0f * rgb[0] - 93.786f * rgb[1] -
-                                         18.214f * rgb[2]) / 255;
+}
+
+/*
+ * Pack one Cb Y Cr Y output pair: studio-range BT.601 with per-pixel luma (y0,
+ * y1 from the two developed pixels) and 4:2:0-style shared chroma (from their
+ * mean), scaled by the chroma gain.  A flat pair reproduces the per-quad bytes.
+ */
+static void aif_pack_ycbcr(const float rgb0[3], const float rgb1[3],
+                           float chroma, uint8_t *yc)
+{
+    const float y0 = 16 + (65.481f * rgb0[0] + 128.553f * rgb0[1] +
+                           24.966f * rgb0[2]) / 255;
+    const float y1 = 16 + (65.481f * rgb1[0] + 128.553f * rgb1[1] +
+                           24.966f * rgb1[2]) / 255;
+    const float mr = (rgb0[0] + rgb1[0]) / 2;
+    const float mg = (rgb0[1] + rgb1[1]) / 2;
+    const float mb = (rgb0[2] + rgb1[2]) / 2;
+    const float cb = 128 + chroma * (-37.797f * mr - 74.203f * mg +
+                                     112.0f * mb) / 255;
+    const float cr = 128 + chroma * (112.0f * mr - 93.786f * mg -
+                                     18.214f * mb) / 255;
     yc[0] = lrintf(CLAMP(cb, 16.0f, 240.0f));
-    yc[1] = yc[3] = lrintf(CLAMP(y, 16.0f, 235.0f));
+    yc[1] = lrintf(CLAMP(y0, 16.0f, 235.0f));
     yc[2] = lrintf(CLAMP(cr, 16.0f, 240.0f));
+    yc[3] = lrintf(CLAMP(y1, 16.0f, 235.0f));
 }
 
 /*
@@ -1730,8 +1795,9 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
  * multi-frame scene mode.  This model takes the luma from the RAW samples and
  * leaves the chroma neutral; development, distortion and colour are not
  * modelled, and the columns and rows of the crop are centred [H].
- * ccnr-atlas-colour=on develops colour instead (aif_develop_pair): white
- * balance and colour matrix from the unit-1 registers, RGGB quads;
+ * ccnr-atlas-colour=on develops colour instead: a per-pixel bilinear demosaic
+ * of the RGGB Bayer field (aif_demosaic), then white balance and the colour
+ * matrix from the unit-1 registers (aif_develop_rgb); luma is per output pixel.
  * ccnr-atlas-tone=on adds the programmed tone curve.
  */
 static void aif_ccnr_gray_atlas(AifState *s)
@@ -1815,24 +1881,42 @@ static void aif_ccnr_gray_atlas(AifState *s)
     if (s->ccnr_atlas_colour) {
         /* Frame row of output row 0; the RAW read starts at frame row 0. */
         const unsigned first = (raw_rows - rows) / 2;
+        const unsigned cmax = raw_visible - 1;   /* last Bayer column, mirrored */
         AifDevelop dv = { 0 };
-        unsigned quad = UINT_MAX;
 
         aif_develop_params(&dv, s->ccnr_atlas_tone);
         dv.pedestal = s->raw_black_reference ? s->raw_black_reference
                                              : AIF_RAW_PEDESTAL_LEGACY;
+        const float unit = dv.tone ? 1.0f : 6.0f;
+
+        /*
+         * A rolling three-row window over the ARW2 Bayer field (above / mid /
+         * below) feeds the per-pixel bilinear demosaic.  mid is the frame row
+         * of this output row; above/below are its vertical neighbours, mirrored
+         * at the top and bottom of the frame.
+         */
+        g_autofree uint8_t *win = g_malloc((size_t)raw_pitch * 3);
+        uint8_t *band[3] = { win, win + raw_pitch, win + 2 * raw_pitch };
         for (unsigned y = 0; y < rows; y++) {
-            const unsigned q = (first + y) & ~1u;
-            if (q != quad) {
-                quad = q;
+            const int rr = (int)first + (int)y;
+            for (int b = 0; b < 3; b++) {
+                const int r = CLAMP(rr - 1 + b, 0, (int)raw_rows - 1);
                 address_space_read(&address_space_memory, s->atlas_raw +
-                                   (uint64_t)q * raw_pitch,
-                                   MEMTXATTRS_UNSPECIFIED, raw, raw_pitch * 2);
+                                   (uint64_t)r * raw_pitch,
+                                   MEMTXATTRS_UNSPECIFIED, band[b], raw_pitch);
             }
+            const bool row_odd = rr & 1;
             for (unsigned x = 0; x + 1 < bytes / 2; x += 2) {
-                aif_develop_pair(&dv, raw, raw + raw_pitch,
-                                 MIN((left + x) & ~1u, raw_pitch - 2),
-                                 yc + 2 * x);
+                float cam0[3], cam1[3], rgb0[3], rgb1[3];
+                aif_demosaic(band[0], band[1], band[2],
+                             MIN(left + x, cmax), cmax, row_odd,
+                             dv.pedestal, unit, cam0);
+                aif_demosaic(band[0], band[1], band[2],
+                             MIN(left + x + 1, cmax), cmax, row_odd,
+                             dv.pedestal, unit, cam1);
+                aif_develop_rgb(&dv, cam0, rgb0);
+                aif_develop_rgb(&dv, cam1, rgb1);
+                aif_pack_ycbcr(rgb0, rgb1, dv.chroma, yc + 2 * x);
             }
             address_space_write(&address_space_memory,
                                 0x80000000ull + to + (uint64_t)y * pitch,
@@ -2156,8 +2240,8 @@ static void ccnr_still_collect(AifState *s, const uint8_t *pixels)
         s->still_prefix = MAX(s->still_prefix, x + width);
     }
     if (s->ccnr_atlas_colour) {
-        /* Packed Cb Y Cr Y from aif_develop_pair(), studio-range BT.601;
-         * the strips start on a pixel pair. */
+        /* Packed Cb Y Cr Y from aif_pack_ycbcr(), studio-range BT.601 with
+         * per-pixel luma; the strips start on a pixel pair. */
         if (!s->still_luma || s->still_components != 3) {
             g_free(s->still_luma);
             s->still_luma = g_malloc0(APL_STILL_WIDTH * APL_ROWS * 3);
