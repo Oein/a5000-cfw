@@ -2128,3 +2128,160 @@ stimulus magnitudes specify model inputs instead of a measured
 transfer curve for the physical sensor.
 
 Artifacts are in local `goal-emure-orientation/`.
+
+## 12. Native-path colour: still develop registers and an opt-in colour atlas
+
+On the native still path (`-M ccnr-gray=on`, `jpeg-pipeline=on`), the
+CamCore-to-RC atlas is written by the model from the scene RAW. Before this
+change it carried luma only, with neutral chroma, so every native-path JPEG
+was grayscale ([menu/0012](<../menu/0012. menu-fix-phase-and-acceptance.md#s28-single-jpeg-repeatability-on-the-current-overlay-2026-12-22>),
+§9 above). The atlas is packed `Cb Y Cr Y`. The colour is therefore already
+present when the frame leaves the CamCore develop stage. RC and the APL/SPICA
+strips copy it on to the encoder. The chroma for the JPEG comes from the
+unit-1 CamCore develop, not from a later SPICA stage [V: atlas format; H: no
+further colour stage after the atlas]. SPICA still models job completion
+only (§5).
+
+### 12.1 Develop registers programmed for a still [V]
+
+The method was a stock capture with the colour chart below as the RAW
+scene. The Daylight and Fluorescent traces ran on QEMU `6080f78`. The
+saturation and B/W traces ran on `3504a3a`, which changes only the atlas
+model. HMP `log unimp` was on from the full press until
+the file was saved, and the log kept every 32-bit write to
+`0xF30xxxxx`/`0xF31xxxxx`. All captures used P, Fine, 16:9 and Single
+drive, with the kit lens. The White Balance (Backup `0x01070019`) and
+Creative Style (`0x01070175`, saturation `0x01070187`) values were
+written with `bk.elf` in an earlier boot. The JPEG MakerNote confirmed
+each setting (tag `0x0115` for White Balance, `0xB020` for Creative
+Style, Exif `0xA409` for saturation). Backup White Balance values 01, 02, 03, 04 and 05 gave
+Auto, Daylight, Cloudy, Shade and Fluorescent. The value for
+Incandescent was not found. The develop words below were written once
+per still. Each write came after the RAW DMA and before the first
+atlas strip.
+
+| Unit-1 address | Content | Standard, Daylight | Fluorescent | Standard, saturation +3 | B/W |
+|---|---|---|---|---|---|
+| `0xF3111900/04/08` | White balance gain R, G, B, unsigned Q8 | `0x2CF/0x100/0x195` | `0x284/0x100/0x24C` | as Daylight | as Daylight |
+| `0xF3111400/0C` | `0x4000`/gain for R and B (Q14) | `0x16C9/0x2874` | `0x1970/0x1BDD` | as Daylight | as Daylight |
+| `0xF311550C…+0x2C` | 3 × 3 colour matrix, signed Q10, rows sum to `0x400` | `911 253 −140 / −44 1340 −272 / −25 −48 1097` | same | same | `732 292 0 / 0 1024 0 / 0 42 982` |
+| `0xF31156AC/B0/BC/C0` | four positive words | `84 99 83 86` | `88 102 71 77` | `116 136 114 118` | `0 0 0 0` |
+| `0xF31156A4/A8/B4/B8` | four negative words | `−64 −96 −44 −48` | `−80 −92 −34 −54` | unchanged | `−74` at `+0xA4`, others unchanged |
+| `0xF3115300…0x547C` | 96-entry 10-bit tone curve | Standard curve | same | same | different curve |
+
+* The same gain words are also copied into `0xF3114200/04` (packed),
+  `0xF3114400…` and `0xF3114900…`. Live view writes them to the unit-0
+  bank (`0xF3011900`, `0xF3011400`) on every develop pass.
+* Cloudy wrote `0x30F/0x100/0x172` and Shade `0x367/0x100/0x14C`. These
+  were read from the model's develop log line, not traced. Auto wrote
+  the Daylight gains. The live-view fixture is gray, so the AWB
+  result is neutral here.
+* Saturation +3 scales only the four positive words, by 1.37. B/W sets
+  them to zero and also sets `0xF31156D0` to 1. These words act as a
+  chroma gain. Which word applies to which hue is not decoded.
+* Tone curve: the step between entries roughly doubles at entries 32,
+  48, 64 and 80. This fits input segments of `s, 2s, 4s, 8s, 16s` and a
+  full scale of 512 `s`. The curve reaches 1023 at entry 87. Its input
+  scale relative to the RAW samples is not decoded [H].
+* The ARM-side WB formula in [imaging/0011 §9](<../imaging/0011. avcam-3a-spica-recovered-formulas.md>)
+  produces these gains. The table gives the hardware words that it
+  lands in.
+
+### 12.2 Model (`cxd90014-aif.ccnr-atlas-colour`, opt-in) [H]
+
+`-global cxd90014-aif.ccnr-atlas-colour=on` with `-M ccnr-gray=on` and an
+RGB PPM `raw-source` replaces the grayscale atlas in
+`aif_ccnr_gray_atlas()`:
+
+1. For each output pixel pair, read the RGGB quad under it from the
+   ARW2-packed RAW in DDR. `v = (sample − 128) / 6` reverses the fixture
+   mapping. The quad gives R, the mean of the two greens, and B. No
+   interpolation is done across quads.
+2. White balance: multiply each channel by `(g_c / g_G) / (d_c / d_G)`,
+   where `g` is read from `0xF3111900` and `d` is the Daylight
+   preset. The fixture convention is that a scene PPM is balanced for
+   Daylight. The develop output then equals the scene for Daylight.
+3. Apply the matrix read from `0xF311550C` and clamp to 0…255. If a row
+   does not sum to `0x200…0x800`, for example in an unprogrammed bank,
+   the identity matrix is used.
+4. Convert to studio-range BT.601 `Cb Y Cr Y`. Scale chroma by the sum of
+   the four positive `0xF31156A4` words divided by the Standard/Daylight
+   sum (352).
+5. `ccnr_still_collect()` converts the strips back to R, G, B, so the SA
+   HLE encodes a 3-component scene.
+
+The tone curve and the four negative chroma words are not applied.
+The B/W curve and contrast are therefore not rendered. Luma has the
+resolution of one Bayer quad (2 × 2). The ARW still holds the
+unbalanced fixture values, so an external RAW converter that applies
+the camera's Daylight gains does not reproduce the JPEG. With the
+option off, the code path and the pixels are unchanged.
+
+### 12.3 Results (QEMU `eng-spica-colour` `27c3e35`, binary `8021d36b…`)
+
+The scene was a 640 × 480 PPM with twelve 120 × 70 patches on gray 96.
+Live view used its gray conversion. The table gives the mean decoded RGB
+over the inner 60 % of each patch. Each JPEG was decoded strictly at
+5456 × 3064. Each patch maps to the JPEG through RAW column `8 + x` and
+row `296 + y`.
+
+| Patch | Scene | Auto | Daylight | Cloudy | Shade | Fluorescent | Daylight, saturation +3 | Daylight, B/W |
+|---|---|---|---|---|---|---|---|---|
+| red | 200, 40, 40 | 182, 33, 35 | 182, 33, 35 | 198, 34, 32 | 219, 34, 29 | 158, 32, 56 | 222, 16, 20 | 75, 75, 75 |
+| green | 40, 180, 40 | 74, 223, 35 | 74, 223, 35 | 79, 224, 31 | 83, 223, 26 | 72, 216, 56 | 44, 249, 0 | 135, 135, 135 |
+| blue | 40, 40, 200 | 18, 0, 210 | 18, 0, 210 | 23, 2, 191 | 31, 6, 172 | 1, 1, 245 | 13, 0, 255 | 57, 57, 57 |
+| gray | 128, 128, 128 | 128, 128, 128 | 128, 128, 128 | 140, 131, 114 | 154, 133, 104 | 109, 113, 187 | 128, 128, 128 | 128, 128, 128 |
+| cyan | 40, 180, 200 | 52, 180, 205 | 52, 180, 205 | 60, 186, 185 | 66, 190, 166 | 40, 155, 248 | 18, 195, 228 | 153, 153, 153 |
+| magenta | 200, 40, 200 | 162, 0, 207 | 162, 0, 207 | 177, 1, 187 | 203, 2, 168 | 127, 3, 247 | 196, 0, 255 | 92, 92, 92 |
+| yellow | 200, 190, 40 | 221, 230, 29 | 221, 230, 29 | 237, 230, 26 | 255, 229, 22 | 198, 224, 53 | 226, 236, 0 | 176, 176, 176 |
+| white | 220, 220, 220 | 220, 220, 220 | 220, 220, 220 | 240, 224, 199 | 255, 230, 176 | 186, 195, 254 | 220, 220, 220 | 220, 220, 220 |
+| orange | 220, 120, 30 | 221, 140, 22 | 221, 140, 22 | 238, 139, 19 | 255, 139, 16 | 197, 139, 42 | 249, 135, 2 | 132, 132, 132 |
+| skin | 200, 150, 120 | 199, 155, 116 | 199, 155, 116 | 215, 157, 107 | 238, 161, 93 | 172, 143, 174 | 212, 152, 100 | 157, 157, 157 |
+| sky | 90, 130, 210 | 83, 110, 217 | 83, 110, 217 | 94, 115, 196 | 105, 120, 175 | 63, 87, 249 | 71, 109, 254 | 130, 130, 130 |
+| dark | 40, 40, 40 | 40, 40, 40 | 40, 40, 40 | 44, 40, 37 | 49, 42, 32 | 34, 35, 56 | 40, 40, 40 | 40, 40, 40 |
+| WB words R/G/B | | `0x2CF/0x100/0x195` | `0x2CF/0x100/0x195` | `0x30F/0x100/0x172` | `0x367/0x100/0x14C` | `0x284/0x100/0x24C` | `0x2CF/0x100/0x195` | `0x2CF/0x100/0x195` |
+| chroma gain | | 1.000 | 1.000 | 0.991 | 0.991 | 0.960 | 1.375 | 0 |
+| decoded RGB hash | | `3460999c…` | `3460999c…` | `1588aa50…` | `4f9d0cdc…` | `4a286c1f…` | `184c3e00…` | `573efab5…` |
+
+* Daylight and Auto decode identically (RGB hash `3460999c…`). Every
+  neutral patch is exact. The saturated patches follow the scene and
+  show the effect of the matrix, for example red `200, 40, 40` →
+  `182, 33, 35`.
+* The presets move the image in the expected directions. Cloudy and
+  Shade warm it (gray 128 → `140, 131, 114` and `154, 133, 104`).
+  Fluorescent cools it (gray → `109, 113, 187`). Saturation +3 increases
+  chroma at unchanged neutrals. B/W gives R = G = B in every patch.
+* Every patch matched the formula in 12.2, computed from the logged
+  register words, within 3.1 levels (Fluorescent 2.6, B/W 0.8).
+* The default path (option off) on the same binary saved a main scan
+  byte-identical to the pre-change build (3,350,279 bytes). It decoded to
+  the same grayscale RGB hash (`83bc440d…`).
+* Guarded Card CFW: the launcher returned 0 with the guard UP. The
+  card launcher was pinned to the outer `ad94009` version. A press
+  under the CFW UI saved a Daylight JPEG with the same main scan
+  (458,783 bytes) and the same decoded RGB (`3460999c…`) as stock.
+  The NAND SHA-256 (`eff15748…`) was the same at guard-up, at lever
+  suspension and after quit. Both FAT copies agreed, the emuNAND and
+  overlay headers were intact, and the four seeded media files kept
+  their hashes.
+
+Evidence is in local `state/recovery/spica-colour.*/`. It holds the
+filtered write traces, the scripts and the decoded tables. The NAND
+and card images were deleted.
+
+### 12.4 References and open items
+
+The option is off by default, so no existing pixel reference changes.
+Making it the default would change every `jpeg-pipeline` reference. This
+includes the S28 wide and crop references of imaging/0017 §11–§12 and
+menu/0012 (`18d2427c…`), because a PGM fixture would then also be
+developed at quad resolution. Open items:
+
+* the input scale of the tone curve;
+* the per-hue meaning of the `0xF31156A4` words, including the four
+  that do not follow saturation;
+* Creative Style contrast and the B/W curve;
+* a full demosaic;
+* the Backup White Balance value for Incandescent;
+* AWB with a colour live-view fixture;
+* a balanced ARW for the same scene.
