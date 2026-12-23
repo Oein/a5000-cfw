@@ -2584,3 +2584,271 @@ Evidence is in `packages/emulator/state/recovery/power-zoom.oMBM4u/`.
 Runs A (RAW+JPEG), E (no ack), F (Fine + Digital Zoom, Movie), G3
 (guarded CFW) and H (default off) have screen sheets, key logs, lens
 timelines and Exif audits. NAND and card images were deleted.
+
+### 20.16 CaptureDataComm contents, kit-lens optics and low-light AE (2026-12-23)
+
+Static work on av-cam 1.10 used the full decompile and objdump. Ghidra and
+IDA were not reachable from this session. Public sources: the ExifTool Sony
+tables (Tag9050a, Tag9406), github weiziqian/E-mount-protocol-RE
+(`docs/optical_data.md`, `msg_0x05.md`, `msg_0x06.md`, `msg_0x28.md`) and the
+archived the-digital-picture.com SELP1650 review. Inner branch
+`eng-lens-optics` from `sony-a5000-integ-20261222` at `5be016b`:
+
+| Commit | Change |
+|---|---|
+| `ef527e9` | a5k-lens: published open-aperture curve; opt-in `optics` |
+| `0943287` | `ca-exposure-data` fills CaptureDataComm from the modelled state |
+| `e4c1e79` | trace events `cxd_p2s_reg`, `cxd_p2s_exposure`, `cxd_opd_live` |
+
+Binary `qemu-system-arm` SHA-256 `ece9f7f9970bc5f4…3ba77044`. The base
+build from `5be016b` was `b397def2…afa91908d`.
+
+#### 20.16.1 What the body reads from CaptureDataComm
+
+The CAIF handler stores the 0x608-byte payload pointer at ctx4968+0x30.
+The readers are:
+
+| Payload | Reader | Use |
+|---|---|---|
+| +0x10..0x13 | `0x43A6333E` | AF points 0x2020/0x2022. Read only when the lens-system word `0x43EA84A4` (`FUN_436BA680`) is 2. It is 1 for the native E-mount lens |
+| +0x17 bits 0..2, +0x18/+0x1A/+0x1C u16, +0x1E, +0x1F | `0x4380CF44` (capture job stage 6) | Copied to 0x43E7222A..C, 0x43E4DF72..76, 0x43E72230 and ctx+0x29F. `0x4380BDD0` moves them into the 0x60-byte EC record at 0x43DD9324 (+0x40..), which goes to `0x4380E9BC`, `0x4380F578` and `0x4380E82C`. This is exposure-control feedback for the next release. Its meaning is not known. Zero is accepted |
+| +0x20, 0x30 bytes | `0x43A91560` (thunk `0x43A859A0`) | MakerNote 0x9406 = `02` + these bytes. In ExifTool's Tag9406, byte 5 is battery temperature, bytes 6/8 are the grip and byte 7 is the battery level. It needs byte 0 = 1 or 2 and byte 2 = 2 or 3. The source is unknown |
+| +0x20, 0x4B0 bytes | `0x43A6377E` | MakerNote 0x940E. Only when the lens-system word is 2 |
+| +0x50, 0x100 bytes | `0x43A7D228` (offset getter `0x43A3DC2A`) | MakerNote 0x9050 bytes 0..0xFF verbatim. av-cam's own part starts at 0x9050+0x100 (`0x43A5FF6E`) |
+
+The micro's part of 0x9050 (ExifTool Tag9050a, ILCE-5000 offsets) is:
+0x20 Shutter int16u[3], 0x31 FlashStatus, 0x32 ShutterCount, 0x3A
+SonyExposureTime, 0x3C SonyFNumber, 0x3F ReleaseMode2, 0x4C ShutterCount2,
+0x51 SonyDateTime2 (binary yy mm dd hh mm ss, UTC), 0x67 ReleaseMode2 and
+0x7C InternalSerialNumber.
+
+CaptureSettingNotfy (cmd 1, 22 bytes, built by `0x4385E73C`) gives the
+model several of these:
+
+- Byte 7 is the engine shot type (engine+0x1C8). Its codes are the same
+  as ExifTool's ReleaseMode2: 0x13 continuous speed priority, 9 HDR with
+  byte 14 = frame 1..3, 0 normal.
+- Bytes 2..3 are Tv and bytes 4..5 are Av, in the setting units.
+- Byte 12 is the continuity class.
+- Byte 14 is the frame index.
+
+**Model (`-M ca-exposure-data=on`, still opt-in).**
+
+| 0x9050 | Source | Basis |
+|---|---|---|
+| 0x31 FlashStatus | 0x40 with `flash-prefire` (built-in class, the same bit as CaptureStartRes byte 1), +1 when the setting's fire bits 0x14 are set | [H] mapping |
+| 0x32, 0x4C ShutterCount(2) | exposures the micro ran in this session (step 2) | [H] the real count lives in the micro |
+| 0x3A SonyExposureTime | the setting's Tv (unchanged) | echo |
+| 0x3C SonyFNumber | `a5k_lens_av()`: the Av code the lens reports now. It falls back to the setting's Av | the lens answer, not the request |
+| 0x3F, 0x67 ReleaseMode2 | setting byte 7 | [V] same codes as the body's own ReleaseMode2 |
+| 0x51 SonyDateTime2 | `a5k_rtc_now()` at the release | micro clock, UTC |
+
+The shutter words (0x20), the serial (0x7C), the 0x9406 battery bytes and
+the +0x17..+0x1F EC feedback stay zero, because no source is known. Off,
+the payload is all zero as before.
+
+Result in stock P and M runs (C, D, E): ShutterCount and ShutterCount2
+counted 1..20 over 20 JPEGs. Each release wrote two JPEGs, one per exposure.
+ReleaseMode2 read "Continuous - Speed/Advance Priority" in all six places.
+SonyDateTime2 was the release time in UTC. FlashStatus was "No Flash
+present", because prefire was off. SonyFNumber followed the lens: 3.8 at
+16 mm (`0x13DB`), 4.0 at 18 mm, 4.5 at 23 mm, 5.0 at 28–29 mm and 5.7
+at 35–50 mm.
+
+ExifTool converts the lens code exactly. At 16 mm the lens code `0x13DB` is
+f/3.8, which the body shows as F3.5. The setting's F3.5 request `0x13BD` is
+f/3.7.
+
+#### 20.16.2 Kit-lens optical slots (block 05 / 06 / 0x28)
+
+The body's lens record (`0x436CF33C`, record 0x43D73BE8) takes the
+block 05 fields as follows:
+
+| Block 05 field | Record |
+|---|---|
+| field 0 | +0x1E0 |
+| field 1 bits | +0x1E8..0x1EA |
+| field 2 | +0x1EC..0x1F2 |
+| field 3 | +0x1F4/0x1F6/0x1F7 |
+| field 5: pl[30..31] | +0x1F8 |
+| field 5: slot A | +0x1FA..0x1FF |
+| field 5: slot B | +0x200..0x205 |
+| field 5: pl[44..52] | +0x206..0x20E |
+| field 0B: pl[77..80] | +0x20F..0x212 |
+| slot C | +0x213 |
+| slot D | +0x219 |
+| field 0E: pl[95] | +0x22B |
+| fields 0F, 10, 11 | +0x21F, +0x225, +0x228 |
+
+The Exif evidence from the earlier files fixes what the rows become. The
+public decoder of the A7 IV (12-bit outermost point, deltas subtracted
+inward, signed exponent nibble) reproduces the MakerNote exactly:
+
+| Row | MakerNote |
+|---|---|
+| slot A | VignettingCorrParams |
+| row 0x15 | DistortionCorrParams |
+| rows 0x16 / 0x17 | the two halves of ChromaticAberrationCorrParams |
+
+The SEL2870 template sends only row 0x17. That is why the first half of
+the CA parameters and all of the distortion parameters were zero before.
+
+**Model (`-global a5k-lens.optics=on`, default off).** It sends the public
+SELP1650 16 mm capture:
+
+- Block 05:
+  - slot A `a0 ea 70 49 1e 0f`;
+  - slot B alternating type 0 `14 0a e0 fe 18 04` and type 1 `e1 b9 12 a6 e1 f6`;
+  - slots C/D from a row table (0x13..0x17), chosen by the body's 2F request
+    in the Info1 frames and echoed two cycles later in pl[77..78]. Before any
+    request the lens sends `00 00` and then its own `13 14`;
+  - pl[80] from the 14-entry lookup on pl[78];
+  - pl[5] = 0x1E, pl[22] = 0x98, pl[28..29] = 0x0100 (0.25 m),
+    pl[30..31] = 0 and pl[95] = 0x11;
+  - the first focal word pl[24..25] = focal × 33/32 (165 at 16 mm [V];
+    the scale elsewhere [H]; the SEL55210 public values 552 @55 / 2032 @210
+    show that the ratio is not constant).
+- Block 06: pl[15..19] = `14 47 47 eb 08`, pl[24] = 0x27 and
+  pl[26..27] = 510.
+- Block 0x28: the distance fields and slots A/B (type 0).
+- Block 01 declares 2F.
+
+The focus fields stay the AF model's. Every focal length uses the 16 mm
+rows [H], because only those are public.
+
+Result (runs C, D, E, F; every JPEG at every focal length):
+
+| Tag | Value | Public decode |
+|---|---|---|
+| VignettingCorrParams | 0 64 256 640 1216 1920 3136 5120 7808 11072 14976 | 0 256 1216 3136 7808 14976 at the even points |
+| DistortionCorrParams | 80 −8 −144 −296 −504 −728 −1000 −1272 −1568 −1856 −2160 | 80 −144 −504 −1000 −1568 −2160 (row 0x15) |
+| ChromaticAberrationCorrParams | 96 16 −8 40 144 312 552 872 1224 1592 1944, then 1288 1384 1384 1288 1096 768 424 216 −32 −408 −1040 | rows 0x16 and 0x17 |
+
+So the body files all three requested rows (0x15, 0x16, 0x17) through the
+2F echo. The odd points are the body's own cubic interpolation.
+
+**The meanings that remain unknown** are pl[5], pl[22] bits 0–5, pl[95],
+block 06 pl[15..19], pl[24] and pl[26..27], slot B type 1, and the
+first-focal-word consumer. No reader of the first focal word was found:
+the decompile's function boundaries are unreliable around `0x436BF270`.
+Exif FocalLength followed the second word.
+
+#### 20.16.3 Open aperture between 16 and 50 mm
+
+The published review reads these 1/3-stop maximum apertures in the kit
+lens's Exif: 16–17 mm f/3.5, 18–22 mm f/4.0, 23–28 mm f/4.5, 29–34 mm
+f/5.0 and 35–50 mm f/5.6. The SELP1650 has no public intermediate Av code.
+
+`lens_av_open()` now goes through the knots 160 → `0x13DB`, 180 → `0x1401`,
+230 → `0x1456`, 290 → `0x14AB`, 350 → `0x1501` and 500 → `0x150B`. Between
+the knots it is log2 in the focal length. The knots are one code above
+each 1/3-stop grid value at the first focal length of its range [H: that
+the body floors the code to the grid]. The curve applies only with
+`zoom=on` or `power-zoom=on`. At the 16 mm default the code is unchanged.
+The zoom cam (focal → position) stays linear [H].
+
+**The body does not take its open F from this code.** In three sweeps the
+lens reported the curve, and SonyFNumber (micro) showed it:
+
+- C: P, `zoom=on`, qom-set;
+- D: M with F3.5, `power-zoom` and `lens-id`;
+- E: P, driven by the T lever through 1E.
+
+Even so, Exif FNumber, MaxApertureValue and the half-press OSD stayed F3.5
+at every focal length below the tele end. They read F5.6 only at exactly
+50.0 mm. Run F: 49.5 and 49.9 mm gave 3.5, and 50.0 gave 5.6.
+
+So the body uses the wide or tele value of the lens description and makes
+an equality test with the tele end. It ignores the block 05 Av words for
+this purpose. Block 05 pl[44..57] (the second aperture encoding) is zero on
+every native lens. The field that carries the intermediate open aperture on
+a real lens is not identified. The §20.15 "F4.5 halfway" was a program
+choice at metering 80, not the open aperture.
+
+The P program does see the light loss, because the iris transmission uses
+the reported code. Tv lengthened from 1/60 at 16 mm to 1/4 at 35 mm at the
+same scene.
+
+#### 20.16.4 Low-light AE
+
+Traces of the live loop (`cxd_p2s_exposure`, `cxd_opd_live`, stock P,
+`live-metering` N set at run time, `x-exposure-latency` 2 unless noted)
+showed the following:
+
+- **The sensor timing unit is one engine V (1/60 s).** Packets came every
+  33 ms with register 0x02 = 1 and every 67 ms with 0x02 = 3. The frame is
+  therefore (0x02 + 1) V. This corrects the "1/30 s units" of §20.12. The
+  exposure formula is unchanged, because it counts in units.
+- **The loop settles in many regimes.**
+
+  | N | Frame (0x02) | Integration | Gain | Result |
+  |---|---|---|---|---|
+  | 10 | 1 | 286 lines (0.51 V) | `0xD3E` | settled |
+  | 3 | 1 | full V | `0xDFF` | settled |
+  | 1 | 3 | 2.9 V | `0xDFF` | settled, OSD steady at 1.3 s |
+
+  The old "does not settle below 1/8 s" is wrong as a limit.
+- **It hunts when the needed exposure falls between two of the body's
+  sensor steps while the gain is pinned at `0xDFF`.**
+  - At N = 2 the body alternated 1 V and 2 V within a 2-V frame, with one
+    packet of 1.43 V between them. The centre level read 13.98 and 27.98.
+  - At N = 4 and N = 5 the body alternated 0.51 V and 1 V.
+  - The body never lowered the gain on the upper step.
+  - The half-cycle grew with the modelled latency: about 3, 5, 6, 9 and
+    12 packets for latency 0, 1, 2, 3 and 5. This is a delayed relay
+    between quantised exposures.
+  - The OPD levels (14–35) are far from the model's caps (16383 per cell,
+    second sum 0x1FFFF ≈ level 153), so the OPD range is not the cause.
+- No latency value removes it. The likely model gap is in the exposure the
+  model infers from the sensor registers (register 0x04 and the gain law are
+  inferred, §20.12), or in an OPD statistic the body uses once the gain is
+  at its limit. The AE source (`b1_AutoExpose_Req`) is still not reached
+  (imaging/0009 §1.1). Not fixed.
+
+#### 20.16.5 Default output and guarded CFW
+
+**Default off (runs H1/H2).** Base binary `5be016b` against the new one,
+default §20 fixture, 16 mm, P, N = 80, three releases (6 JPEGs) each. A
+full ExifTool dump (`-a -u -G1`) without the time, count and file lines
+gave this:
+
+- Four JPEGs were identical (289 tags).
+- The other two differed only in BrightnessValue (6.673 against 6.697) and
+  the MeterInfo rows. That is the live-loop state at the release time.
+  Releases are timed by host sleeps.
+- No lens, CaptureDataComm or exposure tag changed.
+
+**Guarded Card CFW (run G).** The card was built from outer `HEAD` `e6fe471` with the SDK
+g++ 4.6 and `mkcard.py --no-usbx`: UI `a5kinproc.so` `861cb476…`, resync
+`a5kresync.so` `b664de66…`, with EMUNAND.KO, BKRELOAD.KO and A5KSTORE MD5
+equal to run G3 of §20.15. The fixture was `zoom`, `power-zoom`,
+`lens-id=32793`, `optics=on` and `ca-exposure-data=on`.
+
+- The launcher returned 0. The guard reported `state=UP sub=-`, and the
+  UI logged "uicore UI running".
+- Under our UI, T, Shift+T and Shift+W drove the lens 16 → 26.6 → 50 →
+  16 mm. Our exposure scale showed F5.6 as the open end at 50 mm.
+- One release at 16 mm wrote two JPEGs (F6.3 1/160) with the same optical
+  parameters as the stock runs and ShutterCount 1 and 2.
+- The NAND SHA-256 was `ad5bad7a…62463c8b` at pre-launch, guard-up, after
+  the zoom, at suspend and after quit, all identical.
+
+Evidence is in `packages/emulator/state/recovery/lens-optics.GQRFwW/`:
+
+- C, D, E, F: focal sweeps, Exif audits and half-press sheets;
+- H1, H2: the default comparison;
+- G: the guarded session.
+
+The AE runs A and B were not kept, so their trace numbers are only in
+this section. The NAND images, card images, ARW files and qemu logs were
+deleted, and one JPEG is kept per run.
+
+Open:
+- The field that gives the body the open aperture between the zoom ends
+  (Exif FNumber and MaxApertureValue).
+- The CaptureDataComm sources for the shutter words, serial, battery
+  (0x9406) and the EC feedback bytes +0x17..+0x1F.
+- The SELP1650 rows at focal lengths other than 16 mm, the first-focal-word
+  scale and the zoom cam curve.
+- AE hunting between sensor steps at pinned gain: the meaning of register
+  0x04 and the gain law, or the body's limit-gain statistic.
