@@ -199,6 +199,15 @@ struct LensState {
     uint16_t lens_id;           /* property: block 07 lens ID (0 = none) */
     bool zoom;                  /* property: report the zoom (needs the fixture) */
     uint16_t zoom_fl;           /* x-focal-length: current focal length, mm x 10 */
+    bool power_zoom;            /* property: SELP1650 power zoom (block 1E) */
+    uint16_t pz_pos;            /* zoom position, 0 wide .. LENS_ZOOM_TELE */
+    uint16_t pz_fl_seen;        /* zoom_fl as last derived from pz_pos */
+    uint16_t pz_target;
+    uint16_t pz_speed;          /* 1E speed operand, 0 = stopped */
+    uint32_t pz_frac;           /* travel not yet applied, units x 2^16 */
+    int64_t pz_last;            /* virtual ns of the last travel step */
+    bool pz_ack;                /* "1E 00" ahead of the next block 06 */
+    bool pz_ack_on;             /* x-pz-ack: send "1E 00" at all */
     uint32_t poff_turn_us;      /* x-poff-turn-us: 0 = LENS_POFF_TURN_NS */
 };
 
@@ -446,6 +455,8 @@ static void lens_in(void *opaque, int n, int level)
             s->adapter_mode_confirmed = false;
             s->phase_field_requested = false;
             s->iris_av = 0;
+            s->pz_speed = 0;
+            s->pz_ack = false;
             s->reply_len = 0;
             s->reply_start = 0;
             timer_del(s->tail_t);
@@ -542,6 +553,34 @@ static void lens_in(void *opaque, int n, int level)
 #define LENS_FL_WIDE        160         /* mm x 10 */
 #define LENS_FL_TELE        500
 #define LENS_AV_OPEN_TELE   0x150b
+#define LENS_ZOOM_TELE      0x4000
+/*
+ * Power zoom (property "power-zoom", docs/RE/emulator/RE_EMULATOR_FIDELITY.md
+ * 20.15).  av-cam 1.10, static:
+ *  - PZ flag: block 08 byte 9 (lensInfo +0x4D, the public notes' pl[8]) low
+ *    nibble 1.  0x436BAD48 maps it to zoom status 0, which 0x4374E3D0 sends
+ *    in NID_LENS_ZOOM_INFO 0x206A byte 8; libObj turns that into
+ *    PARAMID_LENS_ZOOM_STATUS 0x422 and UI param 0x403 = 0 (power zoom).
+ *    Low nibble 0 with a non-zero tele focal word (block 08 bytes 0x13..0x14)
+ *    is status 1, a zoom without body drive (the earlier fixture).
+ *  - Drive: block 1E (A 5) = id | u16 target | u16 speed, built by
+ *    0x436BC528 from 0x436BE8AC <- 0x436D7284 (the lever job): target 0xFFFF
+ *    toward tele, 0 toward wide; speed 0 stops.  The speed is
+ *    lower + (upper - lower) x level / 7 with the bounds from block 07
+ *    pl[19..20] (upper) and pl[21..22] (lower), lensInfo +0x35 / +0x37 (the
+ *    public notes read the same bounds as the operand of record 1E).
+ *  - The capability bitmap must declare 0x1E (the public SELP1650 bitmap
+ *    does; the SEL55210's does not).
+ * The body repeats the 1E block in every Info2 exchange while the lever is
+ * held (every V, 16.7 ms in the emulator's live view) and sends 1E 0000 0000
+ * when it is released [observed].  The bounds and the travel time are [H]: no
+ * SELP1650 capture has them.  The travel is timed on the virtual clock: the
+ * whole range takes LENS_PZ_FULL_MS at the upper bound and four times as long
+ * at the lower one, which the T / W lever's slow band selects.
+ */
+#define LENS_PZ_SPEED_UPPER 0x0100
+#define LENS_PZ_SPEED_LOWER 0x0040
+#define LENS_PZ_FULL_MS     1600
 #define LENS_FOCUS_INF      0x3ee7      /* position limits, SEL2870 [V] */
 #define LENS_FOCUS_NEAR     0x5010
 #define LENS_STEP_UNIT      0x14
@@ -592,6 +631,10 @@ static bool lens_zooms(const LensState *s)
 
 static uint16_t lens_fl10(const LensState *s)
 {
+    if (lens_zooms(s) && s->power_zoom) {
+        return LENS_FL_WIDE + (s->pz_pos * (LENS_FL_TELE - LENS_FL_WIDE) +
+                               LENS_ZOOM_TELE / 2) / LENS_ZOOM_TELE;
+    }
     if (lens_zooms(s)) {
         return CLAMP(s->zoom_fl, LENS_FL_WIDE, LENS_FL_TELE);
     }
@@ -600,6 +643,9 @@ static uint16_t lens_fl10(const LensState *s)
 
 static uint16_t lens_zoom_pos(const LensState *s)
 {
+    if (s->power_zoom) {
+        return s->pz_pos;
+    }
     return (lens_fl10(s) - LENS_FL_WIDE) * 0x4000 /
            (LENS_FL_TELE - LENS_FL_WIDE);
 }
@@ -646,6 +692,10 @@ static void lens_fill_06(LensState *s, uint8_t *o)
     stw_le_p(o + 0x15, s->focus);
     if (lens_zooms(s)) {
         stw_le_p(o + 0x0c, lens_zoom_pos(s));
+    }
+    if (s->power_zoom) {
+        /* pl[4..5] = pl[11..12] + 0x1000 on the Sony captures [V] */
+        stw_le_p(o + 0x05, lens_zoom_pos(s) + 0x1000);
     }
     if (s->focus_rate) {
         o[0x02] = 0x02;                 /* 02 while driven [H] */
@@ -812,6 +862,73 @@ static void lens_focus_peak(LensState *s, const uint8_t *d)
     s->drive_ended = false;
 }
 
+/* x-focal-length written from the monitor: the zoom ring moved the group */
+static void lens_pz_follow(LensState *s)
+{
+    if (s->zoom_fl != s->pz_fl_seen) {
+        int fl = CLAMP(s->zoom_fl, LENS_FL_WIDE, LENS_FL_TELE);
+
+        s->pz_pos = (fl - LENS_FL_WIDE) * LENS_ZOOM_TELE /
+                    (LENS_FL_TELE - LENS_FL_WIDE);
+        s->pz_fl_seen = s->zoom_fl;
+    }
+}
+
+static void lens_pz_publish(LensState *s)
+{
+    s->zoom_fl = s->pz_fl_seen = lens_fl10(s);
+}
+
+/* 1E | u16 target | u16 speed (see LENS_PZ_SPEED_UPPER) */
+static void lens_zoom_drive(LensState *s, const uint8_t *d)
+{
+    uint16_t target = lduw_le_p(d + 1), speed = lduw_le_p(d + 3);
+
+    qemu_log_mask(LOG_UNIMP, "a5k-lens: t=%" PRId64 " ms zoom 1E target 0x%04x "
+                  "speed 0x%04x at 0x%04x\n",
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL), target, speed,
+                  s->pz_pos);
+    if (!s->pz_speed && speed) {
+        s->pz_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        s->pz_frac = 0;
+    }
+    s->pz_target = MIN(target, LENS_ZOOM_TELE);     /* 0xFFFF = tele end */
+    s->pz_speed = speed;
+    if (!speed || s->pz_pos == s->pz_target) {
+        s->pz_speed = 0;
+        s->pz_ack = s->pz_ack_on;       /* [H: the answer to a stop] */
+    }
+}
+
+/* One V of zoom travel; stops at the target or an end. */
+static void lens_zoom_step(LensState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t dt = MIN(now - s->pz_last, 100 * SCALE_MS);
+    uint64_t move;
+    int d;
+
+    if (!s->pz_speed) {
+        return;
+    }
+    s->pz_last = now;
+    /* units x 2^16 = speed / upper * range * dt / full time */
+    move = s->pz_frac + (uint64_t)s->pz_speed * LENS_ZOOM_TELE * 65536 /
+           LENS_PZ_SPEED_UPPER * MAX(dt, 0) / (LENS_PZ_FULL_MS * SCALE_MS);
+    s->pz_frac = move & 0xffff;
+    move >>= 16;
+    d = s->pz_target - s->pz_pos;
+    s->pz_pos += CLAMP(d, -(int64_t)move, (int64_t)move);
+    if (s->pz_pos == s->pz_target) {
+        s->pz_speed = 0;
+        s->pz_ack = s->pz_ack_on;       /* "1E 00" like 1D [H] */
+        qemu_log_mask(LOG_UNIMP, "a5k-lens: t=%" PRId64 " ms zoom stopped at "
+                      "0x%04x\n", qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL),
+                      s->pz_pos);
+    }
+    lens_pz_publish(s);
+}
+
 /* Focus blocks after block 04 in the Info2 frame. */
 static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
 {
@@ -822,7 +939,7 @@ static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
         if (!len || pos + len > n - 3) {
             break;
         }
-        if (id != 0x2f) {
+        if (id != 0x2f && id != 0x1e) {
             qemu_log_mask(LOG_UNIMP, "a5k-lens: t=%" PRId64 " ms focus block %02x "
                           "%02x %02x %02x %02x %02x %02x %02x %02x at 0x%04x\n",
                           qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL),
@@ -844,6 +961,11 @@ static void lens_focus_commands(LensState *s, const uint8_t *b, size_t n)
             break;
         case 0x22:
             lens_focus_peak(s, b + pos);
+            break;
+        case 0x1e:
+            if (s->power_zoom) {
+                lens_zoom_drive(s, b + pos);
+            }
             break;
         }
         if (id == 0x1c || id == 0x1d || id == 0x1f) {
@@ -882,6 +1004,9 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             /* The exposure-time lens snapshot uses the same focal units as 05. */
             o[1 + (0x28 - 1) / 8] |= 1 << ((0x28 - 1) % 8);
         }
+        if (s->power_zoom) {
+            o[1 + (0x1e - 1) / 8] |= 1 << ((0x1e - 1) % 8);
+        }
         if (s->autofocus) {
             static const uint8_t focus[] = { 0x1c, 0x1d, 0x1f, 0x22, 0x2f };
 
@@ -907,6 +1032,11 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             o[9] = 0xa0;
             stw_le_p(o + 10, s->lens_id);
         }
+        if (s->power_zoom) {
+            /* pl[19..20] upper, pl[21..22] lower zoom speed bound [H] */
+            stw_le_p(o + 20, LENS_PZ_SPEED_UPPER);
+            stw_le_p(o + 22, LENS_PZ_SPEED_LOWER);
+        }
         if (lens_adapter_fixture(s)) {
             stw_le_p(o + 3, 0x0108);
         }
@@ -923,6 +1053,9 @@ static size_t lens_put_block(LensState *s, uint8_t *o, uint8_t id)
             o[0x14] = 0x50;
             o[0x15] = 0x35;
             o[0x16] = 0x56;
+        }
+        if (s->power_zoom) {
+            o[0x09] = 0x01;     /* lensInfo +0x4D low nibble 1 = power zoom */
         }
         if (lens_adapter_fixture(s)) {
             o[0x0a] = 1;
@@ -1141,10 +1274,14 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
      * command is done [V capture SEL2870: 04 .. 1D FF FF 10 2C, later a
      * lens frame 1D 00 06 ..].
      */
-    if (s->autofocus) {
+    if (s->power_zoom) {
+        lens_pz_follow(s);
+    }
+    if (s->autofocus || s->power_zoom) {
         lens_focus_commands(s, b, n);
     }
     lens_focus_step(s);
+    lens_zoom_step(s);
     if (s->drive_status) {
         qemu_log_mask(LOG_UNIMP, "a5k-lens: focus 0x%04x status %d t=%" PRId64
                       " ms\n", s->focus, s->drive_status,
@@ -1166,6 +1303,11 @@ static void lens_sync(LensState *s, const uint8_t *b, size_t n)
         r[o++] = s->ack_id;
         r[o++] = 0x00;
         s->ack_id = 0;
+    }
+    if (s->pz_ack) {
+        r[o++] = 0x1e;
+        r[o++] = 0x00;
+        s->pz_ack = false;
     }
     o += lens_put_block(s, r + o, 0x06);
     o = lens_frame(r, o, 1, b[4] + 1);
@@ -1285,7 +1427,18 @@ static void lens_realize(DeviceState *dev, Error **errp)
 {
     LensState *s = A5K_LENS(dev);
 
+    if (s->power_zoom) {
+        /* the SELP1650 fixture that the drive needs */
+        s->zoom = true;
+        s->lens_id = s->lens_id ? s->lens_id : 0x8019;
+        s->aperture = s->aperture ? s->aperture : 350;
+        s->focal_length = s->focal_length ? s->focal_length : 16;
+    }
     s->zoom_fl = s->focal_length * 10;
+    s->pz_fl_seen = s->zoom_fl + 1;     /* lens_pz_follow takes it */
+    if (s->power_zoom) {
+        lens_pz_follow(s);
+    }
     if (s->mdma) {
         cxd90014_mdma_set_periph(s->mdma, LENS_UART_DR, LENS_NS_PER_BYTE,
                                  lens_rx_frame, lens_rx_pull, s);
@@ -1319,6 +1472,8 @@ static void lens_reset(DeviceState *dev)
     s->drive_ended = false;
     s->ack_id = 0;
     s->iris_av = 0;
+    s->pz_speed = 0;            /* the zoom group stays where it is */
+    s->pz_ack = false;
 }
 
 static void lens_init(Object *obj)
@@ -1365,6 +1520,10 @@ static const Property lens_props[] = {
     DEFINE_PROP_UINT16("lens-id", LensState, lens_id, 0),
     /* report the zoom position; the focal length moves with x-focal-length */
     DEFINE_PROP_BOOL("zoom", LensState, zoom, false),
+    /* power zoom drive (block 1E); implies zoom, lens-id 0x8019, f/3.5, 16 mm */
+    DEFINE_PROP_BOOL("power-zoom", LensState, power_zoom, false),
+    /* diagnostic: answer 1E with "1E 00" when the drive ends [H] */
+    DEFINE_PROP_BOOL("x-pz-ack", LensState, pz_ack_on, true),
     DEFINE_PROP_UINT32("x-poff-turn-us", LensState, poff_turn_us, 0),
 };
 
