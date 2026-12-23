@@ -150,6 +150,10 @@ struct AifState {
     char *sweep_source;
     char *raw_source;                /* still scene: 8-bit PGM or sensor RGB PPM */
     uint16_t raw_exposure_reference;
+    uint16_t raw_black_reference;    /* fixture black in the ARW2 packed domain
+                                      * (0 = legacy 128; 256 = camera-calibrated,
+                                      * puts true black at the SR2 BlackLevel of
+                                      * 512, RE_RAW_DEVELOP calibration) */
     uint16_t raw_pending_tv;         /* CA exposure end, waiting for IIF */
     uint16_t raw_active_tv;          /* IIF frame in progress */
     double raw_pending_flash;        /* main flash of the CA exposure */
@@ -1280,8 +1284,20 @@ static bool aif_raw_still_layout(AifState *s)
         dst >= 0x80000000 && dst + size <= 0xa0000000;
 }
 
+/*
+ * Fixture black pedestal in the ARW2 packed (11-bit) domain.  LibRaw unpacks
+ * the a5000 ARW2 stream at about 2x near black, so the legacy pedestal 128
+ * decodes to ~256 - half of the firmware-written BlackLevel of 512 (SR2SubIFD,
+ * the same value every real ILCE-5000 ARW reports).  raw-black-reference=256
+ * places a true-black scene at the real black level (512 after LibRaw) and
+ * matches the measured dark floor of three real captures (RE_RAW_DEVELOP
+ * calibration section).  The JPEG develop output is unchanged: the develop
+ * subtracts the same pedestal it was produced with.
+ */
+#define AIF_RAW_PEDESTAL_LEGACY 128
+
 static void aif_raw_sample_table(uint16_t table[256], uint16_t reference,
-                                 uint16_t tv, double flash)
+                                 uint16_t tv, double flash, unsigned pedestal)
 {
     /*
      * The PGM/PPM fixture models signal above the fixed black pedestal.
@@ -1292,7 +1308,7 @@ static void aif_raw_sample_table(uint16_t table[256], uint16_t reference,
                                          : 1.0) + flash;
 
     for (unsigned i = 0; i < 256; i++) {
-        double sample = 128 + (6 * i * gain + 0.5);
+        double sample = pedestal + (6 * i * gain + 0.5);
 
         table[i] = (uint16_t)MIN(sample, 2047.0);
     }
@@ -1310,7 +1326,9 @@ static void aif_raw_still_frame(AifState *s)
     }
 
     aif_raw_sample_table(samples_by_value, s->raw_exposure_reference,
-                         s->raw_active_tv, s->raw_active_flash);
+                         s->raw_active_tv, s->raw_active_flash,
+                         s->raw_black_reference ? s->raw_black_reference
+                                                : AIF_RAW_PEDESTAL_LEGACY);
     g_autofree uint8_t *image = g_malloc0(size);
     const unsigned components = s->scene_components;
     for (unsigned y = 0; y < height; y++) {
@@ -1506,12 +1524,13 @@ static unsigned aif_arw2_sample(const uint8_t *row, unsigned x)
     return sample;
 }
 
-/* Undo the fixture mapping of aif_raw_sample_table(): 128 + 6 x value. */
-static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x)
+/* Undo the fixture mapping of aif_raw_sample_table(): pedestal + 6 x value. */
+static unsigned aif_gray_scene_sample(const uint8_t *row, unsigned x,
+                                      unsigned pedestal)
 {
     const unsigned sample = aif_arw2_sample(row, x);
 
-    return sample > 128 ? MIN((sample - 128) / 6, 255u) : 0;
+    return sample > pedestal ? MIN((sample - pedestal) / 6, 255u) : 0;
 }
 
 /*
@@ -1567,6 +1586,7 @@ enum {
 typedef struct AifDevelop {
     float gain[3];              /* relative to the Daylight preset */
     float matrix[3][3];
+    unsigned pedestal;          /* fixture black, ARW2 packed domain */
     float chroma;               /* colour-difference gain, Standard = 1 */
     bool tone;                  /* curve[] valid and enabled */
     float curve[CURVE_FULL + 1];    /* 12-bit input -> 8-bit output */
@@ -1677,7 +1697,7 @@ static void aif_develop_pair(const AifDevelop *dv, const uint8_t *even,
     const float top = dv->tone ? CURVE_FULL : 255.0f;
 
     for (int i = 0; i < 4; i++) {
-        v[i] = at[i] > 128 ? (at[i] - 128) / unit : 0.0f;
+        v[i] = at[i] > dv->pedestal ? (at[i] - dv->pedestal) / unit : 0.0f;
     }
     cam[0] = v[0] * dv->gain[0];
     cam[1] = (v[1] + v[2]) / 2 * dv->gain[1];
@@ -1799,6 +1819,8 @@ static void aif_ccnr_gray_atlas(AifState *s)
         unsigned quad = UINT_MAX;
 
         aif_develop_params(&dv, s->ccnr_atlas_tone);
+        dv.pedestal = s->raw_black_reference ? s->raw_black_reference
+                                             : AIF_RAW_PEDESTAL_LEGACY;
         for (unsigned y = 0; y < rows; y++) {
             const unsigned q = (first + y) & ~1u;
             if (q != quad) {
@@ -1841,7 +1863,9 @@ static void aif_ccnr_gray_atlas(AifState *s)
                            MEMTXATTRS_UNSPECIFIED, raw, raw_pitch);
         for (unsigned x = 0; x < bytes / 2; x++) {
             const unsigned gray = aif_gray_scene_sample(raw,
-                MIN(left + x, raw_pitch - 1));
+                MIN(left + x, raw_pitch - 1),
+                s->raw_black_reference ? s->raw_black_reference
+                                       : AIF_RAW_PEDESTAL_LEGACY);
             yc[2 * x] = 128;
             yc[2 * x + 1] = 16 + (219 * gray + 127) / 255;
         }
@@ -2918,6 +2942,10 @@ static const Property aif_props[] = {
     DEFINE_PROP_STRING("raw-source", AifState, raw_source),
     DEFINE_PROP_UINT16("raw-exposure-reference", AifState,
                        raw_exposure_reference, 0),
+    /* fixture black in the ARW2 packed domain; 0 keeps the legacy 128, 256 is
+     * camera-calibrated so true black lands on BlackLevel 512 (RE_RAW_DEVELOP) */
+    DEFINE_PROP_UINT16("raw-black-reference", AifState,
+                       raw_black_reference, 0),
     DEFINE_PROP_BOOL("movie-layer", AifState, movie_layer, false), /* board */
     DEFINE_PROP_BOOL("yc-codec", AifState, yc_codec, false), /* board */
     DEFINE_PROP_INT32("lv-ch", AifState, lv_ch, -1),  /* set by the board */
