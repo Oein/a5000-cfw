@@ -2565,3 +2565,107 @@ and the §12/§13 develop constants reconciled against them; full detail in
   packed = 512 after LibRaw). It changes only the saved ARW's dark floor, not
   the developed JPEG (the develop subtracts the same pedestal), so §12/§13 JPEG
   references are unchanged with the option off.
+
+## 14. Native-path colour: per-pixel demosaic of the develop atlas (2026-12-23)
+
+The opt-in colour develop of §12/§13 sampled one RGGB quad per 2 × 2 block
+(`aif_develop_pair`: one R, the mean of the two greens, one B) and gave both
+pixels of an output pair the same luma, so developed luma was per quad — the
+`[H]` note of §12.2 and the "a full demosaic" open item of §12.4/§13.7. This
+section replaces that with a per-pixel bilinear demosaic of the RGGB Bayer
+field, under the same opt-in options (`ccnr-atlas-colour` / `-tone`); the
+default output is unchanged.
+
+### 14.1 What changed
+
+`cxd90014_aif.c`, colour branch of `aif_ccnr_gray_atlas()`:
+
+* **`aif_demosaic()`** — per output pixel (row, column) takes its own Bayer
+  sample and interpolates the two missing colours from the 3 × 3 neighbourhood
+  (standard bilinear demosaic: at an R or B site the opposite-colour value is
+  the mean of the four diagonal neighbours and green the mean of the four
+  orthogonal ones; at a green site the two chroma values are the means of the
+  horizontal and vertical pairs). Absolute column/row parity selects the site
+  (even row/even column = R), matching the fixture encoder `aif_raw_still_frame()`
+  ("even Bayer rows are R/G, odd rows are G/B"). Borders are mirrored.
+* **`aif_develop_rgb()`** — the WB gain → 3 × 3 matrix → tone-curve chain of
+  §12/§13, factored out unchanged.
+* **`aif_pack_ycbcr()`** — studio-range BT.601 with **per-pixel luma** (`y0`,
+  `y1` from the two developed pixels) and 4:2:2 shared chroma (from their mean,
+  scaled by the chroma gain). The atlas format `Cb Y Cr Y` already carries two
+  luma samples per pair; the old code wrote the same value to both.
+
+A per-output-row 3-row sliding window (above / mid / below) feeds the demosaic.
+`ccnr_still_collect()` already reconstructs RGB from the atlas with per-pixel
+luma (`in[2*i+1]`), so no change was needed there. The method is bilinear; a
+flat neighbourhood reproduces the per-quad bytes exactly, so neutral regions
+and flat patch interiors are bit-for-bit identical to the §12/§13 output — only
+pixels within ~1 px of an edge move.
+
+### 14.2 Verification (QEMU `eng-demosaic` on `3e400f9`, build `v10.1.0-26-gf1f0a04e-dirty`, SHA-256 `b0c1ad4d…`)
+
+Reused the chart scene, the seeded Daylight NAND (Fine, 16:9, Standard) and the
+`patches.py`/`jdec` harness of §12.3/§13.5 (shell 48371 / HMP 56371).
+
+* **Default byte-identical.** Options off: decoded JPEG RGB hash
+  `83bc440d5f1a01ae`, the established §12.3/§13.5 default reference. The
+  grayscale path is untouched.
+* **Patch table matches §13.5 exactly.** Daylight, `ccnr-atlas-colour=on`
+  `ccnr-atlas-tone=on`: the inner-60 % mean of all twelve patches equals the
+  §13.5 Daylight/Standard column to the printed level (0.0 difference over all
+  36 channels) — red 212/87/93, green 146/222/87, blue 54/0/220, gray
+  189/189/189, white 222/222/222, dark 100/100/100, … The flat patch interiors
+  are invariant, as predicted. The full-frame RGB hash moves to `af33060b…`
+  (from the §13.5 `8bbd223e…`): the only pixels that change are the patch
+  edges and the gray-96 background boundaries, which now demosaic per-pixel.
+  Neutral patches stay exactly neutral.
+* **Luma is now per-pixel.** A RAW-resolution (5504 × 3656, 1:1 with the Bayer
+  field) neutral fixture with a vertical sawtooth ramp of 3 counts/row was
+  developed on both the new binary and the per-quad baseline (the integ build
+  `f1f0a04`). Measuring the row-to-row luma step on a central band by RAW-row
+  parity (`respair.py`):
+
+  | build | within-quad step (even row→next) | across-quad step (odd row→next) | ratio |
+  |---|---|---|---|
+  | per-quad baseline | 0.500 | 6.077 | **0.082** |
+  | new per-pixel | 2.905 | 3.041 | **0.955** |
+
+  The baseline pairs output rows on even RAW rows (within-step ≈ 0, across-step
+  ≈ 2 × the ramp), i.e. luma at quad resolution; the new build gives every row
+  its own luma ≈ the scene's 3 counts/row (within ≈ across). The developed JPEG
+  is correspondingly larger (3.28 MB vs 2.16 MB) because the per-row detail
+  survives.
+* **Agrees with a real ARW through LibRaw.** One of the three supplied
+  ILCE-5000 ARWs (`_DSC4895`, a reference file on disk, developed with LibRaw
+  0.22 / rawpy 0.28, camera WB, linear) gives the same row-parity ratio ≈ 1
+  (central near-flat band 1.09; full frame, edges included, 1.03): a real
+  sensor developed by a bilinear demosaic carries per-pixel luma, which the new
+  model now reproduces and the per-quad model did not. (Derived numbers only;
+  the ARWs are Sony data kept in place.)
+
+### 14.3 Guarded Card CFW (brick-safety)
+
+A guarded Card CFW session (boot/0029) was built with the canonical
+`mkcard.py` after rebuilding `a5kresync.so`, `a5k_emunand.ko` and
+`a5k_bkreload.ko` with the g++ 4.6 SDK (`~/.cache/a5k-cross-precise`), carrying
+the new binary with both colour options on (Daylight). The launcher came up
+with the guard UP (`state=UP sub=-`), the guard was still UP before the lever,
+lever OFF reached suspended, and the emuNAND SHA-256
+(`a1759376…`) was **byte-identical at guard-up, at lever suspension and after
+quit**. The capture did not finish saving within the 240 s window under host
+load — the known host-load engine race (`RE_ENGINE_OOPS.md`), the same outcome
+as the §12.5/§13.8 companion colour/tone guarded run; the non-CFW Daylight
+capture on the same binary (§14.2) saved and decoded correctly. The per-pixel
+demosaic is host-side develop math and never touches the guarded NAND.
+
+### 14.4 References and open items
+
+Both colour options stay off by default (the default JPEG is byte-identical),
+so no existing reference changes. Turning on `ccnr-atlas-colour` now develops
+per-pixel; the patch table of §12.3/§13.5 is unchanged (flat interiors are
+invariant) but the full-frame colour-path hashes move at edges (§13.5 Daylight
+`8bbd223e…` → `af33060b…`). The "a full demosaic" open item of §12.4 and §13.7
+is now **done** (bilinear). Remaining open items are unchanged: a
+gradient-corrected (Malvar) demosaic if edge colour fidelity is ever needed,
+the per-sector `0xF31156A4` roles, the `0xF3115900` block, AWB from colour OPD
+zone ratios, and a camera-calibrated fixture scale.

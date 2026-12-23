@@ -990,3 +990,19 @@ the 12-patch chart scene and the `col/cap.sh` harness of §12.3/§13.5 were reus
 
 The `raw-black-reference` option is off by default, so every existing reference
 (default and the §12/§13 opt-in colour/tone references) is unchanged.
+
+### Per-pixel demosaic of the develop colour path (2026-12-23)
+
+The colour develop reconciled above sampled one RGGB quad per 2 x 2 block, so
+developed luma was per-quad. It is now a per-pixel bilinear demosaic of the
+RGGB Bayer field (full detail in `RE_SA_JPEG.md` section 14, QEMU `eng-demosaic`
+on `3e400f9`, build SHA-256 `b0c1ad4d...`). This is relevant to the real-ARW
+comparison here: a real ILCE-5000 ARW developed through LibRaw carries
+per-pixel luma (row-parity within/across-step ratio ~1.03 full-frame,
+`_DSC4895`), which the new model now reproduces (ratio 0.955 on a RAW-resolution
+ramp fixture) and the per-quad model did not (ratio 0.082). The develop
+white-balance/matrix constants and the `raw-black-reference` calibration are
+unchanged; the demosaic affects only the opt-in colour atlas (both options stay
+off by default, so every default and the §12/§13 colour references' flat-patch
+means are unchanged; only colour-path edge pixels move). Derived numbers only;
+the ARWs stay in place as reference files.
