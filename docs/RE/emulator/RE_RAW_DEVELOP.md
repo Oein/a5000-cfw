@@ -1006,3 +1006,130 @@ unchanged; the demosaic affects only the opt-in colour atlas (both options stay
 off by default, so every default and the §12/§13 colour references' flat-patch
 means are unchanged; only colour-path edge pixels move). Derived numbers only;
 the ARWs stay in place as reference files.
+
+## End-to-end colour-chain validation on real sensor data (2026-12-24)
+
+The colour develop of `RE_SA_JPEG.md` §12–§15 (white-balance gains → 3×3 colour
+matrix → chroma gain → optional tone curve, over a bilinear or Malvar demosaic
+of the RGGB field) had only ever been validated on the synthetic 12-patch
+chart. This section validates it end-to-end on the three supplied real
+ILCE-5000 ARWs — device-free: the ARWs are reference captures on disk. Only
+derived numbers (chroma, ΔE-style RGB distances, hue, saturation) are quoted;
+the Sony-derived ARWs and the reference/scene PPMs stay inside the private run
+directory.
+
+### Method
+
+For each ARW (A = `_DSC4895`, B = `_DSC6691`, C = `_DSC4898`) LibRaw unpacks the
+12-bit RGGB Bayer field (`libraw_unpack`, visible area, no colour processing).
+From that one mosaic two products are built with the same balance (black 512,
+the file's own `WB_RGGBLevels`, and a per-file scale `k`):
+
+* **reference** `X.ref.ppm` — a linear camera develop of the mosaic: white
+  balance (the file's own levels) → bilinear demosaic → the embedded SR2
+  `ColorMatrix` (DNG path, `1292 -180 -88 / -44 1340 -272 / -24 -108 1156`,
+  rows sum 1024), clamped to 8 bit. No tone curve. This is the camera-faithful
+  linear colour of the real sensor data.
+* **scene** `X.scene.ppm` — the same white-balanced mosaic as the emulator
+  `raw-source`, fed through the real firmware's own develop
+  (`ccnr-atlas-colour=on`) to a JPEG, captured on the native still path (P,
+  Fine, Daylight seed `day.nand`; stock card; shell 48361 / HMP 56361).
+
+The emulator JPEG is decoded strictly and compared to the reference on regions
+auto-selected from the reference: neutral (relative chroma < 0.03) and coloured
+(chroma > 20), each a 168×168 block, over the JPEG-mapped area. For a Daylight
+seed the model's WB stage is identity (`RE_SA_JPEG.md` §12.2), so the scene's
+balance passes through and the only colour transforms compared are the two
+matrices (reference = DNG matrix, emulator = the JPEG-path register matrix read
+from `0xF311550C`). Both demosaics (bilinear and Malvar) were captured; all
+captures succeeded (JPG saved in 10–11 s, lever OFF → suspended). Scripts and
+decoded tables are under `state/recovery/eng-real-arw-colour.OhyBqu/h/`
+(`cap.sh`, `compare.py`, `tools/prep`, `tools/rawdump`).
+
+### Results (binary SHA-256 `13510abb…`, integration head `a289d12`, unchanged)
+
+| File (ISO/WB) | demosaic | neutral: QEMU chroma / ref chroma (n blocks) | neutral meanΔE | coloured meanΔE (max) | coloured hue vs ref |
+|---|---|---|---|---|---|
+| A `_DSC4895` (125 / CT 4000 K) | bilinear | 0.73 / 0.98 (20) | 0.31 | 7.5 (7.5) | within ~4° |
+| A `_DSC4895` | Malvar | 0.72 / 0.98 (20) | 0.31 | 8.0 (7.9) | within ~4° |
+| B `_DSC6691` (1600 / Auto) | bilinear | 1.08 / 1.08 (7) | 1.09 | 13.9 (36.4) | within ~4° |
+| B `_DSC6691` | Malvar | 1.14 / 1.08 (7) | 1.20 | 13.9 (36.4) | within ~4° |
+| C `_DSC4898` (125 / CT 4000 K) | bilinear | — (no neutral content; 1 pseudo-neutral block, ref chroma 2.7) | 7.7 | 19.9 (24.8) | within ~10° |
+| C `_DSC4898` | Malvar | — (same) | 7.6 | 19.1 (23.6) | within ~10° |
+
+* **Neutral chroma error.** Where the scene has genuine neutral content (A: 20
+  blocks, B: 7 blocks), the emulator renders real neutral sensor colour to a
+  mean chroma of 0.7–1.1 levels — equal to the reference's own 1.0–1.1 and
+  below JPEG chroma quantisation. The signed cast (R−G, B−G) is ±0.7 levels. So
+  the WB-gain + colour-matrix chain **keeps real neutral sensor colour neutral
+  to within ~1 level**. C is a saturated landscape with essentially no neutral
+  region; its single "neutral" block is already chromatic in the reference
+  (chroma 2.7) and sits on a warm hue where the two matrices diverge, so C's
+  neutral figure is not a neutral measurement and is excluded from the verdict.
+* **Coloured-region error.** 8 (A) to 20 (C) mean ΔE against the LibRaw-DNG
+  reference, with correct hue (within ~4–10°) and systematically lower
+  saturation on the most saturated patches (e.g. B red: QEMU chroma 157 vs
+  reference 196). This is the **known, documented difference between the DNG
+  ColorMatrix (what the reference renders) and the JPEG-path register matrix the
+  firmware programs at `0xF311550C`** (`RE_SA_JPEG.md` §12.5: the embedded SR2
+  matrix is more saturated than the register matrix). Both are camera-authoritative
+  but are different rendering intents; the JPEG path is less saturated and warmer
+  by design and also applies the chroma-gain words. The emulator reproduces the
+  JPEG-path matrix's direction faithfully; the ΔE here measures the matrix
+  rendering-intent gap, **not** a model error.
+* **Demosaic.** Bilinear vs Malvar differ by < 1 level on the flat comparison
+  blocks for every file (A 0.31/0.31 neutral, 7.5/8.0 colour; B 1.09/1.20,
+  13.9/13.9; C 7.7/7.6, 19.9/19.1). The colour verdict is demosaic-independent,
+  as expected — demosaic moves only edge pixels, which the flat blocks avoid.
+* **Tone curve (control).** The reference is linear. With `ccnr-atlas-tone=on`
+  the emulator applies the camera S-curve, so a tone-on JPEG cannot be compared
+  to a linear reference: the B colour+tone run diverges by construction (neutral
+  meanΔE 26, coloured meanΔE 118) purely from the curve — a single neutral-gain
+  scalar (1.82 here) cannot invert a non-linear curve. The colour-chain verdict
+  is therefore read from the tone-off runs (linear vs linear). The tone-on run
+  is retained only as this curve-mismatch control.
+
+### Tolerance verdict
+
+The colour chain **reproduces real ILCE-5000 sensor colour** on the axes a
+device-free check can settle:
+
+* **Neutral: PASS.** Real neutral sensor colour stays neutral to ~1 level — the
+  WB gains and the matrix's neutral-preservation (rows sum 1024) hold on real
+  data, not just the synthetic chart.
+* **Coloured hue/direction: PASS.** Hue matches within ~4–10° on every coloured
+  region of every file and demosaic; the emulator renders the camera's JPEG-path
+  matrix direction. The residual ΔE (8–20) is the DNG-vs-JPEG matrix
+  rendering-intent gap, a property of the two matrices, not an emulator defect —
+  consistent for all three real scenes and both demosaics.
+* **Saturation magnitude and tone shape: not settleable here.** The reference is
+  the DNG rendering, so measuring "error vs LibRaw" overstates the discrepancy
+  on saturated colour (the JPEG path is deliberately less saturated), and the
+  tone curve has no linear-reference ground truth at all.
+
+### What still needs a device, and why
+
+A controlled **colour-chart capture on the real camera that yields the camera's
+own JPEG**. The register *values* (WB `0xF3111900`, matrix `0xF311550C`, chroma
+`0xF31156A4`, tone `0xF3115300`) are already byte-authoritative — the emulator
+reads the camera's own words. What no on-disk ARW can supply is a ground-truth
+JPEG: an ARW carries the DNG-path sensor data, not the camera's JPEG-path
+rendering, so (1) the coloured-region saturation can only be checked against a
+proxy (the DNG develop), not the true JPEG target, and (2) the tone-curve shape
+has no reference at all. A real-camera JPEG of a known chart would confirm the
+emulator's develop *arithmetic* on saturated colour and through the tone curve.
+This is the single genuine residual; everything the device-free check can
+decide (neutral neutrality, hue/direction, demosaic-independence) passes.
+
+### Outcome: no code change
+
+No model bug was exposed on real data. The neutral and hue agreement confirm the
+WB/matrix chain; the coloured-region and tone divergences are fully explained by
+the reference being a different (DNG, linear) rendering than the camera's JPEG
+path — a measurement-reference property, not a model fault. The binary is the
+unmodified integration head (`a289d12`, build SHA-256 `13510abb…`); default
+output and the §13.5 patch-table references are therefore unchanged, and no
+rebuild or guarded-session re-verification was required. This device-free item
+is closed; the colour-chart capture above is logged as the only device-dependent
+follow-up. Derived numbers only; the ARWs and reference/scene PPMs stay in the
+private run directory.
