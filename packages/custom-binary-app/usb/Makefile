@@ -3,6 +3,13 @@
 #   docker run --rm -v "$PWD/packages/custom-binary-app":/work a5k-cross make -C /work/usb
 # Deploy (RAM only): copy a5kusbx.so to /android/a5k/, then
 #   a5kinject $(pidof im.elf) /android/a5k/a5kusbx.so c37cc
+#
+# !!! The camera's glibc is 2.11.2. Do NOT run a bare `make` here with a modern
+# host /usr/bin/arm-linux-gnueabi-gcc: its output needs GLIBC_2.34/2.38 symbols
+# the camera cannot resolve, so dlopen() returns NULL and the plug-in never
+# loads (verified in the emulator 2026-12-24). When Docker is absent, build with
+# the GCC 4.6 precise toolchain through ./build-precise.sh, which sets the
+# sysroot and verifies the output references GLIBC_2.4 only.
 CROSS   ?= arm-linux-gnueabi-
 CC      := $(CROSS)gcc
 CFLAGS  := -std=gnu99 -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -fno-stack-protector \
