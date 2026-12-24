@@ -3189,3 +3189,110 @@ Open:
   DCV `job_YC_SetParam` → SA write.
 - A real-device check of low-light P-mode AE stability at the in-between
   brightnesses (N = 2/4/5 equivalents).
+
+### 20.19 Power-zoom fields decoded device-free: block 07 bounds, 0x40DD, digital zoom, the 1E reply, the cam curve (2026-12-24)
+
+Static follow-up to the five open items of §20.15, done entirely on
+av-cam (lens2 IDB, base `0x43541000`) with no device access. The result
+is documentation: every number the §20.15 model would need beyond what it
+already has is held by the lens or decided in the UI layer that runs
+inside the guest, not by anything the body firmware statically stores. No
+model change was made; the default stays byte-identical and no inner
+worktree or commit was created (see "Decision" below).
+
+**Speed computation — block 07 pl[19..22].** The lever tick
+`0x436D7284` builds the 1E speed word exactly as §20.15 hypothesised:
+
+- lever-struct direction byte (+0): 1 = tele (target `0xFFFF`), 2 = wide
+  (target 0), 0 = stop;
+- it reads a descriptor whose u16 LE at `+0x35` (block 07 pl[19..20]) is
+  the **upper** bound and the u16 LE at `+0x37` (pl[21..22]) the
+  **lower** bound;
+- `speed = lower + (upper − lower) × level / 7`, where `level` = lever
+  struct byte `+1` (0..7) and `/7` is an unsigned round-division
+  (`0x4355C620`, a plain `a/b` with a div-by-zero trap);
+- the word leaves through `0x436BC528` as `1E | target.lo target.hi |
+  speed.lo speed.hi` (A = 5), confirming the 5-byte A block and LE order.
+
+DEVICE-FREE DECODED: the encoding (two u16 LE at +0x35 / +0x37), the
+semantics (max / min of the raw 1E speed word) and the units (the word is
+the 1E operand itself, interpolated linearly by the lever level).
+RESIDUAL — NEEDS LENS: the actual numeric upper/lower values. They arrive
+only in the lens's block-07 UART reply; av-cam holds no default and no
+fallback (if the lens reports 0/0 the speed is 0 and the zoom never
+moves), so the §20.15 placeholders `0x0100` / `0x0040` stay a guess that
+only a live SELP1650 block 07 can fix.
+
+**0x40DD zoom-speed override.** Dispatch table `0x43EB06B0` holds
+`{0x40DD, 0x43760FE4, 0}` (12-byte stride). Handler `0x43760FE4` parses
+the av-cam message as: byte 8 = select, bytes 9..12 = numerator (u32 LE),
+bytes 13..16 = denominator (u32 LE), stored at the lever block `+0x384 /
++0x388 / +0x38C`. When the lever struct's speed-type byte `+0x84` is
+non-zero the tick uses `speed = lower + (upper − lower) × num/den` (via
+`+0x88 / +0x8C`) in place of the `level/7` lever fraction. So 0x40DD is a
+rational override that picks any point between the block-07 bounds. The
+companion `0x40DC` (handler `0x43760FD0`, `{0x40DC, 0x43760FD0, 0}`)
+stores a single byte that, per §20.15, forces direction/speed 0 = optical
+stop. This upgrades §20.15's `[H]` to confirmed at the payload level.
+DEVICE-FREE DECODED: payload layout, storage offsets and the effect on
+the 1E speed word. RESIDUAL (not a lens): which menu item emits 0x40DD and
+with what num/den — that choice is in the UI layer (libObj / viewUnified2),
+decodable but in another binary; it needs no lens.
+
+**Digital zoom — "D range above 2×".** av-cam carries the digital
+enlargement as a rational — `recInfo/camInfo.digitalZoomRatioNumerator`
+and `…Denominator` with a validity flag (loggers `0x435EAB4C`,
+`0x435EB600`) — and applies it as the imaging crop. It imposes no 2× / 4×
+clamp of its own; the ratio arrives already clamped. The step table and
+the Clear-Image (C) vs Digital (D) vs Smart-Zoom boundary are decided in
+the UI binary before the ratio is sent. That logic is entirely body-side
+and runs inside the guest, so the emulator already reproduces it faithfully
+whenever real firmware runs (§20.15 run F observed C ×1.2…×1.9 then D,
+Exif DigitalZoomRatio 1 → 1.3125 = 21/16 → 1.875 = 30/16 live).
+DEVICE-FREE DECODED: the av-cam ratio plumbing and that the clamp is
+upstream of av-cam. RESIDUAL (not a lens): the exact step list above 2×
+and the C/D/Smart boundary table — device-free in principle but resident
+in `viewUnified2.so` / libObj; this session's viewUnified2 IDB failed to
+initialise (IDA "init as library" error 4) so the table was not dumped. It
+needs no lens and does not touch the lens model.
+
+**The 1E reply.** The command table's "answered" setter `0x436BC58C` is
+reached only with 29 (0x1D) and 31 (0x1F) — callers `0x436BD258`,
+`0x436BDAEC`, `0x436BE308`; it is never called with 30 (0x1E). So the body
+never registers or parses a lens answer to the zoom-drive command. The
+lens still returns the block table B = 2 block for 0x1E, but the body
+consumes nothing from it — it tracks the zoom through the focal/position
+words of blocks 05 / 06 / 0x28 (the `0x436BE8AC` end-check reads the
+block-05 second focal word), not through a 1E reply. DEVICE-FREE DECODED:
+the body side of the exchange — the 1E answer is structurally a 2-byte
+block that is received and discarded, so the §20.15 model's `1E 00` stop
+reply is already as faithful as the body requires. RESIDUAL — NEEDS LENS:
+the real 2-byte value, but it is immaterial because no body code reads it.
+
+**Cam curve and travel time.** av-cam holds NO SELP1650 focal↔position
+cam-curve table and NO zoom travel-time or zoom-timeout constant: no such
+string, table or timer was found, §20.16.2 already recorded "no reader of
+the first focal word", and Exif FocalLength follows the lens's reported
+second focal word pl[26..27]. The body streams 1E every V and stops when
+the lens-reported focal/position word reaches the block-08 wide/tele end;
+there is no body-side clock for the sweep. DEVICE-FREE DECODED (negative
+result): the curve and the travel time are simply not in the firmware.
+RESIDUAL — NEEDS LENS: both are physical properties of the SELP1650
+(optics + encoder + motor), reported or observed only over the live UART;
+the §20.15 "linear 16..50 mm" and the "1.6 s / 6.4 s / 4.5 s" sweep times
+remain model choices that only a physical lens can replace.
+
+**Decision: no model change.** Every residual above is lens-side, or
+UI-side running in the guest; nothing the body firmware statically holds
+contradicts or can tighten the §20.15 model, and the one formula the model
+implements (`level/7`) is now confirmed exact. Per the task rule, a decode
+that yields only documentation makes no code change: the emulator
+power-zoom model, the QEMU overlay and the default output are untouched and
+byte-identical; no `eng-zoom-fields` worktree, build or commit was
+created.
+
+Evidence (this session, device-free): IDA Hex-Rays decompiles of
+`0x436D7284`, `0x436BE8AC`, `0x436BC528`, `0x43760FE4` / `0x43760FD0`,
+`0x436BC58C` (+ its three callers), `0x4355C620` / `0x4355C3A8`, and the
+dispatch table dump at `0x43EB06B0`, all on the lens2 av-cam IDB. No
+emulator run was needed because no model changed.
