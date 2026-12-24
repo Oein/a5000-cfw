@@ -3296,3 +3296,174 @@ Evidence (this session, device-free): IDA Hex-Rays decompiles of
 `0x436BC58C` (+ its three callers), `0x4355C620` / `0x4355C3A8`, and the
 dispatch table dump at `0x43EB06B0`, all on the lens2 av-cam IDB. No
 emulator run was needed because no model changed.
+
+### 20.20 CaptureDataComm fields and SELP1650 optics decoded device-free: shutter/serial/battery passthrough, the EC feedback sink, the 16 mm-only rows, the focal-word scales (2026-12-24)
+
+Static follow-up to the CaptureDataComm and SELP1650 open items of §20.16
+(the "shutter words, serial, battery 0x9406, EC feedback +0x17..+0x1F" and
+"optical rows beyond 16 mm, the first-focal-word scale" lines), done
+entirely on av-cam (base `0x43541000`) with no device access. Earlier
+passes marked these "needs a device" without first checking whether the
+body firmware's field **encoding, offsets and scales**, and any
+**on-firmware optical table**, are statically decodable. They are. The
+result is that the *layout* of every field is now decoded device-free, and
+each *residual* is pinned to its true source — the micro co-processor
+(shutter/serial/battery), the live lens (optical rows), or nothing at all
+(the EC feedback has no observable output). No model change was made; the
+default stays byte-identical, and no inner worktree, build or commit was
+created (see "Decision").
+
+Public references used (device-free, fair): the ExifTool Sony tag tables
+(Tag9050a, Tag9406) at exiftool.org and the SELP1650 / E-mount protocol
+notes already cited in §20.16. The working IDB was a copy of the lv2
+pristine av-cam IDB; the `emu\boot_avcam.bin.i64` database is corrupt this
+session (IDA "Database initialization failed with error 4" — "Database is
+empty"), the same class of failure §20.19 hit on the viewUnified2 IDB.
+
+#### 20.20.1 CaptureDataComm is a verbatim micro passthrough (shutter, serial, battery)
+
+The three MakerNote sinks that draw from the 0x608-byte CaptureDataComm
+payload (stored at ctx+0x30, §20.16.1) are now decompiled in full, and
+each is a byte copy with **no transform** on the body side:
+
+| Sink | av-cam reader | Source in payload | Decoded getter(s) |
+|---|---|---|---|
+| MakerNote 0x9050 bytes 0..0xFF | `0x43A7D228` | `payload + 0x50`, 256 bytes | offset `0x43A3DC2A` → `0x50` |
+| MakerNote 0x9406 | `0x43A91560` (thunk `0x43A859A0`) | fixed byte `0x02`, then `payload + 0x20`, `0x30` bytes | offset `0x43A3DC22` → `0x20`, length `0x43A3DC26` → `0x30` |
+| av-cam's own 0x9050 part | — | begins at `0x9050 + 0x100` | `0x43A5FF6E` returns base `+ 0x100` |
+
+So `0x43A91560` writes `dest[0] = 2` then `memcpy(dest+1, payload+0x20,
+0x30)`, gated by the Sony record selector (`0x9406` present when the
+micro's record-format bytes match, i.e. ExifTool Tag9406 byte 0 = 1/2 and
+byte 2 = 2/3 — both set by the micro, not av-cam). `0x43A7D228` is a plain
+`memcpy(0x9050, payload+0x50, 256)`. av-cam's own writes start only at
+`0x9050+0x100`. The micro's region `0x9050[0x00..0xFF]` — which holds the
+shutter words (0x20), serial (0x7C), SonyExposureTime/FNumber,
+ShutterCount, ReleaseMode2 and SonyDateTime2 — is therefore **never
+written by av-cam**; the body relays it verbatim from the micro.
+
+Per-field decode:
+
+- **(a) Shutter words** — ExifTool Tag9050a **ShutterType**, offset 0x20,
+  `int16u[3]`; `0 0 0` prints "Silent / Electronic". In the payload they
+  sit at `payload + 0x50 + 0x20 = payload + 0x70`.
+  DEVICE-FREE DECODED: the offset (`payload+0x70`) and the encoding (three
+  `int16u`, public). RESIDUAL — NEEDS DEVICE: the real non-zero words. The
+  a5000 has only a mechanical shutter (no silent/electronic mode), so a
+  real file carries a non-zero mechanism code here, which the micro
+  produces and which no public source documents. The §20.16 model leaves
+  them zero, so ExifTool currently mislabels the shutter "Silent /
+  Electronic"; filling it faithfully needs the words read from a real
+  a5000 file or the micro.
+- **(b) Serial** — ExifTool Tag9050a **InternalSerialNumber**, offset 0x7C,
+  `int8u[4]`, at `payload + 0xCC`.
+  DEVICE-FREE DECODED: offset and 4-byte encoding. RESIDUAL — NEEDS DEVICE:
+  the per-unit value lives in micro NVM. It is also a personal/device value
+  and is never to be fabricated or quoted.
+- **(c) Battery 0x9406** — reader + layout fully decoded. Bytes 5/6/7/8 of
+  the copied `0x30` are ExifTool Tag9406 **BatteryTemperature /
+  BatteryLevelGrip1 / BatteryLevel / BatteryLevelGrip2** (`int8u`, raw, no
+  conversion for this model).
+  DEVICE-FREE DECODED: the reader `0x43A91560`, the fixed `0x02` version
+  byte, the offset (`0x20`) and length (`0x30`), and the byte meanings
+  (public). RESIDUAL — NEEDS DEVICE: the live ADC values and the raw→unit
+  mapping both originate in the micro's battery monitor.
+
+#### 20.20.2 The EC feedback sink +0x17..+0x1F (d)
+
+The §20.16.1 bytes `+0x17` bits, `+0x18/+0x1A/+0x1C` u16, `+0x1E`, `+0x1F`
+feed, through `0x4380CF44` (capture job stage 6, stages them to
+`0x43E7222x` etc.), the builder `0x4380BDD0`. That builder assembles the
+0x60-byte exposure-control (EC) record at `0x43DD9324` from the engine
+capture context `byte_43E354B8` (`0x436C62FC`): 32 bytes from `ctx+0x3FA`,
+a word run from `ctx+0x41A`, a 0/1/2 mode byte from `ctx+0x43A`/`+0x43B`,
+plus `a1+0x292`, `a2`, `a3`. The record is consumed by `0x4380E9BC`,
+`0x4380F578` and `0x4380E82C`, which build the per-frame EC message (ID
+`0x29` = 41, param `0x473` = 1139) — including an 11-point curve stepping
+the abscissa `0 → 15620` by `1420` with an ordinate read from
+`ctx+0xB1E`, and a 19-entry threshold classifier in `0x4380F578`.
+
+DEVICE-FREE DECODED: the field offsets (§20.16.1), the whole consumer
+chain, and the message it ultimately drives (the body's next-frame
+exposure control). RESIDUAL — NEEDS NOTHING (not a device): these bytes
+have **no Exif/file output**; they are feedback for the body's own next
+release, zero is accepted, and the §20.16 runs confirmed identical files
+with the payload zero. The exact numeric meaning of each byte sits behind
+the method-pointer AE dispatch that §20.18 already proved is not
+statically reachable. So this item cannot and need not be filled — it is
+the one open item that resolves to "no hardware needed, no fidelity gain".
+
+#### 20.20.3 SELP1650 optics: no on-firmware table; the focal-word scales (e, f)
+
+**No on-firmware focal-indexed optical table exists.** The 33-point
+zoom-indexed aperture table of §20.17.1 is reached only in lens-drive
+modes 0/1; on a native lens (mode 2) `0x436C6464` **returns 0** and
+`0x43A4B860` is a generic linear-interpolation helper
+(`a1 + (a2−a1)·a3/a4`), not a table. The vignetting / distortion / CA
+arrays in the capture record are `memcpy`'d from lens-fed globals
+(`0x43716C9C` / `0x43716CA8` / `0x43716CB4`, 400 / 400 / 64 bytes, into
+capture-record `+0xBE` / `+0x24E` / `+0x3DE`) that the block 05 / 06
+parser populates from the UART reply. So:
+
+- **(e) Optical rows beyond 16 mm.** DEVICE-FREE DECODED: the row
+  **structure and scale** (the A7 IV 12-bit-outermost / signed-exponent
+  decoder, already validated in §20.16.2), and the firmware fact that no
+  per-focal correction table is held — the rows arrive from the lens and
+  are filed verbatim with the body's cubic odd-point interpolation.
+  RESIDUAL — NEEDS LENS: the actual vignetting/distortion/CA coefficients
+  at focal lengths other than 16 mm. Only the 16 mm rows are public; the
+  body stores whatever the live SELP1650 sends, so other focal lengths
+  need a real lens (or a public capture at each focal length). The §20.16
+  `optics=on` fixture's "every focal length uses the 16 mm rows" stays a
+  model choice until such data exists.
+- **(f) First-focal-word scale.** The block 05 parser `0x436BEF58` stores
+  the field-4 descriptor (which carries both focal words) into the array
+  `dword_43D70970`. An xref sweep confirms `dword_43D70970` is written
+  only by this parser region (`0x436BEAA4`, `0x436BEF04`, `0x436BEF58`)
+  and is read only through its base pointer, never by an absolute offset
+  into the first-focal-word slot — corroborating §20.16.2's "no reader of
+  the first focal word". DEVICE-FREE DECODED: the **second** focal word
+  (pl[26..27]) scale is tenths of a millimetre (160 = 16.0 mm, verified in
+  §20.14), and it alone feeds Exif FocalLength and the SHD zoom-word path
+  (`0x4387A940` interpolates the zoom word through a body table into the
+  shading descriptor, which is the trivial 1×1×1×1 descriptor on the
+  a5000). RESIDUAL — NEEDS LENS (but body-irrelevant): the **first**
+  focal word's absolute scale is a lens-internal encoding with a
+  non-constant ratio across lenses (165 @ 16 mm on the kit lens; the
+  public SEL55210 shows 552 @ 55 mm and 2032 @ 210 mm). The body never
+  decodes it, so it cannot be pinned device-free and does not affect the
+  emulator's output.
+- **(g) Zoom cam curve.** Already decoded as a negative result in §20.19:
+  av-cam holds no focal↔position cam-curve table and no travel-time
+  constant; both are physical properties of the SELP1650 reported only
+  over the live UART. Nothing in this pass contradicts that.
+
+#### 20.20.4 Decision: no model change
+
+Every CaptureDataComm residual is a value produced by the micro
+co-processor (shutter words, serial, battery ADC), which av-cam only
+relays and which is not in the av-cam image; the EC feedback has no
+observable output at all; and the SELP1650 residuals are lens-side.
+None can be filled "faithfully" from anything the body firmware statically
+holds, so per the task rule a decode that yields only documentation makes
+no code change. (Independently, no `exiftool` or Python EXIF library is
+available in this session — only `ffmpeg`/`ffprobe` under
+`a5k-media-tools` — so a `ca-exposure-data` / `a5k-lens.optics` fill could
+not have been ExifTool-verified even if one had been faithful.) The
+emulator opt-ins, the QEMU overlay and the default output are untouched and
+byte-identical; no `eng-capdata-fields` worktree, build or commit was
+created, and the shared `packages/emulator/qemu` tree was not touched.
+
+A future **non-fidelity** option, if ever wanted: `ca-exposure-data` could
+synthesise a plausible 0x9406 battery record (gating byte `0x02`, a chosen
+BatteryLevel) and a non-"Silent/Electronic" ShutterType, so ExifTool shows
+populated fields — but the values would be invented, not modelled hardware,
+so this pass deliberately leaves them zero.
+
+Evidence (this session, device-free): IDA Hex-Rays decompiles of
+`0x43A7D228`, `0x43A91560` / `0x43A859A0`, `0x43A3DC22` / `0x43A3DC26` /
+`0x43A3DC2A`, `0x43A5FF6E`, `0x4380BDD0`, `0x4380E9BC`, `0x4380F578`,
+`0x4380E82C`, `0x436CF33C`, `0x436BEF58`, `0x436C6464`, `0x43A4B860`,
+`0x436CE848`, `0x437ACBF0`, `0x43828EC4`, `0x4387A940`, plus xref sweeps of
+`dword_43D70970` and the capture record, all on a working copy of the lv2
+pristine av-cam IDB. No emulator run was needed because no model changed.
