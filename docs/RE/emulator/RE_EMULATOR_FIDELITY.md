@@ -3581,3 +3581,117 @@ Evidence (this session, device-free): grep/reads of `libObj.so.c`
 `CmnViewModelWrpCameraZoom::zoomtrigger`), plus the `VALUEID_EZOOM_EXT_STATE_*`
 and `VALUEID_ZOOM_LIMIT_*` string tables. No emulator run was needed because no
 model changed.
+
+### 20.22 The DCV/YC develop-gain carrier does not exist: §20.18 "no carrier" confirmed, not assumed (2026-12-24)
+
+Pursues the first open item of §20.18.3: whether the DCV/YC develop job
+carries the body's limit-regime fine-trim gain (`us_AgcCont` `43DBACCA` /
+`us_HardwareAgcCont` `43DBD186`, diff `0x60`) into a **guest-memory param
+block that the OPD metering could read** — i.e. a develop digital gain
+programmed to the ISP through the `cxd90014-sa` param-block DMA. §20.18
+reached its "no modellable hardware carrier" verdict **without** checking this
+specific path; this section checks it, device-free (av-cam Ghidra decompile +
+a stock emulator trace), and the verdict is now evidence-backed. **Outcome (b):
+no readable carrier exists. No code change; default byte-identical; no inner
+worktree, build or commit; the shared `packages/emulator/qemu` tree untouched.**
+
+Fixture: stock integration binary `sony-a5000-integ-20261222` `a289d12`
+(opt-ins off, default-byte-identical), guest 48361 / HMP 56361, `shoot-mode=p`,
+`cxd90014-aif.lv-source=bars`, ekit at 16 mm F3.5, `cxd90014-opd.live-metering`
+set at run time; the §20.17/§20.18 probes (`aevars.py`, `regsamp.py`,
+`opddesc.py`) plus the SA-start trace and the `cxd90014-sa` param-block
+LOG_UNIMP already carried in `a289d12` (`sa_observe_buf` / `sa_decode_request`,
+inner `5ae5f85`/`bc55ea7` lineage).
+
+#### 20.22.1 Static: the develop gain is real, but downstream of the OPD tap
+
+- **The develop (DCV/YC) path has a digital gain.** `SHD::CalcRateBase`
+  `0x4387c298` applies `out = clamp(base × digital_gain × user_wb_gain >> shift)`
+  (Q8 gains), driven per channel by its caller (`0x4387c298` called eight times
+  for the eight WB/shading channels). `SHD::CalcLensShdGainAdj` `0x4387d9b4`
+  and the shading-gain builder `0x4387abc8` compute the per-zone develop gains.
+  These are the recovered ARM-side develop formulas already unit-tested in
+  `packages/emulator/tools/sa_procmodel/`.
+- **But develop CONSUMES the OPD result; it is downstream.** The develop-param
+  marshaller `437904F8` (RAW develop, memory note) and the OPD-result consumers
+  (`439AC010`/`439ABE9C`/`439AC0C8`/`439AC034`, OpdFormat `437904f8` "ctx+0x1EC
+  grid") **read** the OPD zone grid (sum/count) and feed the develop. OPD → develop,
+  not develop → OPD. The OPD hardware builds its zone sums from the sensor/AIF
+  raw path; the develop digital gain is applied after that tap.
+- **The AgcCont→develop-gain linkage is behind the §20.18 indirect-dispatch
+  wall.** As in §20.17.4/§20.18, the AE struct (`0x43DBAC88`, `AgcCont` at
+  base+`0x42`) is reached only through a base pointer; there is no literal
+  reference to `43DBACCA`/`43DBD186` anywhere in the image, so a static proof
+  that AgcCont feeds `digital_gain_q8` is not reachable. This is moot for the
+  carrier question, which turns on OPD-readability (below), not on the gain's
+  provenance.
+
+#### 20.22.2 Emulator trace: the SA param-block DMA never runs in the live-view loop
+
+The N=2 hunt reproduced §20.18 exactly: sensor gain pinned `0xdff`, `AgcCont`
+oscillating `0x0a02..0x0afd` / `HwAgc` `0x09a5..0x0a96` (diff `0x60`), `AeStbl`
+never setting, and the OPD centre level tracking **only** the sensor exposure
+(`cxd_opd_live`: exposure x1000 7970 → level 1398, 11380 → 1996, 15955 → 2798;
+exact linearity), independent of the oscillating `HwAgc`.
+
+Tracing the `cxd90014-sa` param-block DMA across the whole session:
+
+- **Only 8 SA GO events in the entire log, all at boot** (log lines ≈203k of
+  2.1M). **Zero SA starts during the live-view AE hunt.** The per-frame
+  live-view develop is programmed through the campig/sif/p2s MMIO path
+  (`0xF3000000`/`0xF3100000`/`0xF3002000`), not the SA mailbox. So the
+  hypothesised DCV/YC → SA param-block develop-gain DMA **does not operate in
+  the metering loop at all.**
+- **The one SA param block is constant and in the engine carve-out.** All 8
+  boot GOs are SA0, entry `0x1ec10600`, param block `@PA 0x90a1b000`
+  `{ flag=0x1 size=0x8dd7f ptr=0x11cb0000 }`, cal word `0x11cb0100` — identical
+  every time (a boot-time shading/defect table upload). It carries no
+  AgcCont-tracking value, and `0x90a1b000` is in the carve-out
+  (`0x8C800000..0xA0000000`), a different region from the OPD descriptor
+  (`0x91d49xxx`) / result block; the OPD hardware reads its own descriptor and
+  writes zone sums — it does not read the SA param block.
+- **No MMIO word tracks the `HwAgc` oscillation.** A full `regsamp` sweep
+  (`0xF3000000`/`0xF3002000`/`0xF3020000`/`0xF3030000`/`0xF3040000`/`0xF3100000`/
+  `0xF3041000`) during the hunt found the only varying words to be the sensor
+  shutter/frame register (`3↔2` frame length, `803↔802` control — the exposure
+  the OPD already follows) and double-buffer **addresses**; none held a numeric
+  gain following `HwAgc`'s `0x9xx↔0xaxx` ~250-unit swing. (Reconfirms §20.17.4's
+  campig/aif/idt/opd/pyr sweep.)
+- **The OPD descriptor carries no HwAgc field.** `opddesc.py` across the hunt
+  showed the descriptor double-buffered (addresses `0x91d49e80`/`0x91d49f00`
+  toggling) with the zone geometry (column/row boundaries) constant between
+  buffers; no descriptor word tracks `HwAgc`. (Reconfirms §20.18.2.)
+
+#### 20.22.3 Conclusion
+
+A develop digital gain **does** exist and **does** land in guest memory (the SA
+param block in the carve-out, and the campig develop registers), so the first
+half of the §20.18 hypothesis is literally true. But it fails the carrier test
+on every count the OPD would need:
+
+1. the SA param-block DMA runs only at boot, with a constant block — it never
+   carries the per-frame oscillating fine-trim gain;
+2. the develop gain is applied **downstream** of the OPD tap (develop consumes
+   the OPD grid; the OPD level is empirically linear in sensor exposure only,
+   not in `HwAgc`);
+3. the develop param block lives in a carve-out region the OPD hardware does
+   not read (the OPD reads its descriptor + writes zone sums at `0x91d4xxxx`);
+4. no modelled MMIO develop register follows `HwAgc`.
+
+So the OPD cannot sample the develop digital gain. **§20.18's "no modellable
+hardware carrier" is now a confirmed negative, not an assumption:** the one
+path §20.18 left unchecked (DCV/YC → `cxd90014-sa` param-block DMA) is closed.
+The sub-half-stop fine trim at the 8× AGC ceiling is applied inside engine/SA
+firmware with no guest-readable carrier the OPD metering could follow, so the
+AE relays across the half-stop shutter ladder as faithful firmware behaviour.
+No hardware-faithful model fix exists; the model is left byte-identical, and
+whether a real a5000 also breathes at these in-between low-light brightnesses
+remains the only open item (device check).
+
+Evidence (device-free, this session): the av-cam Ghidra decompile under
+`packages/data/re/ghidra/` (`shdgain.txt` `4387abc8`, `dcv_calc.txt`
+`43827924`, `dcv_src.txt`, the `sa_procmodel` `SHD::CalcRateBase`/`CalcLensShdGainAdj`
+notes, `OpdFormat`/`OpdSink` `437904f8`), and the emulator captures in the
+disposable run dir (`aevars-N2.txt`, `regsamp-N2.txt`, `opddesc-N2.txt`,
+`sa-trace-N2.txt`). The disposable NAND, QEMU log and run dir were removed; the
+existing `a289d12` binary (unchanged) was reused, so no build was needed.
