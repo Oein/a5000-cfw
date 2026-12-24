@@ -3467,3 +3467,117 @@ Evidence (this session, device-free): IDA Hex-Rays decompiles of
 `0x436CE848`, `0x437ACBF0`, `0x43828EC4`, `0x4387A940`, plus xref sweeps of
 `dword_43D70970` and the capture record, all on a working copy of the lv2
 pristine av-cam IDB. No emulator run was needed because no model changed.
+
+### 20.21 Digital-zoom magnification table above 2× decoded device-free: the four ranges, the boundary params, and the Backup step/ratio defaults (2026-12-24)
+
+Static follow-up to the TODO "UI Digital Zoom step table above 2×" residual
+(the item §20.19 left pinned to "viewUnified2 / libObj, decodable but the IDB
+failed to initialise"). Done entirely on the **local** decompiles
+`packages/data/re/ida/libObj.so.c` and `viewUnified2.so.c` (plus their
+`.names/.strings.tsv`), no device and no IDA session. The result confirms the
+§20.19 architecture call: the magnification is a rational the guest computes
+and clamps **before** it reaches av-cam; the emulator reproduces it faithfully
+because it runs the real guest libObj + av-cam. No model change was made; the
+default stays byte-identical and no inner worktree, build or commit was created
+(see "Decision").
+
+**The four zoom ranges are an engine-published enum, not a UI computation.**
+The UI reads the current range from `PARAMID_EZOOM_EXT_STATE` (`0x9786`), whose
+values are (strings `VALUEID_EZOOM_EXT_STATE_*`, mapped by libObj
+`sub_3B7288`):
+
+| Engine value | App enum | Range | OSD marker |
+|---|---|---|---|
+| `_OFF` (705) | 0 | optical only | focal length |
+| `_SMART` (706) | 1 | Smart Zoom (crop, no interpolation) | — |
+| `_SUPER_RESOLUTION` (707) | 2 | **Clear Image Zoom** (by-pixel super-resolution) | **"C"** |
+| `_PRECISION` (708) | 3 | **Digital Zoom** | **"D"** |
+| (other) | 4 | invalid | — |
+
+A sibling `PARAMID_ZOOM_LIMIT_STATE` (`0x989D`, `VALUEID_ZOOM_LIMIT_{NA,WIDE,
+TELE,WIDE_TELE}` = 930..933 → 0..3, `sub_3B720C`) reports which end the zoom is
+pinned at. So the C/D/Smart boundary is decided engine-side and handed to the UI
+as a state code; `viewUnified2` only renders it (`ACT_IconDigitalZoom`,
+`ACT_LabelMagnification`, `GEN_BarZoom`, `PAS_DialZoom::setZoomPos`).
+
+**The boundary magnifications are engine params, read into the libObj CmnView
+zoom model** (notify handler `libObj.so+0x3BC1xx`, the one that logs
+`"ZoomMagClearImageEnd:(new)"`):
+
+| PARAMID | Model field | Meaning |
+|---|---|---|
+| `0x9530` ZOOM_RATE | +176 "Zoom Magnifycation" | current magnification (percent, 100 = 1.00×) |
+| `0x9875` ZOOM_MAG_OPT_END | +192 | top of the optical range |
+| `0x9876` ZOOM_MAG_SMART_END | +196 | top of Smart Zoom |
+| `0x9877` ZOOM_MAG_CLEAR_IMAGE_END | +200 | top of Clear Image Zoom (≈ 2× for L) |
+| `0x9878` ZOOM_MAG_MAX | +204 | digital-zoom ceiling for the current size |
+| `0x9879` ZOOM_MAG_MIN | +208 | 1.00× |
+| `0x995B` EZOOM_RATE | +216 | extended-zoom magnification |
+
+So there is no static per-step ratio array in the UI; the engine streams the
+current `ZOOM_RATE` and the four range ends, already resolved for the current
+image size, and the UI reflects them.
+
+**The step count and the absolute ceiling are Backup-driven.** libObj ObjEffect
+`setInitZoomRatio` (`sub_12F850`, logger `[ObjEffect][ZOOM] setInitZoomRatio`)
+reads `BKID_ZOOM_MAX_MAG_RATIO` (default **800** = 8.00×, the absolute ceiling
+for the smallest recording size, Smart + Clear Image + Digital combined) and
+`BKID_ZOOM_MAG_STEP_NUM` (default **16**). It then scales the usable step count
+by an image-size factor — the Smart-Zoom extension, "smaller recording size →
+more non-interpolated steps":
+
+    usableSteps = (STEP_NUM + 1) · ((sqrt(f(size)·0.037 − 0.4785) + 0.05) / 0.0185) / 100
+
+(`f(size)` = the rounding scaler `sub_A68270` of the recording-size code). The
+3D-still path has its own `BKID_3D_ZOOM_*` twins (`setInitZoomRatio3D`,
+`sub_12FA68`). The `[ObjEffect]check ZOOM Cancel (curMagRatio[%d],
+zoomMagStep[%d / %d])` logger confirms the engine tracks a discrete
+`zoomMagStep[cur / total]` index alongside the percent `curMagRatio`.
+
+**Encoding.** The magnification reaches av-cam as the rational
+`eZoomRatioNumer / eZoomRatioDenom` (§20.19; loggers at `libObj.so`
+`.rodata 0xC4502E / 0xC4505B`), with **denominator 16** observed live (§20.15
+run F). The libObj/UI percent is `round(ratio · 100)`; the 1/16 av-cam quantum
+(0.0625×) is the finest step the Exif `DigitalZoomRatio` can express. The two
+representations agree: 21/16 = 1.3125 → percent 131 → OSD "×1.3"; 30/16 = 1.875
+→ percent 188 → "×1.9".
+
+**The a5000 sensor sizes.** The Smart-Zoom factor is the crop ratio
+`sqrt(fullPixels / recPixels)`: L (3:2, 20 M) ≈ 1.0× (no Smart Zoom), M ≈ 1.4×,
+S ≈ 2.0×, matching Sony's published Smart Zoom figures and the image-size scale
+in the formula above. Clear Image Zoom adds super-resolution to ≈ 2× (L), and
+Digital Zoom continues to the `ZOOM_MAG_MAX` ceiling (≈ 4× for L, extending
+toward the 8.00× `BKID_ZOOM_MAX_MAG_RATIO` for the smallest size, where Smart
++ Clear Image + Digital stack).
+
+**Confirmed against the emulator's live steps.** §20.15 run F recorded the live
+sequence `1 → 1.3125 (21/16) → 1.875 (30/16)` and the OSD "C ×1.2 … ×1.9". Both
+non-unity values are **below** `ZOOM_MAG_CLEAR_IMAGE_END ≈ 32/16 = 2.0×`, i.e.
+inside the `_SUPER_RESOLUTION` (Clear Image, "C") range — exactly as the OSD's
+"C" marker showed, and consistent with run F's note that the "D" range above 2×
+was not reached. The emulator produced these because it runs the real guest
+libObj + av-cam; the imaging crop it applies is the guest's own pre-clamped
+ratio.
+
+**Decision: no model change.** The step table and the C/D/Smart boundaries are
+resolved by the guest firmware at run time (libObj range enum + engine-published
+boundary params + the Backup step/ratio defaults) and the emulator already
+reproduces them faithfully; the clamp is upstream of the crop the emulator
+applies. Per the task rule, a decode that yields only documentation makes no
+code change: the QEMU overlay and the default output are untouched and
+byte-identical; no `eng-zoom-pano` worktree, build or commit was created, and the
+shared `packages/emulator/qemu` tree was not touched.
+
+RESIDUAL (device-free, not a device need): the exact numeric per-image-size
+list of `_PRECISION` (D-range) ratios above 2× (the numerator sequence the
+engine clamps to) is computed inside the av-cam image (base `0x43541000`), which
+this session did not disassemble; it needs the av-cam Ghidra database, **not** a
+real camera, and does not affect the emulator (which runs that code).
+
+Evidence (this session, device-free): grep/reads of `libObj.so.c`
+(`sub_12F850`, `sub_12FA68`, the `0x3BC1xx` zoom-notify handler, `sub_3B7288`,
+`sub_3B720C`, the `[ObjEffect]…ZOOM…` and `BKID_ZOOM_*` loggers) and
+`viewUnified2.so.c` (the `ACT_*Zoom*` / `GEN_BarZoom` / `PAS_DialZoom` widgets,
+`CmnViewModelWrpCameraZoom::zoomtrigger`), plus the `VALUEID_EZOOM_EXT_STATE_*`
+and `VALUEID_ZOOM_LIMIT_*` string tables. No emulator run was needed because no
+model changed.
