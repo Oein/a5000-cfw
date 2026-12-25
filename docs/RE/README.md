@@ -1,5 +1,7 @@
 # RE Documentation Index (Sony a5000 / ILCE-5000 route-b)
 
+The [replacement lever OFF controls](<boot/0033. im-elf-free-entry-without-flash-write.md#13-follow-up-lever-off-controls>) add clean FAT32 and HOT exFAT observations. The intermittent stop-response failure remains open.
+
 The [im.elf-free function acceptance](<boot/0034. im-elf-free-function-acceptance.md>) records physical setting changes, captures, playable MP4 and AVCHD output, HDMI, and open cases.
 
 ## Project RE Status
