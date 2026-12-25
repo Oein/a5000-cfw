@@ -29,7 +29,8 @@ public:
     ~App();
 
     bool init(const Options &opt, const Platform &plat);
-    int  run(void (*panelTick)(App &) = 0);
+    // The terminal predicate leaves native camera and display teardown to the platform.
+    int  run(void (*panelTick)(App &) = 0, bool (*terminalStop)() = 0);
     bool remotePanel(Action action, const char *path, bool present);
     void requestStop() { stop_ = true; }
     void emergencyShutdown();          // crash-safe: camera disconnect + display free

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <atomic>
 #include <vector>
 
 namespace {
@@ -15,10 +16,13 @@ pthread_mutex_t readMutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t readChanged = PTHREAD_COND_INITIALIZER;
 bool holdNextRead, readHeld;
 size_t readBytes;
+unsigned readCalls;
 int started, joined;
+std::atomic<bool> terminalStop(false);
 
 ssize_t measuredRead(int fd, void *buf, size_t size, off_t at) {
     pthread_mutex_lock(&readMutex);
+    ++readCalls;
     if (holdNextRead) {
         readHeld = true;
         pthread_cond_signal(&readChanged);
@@ -201,6 +205,33 @@ void exerciseLoader(const char *root) {
     media.release(&im);
 }
 
+bool stopping() { return terminalStop.load(); }
+
+void exerciseTerminalStop(const char *root) {
+    InprocMedia media(root);
+    MediaImage im = {};
+    a5kinproc::setPlaybackStopPredicate(stopping);
+    const int joinedBefore = joined;
+    pthread_mutex_lock(&readMutex);
+    const unsigned readsBefore = readCalls;
+    readHeld = false;
+    holdNextRead = true;
+    pthread_mutex_unlock(&readMutex);
+    const bool active = media.preview(0, 192, 144, true, &im) == Media::PREVIEW_LOADING && waitForRead();
+    terminalStop.store(true);
+    check("terminal shutdown refuses a new preview during an active read",
+          active && media.preview(1, 192, 144, true, &im) == Media::PREVIEW_MISSING);
+    pthread_mutex_lock(&readMutex);
+    holdNextRead = false;
+    pthread_cond_signal(&readChanged);
+    pthread_mutex_unlock(&readMutex);
+    media.cancelPreview(true);
+    check("terminal shutdown drains the held read without another card read",
+          active && readCalls == readsBefore + 1 && joined == joinedBefore + 1 && im.px == 0);
+    a5kinproc::setPlaybackStopPredicate(0);
+    terminalStop.store(false);
+}
+
 } // namespace
 
 int main() {
@@ -218,6 +249,7 @@ int main() {
     if (made) {
         exerciseLoader(root);
         check("destruction joins the restarted worker", joined == 2);
+        exerciseTerminalStop(root);
     }
     for (int i = 0; i < 3; ++i) unlink(paths[i]);
     rmdir(folder);

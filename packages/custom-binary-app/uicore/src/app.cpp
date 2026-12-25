@@ -164,7 +164,11 @@ bool App::remotePanel(Action action, const char *path, bool present) {
     return canvas_->writePPM(path);
 }
 
-int App::run(void (*panelTick)(App &)) {
+static bool terminalRequested(bool (*terminalStop)()) {
+    return terminalStop && terminalStop();
+}
+
+int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
     long start = plat_.clock->nowMs();
     long nextFrame = start;
     long lastRenderMs = start; int warmFrames = 8;                  // render-on-change gating
@@ -173,6 +177,7 @@ int App::run(void (*panelTick)(App &)) {
     lastInfoMs_ = 0;
 
     while (!stop_) {
+        if (terminalRequested(terminalStop)) return 0;
         long now = plat_.clock->nowMs();
         int timeout = (int)(nextFrame - now);
         if (timeout < 0) timeout = 0;
@@ -196,6 +201,7 @@ int App::run(void (*panelTick)(App &)) {
         bool inputHandled = false;
         int keyAge = -1, keyRaw = 0;         // the oldest key press of this poll, for the key->paint log
         for (int i = 0; i < n; i++) {
+            if (terminalRequested(terminalStop)) return 0;
             if (evs[i].kind == EV_KEY && evs[i].value == 1 && evs[i].ageMs > keyAge) { keyAge = evs[i].ageMs; keyRaw = evs[i].raw; }
             switch (evs[i].kind) {
                 case EV_KEY:  handleRaw(evs[i].raw, evs[i].value); inputHandled = true; break;
@@ -218,7 +224,9 @@ int App::run(void (*panelTick)(App &)) {
         // kMinInputRenderMs so a key/dial BURST cannot render-per-event and starve the
         // loop (the earlier unlimited fast-path regressed the slow /dev/mem software blit;
         // the default backend is now VDF detour-and-swap, and the rate limit bounds both).
+        if (terminalRequested(terminalStop)) return 0;
         if (panelTick) panelTick(*this);
+        if (terminalRequested(terminalStop)) return 0;
         if (inputHandled && (now - lastRenderMs) >= kMinInputRenderMs) {
             long t = plat_.clock->nowMs();
             render();
@@ -239,11 +247,13 @@ int App::run(void (*panelTick)(App &)) {
             inputPending = true;
         }
         if (now >= nextFrame) {
+            if (terminalRequested(terminalStop)) return 0;
             long t = plat_.clock->nowMs();
             if (now - lastInfoMs_ >= 2000) { refreshInfo(); lastInfoMs_ = now; }
             unsigned reads0 = model_.refreshCount();
             beat();
             model_.tick();
+            if (terminalRequested(terminalStop)) return 0;
             if (nScreens_ <= 1) model_.refreshAfFrames();
             beat();
             nfcService(*this);
@@ -277,6 +287,7 @@ int App::run(void (*panelTick)(App &)) {
             break;
         }
     }
+    if (terminalRequested(terminalStop)) return 0;
     if (plat_.coverLiveView && nScreens_ > 1) plat_.coverLiveView(true);
     logf("app: loop end");
     emergencyShutdown();

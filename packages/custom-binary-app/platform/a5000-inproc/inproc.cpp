@@ -53,6 +53,8 @@ uicore::Input         *createCreateEventInput(Engine *eng);   // §21 engine-inp
 uicore::CameraControl *createInprocCamera(Engine *eng, bool replacement);
 void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng);   // no-op unless A5K_DEBUG
 void                   stopDebugChannel();
+void                   handToStock_forceReleaseInput();      // release key claim without touching native hooks
+void                   setPlaybackStopPredicate(bool (*stopping)());
 uicore::Media         *createInprocMedia();                   // M3 playback: DCF card gallery (READ-ONLY)
 }
 // ---- reused a5000 platform pieces (data + generic sys) ----
@@ -74,6 +76,17 @@ namespace {
 const char *LOG_PATH   = "/android/a5k/ui.log";
 const char *LOG_DIR    = "/android/a5k";
 
+enum { SHUTDOWN_REQUESTED = 1, WORKER_EXITED = 2 };
+unsigned workerState;
+
+bool shutdownRequested() {
+    return (__sync_fetch_and_or(&workerState, 0) & SHUTDOWN_REQUESTED) != 0;
+}
+
+struct PublishWorkerExit {
+    ~PublishWorkerExit() { __sync_fetch_and_or(&workerState, WORKER_EXITED); }
+};
+
 pthread_mutex_t panelLock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t panelDone = PTHREAD_COND_INITIALIZER;
 bool panelRunning = false;
@@ -84,7 +97,7 @@ int panelResult = -EAGAIN;
 void panelTick(uicore::App &app) {
     pthread_mutex_lock(&panelLock);
     int input = panelInput;
-    if (input < 0) {
+    if (input < 0 || shutdownRequested()) {
         pthread_mutex_unlock(&panelLock);
         return;
     }
@@ -159,7 +172,7 @@ void comm_of_self(char *o, int n) {
 }
 
 void wait_osd_on() {
-    for (int i = 0; i < 1500; i++) {            // up to ~150 s
+    for (int i = 0; i < 1500 && !shutdownRequested(); i++) {    // up to ~150 s
         int s = a5kinproc::osd_on();
         if (s == 1) return;
         if (s < 0 && i > 100) return;
@@ -195,17 +208,20 @@ static void coverLiveViewHook(bool shooting) {
 }
 
 void *worker(void *) {
+    PublishWorkerExit publishExit;
     { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
       if (fd>=0){ ::write(fd,"worker enter\n",13); ::close(fd);} }   // DIAGNOSTIC §8.8
     wait_osd_on();
+    if (shutdownRequested()) return 0;
     { int fd = ::open("/android/a5k/ctor_ran", O_WRONLY|O_CREAT|O_APPEND, 0644);
       if (fd>=0){ ::write(fd,"past wait_osd_on\n",17); ::close(fd);} }   // DIAGNOSTIC §8.8
 
     // Resolve im.elf internals (libObj / viewUnified2 bases, per-boot).
     static a5kinproc::Engine eng;
-    for (int i = 0; i < 20 && !eng.resolve(); i++) {
+    for (int i = 0; i < 20 && !shutdownRequested() && !eng.resolve(); i++) {
         struct timespec t = { 0, 200 * 1000000L }; nanosleep(&t, 0);
     }
+    if (shutdownRequested()) return 0;
     mkdir("/android", 0777);        // RAM tmpfs; harmless (EEXIST) if already there
     mkdir(LOG_DIR, 0777);           // ensure the log dir exists for a bare manual inject
     uicore::Log *log = a5000::createLog(LOG_PATH);
@@ -216,11 +232,11 @@ void *worker(void *) {
     // absent, still waiting or failed), watch on a background thread and re-initialise the engine
     // from the store as soon as the camera shows a shooting screen (docs/RE/settings/0005, 0006 §6).
     // Our setting writes are refused until then (groupSetChecked). No-op without the reload marker.
-    a5kinproc::startResyncWatcher(&eng, uicore::logf);
+    if (!shutdownRequested()) a5kinproc::startResyncWatcher(&eng, uicore::logf);
     char comm[32];
     comm_of_self(comm, sizeof comm);
     const bool replacement = strcmp(comm, "engine_host") == 0;
-    if (replacement)
+    if (replacement && !shutdownRequested())
         a5kinproc::repairReplacementClockZone(&eng, uicore::logf);
 
     // RE probe (file-gated; writes persistent /setting/rprobe.log). Read-only dump
@@ -330,7 +346,12 @@ void *worker(void *) {
     }
     plat.input   = a5kinproc::createCreateEventInput(&eng);   // live keys via createEvent hook
     plat.camera  = a5kinproc::createInprocCamera(&eng, replacement);
+    if (replacement) a5kinproc::setPlaybackStopPredicate(shutdownRequested);
     plat.media   = a5kinproc::createInprocMedia();            // M3 playback gallery (DCF card, READ-ONLY)
+    if (shutdownRequested()) {
+        delete plat.media;
+        return 0;
+    }
 
     // Optional apply-path self-test (A5K_UI_APPLYTEST=1): drives the generic applySetting() path
     // (uicore/apply.h conversion table) and logs result + engine read-back. Reversible, RAM-only.
@@ -379,8 +400,8 @@ void *worker(void *) {
         delete app;
         return 0;
     }
-    a5kinproc::startUsbStorage(&eng);
-    a5kinproc::startDebugChannel(plat.camera, &eng);           // stub unless built with DEBUG=1
+    if (!shutdownRequested()) a5kinproc::startUsbStorage(&eng);
+    if (!shutdownRequested()) a5kinproc::startDebugChannel(plat.camera, &eng);
 
     // Own the panel: suppress the stock UI draw (reversible gate 2b). Suppression
     // is ON by default -- it MUST be, because env vars do not propagate to im.elf
@@ -392,8 +413,10 @@ void *worker(void *) {
         uicore::logf("inproc: suppression SKIPPED (VDF detour-and-swap needs stock present firing)");
     } else if (env_int("A5K_UI_NOSUPPRESS", 0)) {
         uicore::logf("inproc: suppression SKIPPED (A5K_UI_NOSUPPRESS=1)");
-    } else if (eng.suppressStock()) uicore::logf("inproc: stock draw suppressed (gate 2b @0x66D442)");
-    else                     uicore::logf("inproc: stock suppression FAILED (UI still drawn over stock)");
+    } else if (!shutdownRequested()) {
+        if (eng.suppressStock()) uicore::logf("inproc: stock draw suppressed (gate 2b @0x66D442)");
+        else uicore::logf("inproc: stock suppression FAILED (UI still drawn over stock)");
+    }
 
     uicore::logf("inproc: uicore UI running (frameMs=%d secs=%d assets=%s)",
                  opt.frameMs, opt.runSeconds, opt.assetsDir ? opt.assetsDir : "builtin");
@@ -402,14 +425,14 @@ void *worker(void *) {
     // shooting-OSD ACT_PLAYBACK route (pushScreen(createPlaybackScreen())) without relying
     // on the emulator PLAY-key path, so the M3 gallery can be screendump-verified. Off by
     // default; production opens playback from the real PLAY button.
-    if (env_int("A5K_UI_PLAYBACK", 0)) {
+    if (!shutdownRequested() && env_int("A5K_UI_PLAYBACK", 0)) {
         app->injectAction(uicore::ACT_PLAYBACK, 1);
         uicore::logf("inproc: A5K_UI_PLAYBACK=1 -> opened playback gallery");
     }
     pthread_mutex_lock(&panelLock);
-    panelRunning = true;
+    panelRunning = !shutdownRequested();
     pthread_mutex_unlock(&panelLock);
-    app->run(panelTick);
+    app->run(panelTick, replacement ? shutdownRequested : 0);
     pthread_mutex_lock(&panelLock);
     panelRunning = false;
     panelInput = -1;
@@ -417,6 +440,18 @@ void *worker(void *) {
     pthread_cond_signal(&panelDone);
     pthread_mutex_unlock(&panelLock);
     unlink(A5K_PANEL_FRAME);
+
+    if (shutdownRequested()) {
+        // Native UPM owns the terminal lifecycle. Keep the display buffers and
+        // USB storage gates installed while the native participants suspend.
+        a5kinproc::handToStock_forceReleaseInput();
+        a5kinproc::stopDebugChannel();
+        plat.camera->disconnect();   // drains menu preparation and closes only the UI's SDCom client
+        delete app;          // screens release their references to gallery images
+        delete plat.media;   // cancels and joins any outstanding gallery load
+        uicore::logf("inproc: terminal shutdown drained UI and gallery");
+        return 0;
+    }
 
     // Loop ended (runSeconds OR the /android/a5k/stop teardown file) -> restore the
     // stock UI + input hook (reversibility). Remove the stop file so a freshly
@@ -448,7 +483,7 @@ extern "C" int a5k_remote_panel(unsigned input) {
 
     pthread_mutex_lock(&panelLock);
     int result = -ENODEV;
-    if (panelRunning) {
+    if (panelRunning && !shutdownRequested()) {
         if (panelInput >= 0) {
             result = -EBUSY;
         } else {
@@ -466,6 +501,13 @@ extern "C" int a5k_remote_panel(unsigned input) {
     }
     pthread_mutex_unlock(&panelLock);
     return result;
+}
+
+extern "C" __attribute__((visibility("default")))
+int a5k_ui_quiesce_v1(void) {
+    // Called only after the launcher admits native terminal shutdown. The
+    // launcher polls with a deadline while the UI thread drains its work.
+    return (__sync_fetch_and_or(&workerState, SHUTDOWN_REQUESTED) & WORKER_EXITED) != 0;
 }
 
 

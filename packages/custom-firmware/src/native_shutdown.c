@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -37,6 +38,8 @@ enum {
     GUARD_POLL_INTERVAL_US = 100000,
     /* The card ownership checker's read-only probe can last up to five seconds. */
     GUARD_OFF_POLLS = 51,
+    UI_QUIESCE_TIMEOUT_S = 4,
+    UI_QUIESCE_POLL_US = 10000,
 };
 
 enum shutdown_phase {
@@ -93,6 +96,7 @@ static struct {
     int (*allocate)(unsigned, unsigned **, int, int);
     int (*send)(unsigned, unsigned *);
     shutdown_release_fn release;
+    shutdown_ui_quiesce_fn quiesce_ui;
     suspend_fn suspend[PARTICIPANT_COUNT];
     void (*media_inact)(int);
     void (*camera_inact)(void);
@@ -106,6 +110,10 @@ static osal_sync_callback appfw_upm_callback;
 
 void native_shutdown_set_nonce(const char *nonce) {
     snprintf(shutdown.nonce_token, sizeof shutdown.nonce_token, " nonce=%.16s ", nonce);
+}
+
+void native_shutdown_set_ui_quiesce(shutdown_ui_quiesce_fn quiesce) {
+    shutdown.quiesce_ui = quiesce;
 }
 
 int native_shutdown_mechanical_refused(void) {
@@ -176,6 +184,10 @@ unsigned native_shutdown_verified_return(void) {
         token != verified)
         return 0;
     return verified;
+}
+
+int native_shutdown_accepts_background_work(void) {
+    return shutdown.phase == ACTIVE;
 }
 
 static int send_message(unsigned target, unsigned source, unsigned opcode,
@@ -324,6 +336,20 @@ static void complete_suspend_callbacks(int initial) {
     complete_phase(initial ? OFF_COMPLETE : USER_SUSPEND_COMPLETE, initial ? 2 : 1);
 }
 
+static int wait_for_ui_quiescence(void) {
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) return 0;
+    deadline.tv_sec += UI_QUIESCE_TIMEOUT_S;
+    struct timespec now;
+    do {
+        if (shutdown.quiesce_ui()) return 1;
+        usleep(UI_QUIESCE_POLL_US);
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    } while (now.tv_sec < deadline.tv_sec ||
+             (now.tv_sec == deadline.tv_sec && now.tv_nsec < deadline.tv_nsec));
+    return 0;
+}
+
 static void enter_suspend(void) {
     shutdown.phase = FAILED;
     int fd = open("/sys/power/state", O_WRONLY | O_SYNC);
@@ -381,6 +407,18 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
             return;
         }
         fprintf(stderr, "[shutdown] native off request %u/%u/%u\n", factor, type, next_boot);
+        if (shutdown.quiesce_ui) {
+            const int quiet = wait_for_ui_quiescence();
+            if (!quiet || !verified_guard(1)) {
+                fprintf(stderr, "[shutdown] refused after UI quiesce request (%s)\n",
+                        quiet ? "guard admission lost" : "UI still active at deadline");
+                shutdown.phase = FAILED;
+                if (factor == MECHANICAL_OFF)
+                    __sync_lock_test_and_set(&mechanical_refused, 1);
+                return;
+            }
+            fprintf(stderr, "[shutdown] replacement UI quiescent\n");
+        }
         shutdown.phase = WAITING_FOR_INACT;
         shutdown.media_inact(4);
         shutdown.camera_inact();

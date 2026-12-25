@@ -14,6 +14,8 @@ The [gallery worker and incremental grid](<playback/0010. gallery-worker-and-inc
 
 The [replacement lever OFF controls](<boot/0033. im-elf-free-entry-without-flash-write.md#13-follow-up-lever-off-controls>) add clean FAT32 and HOT exFAT observations. The intermittent stop-response failure remains open.
 
+The replacement UI now drains its gallery worker before native inactivation. A release lever OFF after leaving the gallery and a same-card cold idle shutdown suspended in QEMU with matching NAND digests. [Replacement UI terminal shutdown](<boot/0037. replacement-ui-terminal-quiescence.md>)
+
 The [im.elf-free function acceptance](<boot/0034. im-elf-free-function-acceptance.md>) records physical setting changes, captures, playable MP4 and AVCHD output, HDMI, and open cases.
 
 ## Project RE Status

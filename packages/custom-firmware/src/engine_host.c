@@ -443,6 +443,12 @@ static void start_replacement_ui(const char *path) {
         int rc = start();
         fprintf(stderr, "  [ui] start returned %d\n", rc);
         shutdown_ui_ready = rc == 0;
+        if (shutdown_ui_ready) {
+            shutdown_ui_quiesce_fn quiesce =
+                (shutdown_ui_quiesce_fn)dlsym(ui, "a5k_ui_quiesce_v1");
+            native_shutdown_set_ui_quiesce(quiesce);
+            if (!quiesce) fprintf(stderr, "  [ui] legacy UI has no shutdown quiesce export\n");
+        }
     }
 #else
         fprintf(stderr, "  [ui] start returned %d\n", start());
@@ -971,9 +977,12 @@ static int run_engine(int go) {
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
             if (!shutdown_owner && shutdown_ui_ready && shutdown_sd_owner_ready)
                 shutdown_owner = native_shutdown_arm(resolve_sym, freem);
-            if (shutdown_owner == 1)
+            if (shutdown_owner == 1) {
                 native_shutdown_service(rcv, freem);
-            else
+                /* Native power callbacks still need queue service. Startup repair
+                 * and config reads can outlive a lever request during UI startup. */
+                if (!native_shutdown_accepts_background_work()) continue;
+            } else
 #endif
                 receive_launcher_message(rcv, freem, 1000);
 #ifdef SD_GUARD_ENROLL_TEST
