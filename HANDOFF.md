@@ -1,3 +1,136 @@
+# HANDOFF — 2026-12-25 (UTC), CFW UI fixes + build-env restore
+
+The owner asked for this handoff mid-session. This session is a batch of
+custom-UI (Track B) behaviour fixes requested one by one, plus restoring the
+cross-build environment. All code work was host-validated and committed; the
+emulator panel validation is running as a subagent at handoff; no real-device
+state was changed beyond what the owner explicitly did himself (see below).
+HEAD at writing is `88b2e20` on `main`, pushed.
+
+## Device state (owner-driven, not changed by this session)
+- The camera is booted to **STOCK** (not a guarded CFW session). The owner
+  switched it off and on to stock and enabled telnet/adb himself.
+- The emuNAND boot launcher APK **`dev.oein.b2e`** (label "emuNAND", the
+  boot2emuNAND card-launcher starter) is installed on the **stock NAND**
+  (`/data/app/dev.oein.b2e-1.apk`). An earlier install attempted during a
+  guarded emuNAND session reported `Success` but did **not** persist, because
+  the guard emulates the whole NAND to the card image — app installs must be
+  done on a stock boot. Installed via the root-chroot `pm install` recipe
+  (no adb/PMCA): ftp the APK to `/data/local/tmp/`, then
+  `busybox chroot /android /system/bin/sh <script>` exporting the full init.rc
+  env (PATH, LD_LIBRARY_PATH, ANDROID_ROOT/DATA, BOOTCLASSPATH from
+  `/android/init.rc`) then `pm install -r <apk>` → `Success`. Runbook:
+  `docs/AI_DOCS/0005.REAL_DEVICE_CARD_CFW_TEST.md`.
+
+## Four UI fixes (requested this session)
+All four are in the uicore custom UI (Track B, `a5kinproc.so`).
+1. **Shooting UP key → stock Sony Fn grid directly** (not our quick bar).
+   DONE, committed `679701a`. Added `ShootFunc SF_STOCK_FN`
+   (`systemAction(SYS_OPEN_VIEW,"view/FNMENU")`) and rebound the default
+   `SK_UP` from `SF_QUICK_BAR` to `SF_STOCK_FN`. Quick bar still exists (its
+   last cell is the same stock-Fn fallback; rebindable via SD `keymap.cfg`).
+   Host-validated: `test/host/stock_fn_test.cpp` 12/12 PASS.
+2. **Gallery still zoom stays in our UI** (no fall-through to the stock
+   viewer). DONE, committed `812ea5c`. `playback.cpp` now owns digital
+   zoom+pan for stills (loads the still once at up to 1280 px, `kZoomFac
+   {1,2,3.5,6}`, levels 1..3, 4-way pan, T/W step, OK/BACK reset). Movies and
+   panoramas still open the stock player on OK. Host-compiled clean.
+3. **OSD updates immediately** (was flushed in a delayed batch). DONE,
+   committed `88b2e20`. `app.cpp render(bool contentChanged)` marks the whole
+   canvas dirty on a real-change render so `present()` pushes it at once;
+   `present()` still shadow-compares and writes only changed pixels (the cost
+   is the compare the shooting OSD already paid). Root cause was the per-row
+   dirty gate in `display_rigel.cpp present()` plus `menu_cascade.cpp`
+   early-returning on value-only changes (ref docs/RE/display/0005 §8.10).
+   Host-validated (12 PASS).
+4. **In our menu, pressing MENU again opens Sony's 3×2 tabbed menu instead of
+   fully exiting.** → wanted: MENU in our menu fully closes to shooting, never
+   hands over to the stock tabbed menu. **IN PROGRESS — not fixed yet.**
+   Investigation so far: `menu_cascade.cpp:419` already does
+   `case ACT_MENU: app.popScreen();` (our menu DOES pop on MENU), so the
+   stock 3×2 appearing points to the **MENU key also leaking to the stock
+   createEvent path** (which opens Sony's tabbed menu) rather than being
+   consumed while our menu is up. Next: check the createEvent/InfraDial MENU
+   consumption in `input_createevent.cpp` / the funcMode gate for the
+   CTX_MENU context and consume MENU there (mirror the shooting-OSD DISP/MENU
+   consumption). Then host-test + rebuild + emulator-validate.
+
+## Cross-build environment restored (reusable)
+- Docker had vanished from this server (orca-server, Debian 13 trixie). This
+  session reinstalled it: `apt-get install -y docker.io` (26.1.5),
+  `systemctl start docker`, then rebuilt the toolchain image:
+  `docker build --platform=linux/amd64 -t a5k-cross
+  packages/custom-binary-app/toolchain/` (Ubuntu 12.04 / GCC 4.6, 192 MB).
+- **Gotcha:** on this host docker **container-root cannot write the bind mount**
+  (userns mapping → "Permission denied" on the .d files). Build must run as the
+  host UID:
+  `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/packages/custom-binary-app":/work a5k-cross make -C /work/platform/a5000-inproc`
+  (pre-clean `platform/a5000-inproc/build` as the host user first; `make clean`
+  inside the container can hit the same perm error). `build.sh`'s plain
+  `docker run` (as root) fails here.
+- Built `a5kinproc.so` (451,783 B, contains fixes 1–3) + `a5kresync.so`.
+  `readelf -V` shows **GLIBC_2.4 only** → camera-compatible (glibc 2.11.2).
+  `build/` is gitignored; the binary is **not** committed.
+
+## Emulator validation — fixes 1–3 PASS (panel-confirmed)
+Validated on the emulated 640×480 panel via the **guarded card-launcher path**
+(the only path where our UI renders on the emulated panel; a plain route-b
+direct `a5kinject` into stock im.elf hits the known "rung-② render wall" and
+does not render). Harness: pinned acc QEMU `a1c673d`, A5K_DET=1,
+A5K_LENS=ekit, cloned NAND, card from `mkcard.py` bundling today's
+`a5kinproc.so` (A5KUI.SO MD5 `1b2774c1…`); `LAUNCH.SH` → emuNAND up, resync ok,
+usbx up, UI UP (exit 0), backend vdf-inproc. a5kinproc `logf` lands in
+**`/android/a5k/ui.log`** (tmpfs), NOT the Sony klog ring, in this release
+build. PNGs in `/tmp/claude-1000/s/930364036359/scratchpad/emu-validate/`.
+- **Fix 1 PASS** — `shoot_after_up.png`: UP opens the stock Sony Fn grid
+  (2-row tiles, "촬영 모드"), not our quick bar. Log: `osd: UP -> stock Fn
+  grid -> 0`. (Visually confirmed by the main worker too.)
+- **Fix 2 PASS** — `pb_still.png`→`pb_zoom_in.png`: T enlarges the still
+  inside our gallery, hint "방향 이동  T 확대  W 축소  OK 원래대로  재생
+  나가기"; `pb_zoom_reset.png` OK returns pixel-identical; never entered the
+  stock viewer (`dispatch: PLAYBACK … stock=0`). Movie/panorama OK→stock not
+  exercised (no movie on the card). Stills were pre-baked into DCIM because
+  live capture stalls on this pinned binary (a known capture-pipeline limit,
+  unrelated to the fix).
+- **Fix 3 PASS (prompt + atomic)** — `osd_change_before.png`→
+  `osd_change_after.png`: a menu value change renders on the very next frame;
+  across ~25 captures every frame was complete / non-torn. Caveat: the exact
+  present latency vs a pre-fix build could not be frame-stepped from black-box
+  screendumps; a direct shooting-OSD value change was inconclusive only
+  because SCN/Landscape locks the adjustable OSD values (not a UI bug).
+Two harness env fixes were needed to run the pinned acc binary: stage
+`libslirp.so.0` (LD_LIBRARY_PATH) and set `A5K_FW=packages/data/firmware`.
+Cleanup done; `a5000_clean.nand` untouched; nothing committed.
+
+## Pending / resume points
+1. **Finish fix 4** (MENU-in-menu should exit, not open the stock tabbed
+   menu): consume MENU in the CTX_MENU context so it never reaches stock
+   createEvent; host-test; rebuild the .so; emulator-validate.
+2. **Emulator validation** — fixes 1–3 PASS on the panel (above). Still to do:
+   fix 4, and fix 2's movie/panorama OK→stock-player path (needs a movie on
+   the card).
+3. **Rebuild `a5kinproc.so` after fix 4** (same `--user` docker recipe) — note
+   the current build/a5kinproc.so predates fix 4.
+4. **Real-device deploy of the fixes** — awaits the owner's explicit go
+   (status reports are not approval). Camera is on stock now; fastest UI test
+   path on device is a fresh guarded card-CFW session (route-b direct inject
+   does not render on the device panel either). Screen is watched via the mac
+   HDMI capture `live.jpg`. Re-deploy a FRESH soname / reboot — a same-soname
+   re-inject does not re-run the constructor (stale deploy is the usual cause
+   of "fix didn't take").
+
+## Standing constraints (unchanged)
+Zero brick risk is top priority; no internal-flash writes; emuNAND guard
+redirects /setting (and the whole NAND in-session) to the SD card; switch-off
+= stock next boot; a camera crash needs a physical power cycle. No real-device
+state change without an explicit per-step instruction. Emulator and code work
+proceed freely. Commit every activity and `git push` to `origin main`
+immediately (public-safe content only; Sony IP, APKs, NAND/card images, device
+dumps, personal data stay in gitignored `packages/data/` or off-repo).
+Repository docs in English; chat replies in Korean.
+
+---
+
 # HANDOFF — 2026-12-22 (UTC), wired tests and automatic entry
 
 The owner requested a handoff after preparing the hardware test kit and
