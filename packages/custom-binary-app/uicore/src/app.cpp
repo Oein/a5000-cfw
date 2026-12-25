@@ -16,7 +16,16 @@ App::~App() {
     delete canvas_;
 }
 
-void App::pushScreen(Screen *s) { if (nScreens_ < kScreens) screens_[nScreens_++] = s; }
+void App::pushScreen(Screen *s) {
+    if (nScreens_ < kScreens) screens_[nScreens_++] = s;
+    updateZoomKeys();
+}
+
+void App::updateZoomKeys(bool playHandled) {
+    if (!plat_.input || !nScreens_) return;
+    const bool shooting = activeContext() == CTX_SHOOTING;
+    plat_.input->setZoomKeys(!shooting, shooting && !modeGrid_ && screens_[nScreens_ - 1]->acceptsNativeShootingKeys(), playHandled);
+}
 
 const char *App::displayName() const { return plat_.display ? plat_.display->name() : "none"; }
 bool App::cameraConnected() const { return plat_.camera && plat_.camera->connected(); }
@@ -71,7 +80,11 @@ void App::dispatch(Action a, int value, int raw) {
     logf("action: %s raw=%d value=%d", action_name(a), raw, value);
     int sc0 = nScreens_;
     if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
-        while (nScreens_ > 1) delete screens_[--nScreens_];
+        while (nScreens_ > 1) {
+            Screen *closing = screens_[--nScreens_];
+            updateZoomKeys();
+            delete closing;
+        }
         modeGrid_ = false;
         if (nScreens_) screens_[0]->onAction(a, value, *this);
     } else if (a != ACT_NONE && nScreens_ > 0) {
@@ -79,8 +92,13 @@ void App::dispatch(Action a, int value, int raw) {
     }
     if (popPending_) {                                  // screen asked to be closed (never the last one)
         popPending_ = false;
-        if (nScreens_ > 1) { delete screens_[--nScreens_]; }
+        if (nScreens_ > 1) {
+            Screen *closing = screens_[--nScreens_];
+            updateZoomKeys();
+            delete closing;
+        }
     }
+    updateZoomKeys(a == ACT_PLAYBACK && value == 1);
     if (nScreens_ != sc0) logf("dispatch: %s v=%d -> screens %d->%d stock=%d", action_name(a), value, sc0, nScreens_, stockShooting_ ? 1 : 0);
     updateStockShooting();      // a push/pop may have crossed the shooting-root boundary
     if (plat_.coverLiveView && (sc0 <= 1) != (nScreens_ <= 1))
@@ -194,7 +212,6 @@ int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
                 nativeKeys = state.nativeShootingKeys & ~shootKeymap().overrideMask;
             }
             plat_.input->setNativeShootingKeys(nativeKeys);
-            plat_.input->setZoomKeys(nScreens_ && screens_[nScreens_ - 1]->context() != CTX_SHOOTING);
             n = plat_.input->poll(evs, 32, timeout);
         }
         long tp1 = plat_.clock->nowMs(), tIn = 0, tR1 = 0, tTick = 0, tR2 = 0;
@@ -202,9 +219,17 @@ int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
         int keyAge = -1, keyRaw = 0;         // the oldest key press of this poll, for the key->paint log
         for (int i = 0; i < n; i++) {
             if (terminalRequested(terminalStop)) return 0;
-            if (evs[i].kind == EV_KEY && evs[i].value == 1 && evs[i].ageMs > keyAge) { keyAge = evs[i].ageMs; keyRaw = evs[i].raw; }
+            if ((evs[i].kind == EV_KEY || evs[i].kind == EV_CFW_ZOOM || evs[i].kind == EV_GALLERY_ZOOM) && evs[i].value == 1 && evs[i].ageMs > keyAge) { keyAge = evs[i].ageMs; keyRaw = evs[i].raw; }
             switch (evs[i].kind) {
                 case EV_KEY:  handleRaw(evs[i].raw, evs[i].value); inputHandled = true; break;
+                case EV_CFW_ZOOM:
+                    if (activeContext() != CTX_SHOOTING) handleRaw(evs[i].raw, evs[i].value);
+                    inputHandled = true;
+                    break;
+                case EV_GALLERY_ZOOM:
+                    if (activeContext() == CTX_PLAYBACK) handleRaw(evs[i].raw, evs[i].value);
+                    inputHandled = true;
+                    break;
                 case EV_TOUCH: dispatch(ACT_TOUCH, 1, 0); inputHandled = true; break;
                 case EV_SHOT: saveScreenshot(evs[i].arg[0] ? evs[i].arg : opt_.shotPath); break;
                 case EV_QUIT: stop_ = true; break;

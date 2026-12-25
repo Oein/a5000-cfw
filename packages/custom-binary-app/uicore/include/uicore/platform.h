@@ -20,7 +20,7 @@ class ShootKeymapStore;   // uicore/keymap_shoot.h: persistence for the shooting
 // Adapters emit RAW platform key/touch events; the core maps raw->Action with the
 // platform's binding table (KeyMap) under the active screen's context. Control
 // events (SHOT/QUIT) come from the ctl channel so one loop drives device and host.
-enum EventKind { EV_NONE, EV_KEY, EV_TOUCH, EV_SHOT, EV_QUIT, EV_NFC_TAP, EV_RETURN_TO_SHOOTING };
+enum EventKind { EV_NONE, EV_KEY, EV_TOUCH, EV_SHOT, EV_QUIT, EV_NFC_TAP, EV_RETURN_TO_SHOOTING, EV_CFW_ZOOM, EV_GALLERY_ZOOM };
 struct InputEvent {
     EventKind kind;
     int       raw;     // EV_KEY: platform raw scan code
@@ -37,7 +37,7 @@ public:
     // Block up to timeoutMs, fill out[] with up to max events, return count.
     virtual int  poll(InputEvent *out, int max, int timeoutMs) = 0;
     virtual void setNativeShootingKeys(unsigned /*mask*/) {}
-    virtual void setZoomKeys(bool /*ours*/) {}      // true over the menu / gallery: the camera must not zoom behind them
+    virtual void setZoomKeys(bool /*ours*/, bool /*playOpensGallery*/, bool /*playHandled*/) {}
     virtual void shutdown() = 0;
 };
 

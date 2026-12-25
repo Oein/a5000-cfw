@@ -381,9 +381,9 @@ public:
     }
 
     void openGallery(App &app) {
+        app.pushScreen(createPlaybackScreen());
         if (app.media()) app.media()->refresh();       // new captures since the last scan
         app.model().menuOpened();                      // the gallery hands some actions to the stock browser (menu/0013 s1.2)
-        app.pushScreen(createPlaybackScreen());
     }
 
     // Run one assignable function (shared by every customizable key). Keeps the quick-bar /

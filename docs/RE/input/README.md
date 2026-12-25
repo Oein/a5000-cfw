@@ -2,6 +2,8 @@
 
 The [capture-hold key replay](<0004. first-menu-leak-heartbeat-and-key-pairing.md#9-capture-hold-key-replay>) confirms three custom MENU dispatches. Visible return timing remains open.
 
+The [gallery zoom check](<0004. first-menu-leak-heartbeat-and-key-pairing.md#10-gallery-zoom-during-a-save>) traced paired Tele and Wide input while the SD card was writing.
+
 The [custom Fn panel](<0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) shows the twelve factory entries in two rows with live values. The report records the ISO and EV defaults, saved keymap behavior, and sampled return to shooting.
 
 The stock native UI receives keys and dial events through the firmware input queues and the view event filter. Android apps receive the separate virtual evdev output (`/dev/input/event0`), where foreground key ownership depends on ABT.

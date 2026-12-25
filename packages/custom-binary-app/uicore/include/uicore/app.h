@@ -73,6 +73,7 @@ private:
     void refreshInfo();
     void render(bool contentChanged = true);
     Context activeContext() const;
+    void updateZoomKeys(bool playHandled = false);
 
     enum { kLog = 10, kInfo = 12, kScreens = 8 };
 

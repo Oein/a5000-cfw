@@ -28,6 +28,7 @@
 #include "uicore/log.h"
 #include "engine.h"
 #include "worker_watch.h"
+#include "zoom_keys.h"
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -82,11 +83,12 @@ volatile unsigned g_ring[512];
 volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
 static volatile bool g_ringHalfPress[512];
 static volatile bool g_ringStock[512];      // a press meant for us that went to stock (worker hung): our UI must not act on it too
+static volatile unsigned char g_ringZoom[512];
 static volatile bool g_ringKept[512];       // ours although stock still had the screen: outlives the hand-off
 static volatile unsigned g_lastPress;      // code of the last key pressed, whoever it went to
 static volatile long     g_moviePressMs;   // last MOVIE press, 0 = handled
 volatile unsigned g_head;        // producer cursor
-unsigned          g_tail;        // consumer cursor (poll thread only)
+volatile unsigned g_tail;        // consumer cursor (poll thread only)
 
 // resolved addresses / patch state
 unsigned long g_evctor;          // (libObj + OFF_Event_ctor) | 1
@@ -171,7 +173,7 @@ static void ktRec(unsigned id, int dec) {
     g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_worker.beatMs;
     g_kt[i].mapped = codeToIsv((id >> 4) & 0xFFFu) >= 0;
 }
-#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && (((id) >> 4) & 0xFFFu) != 0x22u && (((id) >> 4) & 0xFFFu) != 0x23u) ktRec((id), (dec)); } while (0)
+#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && ((id) & 0xFu) != 4u) ktRec((id), (dec)); } while (0)
 #else
 #define KTRACE(id, dec) do { } while (0)
 #endif
@@ -181,7 +183,7 @@ static void ktRec(unsigned id, int dec) {
 enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
-static volatile int g_zoomOurs;                  // zoom lever: ours over the menu / gallery, else the camera's
+static ZoomKeys g_zoomKeys;
 
 static unsigned nativeShootingKeyBit(unsigned code) {
     switch (code) {
@@ -207,6 +209,52 @@ static void *passEvent(unsigned int id, unsigned char type) {
     ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
     return e;
 }
+static void pushKey(unsigned id, long now, bool half, bool kept, bool stock, ZoomKeys::Route zoom) {
+    const unsigned i = g_head;
+    const unsigned slot = i & 511;
+    if (i - g_tail >= 512) g_zoomKeys.cancelPlay();
+    g_ringMs[slot] = now;
+    g_ring[slot] = id;
+    g_ringHalfPress[slot] = half;
+    g_ringKept[slot] = kept;
+    g_ringStock[slot] = stock;
+    g_ringZoom[slot] = zoom;
+    __sync_synchronize();
+    g_head = i + 1;
+}
+
+static void *zoomEvent(unsigned id, unsigned char type, unsigned code, long now, bool app) {
+    struct Press { ZoomKeys::Route route; bool kept; };
+    static Press presses[2];
+    Press &press = presses[code - 0x22u];
+    const unsigned edge = id & 0xFu;
+    const bool down = edge != 1u;
+    ++a5kinproc::g_zoomLever;
+    if (edge == 2u) {
+        press.route = g_zoomKeys.owner(now);
+        press.kept = !app && !g_own && press.route == ZoomKeys::OWNED && a5kinproc::handToStock_keyIsOurs();
+        if (app || (!g_own && !press.kept) || press.route == ZoomKeys::SHOOTING ||
+            (press.route != ZoomKeys::NATIVE && !workerAlive(now))) {
+            press.route = ZoomKeys::NATIVE;
+            press.kept = false;
+        }
+    }
+    const Press paired = press;
+    if (down && !paired.kept) g_lastPress = code;
+    if (!down) {
+        press.route = ZoomKeys::NATIVE;
+        press.kept = false;
+    }
+    if (paired.route != ZoomKeys::NATIVE) {
+        if ((edge == 2u || !down) && !app)
+            pushKey(id, now, false, paired.kept, false, paired.route);
+        KTRACE(id, down ? 1 : 4);
+        return 0;
+    }
+    KTRACE(id, down ? 0 : 5);
+    return passEvent(id, type);
+}
+
 __attribute__((used))
 static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
     (void)self;
@@ -215,6 +263,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         bool down = (id & 0xFu) != 1u;
         long now = mono_ms();
         const bool app = appInFront(g_target - OFF_createEvent);
+        if (code == 0x22u || code == 0x23u) return zoomEvent(id, type, code, now, app);
         const bool mapped = codeToIsv(code) >= 0;
         const bool own = g_own && !app;             // read once: workerAlive() can take the ownership away
         // A native custom gesture goes straight to stock, including its release.
@@ -255,15 +304,9 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             if (code == 0x05u) { g_moviePressMs = now; a5kinproc::g_moviePress++; }
             if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
-        if (code == 0x22u || code == 0x23u) a5kinproc::g_zoomLever++;
-        if (!app) {                               // the app has this key; our UI must not act on it too
-            unsigned i = g_head;
-            g_ringMs[i & 511] = now;
-            g_ring[i & 511] = id;
-            g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
-            g_ringKept[i & 511] = kept;
-            g_ringStock[i & 511] = down && own && mapped && !ours;
-            g_head = i + 1;
+        if (!app) {
+            pushKey(id, now, shutterPressEdge && g_own, kept, down && own && mapped && !ours, ZoomKeys::NATIVE);
+            if ((id & 0xFu) == 2u && code == 0x0fu && ours) g_zoomKeys.play(now);
         }
         // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
         // capture hold (display_rigel.cpp, boot/0029 item 5). Low nibble = edge (1 = release).
@@ -449,8 +492,6 @@ static int codeToIsv(unsigned code) {
         case 0x0f: return 207;   // LANC playback   -> ACT_PLAYBACK
         case 0x10: return 595;   // DELETE / trash  -> ACT_DELETE
         case 0x11: return 514;   // MENU            -> ACT_MENU       [HW-confirmed]
-        case 0x22: return g_zoomOurs ? 610 : -1;   // TELE -> ACT_ZOOM_T
-        case 0x23: return g_zoomOurs ? 611 : -1;   // WIDE -> ACT_ZOOM_W
         default:   return -1;    // shutter 0x02/0x25/0x2b, idle etc. -> pass to stock
     }
 }
@@ -513,7 +554,9 @@ public:
         __sync_lock_test_and_set(&g_nativeShootingKeys, mask);
     }
 
-    void setZoomKeys(bool ours) { g_zoomOurs = ours; }
+    void setZoomKeys(bool ours, bool playOpensGallery, bool playHandled) {
+        g_zoomKeys.publish(ours ? ZoomKeys::OWNED : playOpensGallery ? ZoomKeys::SHOOTING : ZoomKeys::NATIVE, playHandled);
+    }
 
     int poll(InputEvent *out, int max, int timeoutMs) {
         // Heartbeat + ownership: this runs once per app.run() frame on the worker.
@@ -538,7 +581,7 @@ public:
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
         bool wasStock = a5kinproc::handToStock_active();
         a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
-        if (a5kinproc::handToStock_active()) g_own = 0;
+        if (a5kinproc::handToStock_active()) { g_own = 0; g_zoomKeys.cancelPlay(); }
         else if (g_patched) {                     // own input only once the hook is live
             if (wasStock) {                       // the gate just took the panel back: what is queued went to stock
                 dropStockKeys(); g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
@@ -556,6 +599,7 @@ public:
         // immediately so keys reach the stock camera during teardown.
         if (max > 0 && access("/android/a5k/stop", F_OK) == 0) {
             g_own = 0;
+            g_zoomKeys.cancelPlay();
             out[0].kind = EV_QUIT; out[0].value = 0; out[0].arg[0] = 0;
             return 1;
         }
@@ -572,6 +616,7 @@ public:
             // so it can open our custom menu; drop everything else (the stock camera owns it).
             if (a5kinproc::stockShooting_active() && max > 0) {
                 unsigned h = g_head;
+                if (h - g_tail > 512) g_tail = h - 512;
                 while (g_tail != h) {
                     unsigned id = g_ring[g_tail & 511]; g_tail++;
                     if ((id & 0xFFFF0000u) != 0x15010000u) continue;
@@ -615,6 +660,7 @@ public:
     void shutdown() {
         uicore::beat_set(0);
         g_own = 0;
+        g_zoomKeys.cancelPlay();
         unpatchCreateEvent();                     // release input back to stock
         unpatchDialHook();                        // restore the stock dial callback
         if (ev0fd_ >= 0) { ::close(ev0fd_); ev0fd_ = -1; }
@@ -639,6 +685,7 @@ private:
     void dropStockKeys() {
         const unsigned h = g_head;
         if (a5kinproc::handToStock_viewUp()) { g_tail = h; return; }
+        if (h - g_tail > 512) g_tail = h - 512;
         while (g_tail != h && !g_ringKept[g_tail & 511]) g_tail++;
     }
 
@@ -667,6 +714,7 @@ private:
     int drain(InputEvent *out, int max) {
         int n = 0;
         unsigned h = g_head;
+        if (h - g_tail > 512) { g_tail = h - 512; g_zoomKeys.cancelPlay(); }
         while (g_tail != h && n < max) {
             unsigned slot = g_tail++ & 511;
             unsigned id = g_ring[slot];
@@ -685,7 +733,8 @@ private:
             // NOTE: the control-wheel ROTATION does NOT arrive here. On the real
             // device a dial-only rotation produces ZERO createEvent events; rotation
             // comes on /dev/input/event0 (525/526) and is handled by drainEvent0().
-            int raw = codeToIsv(code);
+            const ZoomKeys::Route zoom = (ZoomKeys::Route)g_ringZoom[slot];
+            int raw = zoom == ZoomKeys::NATIVE ? codeToIsv(code) : code == 0x22u ? 610 : 611;
             if (raw < 0) {
                 // Unmapped. The boot-pressed shutter S1 (0x02/0x25/0x2b fan-out) and
                 // zoom (0x22/0x23) fire CONTINUOUSLY; logging that flood to the ui.log
@@ -697,14 +746,9 @@ private:
                     logf("input: UNMAPPED id=0x%08x code=0x%x edge=%u", id, code, edge);
                 continue;
             }
-            if ((code == 0x22u || code == 0x23u) && edge != 1u) {   // a held lever repeats: one step per push
-                static long lastZoom = -1000;
-                bool repeat = idMs - lastZoom < 400;
-                lastZoom = idMs;
-                if (repeat) continue;
-            }
             logf("input: id=0x%08x code=0x%x edge=%u -> raw=%d", id, code, edge, raw);
-            out[n].kind = EV_KEY; out[n].raw = raw;
+            out[n].kind = zoom == ZoomKeys::PROMISED ? EV_GALLERY_ZOOM : zoom == ZoomKeys::OWNED ? EV_CFW_ZOOM : EV_KEY;
+            out[n].raw = raw;
             out[n].value = (edge == 1) ? 0 : 1;                 // key-DOWN (press, edge!=1) -> 1 (uicore acts on press)
             out[n].arg[0] = 0;
             out[n].ageMs = (int)(mono_ms() - idMs);
@@ -776,7 +820,7 @@ uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput
 // HAND-TO-STOCK: drop input ownership immediately so createEvent + InfraDial pass
 // keys to the stock view NOW (called by handToStock_begin, before poll() next runs).
 // poll() keeps g_own at 0 while handToStock_active(); it re-owns on resume.
-void handToStock_forceReleaseInput() { g_own = 0; }
+void handToStock_forceReleaseInput() { g_own = 0; g_zoomKeys.cancelPlay(); }
 // Runs on the worker. Before the first poll() there is no heartbeat to rely on, so nothing is claimed then.
 void handToStock_reclaimInput() { if (g_patched && CreateEventInput::g_polled) g_own = 1; }
 }
