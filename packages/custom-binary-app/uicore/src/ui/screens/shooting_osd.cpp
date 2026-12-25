@@ -16,6 +16,7 @@
 #include "uicore/keymap_shoot.h"
 #include "uicore/log.h"
 #include "../../../gen/icons.h"
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -136,7 +137,7 @@ const QbSlot kQbSlots[] = {
     { SET_METERING,   "\xec\xb8\xa1\xea\xb4\x91" },                                       // 측광
     { SET_FOCUS_AREA, "\xec\xb4\x88\xec\xa0\x90\xec\x98\x81\xec\x97\xad" },               // 초점영역
     { SET_FOCUS_MODE, "\xec\xb4\x88\xec\xa0\x90\xeb\xaa\xa8\xeb\x93\x9c" },               // 초점모드
-    { QB_FN,    "\xec\x88\x9c\xec\xa0\x95 Fn" },                                    // 순정 Fn
+    { QB_FN,          "Fn" },
 };
 const int kQbCount = (int)(sizeof kQbSlots / sizeof kQbSlots[0]);
 
@@ -1128,10 +1129,35 @@ private:
         const Color kGrey  = { 0x5a, 0x5d, 0x62, 255 };
         const Color kHint  = { 0xb9, 0xbc, 0xc0, 255 };
         (void)s;
-        // Bigger, roomier card matched to the app's DrivePicker proportions (dp() at density 1).
-        const int pad = 20, lcolW = 210, rcolW = 92, gapW = 16;   // outer padding + two columns
-        const int cardW = pad + lcolW + 1 + gapW + rcolW + pad;   // ~359
+        const char *title = "드라이브 모드";
+        const char *driveHead = "드라이브";
+        const char *timerHead = "셀프타이머";
+        const char *timerUnavailable = "셀프타이머 (사용 불가)";
+        const char *hint = "◀▶ 열   ▲▼ 선택   ● 확인   MENU 취소";
+        const int pad = 20, gapW = 17, screenMargin = 8;
         const int titleH = 40, headH = 30, rowH = 42, rowInset = 6, hintH = 34;
+        const int timerTextInset = rowInset + 4;
+
+        int iconWidth[kDriveOrderN] = {}, iconHeight[kDriveOrderN] = {};
+        int iconSlotW = 0, driveLabelW = 0;
+        for (int i = 0; i < kDriveOrderN; i++) {
+            int v = kDriveOrder[i];
+            g.iconSize(driveIcon(v, 0), &iconWidth[i], &iconHeight[i]);
+            iconSlotW = std::max(iconSlotW, iconWidth[i]);
+            driveLabelW = std::max(driveLabelW, g.textWidth(GF_UI_26, driveLabelKo(v)));
+        }
+        const int driveTextInset = rowInset + (iconSlotW ? iconSlotW + 12 : 4);
+        const int driveW = std::max(210, std::max(g.textWidth(GF_UI_20, driveHead) + 2 * rowInset,
+                                                driveTextInset + driveLabelW + rowInset));
+        // Reserve room for both timer headings so the panel stays still when you select a bracket.
+        int rcolW = std::max(g.textWidth(GF_UI_20, timerHead), g.textWidth(GF_UI_20, timerUnavailable)) + 2 * rowInset;
+        for (int i = 0; i < kTimerOrderN; i++) {
+            const int labelW = g.textWidth(GF_UI_26, timerLabelKo(kTimerOrder[i]));
+            rcolW = std::max(rcolW, timerTextInset + labelW + rowInset);
+        }
+        const int lcolW = std::min(driveW, PANEL_W - 2 * (screenMargin + pad) - gapW - rcolW);
+        const int hintW = g.textWidth(GF_UI_20, hint);
+        const int cardW = 2 * pad + std::max(lcolW + gapW + rcolW, std::max(g.textWidth(GF_UI_27, title), hintW));
         const int bodyRows = kDriveOrderN < kTimerOrderN ? kTimerOrderN : kDriveOrderN;
         const int cardH = pad + titleH + headH + bodyRows * rowH + hintH + pad;
         int x0 = (PANEL_W - cardW) / 2, y0 = (PANEL_H - cardH) / 2;
@@ -1139,15 +1165,15 @@ private:
 
         c.fillRect(x0, y0, cardW, cardH, kCard);
         c.rectOutline(x0, y0, cardW, cardH, kLine);
-        g.text(c, GF_UI_27, x0 + pad, y0 + pad + 24, "드라이브 모드", kWhite);
+        g.text(c, GF_UI_27, x0 + pad, y0 + pad + 24, title, kWhite);
         int colsY = y0 + pad + titleH;
-        int lx = x0 + pad, rx = x0 + pad + lcolW + 1 + gapW;
+        int lx = x0 + pad, rx = lx + lcolW + gapW;
         // column heads
-        g.text(c, GF_UI_20, lx + rowInset, colsY + 18, "드라이브", dCol_ == 0 ? kWhite : kHead, false);
-        g.text(c, GF_UI_20, rx + rowInset, colsY + 18, bracket ? "셀프타이머 (사용 불가)" : "셀프타이머",
+        g.text(c, GF_UI_20, lx + rowInset, colsY + 18, driveHead, dCol_ == 0 ? kWhite : kHead, false);
+        g.text(c, GF_UI_20, rx + rowInset, colsY + 18, bracket ? timerUnavailable : timerHead,
                bracket ? kGrey : (dCol_ == 1 ? kWhite : kHead), false);
         // vertical rule between columns
-        c.fillRect(x0 + pad + lcolW + gapW / 2, colsY, 1, headH + bodyRows * rowH, kLine);
+        c.fillRect(lx + lcolW + gapW / 2, colsY, 1, headH + bodyRows * rowH, kLine);
         int rowsY = colsY + headH;
 
         // left column: drive modes with icons
@@ -1156,12 +1182,13 @@ private:
             bool sel = i == dSel_;
             int y = rowsY + i * rowH;
             if (sel) c.fillRect(lx, y + 3, lcolW, rowH - 6, dCol_ == 0 ? kSel : kSelDim);
-            int ic = driveIcon(v, 0), iw = 0, ih = 0;
-            if (g.hasIcons() && g.iconSize(ic, &iw, &ih)) g.icon(c, ic, lx + rowInset + 2, y + (rowH - ih) / 2);
-            else iw = 0;
-            int tx = lx + rowInset + (iw ? iw + 12 : 4);
-            char lb[48]; fitPx(g, GF_UI_26, driveLabelKo(v), lx + lcolW - tx - 6, lb, sizeof lb);
-            g.text(c, GF_UI_26, tx, y + rowH / 2 + 9, lb, sel ? kWhite : kDim, false);
+            if (iconWidth[i]) {
+                g.icon(c, driveIcon(v, 0), lx + rowInset + 2 + (iconSlotW - iconWidth[i]) / 2,
+                       y + (rowH - iconHeight[i]) / 2);
+            }
+            char label[48];
+            fitPx(g, GF_UI_26, driveLabelKo(v), lcolW - driveTextInset - rowInset, label, sizeof label);
+            g.text(c, GF_UI_26, lx + driveTextInset, y + rowH / 2 + 9, label, sel ? kWhite : kDim, false);
         }
         // right column: self-timer
         for (int i = 0; i < kTimerOrderN; i++) {
@@ -1169,12 +1196,9 @@ private:
             bool sel = i == tSel_ && !bracket;
             int y = rowsY + i * rowH;
             if (sel) c.fillRect(rx, y + 3, rcolW, rowH - 6, dCol_ == 1 ? kSel : kSelDim);
-            g.text(c, GF_UI_26, rx + rowInset + 4, y + rowH / 2 + 9, timerLabelKo(v), bracket ? kGrey : (sel ? kWhite : kDim), false);
+            g.text(c, GF_UI_26, rx + timerTextInset, y + rowH / 2 + 9, timerLabelKo(v), bracket ? kGrey : (sel ? kWhite : kDim), false);
         }
-        // hint: "◀▶ 열   ▲▼ 선택   ● 확인   MENU 취소"
-        const char *hint = "\xe2\x97\x80\xe2\x96\xb6 \xec\x97\xb4   \xe2\x96\xb2\xe2\x96\xbc \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xed\x99\x95\xec\x9d\xb8   MENU \xec\xb7\xa8\xec\x86\x8c";
-        int hw = g.textWidth(GF_UI_20, hint);
-        g.text(c, GF_UI_20, x0 + cardW - pad - hw, y0 + cardH - 14, hint, kHint, false);
+        g.text(c, GF_UI_20, x0 + cardW - pad - hintW, y0 + cardH - 14, hint, kHint, false);
     }
 
     void drawTop(Canvas &c, const Gfx &g, const CameraState &s, long now) {
