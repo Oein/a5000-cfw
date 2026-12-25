@@ -27,7 +27,7 @@ NOT done here, because they depend on where the files land on the real card:
      `a5kstore resolve` reports. The launcher prints this exact command when the header
      is missing. See emunand/launcher/README.md "Real camera: what differs".
 """
-import argparse, hashlib, os, struct, sys
+import argparse, hashlib, importlib.util, os, struct, sys
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +35,11 @@ EMUNAND = os.path.dirname(HERE)
 REPO = os.path.abspath(os.path.join(EMUNAND, '..', '..', '..'))
 NEED_SECT = 8 + 131072 * 9        # EMUNAND.BIN minimum (= mkcard NEED_SECT / launcher NEED)
 LOVL_SECT = 8 + 26624             # SETTING.IMG (header area + nflasha2 overlay)
+
+
+_spec = importlib.util.spec_from_file_location('replacement_payload', os.path.join(HERE, 'replacement_payload.py'))
+REPLACEMENT = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(REPLACEMENT)
 
 
 def sparse(path, nbytes):
@@ -57,7 +62,12 @@ def main():
     ap.add_argument('--inject', default=os.path.join(REPO, 'packages', 'emulator', 'tools', 'a5kinject'))
     ap.add_argument('--assets', default=os.path.join(EMUNAND, '..', 'uicore', 'build', 'assets'))
     ap.add_argument('--no-assets', action='store_true')
+    REPLACEMENT.add_arguments(ap)
     a = ap.parse_args()
+    try:
+        replacement = REPLACEMENT.from_arguments(a)
+    except ValueError as error:
+        ap.error(str(error))
 
     ui = None if a.no_ui else a.ui_so
     resync = None if a.no_resync else a.resync_so
@@ -85,8 +95,9 @@ def main():
         files += [('A5KINJ', a.inject)]
 
     sums = []
+    good = {}
     for name, src in files:
-        data = open(src, 'rb').read()
+        data = good[name] = open(src, 'rb').read()
         (out / name).write_bytes(data)
         if name != 'LAUNCH.SH':
             sums.append('%s  %s\n' % (hashlib.md5(data).hexdigest(), name))
@@ -110,6 +121,10 @@ def main():
                 alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
             (ad / alias).write_bytes(data)
 
+    if replacement:
+        for name, data in REPLACEMENT.contents(replacement, good):
+            (out / name).write_bytes(data)
+
     print('wrote', out)
     for name, _ in files:
         print('  %-12s' % name)
@@ -119,6 +134,8 @@ def main():
     print('  SETTING.IMG %d bytes (sparse, zero)' % (LOVL_SECT * 512))
     if a.usbx_key:
         print('  USBX.KEY (not in MD5SUMS)')
+    if replacement:
+        print('  REPLACE.SH A5KBOOT ENGHOST REPLACE.LOG REPLACE.MD5 (im.elf-free start, not run on hardware)')
     if ui and assets:
         print('  ASSETS/ (8.3 aliases)')
     print('\nCopy %s to the card root. For A5K_PARTS=usbx ([down]) nothing more is needed.' % out)

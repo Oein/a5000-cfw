@@ -34,6 +34,9 @@ Layout (8.3 names, upper case, short entries only):
     A5K/MD5SUMS       md5 of EMUNAND.KO, BKRELOAD.KO, A5KSTORE, A5KUI.SO, A5KRSYNC.SO, A5KUSBX.SO, A5KINJ
                       (checked on the tmpfs copies)
 
+With --replacement (opt-in, im.elf-free start; see REPLACE.SH) five more files are added:
+    A5K/REPLACE.SH, A5K/A5KBOOT, A5K/ENGHOST, A5K/REPLACE.LOG (preallocated), A5K/REPLACE.MD5
+
 Damage modes (negative tests): emuhdr (zero the store header), fragment (SETTING.IMG in two
 runs), truncate (SETTING.IMG 1024 sectors short), noko (EMUNAND.KO absent), badmd5 (wrong
 EMUNAND.KO md5 in MD5SUMS), uibad (one byte of A5KUI.SO flipped on the card, MD5SUMS keeps the
@@ -168,7 +171,12 @@ def n83(name):
     return (b.ljust(8) + e.ljust(3)).encode()
 
 
-def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key):
+REPLACEMENT = load_module('replacement_payload', os.path.join(HERE, 'replacement_payload.py'))
+
+
+def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, replacement=None, filler_mib=0):
+    if filler_mib:                        # a card in use: moves every payload extent
+        fs.add_file(fs.root, 'FILLER.BIN', filler_mib << 20, None)
     d = fs.mkdir(fs.root, 'A5K')
     report = {}
 
@@ -198,8 +206,9 @@ def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key):
     if ui or resync or usbx:
         files += [('A5KINJ', inject)]
     sums = []
+    good = {}
     for name, src in files:
-        data = open(src, 'rb').read()
+        data = good[name] = open(src, 'rb').read()
         if name != 'LAUNCH.SH':
             md5 = hashlib.md5(data).hexdigest()
             if name == 'EMUNAND.KO' and 'badmd5' in damage:
@@ -227,13 +236,18 @@ def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key):
             else:                                         # = uicore shortAlias(): font_ui_12.bin -> FUI12.BIN
                 alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
                 add_file(alias, len(data), data, parent=ad)
+    if replacement:
+        for name, data in REPLACEMENT.contents(replacement, good):
+            if name == 'REPLACE.MD5' and 'badmd5' in damage:
+                data = b'0' * 32 + data[32:]
+            add_file(name, len(data), data)
     fs.finish()
     return report, sums
 
 
 def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None,
-          usbx=None, usbx_key=None, filesystem="fat32"):
-    payload = (bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key)
+          usbx=None, usbx_key=None, filesystem="fat32", replacement=None, filler_mib=0):
+    payload = (bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, replacement, filler_mib)
     if filesystem == "exfat":
         if "fragment" in damage:
             raise ValueError("fragment damage is available for FAT32 images")
@@ -309,6 +323,8 @@ if __name__ == '__main__':
     ap.add_argument('--usbx-key', help='file with the USB channel secret -> A5K/USBX.KEY')
     ap.add_argument('--assets', default=os.path.join(EMUNAND, '..', 'uicore', 'build', 'assets'))
     ap.add_argument('--no-assets', action='store_true')
+    ap.add_argument('--filler-mib', type=int, default=0, help='put a file of this size before the payload (tests)')
+    REPLACEMENT.add_arguments(ap)
     ap.add_argument('--damage-existing', nargs=2, metavar=('MODE', 'IMG'),
                     help='damage an existing FAT32 image')
     a = ap.parse_args()
@@ -327,6 +343,6 @@ if __name__ == '__main__':
     gib = a.size_gib if a.size_gib is not None else (64 if a.filesystem == 'exfat' else 4)
     try:
         build(a.out, gib, a.build, a.launch, dm, ui, assets, resync, a.ui_inject, usbx,
-              a.usbx_key, filesystem=a.filesystem)
+              a.usbx_key, filesystem=a.filesystem, replacement=REPLACEMENT.from_arguments(a), filler_mib=a.filler_mib)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         ap.error(str(error))

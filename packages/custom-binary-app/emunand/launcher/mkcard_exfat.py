@@ -21,9 +21,10 @@ def rotate_checksum(data, bits):
 
 
 def format_disk(path, gib):
-    # The allocation bitmap must fit in one cluster.
-    if not 1 <= gib <= CLUSTER_BYTES * CLUSTER_BYTES * 8 // (1 << 30):
-        raise ValueError("exFAT image size must be between 1 and 128 GiB")
+    # Above 128 GiB the allocation bitmap takes more than one cluster (a5kboot reads it, a5kstore
+    # usb-backup does not). The MBR partition entry limits the size.
+    if not 1 <= gib <= 1024:
+        raise ValueError("exFAT image size must be between 1 and 1024 GiB")
     sectors = gib * (1 << 30) // SECTOR
     partition = Path(path).with_name("partition.img")
     with partition.open("xb") as file:
@@ -81,8 +82,9 @@ class ExFat:
         end = next(i for i in entries if root[i] == 0)
         bitmap_entry = next(i for i in range(0, end, 32) if root[i] == 0x81)
         bitmap_cluster, bitmap_size = struct.unpack_from("<IQ", root, bitmap_entry + 20)
-        if not (self.clusters + 7) // 8 <= bitmap_size <= self.cb:
-            raise ValueError("the exFAT card needs a one-cluster allocation bitmap")
+        if not (self.clusters + 7) // 8 <= bitmap_size:
+            raise ValueError("exFAT allocation bitmap too small")
+        # A fresh volume holds only the bitmap, the upcase table and the root, in one run.
         self.bitmap_offset = self.offset(bitmap_cluster)
         self.bitmap = bytearray(self.read(self.bitmap_offset, bitmap_size))
         self.next_cluster = next(
