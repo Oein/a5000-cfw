@@ -17,16 +17,18 @@
  *     names the same block;
  *   - the block's pm.sus_error and pm.resume PAs are set, word aligned, in one 4 KiB page of
  *     lowmem (0x80000000..0x8c800000);
- *   - the pm.resume word holds PA(cxd90014_cpu_resume): what pm_setup wrote at init, so the page
- *     really is the live hand-off page.
+ *   - the pm.resume word holds a cpu_resume stub-chain vector (cpu_resume-0x28 .. cpu_resume; the
+ *     live resume vector set by cxd_create_warmbootimage, all of which reach cxd90014_cpu_resume),
+ *     so the page really is the live hand-off page (see nohot_resume_vec_ok; docs/RE/boot/0032).
  * Result mask bits: 1 resolve, 2 pm_prepare code, 4 pm_setup code, 8 block address,
- * 16 PA values, 32 pm.resume content. */
+ * 16 PA values, 32 pm.resume content (id->res_word carries the value read). */
 
 struct nohot_id {
     u32  *prep, *setup;            /* cxd90014_pm_prepare / cxd90014_pm_setup */
     ulong resume, usus;            /* cxd90014_cpu_resume / udif_driver_suspend */
     void *syscore;                 /* register_syscore_ops */
     u32   pa, pa_res;              /* PAs of pm.sus_error / pm.resume (0 if not reached) */
+    u32   res_word;                /* content read from the pm.resume word (the live resume vector PA); 0 if not reached */
     volatile u32 *word;            /* lowmem VA of pm.sus_error (PA - 0x40000000, as the kernel); 0 if bad */
 };
 
@@ -36,6 +38,36 @@ static int nohot_bl_to(const u32 *at, ulong to)  /* ARM "bl" at *at branches to 
     if ((w & 0xff000000u) != 0xeb000000u) return 0;
     off = (long)((w & 0x00ffffffu) << 8) >> 6;  /* sign-extended imm24 * 4 */
     return (ulong)at + 8 + off == to;
+}
+
+/* The pm.resume word holds the LIVE resume vector, which cxd90014 sets (cxd_create_warmbootimage,
+ * driven by cxd90014_ssboot_stat) to one of the cpu_resume stub-chain entries, not always plain
+ * cxd90014_cpu_resume: profile(ssboot_stat 0)/optimize(1)/ssboot_pre(2)/ssboot(4) each
+ * "mov r1,#k; b cpu_resume_common", and common "sub r0,pc,#0x2c; str r1" then falls through to
+ * cxd90014_cpu_resume. All six converge on cxd90014_cpu_resume. pm_setup writes plain cpu_resume
+ * at init, but the first warm-boot image (power save) rewrites it to the mode's variant -- so on a
+ * running camera this word is typically the profile entry (cpu_resume - 0x28), NOT cpu_resume.
+ * Accept any entry of the chain [cpu_resume-0x28 .. cpu_resume], 8-byte stride, and byte-verify the
+ * stub instruction so the word still anchors the hand-off page identity (docs/RE/boot/0032). */
+static int nohot_resume_vec_ok(u32 rv, ulong cpu_resume_va)
+{
+    ulong cr = (ulong)cpu_resume_va + 0x40000000u;   /* PA of cxd90014_cpu_resume */
+    ulong d, va; u32 insn, want;
+    if ((ulong)rv < 0x40000000u || (rv & 3) || (ulong)rv > cr) return 0;
+    d = cr - (ulong)rv;
+    if ((d & 7) || d > 40) return 0;                 /* chain: cpu_resume-0x28 .. cpu_resume */
+    va = (ulong)rv - 0x40000000u;                    /* kernel VA of the stub */
+    insn = *(volatile u32 *)va;
+    switch (d) {
+    case 0:  want = 0xe321f0d3u; break;              /* cxd90014_cpu_resume:    msr cpsr_c,#0xd3 */
+    case 8:  want = 0xe24f002cu; break;              /* cpu_resume_common:      sub r0,pc,#0x2c */
+    case 16: want = 0xe3a01004u; break;              /* cpu_resume_ssboot:      mov r1,#4 */
+    case 24: want = 0xe3a01003u; break;              /* cpu_resume_ssboot_pre:  mov r1,#3 */
+    case 32: want = 0xe3a01002u; break;              /* cpu_resume_optimize:    mov r1,#2 */
+    case 40: want = 0xe3a01001u; break;              /* cpu_resume_profile:     mov r1,#1 */
+    default: return 0;
+    }
+    return insn == want;
 }
 
 /* 0 = every check passed (id->word valid); else the mask above (id->word = 0) */
@@ -56,7 +88,7 @@ static int nohot_identify(struct nohot_id *id)
     id->resume  = kallsyms_lookup_name("cxd90014_cpu_resume");
     id->usus    = kallsyms_lookup_name("udif_driver_suspend");
     id->syscore = (void *)kallsyms_lookup_name("register_syscore_ops");
-    id->pa = 0; id->pa_res = 0; id->word = 0;
+    id->pa = 0; id->pa_res = 0; id->res_word = 0; id->word = 0;
     if (!id->prep || !id->setup || !id->resume || !id->usus || !id->syscore ||
         (((ulong)id->prep | (ulong)id->setup | id->resume) & 3)) {
         bad = 1;
@@ -74,7 +106,10 @@ static int nohot_identify(struct nohot_id *id)
         id->pa = blk[0x54 / 4]; id->pa_res = blk[0x58 / 4];
         if (id->pa == 0xffffffffu || id->pa_res == 0xffffffffu || (id->pa & 3) || (id->pa_res & 3) ||
             (id->pa >> 12) != (id->pa_res >> 12) || id->pa < 0x80000000u || id->pa >= 0x8c800000u) bad |= 16;
-        else if (*(volatile u32 *)(ulong)(id->pa_res - 0x40000000u) != (u32)id->resume + 0x40000000u) bad |= 32;
+        else {
+            id->res_word = *(volatile u32 *)(ulong)(id->pa_res - 0x40000000u);
+            if (!nohot_resume_vec_ok(id->res_word, id->resume)) bad |= 32;
+        }
     }
     if (!bad) id->word = (volatile u32 *)(ulong)(id->pa - 0x40000000u);
     return bad;

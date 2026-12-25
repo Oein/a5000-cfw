@@ -90,6 +90,13 @@ build/test_shadow: test_shadow.c a5k_nandguard.c | build
 	  -o $@ test_shadow.c
 	file $@
 
+# Host unit test for the NOHOT resume-vector check (a5k_nohot.h), runs on x86-64, no QEMU.
+nohottest: build/test_nohot
+	./build/test_nohot
+build/test_nohot: test_nohot.c a5k_nohot.h | build
+	cc -O1 -g -Wall -Wno-unused-function -o $@ test_nohot.c
+	file $@
+
 # FAT/exFAT raw file->LBA resolver (SD-VDisk backing).
 vdisk: build/vdisk_fat
 build/vdisk_fat: vdisk_fat.c | build

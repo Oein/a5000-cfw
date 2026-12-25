@@ -2533,8 +2533,8 @@ static int nohot_prepare(void)
     g_nohot_pa = id.pa;
     if (bad) {
         printk("a5k_nandguard: *** NOHOT cannot be armed (mask %#x: prepare %p setup %p cpu_resume %08lx syscore %p, "
-               "pm.sus_error %08x pm.resume %08x) -- not loading: a guarded session must never be HOT-resumed ***\n",
-               bad, id.prep, id.setup, id.resume, id.syscore, id.pa, id.pa_res);
+               "pm.sus_error %08x pm.resume %08x res_vec %08x) -- not loading: a guarded session must never be HOT-resumed ***\n",
+               bad, id.prep, id.setup, id.resume, id.syscore, id.pa, id.pa_res, id.res_word);
         return -22;
     }
     g_nohot_word = id.word;

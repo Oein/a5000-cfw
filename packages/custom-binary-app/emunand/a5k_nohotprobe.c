@@ -57,8 +57,8 @@ int init_module(void)
     int bad = nohot_identify(&id);
     if (bad) {
         printk("a5k_nohotprobe: RESULT REFUSED (%s): identity checks failed (mask %#x: prepare %p setup %p "
-               "cpu_resume %08lx syscore %p, pm.sus_error PA %08x pm.resume PA %08x) -- nothing written, "
-               "camera unchanged\n", MODE_NAME, bad, id.prep, id.setup, id.resume, id.syscore, id.pa, id.pa_res);
+               "cpu_resume %08lx syscore %p, pm.sus_error PA %08x pm.resume PA %08x res_vec %08x) -- nothing written, "
+               "camera unchanged\n", MODE_NAME, bad, id.prep, id.setup, id.resume, id.syscore, id.pa, id.pa_res, id.res_word);
         return -22;                                /* EINVAL */
     }
     old = *id.word;
