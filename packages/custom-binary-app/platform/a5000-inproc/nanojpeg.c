@@ -260,6 +260,8 @@ int main(int argc, char* argv[]) {
 
 #ifndef _NJ_INCLUDE_HEADER_ONLY
 
+#include <stdint.h>
+
 #ifdef _MSC_VER
     #define NJ_INLINE static __inline
     #define NJ_FORCE_INLINE static __forceinline
@@ -339,7 +341,7 @@ typedef struct _nj_ctx {
     int qtused, qtavail;
     unsigned char qtab[4][64];
     nj_huffman_t vlctab[4];
-    unsigned buf;
+    uint32_t buf;
     int bufbits;
     int block[64];
     int rstinterval;
@@ -480,57 +482,67 @@ NJ_INLINE void njColIDCT(const int* blk, unsigned char *out, int stride) {
 #define njThrow(e) do { nj.error = e; return; } while (0)
 #define njCheckError() do { if (nj.error) return; } while (0)
 
-static int njShowBits(int bits) {
-    unsigned char newbyte;
-    if (!bits) return 0;
+// Keep valid bits at the top: the table prefix then needs no variable shift.
+// The slow reader handles all marker and end-of-input cases.
+static void njRefillSlow(int bits) {
     while (nj.bufbits < bits) {
         if (nj.size <= 0) {
-            nj.buf = (nj.buf << 8) | 0xFF;
+            nj.buf |= UINT32_C(0xFF) << (24 - nj.bufbits);
             nj.bufbits += 8;
             continue;
         }
-        newbyte = *nj.pos++;
-        nj.size--;
+        unsigned newbyte = *nj.pos++;
+        --nj.size;
+        nj.buf |= (uint32_t)newbyte << (24 - nj.bufbits);
         nj.bufbits += 8;
-        nj.buf = (nj.buf << 8) | newbyte;
-        if (newbyte == 0xFF) {
-            if (nj.size) {
-                unsigned char marker = *nj.pos++;
-                nj.size--;
-                switch (marker) {
-                    case 0x00:
-                    case 0xFF:
-                        break;
-                    case 0xD9: nj.size = 0; break;
-                    default:
-                        if ((marker & 0xF8) != 0xD0)
-                            nj.error = NJ_SYNTAX_ERROR;
-                        else {
-                            nj.buf = (nj.buf << 8) | marker;
-                            nj.bufbits += 8;
-                        }
-                }
-            } else
+        if (newbyte == 0xFF && nj.size > 0) {
+            unsigned marker = *nj.pos++;
+            --nj.size;
+            if (marker == 0xD9) {
+                nj.size = 0;
+            } else if ((marker & 0xF8) == 0xD0) {
+                nj.buf |= (uint32_t)marker << (24 - nj.bufbits);
+                nj.bufbits += 8;
+            } else if (marker && marker != 0xFF) {
                 nj.error = NJ_SYNTAX_ERROR;
+            }
+        } else if (newbyte == 0xFF) {
+            nj.error = NJ_SYNTAX_ERROR;
         }
     }
-    return (nj.buf >> (nj.bufbits - bits)) & ((1 << bits) - 1);
+}
+
+NJ_INLINE void njRefill(int bits) {
+    if (nj.bufbits >= bits) return;
+    // Read two ordinary entropy bytes together. Markers are left to the
+    // slow reader, which needs to distinguish them from stuffed bytes.
+    if (nj.size >= 2) {
+        uint32_t a = nj.pos[0], b = nj.pos[1];
+        if (a != 0xFF && b != 0xFF) {
+            nj.buf |= ((a << 8) | b) << (16 - nj.bufbits);
+            nj.bufbits += 16;
+            nj.pos += 2;
+            nj.size -= 2;
+            return;
+        }
+    }
+    njRefillSlow(bits);
 }
 
 NJ_INLINE void njSkipBits(int bits) {
-    if (nj.bufbits < bits)
-        (void) njShowBits(bits);
+    nj.buf <<= bits;
     nj.bufbits -= bits;
 }
 
 NJ_INLINE int njGetBits(int bits) {
-    int res = njShowBits(bits);
+    njRefill(bits);
+    int res = nj.buf >> (32 - bits);
     njSkipBits(bits);
     return res;
 }
 
 NJ_INLINE void njByteAlign(void) {
-    nj.bufbits &= 0xF8;
+    njSkipBits(nj.bufbits & 7);
 }
 
 static void njSkip(int count) {
@@ -678,13 +690,13 @@ NJ_INLINE void njDecodeDRI(void) {
 }
 
 NJ_INLINE int njGetVLC(const nj_huffman_t* table, unsigned char* code) {
-    int prefix = njShowBits(16);
-    nj_vlc_code_t entry = table->fast[prefix >> (16 - NJ_FAST_BITS)];
+    njRefill(16);
+    nj_vlc_code_t entry = table->fast[nj.buf >> (32 - NJ_FAST_BITS)];
     int bits = entry.bits;
     int value = entry.code;
     if (!bits) {
         for (bits = NJ_FAST_BITS + 1; bits <= 16; ++bits) {
-            int key = prefix >> (16 - bits);
+            int key = nj.buf >> (32 - bits);
             if (key < table->end[bits]) {
                 value = table->symbols[table->offset[bits] + key];
                 break;
@@ -692,40 +704,37 @@ NJ_INLINE int njGetVLC(const nj_huffman_t* table, unsigned char* code) {
         }
         if (bits > 16) { nj.error = NJ_SYNTAX_ERROR; return 0; }
     }
-    nj.bufbits -= bits;
     if (code) *code = (unsigned char) value;
-    bits = value & 15;
-    if (!bits) return 0;
-    value = njGetBits(bits);
-    if (value < (1 << (bits - 1)))
-        value -= (1 << bits) - 1;
+    int magnitude = value & 15;
+    if (!magnitude) {
+        njSkipBits(bits);
+        return 0;
+    }
+    int total = bits + magnitude;
+    if (total <= nj.bufbits) {
+        value = (nj.buf << bits) >> (32 - magnitude);
+        njSkipBits(total);
+    } else {
+        njSkipBits(bits);
+        value = njGetBits(magnitude);
+    }
+    if (value < (1 << (magnitude - 1)))
+        value -= (1 << magnitude) - 1;
     return value;
 }
 
-NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
-    unsigned char code = 0;
+// Decode coefficients and transform blocks that have an AC symbol.
+static void njDecodeAC(const nj_huffman_t *ac, const unsigned char *quant,
+                       int dc, int value, unsigned char code,
+                       unsigned char *out, int stride) {
     int coef = 0;
-    const nj_huffman_t *ac = &nj.vlctab[c->actabsel];
-    c->dcpred += njGetVLC(&nj.vlctab[c->dctabsel], NULL);
-    int dc = c->dcpred * nj.qtab[c->qtsel][0];
-    int value = njGetVLC(ac, &code);
-    if (!code) {   // DC only: no coefficient scratch or transform needed
-        unsigned char v = njClip((dc + 4 + 1024) >> 3);
-        if (nj_shift == 1) {
-            for (int y = 0; y < 4; ++y, out += c->stride) njFillMem(out, v, 4);
-        } else {
-            int n = 8 >> nj_shift;
-            for (int y = 0; y < n; ++y, out += c->stride) njFillMem(out, v, n);
-        }
-        return;
-    }
     njFillMem(nj.block, 0, sizeof(nj.block));
     nj.block[0] = dc;
     do {
         if (!(code & 0x0F) && (code != 0xF0)) njThrow(NJ_SYNTAX_ERROR);
         coef += (code >> 4) + 1;
         if (coef > 63) njThrow(NJ_SYNTAX_ERROR);
-        nj.block[(int) njZZ[coef]] = value * nj.qtab[c->qtsel][coef];
+        nj.block[(int) njZZ[coef]] = value * quant[coef];
         if (coef == 63) break;
         value = njGetVLC(ac, &code);
     } while (code);
@@ -733,27 +742,53 @@ NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
         njRowIDCT(&nj.block[coef]);
     if (!nj_shift) {
         for (coef = 0;  coef < 8;  ++coef)
-            njColIDCT(&nj.block[coef], &out[coef], c->stride);
+            njColIDCT(&nj.block[coef], &out[coef], stride);
     } else {
         unsigned char full[64];
         int n = 8 >> nj_shift, step = 1 << nj_shift, x, y, i, j, sum;
         for (coef = 0;  coef < 8;  ++coef)
             njColIDCT(&nj.block[coef], &full[coef], 8);
         if (nj_shift == 1) {
-            for (y = 0; y < 4; ++y, out += c->stride) {
+            for (y = 0; y < 4; ++y, out += stride) {
                 const unsigned char *p = full + y * 16;
                 for (x = 0; x < 4; ++x, p += 2)
                     out[x] = (unsigned char)((p[0] + p[1] + p[8] + p[9] + 2) >> 2);
             }
             return;
         }
-        for (y = 0;  y < n;  ++y, out += c->stride)
+        for (y = 0;  y < n;  ++y, out += stride)
             for (x = 0;  x < n;  ++x) {
                 for (sum = 0, j = 0;  j < step;  ++j)
                     for (i = 0;  i < step;  ++i)
                         sum += full[(y * step + j) * 8 + x * step + i];
                 out[x] = (unsigned char) ((sum + step * step / 2) >> (2 * nj_shift));
             }
+    }
+}
+
+NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
+    unsigned char code = 0;
+    const nj_huffman_t *ac = &nj.vlctab[c->actabsel];
+    c->dcpred += njGetVLC(&nj.vlctab[c->dctabsel], NULL);
+    const unsigned char *quant = nj.qtab[c->qtsel];
+    int dc = c->dcpred * quant[0];
+    int value = njGetVLC(ac, &code);
+    if (code) {
+        njDecodeAC(ac, quant, dc, value, code, out, c->stride);
+        return;
+    }
+    // Every output pixel in a DC-only block is the same at all scales.
+    unsigned char v = njClip((dc + 4 + 1024) >> 3);
+    int stride = c->stride;
+    if (nj_shift == 1) {
+        uint32_t word = UINT32_C(0x01010101) * v;
+        njCopyMem(out, &word, 4);
+        njCopyMem(out + stride, &word, 4);
+        njCopyMem(out + 2 * stride, &word, 4);
+        njCopyMem(out + 3 * stride, &word, 4);
+    } else {
+        int n = 8 >> nj_shift;
+        for (int y = 0; y < n; ++y, out += stride) njFillMem(out, v, n);
     }
 }
 
