@@ -118,18 +118,27 @@ Rect intersect(Rect a, Rect b) {
 struct Column { int left, right, weight; };
 struct FilteredPixel { u32 redBlue, green; };
 
+inline FilteredPixel filterPixel(const u8 *input, const Column &col) {
+    const u32 redBlueMask = 0x00ff00ff;
+    u32 left, right;
+    memcpy(&left, input + col.left, 4);
+    memcpy(&right, input + col.right, 4);
+    left = rgbaOrder(left);
+    right = rgbaOrder(right);
+    const FilteredPixel color = {
+        weightedSum(left & redBlueMask, right & redBlueMask, col.weight),
+        weightedSum((left >> 8) & 255, (right >> 8) & 255, col.weight)
+    };
+    return color;
+}
+
 void filterRow(FilteredPixel *output, const u8 *input, const Column *columns, int x0, int x1) {
-    const u32 rb = 0x00ff00ff;
-    for (int x = x0; x < x1; ++x) {
-        const Column &col = columns[x];
-        u32 left, right;
-        memcpy(&left, input + col.left, 4);
-        memcpy(&right, input + col.right, 4);
-        left = rgbaOrder(left);
-        right = rgbaOrder(right);
-        output[x].redBlue = weightedSum(left & rb, right & rb, col.weight);
-        output[x].green = weightedSum((left >> 8) & 255, (right >> 8) & 255, col.weight);
-    }
+    for (int x = x0; x < x1; ++x) output[x] = filterPixel(input, columns[x]);
+}
+
+inline void putPhotoPixel(u8 *dst, const u8 *lut, u32 red, u32 green, u32 blue) {
+    const u32 pixel = rgbaOrder(0xff000000 | (u32)lut[blue] << 16 | (u32)lut[green] << 8 | lut[red]);
+    memcpy(dst, &pixel, 4);
 }
 
 // Render a region of the raster, keeping its absolute sampling and dither phases.
@@ -170,6 +179,17 @@ void blit(Canvas &c, const MediaImage &im, const Raster &r, Rect region,
             }
             continue;
         }
+        const bool dim = dimBars && (y < TOP_H || y >= FOOT_Y);
+        const u8 (*tones)[256] = &dither.values[dim][(y & 3) * 4];
+        if (wy == 0 || y0 == y1) {
+            // Full-height still fits sample whole source rows. A horizontal
+            // weighted sum has the same rounding as bilinear with wy == 0.
+            for (int x = region.x; x < endX; ++x, o += 4) {
+                const FilteredPixel v = filterPixel(r0, columns[x]);
+                putPhotoPixel(o, tones[x & 3], (v.redBlue >> 8) & 255, v.green >> 8, v.redBlue >> 24);
+            }
+            continue;
+        }
         if (y0 != topKey) {
             if (y0 == bottomKey) {
                 FilteredPixel *saved = top;
@@ -179,23 +199,32 @@ void blit(Canvas &c, const MediaImage &im, const Raster &r, Rect region,
             } else filterRow(top, r0, columns, region.x, endX);
             topKey = y0;
         }
-        if (y1 != y0 && y1 != bottomKey) {
+        if (y1 != bottomKey) {
             filterRow(bottom, r1, columns, region.x, endX);
             bottomKey = y1;
         }
-        const FilteredPixel *other = y0 == y1 ? top : bottom;
-        const bool dim = dimBars && (y < TOP_H || y >= FOOT_Y);
-        const u8 (*tones)[256] = &dither.values[dim][(y & 3) * 4];
         for (int x = region.x; x < endX; ++x, o += 4) {
             const u8 *lut = tones[x & 3];
-            const u32 a = top[x].redBlue, b = other[x].redBlue;
+            const u32 a = top[x].redBlue, b = bottom[x].redBlue;
             const u32 red = weightedSum(a & 0xffff, b & 0xffff, wy) >> 16;
-            const u32 green = weightedSum(top[x].green, other[x].green, wy) >> 16;
+            const u32 green = weightedSum(top[x].green, bottom[x].green, wy) >> 16;
             const u32 blue = weightedSum(a >> 16, b >> 16, wy) >> 16;
-            const u32 pixel = rgbaOrder(0xff000000 | (u32)lut[blue] << 16 | (u32)lut[green] << 8 | lut[red]);
-            memcpy(o, &pixel, 4);
+            putPhotoPixel(o, lut, red, green, blue);
         }
     }
+}
+
+void clearOldPhoto(Canvas &c, Rect old, Rect next) {
+    const Rect kept = intersect(old, next);
+    if (kept.w <= 0 || kept.h <= 0) {
+        c.fillRect(old.x, old.y, old.w, old.h, kBlack);
+        return;
+    }
+    const int lower = kept.y + kept.h, right = kept.x + kept.w;
+    c.fillRect(old.x, old.y, old.w, kept.y - old.y, kBlack);
+    c.fillRect(old.x, lower, old.w, old.y + old.h - lower, kBlack);
+    c.fillRect(old.x, kept.y, kept.x - old.x, kept.h, kBlack);
+    c.fillRect(right, kept.y, old.x + old.w - right, kept.h, kBlack);
 }
 
 void blitOutside(Canvas &c, const MediaImage &im, const Raster &r, Rect kept) {
@@ -822,25 +851,32 @@ private:
             return false;
         }
         bool header = true, footer = true;
+        const bool clippedBars = sameLayout && g.hasFonts();
         if (sameLayout) {
             header = view.area.y < TOP_H;
             footer = view.area.y + view.area.h > FOOT_Y;
-            drawPan(c, *im, view, header, footer);
+            drawPan(c, *im, view, header && !clippedBars, footer && !clippedBars);
         } else {
-            c.clear(kBlack);
-            if (im) blit(c, *im, view, view.area, temporary);
+            if (drawnPi_ == pi && source == FullPreview && drawnSource_ == FullPreview &&
+                !movie && !infoOn_ && !drawnInfo_) {
+                // A fitted or zoomed still owns only its photo and the bars.
+                clearOldPhoto(c, drawnRaster_.area, view.area);
+                c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
+                c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, kBlack);
+            } else c.clear(kBlack);
+            if (im) blit(c, *im, view, view.area, temporary, !temporary);
             else if (!movie && !previewPending_) message(c, g, "미리보기 없음");
         }
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
         }
-        if (!sameLayout) {
+        if (temporary) {
             const Color shade = rgba(0, 0, 0, kBarOpacity);
             c.fillRect(0, 0, PANEL_W, TOP_H, shade);
             c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, shade);
         }
-        drawBarText(c, g, m, n, header, footer);
+        drawBarText(c, g, m, n, header, footer, clippedBars ? &view.area : 0);
         drawnPi_ = pi; drawnLevel_ = zoomLvl_; drawnSource_ = source;
         drawnX_ = zcx_; drawnY_ = zcy_; drawnInfo_ = infoOn_; drawnRaster_ = view;
         return true;
@@ -888,7 +924,7 @@ private:
         snprintf(out, outN, "%d-%04d    %d / %d%s%s", e.folderNo, e.fileNo % 10000, sel_ + 1, n, extra, e.prot ? "   [잠김]" : "");
     }
 
-    void drawBarText(Canvas &c, const Gfx &g, Media *m, int n, bool header, bool footer) {
+    void drawBarText(Canvas &c, const Gfx &g, Media *m, int n, bool header, bool footer, const Rect *image = 0) {
         if (!header && !footer) return;
         MediaEntry e;
         bool ok = m->describe(pidx(n), &e);
@@ -897,7 +933,9 @@ private:
             if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
             else if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);
             else         infoLine(line, sizeof line, e, n);
-            g.text(c, GF_UI_20, 10, 25, line, kWhite, !grid_);
+            if (image) g.atlasTextClipped(c, GF_UI_20, 10, 25, line, kWhite, true,
+                                          intersect(*image, Rect{0, 0, PANEL_W, TOP_H}));
+            else g.text(c, GF_UI_20, 10, 25, line, kWhite, !grid_);
         }
         if (!footer) return;
         const char *h = "좌우 이동   위 인덱스   OK 정보   T 확대   삭제   재생 나가기";
@@ -905,7 +943,9 @@ private:
         else if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
         else if (ok && e.movie) h = "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기";
         else if (ok && e.panorama) h = "OK 스크롤   좌우 이동   위 인덱스   삭제   재생 나가기";
-        g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, !grid_);
+        if (image) g.atlasTextClipped(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, true,
+                                      intersect(*image, Rect{0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y}));
+        else g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, !grid_);
     }
 
     void drawInfo(Canvas &c, const Gfx &g, Media *m, int n) {

@@ -1,5 +1,6 @@
 // See assets_loader.h. libc only (stdio/stdlib/string); optional POSIX mmap.
 #include "assets_loader.h"
+#include "uicore/log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -345,7 +346,7 @@ int FontAtlas::measure(const char *s, const FontAtlas *fallback) const {
 
 int FontAtlas::draw(u8 *dst, int dstW, int dstH, int stride, int x, int baselineY,
                     const char *s, Color c, const FontAtlas *fallback) const {
-    i32 pen = x << 6;
+    i32 pen = x * 64;
     while (s && *s) {
         GlyphInfo g;
         const FontAtlas *f = lookup(this, fallback, utf8Next(&s), &g);
@@ -354,6 +355,52 @@ int FontAtlas::draw(u8 *dst, int dstW, int dstH, int stride, int x, int baseline
             blitA8(dst, dstW, dstH, stride, ((pen + 32) >> 6) + g.left, baselineY - g.top,
                    f->alpha_ + g.y * f->w_ + g.x, f->w_, g.w, g.h, c);
         pen += g.advanceQ6;
+    }
+    return (pen + 32) >> 6;
+}
+
+int FontAtlas::drawLayers(u8 *dst, int w, int h, int stride, int x, int baselineY,
+                          const char *s, const Layer *layers, int layerCount) const {
+    int minX = 0, minY = 0, maxX = 0, maxY = 0;
+    for (int n = 0; n < layerCount; ++n) {
+        if (layers[n].x < minX) minX = layers[n].x;
+        if (layers[n].x > maxX) maxX = layers[n].x;
+        if (layers[n].y < minY) minY = layers[n].y;
+        if (layers[n].y > maxY) maxY = layers[n].y;
+    }
+    struct PlacedGlyph { const u8 *mask; int x, y, w, h; };
+    PlacedGlyph placed[64];
+    int used = 0, pen = x * 64;
+    const char *cursor = s;
+    while (*cursor) {
+        GlyphInfo g;
+        if (!lookup(this, 0, utf8Next(&cursor), &g)) continue;
+        const int gx = ((pen + 32) >> 6) + g.left, gy = baselineY - g.top;
+        pen += g.advanceQ6;
+        if (!g.w || !g.h || gx + g.w + maxX <= 0 || gx + minX >= w ||
+            gy + g.h + maxY <= 0 || gy + minY >= h) continue;
+        if (used == (int)(sizeof placed / sizeof placed[0])) {
+            for (int n = 0; n < layerCount; ++n) {
+                const Layer &layer = layers[n];
+                pen = (draw(dst, w, h, stride, x + layer.x, baselineY + layer.y,
+                            s, layer.color, 0) - layer.x) * 64;
+                beat();
+            }
+            return (pen + 32) >> 6;
+        }
+        PlacedGlyph &out = placed[used++];
+        out.mask = alpha_ + g.y * w_ + g.x;
+        out.x = gx; out.y = gy; out.w = g.w; out.h = g.h;
+    }
+    if (!used) return (pen + 32) >> 6;
+    for (int n = 0; n < layerCount; ++n) {
+        const Layer &layer = layers[n];
+        for (int i = 0; i < used; ++i) {
+            const PlacedGlyph &g = placed[i];
+            blitA8(dst, w, h, stride, g.x + layer.x, g.y + layer.y,
+                   g.mask, w_, g.w, g.h, layer.color);
+        }
+        beat();
     }
     return (pen + 32) >> 6;
 }

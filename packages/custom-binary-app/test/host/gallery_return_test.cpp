@@ -132,6 +132,43 @@ static void checkPendingGrid(const Options &options) {
     delete s;
 }
 
+static void checkClippedBar(const Gfx &gfx) {
+    if (!gfx.hasFonts()) return;
+    Canvas full, clipped;
+    const Color background = rgba(13, 109, 81, 255);
+    full.clear(background);
+    clipped.clear(background);
+    const std::vector<u8> before = pixels(clipped);
+    const char *hint = "방향 이동   T 확대   W 축소   OK 원래대로   재생 나가기";
+    const Rect area = {90, 452, 115, 24};
+    gfx.text(full, GF_UI_19, 10, 470, hint, rgba(191, 194, 198, 255), true);
+    gfx.atlasTextClipped(clipped, GF_UI_19, 10, 470, hint, rgba(191, 194, 198, 255), true, area);
+    bool exact = true, changed = false;
+    for (int y = 0; y < PANEL_H; ++y) {
+        for (int x = 0; x < PANEL_W; ++x) {
+            const int offset = (y * PANEL_W + x) * 4;
+            const bool inside = x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h;
+            const u8 *actual = clipped.pixels() + offset;
+            const u8 *expected = inside ? full.pixels() + offset : &before[offset];
+            exact = exact && !memcmp(actual, expected, 4);
+            changed = changed || (inside && memcmp(actual, &before[offset], 4));
+        }
+    }
+    check("clipped outlined bar pixels match the full outline and preserve the outside", exact && changed);
+
+    const Color white = rgba(255, 255, 255, 255);
+    full.clear(white);
+    clipped.clear(white);
+    const int baseline = 53;
+    const Rect shadowRow = {20, baseline - gfx.fontAscent(GF_OSD_40) - 4, 40, 1};
+    const char *corner = "└";
+    gfx.text(full, GF_OSD_40, 20, baseline, corner, white, true);
+    gfx.atlasTextClipped(clipped, GF_OSD_40, 20, baseline, corner, white, true, shadowRow);
+    const int offset = (shadowRow.y * PANEL_W + shadowRow.x) * 4;
+    check("clipping retains the shadow above a tall baked glyph",
+          !memcmp(full.pixels() + offset, clipped.pixels() + offset, shadowRow.w * 4));
+}
+
 static void checkPans(int width, int height, const char *name, const Options &options) {
     TestMedia media;
     media.still = true;
@@ -357,7 +394,9 @@ int main(int argc, char **argv) {
     app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
     check("returning from a large thumbnail page releases all pixel allocations", media.bytesHeld == 0);
     checkPendingGrid(options);
+    checkClippedBar(app.gfx());
     checkPans(270, 480, "portrait pans match full rendering after diagonal moves and edge clamps", options);
+    checkPans(719, 480, "one-to-one source rows match on a return from zoom to fit", options);
     checkPans(800, 450, "landscape pans match full rendering through every zoom level", options);
     checkPans(800, 120, "panorama-shaped still pans match full rendering with bars outside the image", options);
     return failures != 0;

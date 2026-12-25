@@ -97,6 +97,9 @@ public:
     // Text helpers (UTF-8). Missing glyphs try `fallback` (e.g. OSD -> UI for Hangul),
     // then '?' . Return width in px.
     int measure(const char *utf8, const FontAtlas *fallback = 0) const;
+    struct Layer { int x, y; Color color; };
+    int drawLayers(u8 *dst, int w, int h, int stride, int x, int baselineY,
+                   const char *s, const Layer *layers, int layerCount) const;
     // Draws with baseline at y. Source-over into RGBA buffer. Returns end pen x.
     int draw(u8 *dst, int dstW, int dstH, int stride, int x, int baselineY,
              const char *utf8, Color c, const FontAtlas *fallback = 0) const;

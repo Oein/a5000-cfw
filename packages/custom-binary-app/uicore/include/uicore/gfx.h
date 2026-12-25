@@ -22,6 +22,9 @@ public:
 
     // Draw text with a dark outline (Sony OSD look). Baseline-anchored. Returns the end x.
     int  text(Canvas &c, int fontId, int x, int baseline, const char *s, Color col, bool outline = true) const;
+    // Limit redraw to one panel rectangle when the baked fonts are loaded.
+    int atlasTextClipped(Canvas &c, int fontId, int x, int baseline, const char *s,
+                         Color col, bool outline, Rect clip) const;
     // Large text: renders `s` at the base size then bilinear-scales alpha by sx/sy (integer
     // multiples), centred on (cx,cy), with a dark outline. For the self-timer number.
     void textBig(Canvas &c, int fontId, int cx, int cy, const char *s, Color col, int sx, int sy, bool outline = true) const;

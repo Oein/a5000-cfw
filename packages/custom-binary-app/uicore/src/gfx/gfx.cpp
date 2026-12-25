@@ -73,26 +73,51 @@ int Gfx::text(Canvas &c, int fontId, int x, int baseline, const char *s, Color c
         }
         return c.text(x, ty, sc, s, col);
     }
-    u8 *px = c.pixels();
-    // Direct baked-font draw bypasses Canvas::setPixel -> report the dirty bbox so present()
-    // can bound its scan (glyph box + 2px outline glow margin).
-    c.markDirty(x - 3, baseline - f->ascent() - 3, f->measure(s, 0) + 6, f->lineHeight() + 6);
+    Rect full = {0, 0, PANEL_W, PANEL_H};
+    return atlasTextClipped(c, fontId, x, baseline, s, col, outline, full);
+}
+
+int Gfx::atlasTextClipped(Canvas &c, int fontId, int x, int baseline, const char *s,
+                          Color col, bool outline, Rect clip) const {
+    if (fontId < 0 || fontId >= GF_COUNT || !fonts_[fontId]) return x;
+    const FontAtlas *f = fonts_[fontId];
+    const int width = f->measure(s, 0);
+    if (clip.w <= 0 || clip.h <= 0 || clip.x >= PANEL_W || clip.y >= PANEL_H) return x + width;
+    const int clipRight = clip.x > PANEL_W - clip.w ? PANEL_W : clip.x + clip.w;
+    const int clipBottom = clip.y > PANEL_H - clip.h ? PANEL_H : clip.y + clip.h;
+    if (clip.x < 0) clip.x = 0;
+    if (clip.y < 0) clip.y = 0;
+    clip.w = clipRight - clip.x;
+    clip.h = clipBottom - clip.y;
+    if (clip.w <= 0 || clip.h <= 0) return x + width;
+    // A baked glyph can extend two pixels beyond the font ascent, plus its outline.
+    const int padding = 4;
+    const int bLeft = x - padding, bTop = baseline - f->ascent() - padding;
+    const int bRight = x + width + padding, bBottom = bTop + f->lineHeight() + 2 * padding;
+    const int left = bLeft > clip.x ? bLeft : clip.x;
+    const int top = bTop > clip.y ? bTop : clip.y;
+    const int right = bRight < clip.x + clip.w ? bRight : clip.x + clip.w;
+    const int bottom = bBottom < clip.y + clip.h ? bBottom : clip.y + clip.h;
+    if (right <= left || bottom <= top) return x + width;
+    c.markDirty(left, top, right - left, bottom - top);
+    u8 *px = c.pixels() + (clip.y * PANEL_W + clip.x) * 4;
     if (outline) {
-        // Android's setShadowLayer(2dp, 0,0, black) is a soft glow, not a hard outline: a faint wide
-        // ring plus a darker tight ring reproduces it (matches the Track A golden).
-        static const int d2[8][2] = { {-2,0},{2,0},{0,-2},{0,2},{-2,-2},{2,-2},{-2,2},{2,2} };
-        static const int d1[8][2] = { {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1} };
-        Color wide = rgba(0, 0, 0, 40), tight = rgba(0, 0, 0, 105);
-        for (int k = 0; k < 8; k++) {
-            f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x + d2[k][0], baseline + d2[k][1], s, wide, 0);
-            beat();                             // one outlined string took 4.5 s during a photo save (input/0004 s8)
+        static const int offsets[16][2] = {
+            {-2,0},{2,0},{0,-2},{0,2},{-2,-2},{2,-2},{-2,2},{2,2},
+            {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}
+        };
+        FontAtlas::Layer layers[17];
+        for (int i = 0; i < 16; ++i) {
+            layers[i].x = offsets[i][0]; layers[i].y = offsets[i][1];
+            layers[i].color = rgba(0, 0, 0, i < 8 ? 40 : 105);
         }
-        for (int k = 0; k < 8; k++) {
-            f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x + d1[k][0], baseline + d1[k][1], s, tight, 0);
-            beat();
-        }
+        layers[16].x = layers[16].y = 0;
+        layers[16].color = col;
+        return clip.x + f->drawLayers(px, clip.w, clip.h, PANEL_W * 4,
+                                       x - clip.x, baseline - clip.y, s, layers, 17);
     }
-    return f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x, baseline, s, col, 0);
+    return clip.x + f->draw(px, clip.w, clip.h, PANEL_W * 4,
+                            x - clip.x, baseline - clip.y, s, col, 0);
 }
 
 void Gfx::textBig(Canvas &c, int fontId, int cx, int cy, const char *s, Color col, int sx, int sy, bool outline) const {
