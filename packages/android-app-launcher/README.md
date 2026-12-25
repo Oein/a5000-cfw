@@ -41,18 +41,18 @@ command line with `system()` as root in the native namespace.
 
 1. Card with a valid `A5K/` payload in the camera (`mkcard.py` in the emulator; see the
    launcher README for a real card).
-2. MENU → Application → Application List → **emuNAND**. The screen shows: card present?,
-   payload valid? (required files, sizes, md5 against `MD5SUMS`), root path available?,
-   what is running now, the USB Connection setting (read with the stock `bk.elf`, read-only),
-   and the last launcher result with its exit code and, when it failed, the reason line. A result
-   from an earlier boot is labelled "an earlier boot (that session ended when the camera was
-   switched off)", and "Now" says stock.
+2. MENU → Application → Application List → **emuNAND**. The screen is in Korean (`StatusView.java`):
+   a headline with the state now, one line with the next step, four rows with a coloured mark (card
+   and payload, USB Connection, emuNAND guard, custom UI loaded or not), the last launcher result
+   and the keys. The card files are checked for presence, size and md5 against `MD5SUMS`; the USB
+   setting is read with the stock `bk.elf` (read-only). After a failure the launcher's own reason
+   line is shown as well.
 3. **Centre** arms the start: the start wrapper runs as root and waits for the app to close.
-   The screen says ARMED.
+   The headline changes to 시작 준비 완료 (armed).
 4. **Half-press the shutter.** The camera leaves the app for its shooting screen (the app
    declares only its own keys to the camera, so the shutter stays with the camera); the
    wrapper then runs `LAUNCH.SH` (emuNAND, settings reload, engine resync, custom UI). Do not
-   press buttons until the custom UI is up (about 70 s in the emulator); MENU then opens the
+   press buttons until the custom UI is up (about 15 s on the camera, 70 s in the emulator); MENU then opens the
    custom menu.
 5. The result line goes to `A5K/LAUNCH.LOG` on the card. While the custom UI is up the
    Application List is not reachable (the custom menu replaces the stock one), so the app's
@@ -86,9 +86,8 @@ session) · 3 custom UI not up · 4 up but the engine not re-synced (do not chan
 stock menu this session) · 5 up, the engine re-sync is **pending** (not a failure: it runs by
 itself once the shooting screen is in front; a menu or playback was open).
 
-"Now" also shows the engine re-sync as pending while `resync.state` says `WAIT`, and the guard's
-card state from `/proc/a5k_emunand` (`card UP`, `card AWAY (put the card back within 2 minutes)`,
-`card DETACHED (...)` with the reason) when a session is up.
+The headline also shows a pending engine re-sync, and a card that was taken out or lost, from
+`/proc/a5k_emunand`.
 
 ## Build
 
@@ -102,6 +101,13 @@ card state from `/proc/a5k_emunand` (`card UP`, `card AWAY (put the card back wi
 is a shell script packed as `lib/armeabi/libb2estart.so` so that the installer extracts it
 to the app's native library directory, where the root command reads it (the 255-byte
 command limit of bootin rules out an inline script).
+
+Host tests (plain Java, no device):
+```sh
+J=app/src/main/java/dev/oein/b2e; javac -encoding UTF-8 -d /tmp/b2e-test -cp $ANDROID_SDK/platforms/android-35/android.jar \
+  $J/{CamState,GuardStatus,StatusView,RootExec}.java app/src/test/java/dev/oein/b2e/*.java
+java -cp /tmp/b2e-test dev.oein.b2e.StatusViewTest && java -cp /tmp/b2e-test dev.oein.b2e.GuardStatusTest
+```
 
 ## Install
 

@@ -31,7 +31,6 @@ final class CamState {
     static final long IMAGE_MIN = (26624L + 8) * 512; // SETTING.IMG, launcher NS + 8
 
     boolean cardPresent;
-    String cardDetail = "";
     boolean payloadOk;
     String payloadDetail = "";
     boolean uiPayload;          // A5KUI.SO + A5KINJ on the card
@@ -51,12 +50,9 @@ final class CamState {
     String lastResult;          // launcher "result:" line
     String lastReason;          // the launcher's last FAIL / *** line before that result
     int lastExit = -1;
-    String lastWhen = "";       // "this boot" / "an earlier boot"
-    boolean lastEarlierBoot;    // the last result is from a session that a power-off has ended
-    String b2eNote;             // our own command's note (app still open, ...)
+    boolean lastThisBoot;       // the last result is from a start in this boot
     String usbMode;             // USB Connection setting, or null while unread.
     boolean usbModeOk;          // MTP and PC Remote keep the card with the camera.
-    boolean uiCopyBlocked;      // UI stopped in this boot: the same .so cannot be loaded again (soname)
 
     /** @param libDir the app's nativeLibraryDir (holds the start wrapper) */
     static CamState read(String libDir) {
@@ -75,30 +71,25 @@ final class CamState {
         String[] top = new File(CARD).list();
         if (a5k.isDirectory()) {
             cardPresent = true;
-            cardDetail = "present, " + A5K + " found";
         } else if (top != null && top.length > 0) {
             cardPresent = true;
-            cardDetail = "present, but no A5K folder";
-            payloadDetail = "no A5K payload on this card";
+            payloadDetail = "카드에 A5K 폴더가 없습니다";
             return;
         } else {
             cardPresent = false;
-            cardDetail = "no card (or the card cannot be read)";
-            payloadDetail = "-";
             return;
         }
         List<String> problems = new ArrayList<String>();
         for (String n : REQUIRED) {
-            if (!new File(a5k, n).isFile()) problems.add(n + " missing");
+            if (!new File(a5k, n).isFile()) problems.add(n + " 없음");
         }
         File store = new File(a5k, "EMUNAND.BIN");
-        if (store.isFile() && store.length() < STORE_MIN) problems.add("EMUNAND.BIN too small");
+        if (store.isFile() && store.length() < STORE_MIN) problems.add("EMUNAND.BIN 크기 부족");
         File img = new File(a5k, "SETTING.IMG");
-        if (img.isFile() && img.length() < IMAGE_MIN) problems.add("SETTING.IMG too small");
-        int checked = 0;
+        if (img.isFile() && img.length() < IMAGE_MIN) problems.add("SETTING.IMG 크기 부족");
         List<String> sums = readLines(new File(a5k, "MD5SUMS"), 64);
         for (String need : MD5_REQUIRED) {
-            if (sums != null && md5Line(sums, need) == null) problems.add("no md5 for " + need);
+            if (sums != null && md5Line(sums, need) == null) problems.add(need + " 체크섬 없음");
         }
         if (sums != null) {
             for (String line : sums) {
@@ -107,22 +98,16 @@ final class CamState {
                 File f = new File(a5k, p[1]);
                 // optional parts may be absent from the card, but then they are not listed either
                 // (mkcard / the card builder lists only what it placed): listed + missing = damaged
-                if (!f.isFile()) { problems.add(p[1] + " listed in MD5SUMS but missing"); continue; }
+                if (!f.isFile()) { problems.add(p[1] + " 없음"); continue; }
                 String got = md5(f);
-                if (got == null) problems.add(p[1] + " unreadable");
-                else if (!got.equalsIgnoreCase(p[0])) problems.add(p[1] + " md5 mismatch");
-                else checked++;
+                if (got == null) problems.add(p[1] + " 읽기 실패");
+                else if (!got.equalsIgnoreCase(p[0])) problems.add(p[1] + " 손상됨");
             }
         }
         uiPayload = new File(a5k, "A5KUI.SO").isFile() && new File(a5k, "A5KINJ").isFile();
         resyncPayload = new File(a5k, "A5KRSYNC.SO").isFile();
         payloadOk = problems.isEmpty();
-        if (payloadOk) {
-            payloadDetail = "OK (" + checked + " files md5-checked; UI " + (uiPayload ? "yes" : "no")
-                    + ", resync " + (resyncPayload ? "yes" : "no") + ")";
-        } else {
-            payloadDetail = "INVALID: " + join(problems);
-        }
+        if (!payloadOk) payloadDetail = problems.get(0) + (problems.size() > 1 ? " 외 " + (problems.size() - 1) + "개" : "");
     }
 
     private void readRuntime() {
@@ -146,7 +131,6 @@ final class CamState {
         uiStopped = ui == UI_ENDED || new File(RUN, "stop").exists();
         uiRunning = ui == UI_RUNNING && !uiStopped;
         launcherBusy = new File(RUN, "launch.lock").isDirectory();
-        uiCopyBlocked = uiStopped;
         readUsbMode();
 
         // Our own run in this boot: tmpfs b2e.out ("b2e <nonce>", launcher output, "exit=N")
@@ -157,31 +141,20 @@ final class CamState {
                 if (l.startsWith("exit=")) lastExit = parseInt(l.substring(5));
                 if (isReason(l)) reason = l;
                 if (l.contains("result: ")) { lastResult = l.substring(l.indexOf("result: ")); lastReason = reason; reason = null; }
-                if (l.startsWith("b2e: ")) b2eNote = l.substring(5);
             }
-            if (lastResult != null || lastExit >= 0) lastWhen = "this boot";
+            lastThisBoot = lastResult != null || lastExit >= 0;
         }
         if (lastResult == null && cardPresent) {
             // Card log: the last launcher result, possibly from an earlier boot. Since boot/0025 a
             // power-off ENDS a guarded session (the next power-on is stock), so a result from an
             // earlier boot describes a session that is over: say so instead of "up".
             List<String> log = readLines(new File(A5K, "LAUNCH.LOG"), 4000);
-            double resultUp = -1;
             if (log != null) {
                 for (String l : log) {
                     if (isReason(l)) reason = l;
                     int i = l.indexOf("result: ");
-                    if (i >= 0) { lastResult = l.substring(i); lastReason = reason; reason = null; resultUp = logUptime(l); }
+                    if (i >= 0) { lastResult = l.substring(i); lastReason = reason; reason = null; }
                 }
-            }
-            if (lastResult != null) {
-                double now = uptime();
-                // the line's uptime is larger than ours: certainly an earlier boot; without the guard
-                // engaged (boot/0031: resident is not enough) a launcher result other than "STOCK" cannot be from this boot either
-                lastEarlierBoot = (resultUp >= 0 && now >= 0 && resultUp > now)
-                        || (!guardActive && lastResult.contains("emuNAND up"));
-                lastWhen = lastEarlierBoot ? "an earlier boot (that session ended when the camera was switched off)"
-                        : "LAUNCH.LOG on the card";
             }
         }
         if (lastReason != null) {
@@ -195,28 +168,17 @@ final class CamState {
         }
     }
 
-    /** What pressing OK would do, or null if it must not be offered. */
-    String startOffer() {
-        if (!cardPresent || !payloadOk || rootProblem != null) return null;
-        if (launcherBusy) return null;
-        if (guardLoaded && !guardActive) return null;   // INERT (boot/0031): the launcher refuses until a power cycle
-        if (!guardLoaded && usbMode != null && !usbModeOk) return null;   // the launcher would refuse
-        if (guardLoaded && (uiRunning || !uiPayload) && (resyncDone || !resyncPayload)) {
-            return "OK: run the launcher again (everything is up; it only re-checks)";
-        }
-        if (guardLoaded && uiStopped && (resyncDone || !resyncPayload)) {
-            return "OK: run the launcher again (it only re-checks; the stopped custom UI cannot be"
-                    + " loaded twice in one boot: switch off, switch on, start again)";
-        }
-        if (guardLoaded) return "OK: finish the start (emuNAND is up; resync / UI part)";
-        return "OK: start emuNAND + custom UI";
+    /** The centre key starts (or re-checks) emuNAND + the custom UI. */
+    boolean canStart() {
+        if (!cardPresent || !payloadOk || rootProblem != null || launcherBusy) return false;
+        if (guardLoaded && !guardActive) return false;   // INERT (boot/0031): the launcher refuses until a power cycle
+        return guardLoaded || usbMode == null || usbModeOk;   // Auto / Mass Storage: the launcher would refuse
     }
 
-    /** Second action: only the USB channel (a computer can then start the CFW), or null. */
-    String usbOnlyOffer() {
-        if (!cardPresent || !payloadOk || rootProblem != null || launcherBusy || guardLoaded) return null;
-        if (!new File(A5K, "A5KUSBX.SO").isFile()) return null;
-        return "load only the USB channel (stock camera; a computer can then start the CFW)";
+    /** Second action: only the USB channel (a computer can then start the CFW). */
+    boolean canStartUsbOnly() {
+        return cardPresent && payloadOk && rootProblem == null && !launcherBusy && !guardLoaded
+                && new File(A5K, "A5KUSBX.SO").isFile();
     }
 
     private void readUsbMode() {
@@ -226,87 +188,17 @@ final class CamState {
         for (String x : l) b.append(x);
         String v = b.toString().replace(" ", "");
         int i = v.indexOf("data:");
-        if (i < 0) { usbMode = "unknown (" + v + ")"; return; }
+        if (i < 0) { usbMode = "알 수 없음 (" + v + ")"; return; }
         String d = v.substring(i + 5);
         if (d.startsWith("03")) { usbMode = "MTP"; usbModeOk = true; }
         else if (d.startsWith("01")) usbMode = "Auto";
         else if (d.startsWith("02")) usbMode = "Mass Storage";
         else if (d.startsWith("04")) { usbMode = "PC Remote"; usbModeOk = true; }
-        else usbMode = "unknown (" + d + ")";
+        else usbMode = "알 수 없음 (" + d + ")";
     }
 
     private static boolean isReason(String l) {
         return l.contains("FAIL") || l.contains("*** ");
-    }
-
-    /** "... up=123.45 ..." in a LAUNCH.LOG line, or -1 */
-    private static double logUptime(String l) {
-        int i = l.indexOf(" up=");
-        if (i < 0) return -1;
-        int e = l.indexOf(' ', i + 4);
-        try {
-            return Double.parseDouble(l.substring(i + 4, e < 0 ? l.length() : e));
-        } catch (NumberFormatException ex) {
-            return -1;
-        }
-    }
-
-    private static double uptime() {
-        List<String> l = readLines(new File("/proc/uptime"), 2);
-        if (l == null || l.isEmpty()) return -1;
-        try {
-            return Double.parseDouble(l.get(0).trim().split("\\s+")[0]);
-        } catch (NumberFormatException e) {
-            return -1;
-        }
-    }
-
-    String summary() {
-        if (launcherBusy) return "launcher running now";
-        if (guardLoaded && !guardActive) {
-            return (uiRunning ? "custom UI up, " : "") + "emuNAND NOT up: the guard module is resident but NOT"
-                    + " engaged (its load was refused with a card I/O in flight), internal NAND in use;"
-                    + " switch the camera off and on before the next start";
-        }
-        if (!guardLoaded) {
-            if (uiRunning) return "custom UI up, emuNAND NOT up (internal NAND in use)";
-            return lastEarlierBoot ? "stock (the last session ended at power-off; start again to continue with the card)"
-                    : "stock (internal NAND, no custom UI)";
-        }
-        StringBuilder b = new StringBuilder(guardOwnsCard ? "emuNAND up" : "emuNAND engaged (NAND protected), card NOT owned");
-        b.append(reloadDone ? ", settings reloaded" : "");
-        b.append(resyncDone ? ", engine re-synced"
-                : resyncPending ? ", engine re-sync pending (it runs by itself once the shooting screen is in front)"
-                : ", engine NOT re-synced");
-        if (guardState != null) {
-            b.append(", card ").append(guardState);
-            if ("DETACHED".equals(guardState) || "LATCHED".equals(guardState))
-                b.append(" (the card is no longer written; settings changed from now on are lost at power-off")
-                        .append(guardWhy != null && guardWhy.length() > 0 ? ": " + guardWhy : "").append(')');
-            else if ("AWAY".equals(guardState))
-                b.append(" (put the card back within 2 minutes)");
-        } else {
-            b.append(", card state unknown (no /proc/a5k_emunand)");
-        }
-        b.append(uiRunning ? ", custom UI up"
-                : uiStopped ? ", custom UI stopped (back after switching off and on and starting again)"
-                : ", custom UI not up");
-        return b.toString();
-    }
-
-    static String exitText(int code) {
-        switch (code) {
-            case 0: return "everything requested is up (or was already up)";
-            case 1: return "failed, camera stock: nothing was changed";
-            case 2: return "failed after the guard loaded: NAND stays protected; switching off ends the session"
-                    + " (see the reason line: if it says NOT to switch off, remove the battery instead)";
-            case 3: return "custom UI not up; emuNAND is unaffected";
-            case 4: return "up, but the engine was not re-synced: do not change settings in the stock menu"
-                    + " this session (or select a shooting mode first)";
-            case 5: return "everything is up; the engine re-sync is still pending: it finishes by itself as soon as"
-                    + " the shooting screen is in front (close the menu / playback). Not a failure";
-            default: return code < 0 ? "" : "unknown exit code";
-        }
     }
 
     // ---- small helpers ----
@@ -383,14 +275,5 @@ final class CamState {
         } catch (NumberFormatException e) {
             return -1;
         }
-    }
-
-    private static String join(List<String> l) {
-        StringBuilder b = new StringBuilder();
-        for (String s : l) {
-            if (b.length() > 0) b.append(", ");
-            b.append(s);
-        }
-        return b.toString();
     }
 }

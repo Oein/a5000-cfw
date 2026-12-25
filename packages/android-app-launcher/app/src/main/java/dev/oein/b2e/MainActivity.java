@@ -10,14 +10,17 @@ import android.os.Handler;
 import android.os.Process;
 import android.util.Log;
 import android.util.SparseBooleanArray;
+import android.util.TypedValue;
 import android.view.KeyEvent;
+import android.view.View;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.File;
 import java.util.List;
 
 /**
- * One screen: card / payload / root / running state and the last launcher result.
+ * One screen in Korean: the state now, the next step, and what is loaded (StatusView).
  *
  * Start (docs/RE/boot/0023 s3):
  *  1. centre: the start wrapper is posted to bootin (native root). The app waits for the
@@ -48,15 +51,15 @@ public class MainActivity extends Activity {
     private static final int SCAN_S2 = 518;
     private static final int CONFIRM_MS = 8000;  // wait for the wrapper's first line
 
-    private enum Phase { IDLE, POSTED, ARMED }
-
     private final Handler handler = new Handler();
     private final SparseBooleanArray pressed = new SparseBooleanArray();
-    private TextView text;
+    private TextView headline, next, last, keys;
+    private LinearLayout rows;
+    private Typeface font;
     private volatile CamState state;
     private String message = "";
     private int refreshes;
-    private Phase phase = Phase.IDLE;
+    private StatusView.Phase phase = StatusView.Phase.IDLE;
     private long nonce;
     private long sentAt;
     private String parts;          // null = the launcher's default (emuNAND + UI + USB channel)
@@ -64,14 +67,52 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        text = new TextView(this);
-        text.setTypeface(Typeface.MONOSPACE);
-        text.setTextSize(13);
-        text.setTextColor(Color.WHITE);
-        text.setBackgroundColor(Color.BLACK);
-        text.setPadding(16, 12, 16, 12);
-        text.setText("emuNAND launcher\n\nreading the card ...");
-        setContentView(text);
+        try {
+            font = Typeface.createFromFile("/system/fonts/MYingHeiC-KSX1001-SJ.ttf");   // Hangul in every camera language
+        } catch (RuntimeException e) {
+            font = Typeface.DEFAULT;
+        }
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(Color.BLACK);
+        page.setPadding(28, 18, 28, 14);
+        add(page, line(18, 0xFF8A8A8A), 0).setText("emuNAND");
+        headline = add(page, line(50, Color.WHITE), 4);
+        next = add(page, line(28, Color.WHITE), 4);
+        rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        page.addView(rows, params(20));
+        last = add(page, line(21, 0xFFB0B0B0), 14);
+        page.addView(new View(this), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.FILL_PARENT, 0, 1));
+        keys = add(page, line(24, Color.WHITE), 0);
+        setContentView(page);
+        render();
+    }
+
+    private static LinearLayout.LayoutParams params(int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.FILL_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.topMargin = top;
+        return p;
+    }
+
+    private static TextView add(LinearLayout page, TextView v, int top) {
+        page.addView(v, params(top));
+        return v;
+    }
+
+    private TextView cell(String s, int color) {
+        TextView v = line(28, color);
+        v.setText(s);
+        return v;
+    }
+
+    private TextView line(int px, int color) {
+        TextView v = new TextView(this);
+        v.setTypeface(font);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);     // the panel is always 640 x 480
+        v.setTextColor(color);
+        return v;
     }
 
     @Override
@@ -81,7 +122,7 @@ public class MainActivity extends Activity {
         normalAutoPowerOff();
         RootExec.exec(RootExec.usbModeCommand());     // read-only; the result is picked up below
         refresh();
-        if (phase == Phase.ARMED) handler.postDelayed(armedPoll, 1000);
+        if (phase == StatusView.Phase.ARMED) handler.postDelayed(armedPoll, 1000);
     }
 
     @Override
@@ -89,7 +130,7 @@ public class MainActivity extends Activity {
         super.onPause();
         pressed.clear();
         handler.removeCallbacksAndMessages(null);
-        if (phase == Phase.POSTED) phase = Phase.IDLE;   // not confirmed: keys work again on return
+        if (phase == StatusView.Phase.POSTED) phase = StatusView.Phase.IDLE;   // not confirmed: keys work again on return
     }
 
     // ---- state ----
@@ -102,7 +143,7 @@ public class MainActivity extends Activity {
                     public void run() {
                         state = s;
                         render();
-                        boolean again = (s.launcherBusy || s.usbMode == null) && phase == Phase.IDLE && refreshes++ < 20;
+                        boolean again = (s.launcherBusy || s.usbMode == null) && phase == StatusView.Phase.IDLE && refreshes++ < 20;
                         if (again) handler.postDelayed(new Runnable() {
                             public void run() { refresh(); }
                         }, s.launcherBusy ? 3000 : 1000);
@@ -113,74 +154,28 @@ public class MainActivity extends Activity {
     }
 
     private void render() {
-        CamState s = state;
-        StringBuilder b = new StringBuilder();
-        b.append("emuNAND launcher (boot2emuNAND)\n\n");
-        if (s == null) {
-            b.append("reading the card ...\n");
-            text.setText(b.toString());
-            return;
+        StatusView v = StatusView.of(state, phase, parts != null, message);
+        headline.setText(v.headline);
+        headline.setTextColor(v.color == StatusView.OFF ? Color.WHITE : v.color);
+        next.setText(v.next);
+        last.setText(v.last);
+        keys.setText(v.keys);
+        rows.removeAllViews();
+        for (StatusView.Row r : v.rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.addView(cell("\u25CF", r.color), new LinearLayout.LayoutParams(36, LinearLayout.LayoutParams.WRAP_CONTENT));
+            row.addView(cell(r.name, 0xFFB0B0B0), new LinearLayout.LayoutParams(170, LinearLayout.LayoutParams.WRAP_CONTENT));
+            row.addView(cell(r.value, Color.WHITE));
+            rows.addView(row, params(2));
         }
-        b.append("Card     : ").append(s.cardDetail).append('\n');
-        b.append("Payload  : ").append(s.payloadDetail).append('\n');
-        b.append("Root     : ").append(s.rootProblem == null ? "available (bootin)" : "NOT available: " + s.rootProblem).append('\n');
-        b.append("Now      : ").append(s.summary()).append('\n');
-        b.append("USB      : ").append(s.usbMode == null ? "reading ..." : s.usbModeOk
-                ? s.usbMode
-                : s.usbMode + " — select MTP or PC Remote before starting emuNAND").append('\n');
-        if (s.lastResult != null || s.lastExit >= 0) {
-            b.append("Last run : ").append(s.lastWhen).append('\n');
-            if (s.lastResult != null) b.append("  ").append(s.lastResult).append('\n');
-            if (s.lastReason != null && (s.lastExit != 0 || s.lastResult == null || !s.lastResult.contains("(exit 0)")))
-                b.append("  reason: ").append(s.lastReason.length() > 150 ? s.lastReason.substring(0, 147) + "..." : s.lastReason).append('\n');
-            if (s.lastExit >= 0) b.append(s.lastEarlierBoot ? "  then: exit " : "  exit ").append(s.lastExit).append(": ")
-                    .append(CamState.exitText(s.lastExit)).append('\n');
-        }
-        if (s.b2eNote != null && phase == Phase.IDLE) b.append("Note     : ").append(s.b2eNote).append('\n');
-        b.append('\n');
-        if (message.length() > 0) b.append(message).append("\n\n");
-        switch (phase) {
-            case POSTED:
-                break;
-            case ARMED:
-                b.append("[shutter half-press] go to the shooting screen and start\n");
-                b.append("[any other key] cancel (nothing is started)\n");
-                break;
-            default:
-                String offer = s.startOffer();
-                String usbOnly = s.usbOnlyOffer();
-                if (offer != null) {
-                    b.append("[centre] ").append(offer).append('\n');
-                    if (usbOnly != null) b.append("[down]   ").append(usbOnly).append('\n');
-                    if (!s.guardLoaded) b.append("Switching the camera off (or auto power-off) ends the session;\n"
-                            + "after switching on, open this app again: the card keeps your settings and files.\n");
-                } else if (s.guardLoaded && !s.guardActive) {
-                    b.append("The guard module is resident but not engaged: nothing can start in this boot.\n"
-                            + "Switch the camera off and on, then open this app again.\n");
-                } else if (!s.cardPresent) {
-                    b.append("No card: nothing to start. The camera stays stock.\n");
-                } else if (s.payloadOk && s.rootProblem == null && !s.launcherBusy && !s.guardLoaded
-                        && s.usbMode != null && !s.usbModeOk) {
-                    b.append("USB Connection is ").append(s.usbMode).append(": the launcher would refuse.\n"
-                            + "Select MTP or PC Remote in MENU > Setup > USB Connection, then open this app again.\n");
-                } else if (!s.payloadOk) {
-                    b.append("The card payload is not usable: nothing will be started.\n");
-                } else if (s.rootProblem != null) {
-                    b.append("No root path: nothing can be started from this app.\n");
-                } else if (s.launcherBusy) {
-                    b.append("The launcher is running; wait for it to finish.\n");
-                }
-                b.append("[MENU]   close\n");
-        }
-        text.setText(b.toString());
     }
 
     // ---- start ----
 
     private void arm(boolean usbOnly) {
         CamState s = state;
-        if (phase != Phase.IDLE || s == null) return;
-        if (usbOnly ? s.usbOnlyOffer() == null : s.startOffer() == null) return;
+        if (phase != StatusView.Phase.IDLE || s == null) return;
+        if (usbOnly ? !s.canStartUsbOnly() : !s.canStart()) return;
         parts = usbOnly ? "usbx" : null;
         int pid = Process.myPid();
         nonce = System.currentTimeMillis();
@@ -188,20 +183,20 @@ public class MainActivity extends Activity {
         try {
             cmd = RootExec.launcherCommand(getApplicationInfo().nativeLibraryDir, pid, nonce, parts);
         } catch (IllegalStateException e) {
-            message = "internal error: " + e.getMessage();
+            message = "내부 오류: " + e.getMessage();
             render();
             return;
         }
         Log.i(TAG, "arm: " + cmd);
         int rc = RootExec.exec(cmd);
         if (rc != 0) {
-            message = "The root command was NOT accepted (code " + rc + "). Nothing was started; the camera is unchanged.";
+            message = "시작 명령이 거부됐습니다 (" + rc + "). 카메라는 그대로입니다";
             render();
             return;
         }
-        phase = Phase.POSTED;
+        phase = StatusView.Phase.POSTED;
         sentAt = System.currentTimeMillis();
-        message = "Command posted to bootin; waiting for it to answer ...";
+        message = "";
         render();
         handler.postDelayed(confirm, 250);
     }
@@ -218,25 +213,14 @@ public class MainActivity extends Activity {
         public void run() {
             if (outHas("b2e " + nonce, false)) {
                 Log.i(TAG, "arm: confirmed after " + (System.currentTimeMillis() - sentAt) + " ms");
-                phase = Phase.ARMED;
-                message = parts != null
-                        ? "ARMED: USB channel only (the camera stays stock).\n"
-                        + "Half-press the shutter; the channel is loaded on the shooting screen\n"
-                        + "within seconds. A computer (MTP, a5k_usbx.py with the card's key) can\n"
-                        + "then read the status and start the CFW. Result: A5K/LAUNCH.LOG."
-                        : "ARMED (the start command runs as root and waits for this app to close).\n"
-                        + "Half-press the shutter: the camera goes to the shooting screen and the\n"
-                        + "start runs there. Then wait without pressing buttons until the custom UI\n"
-                        + "is up (up to about 2 min; MENU then opens the custom menu). The result\n"
-                        + "line is written to A5K/LAUNCH.LOG on the card. The session lasts until\n"
-                        + "the camera is switched off; then open this app again after switching on.";
+                phase = StatusView.Phase.ARMED;
+                message = "";
                 render();
                 handler.postDelayed(armedPoll, 1000);
             } else if (System.currentTimeMillis() - sentAt > CONFIRM_MS) {
                 Log.i(TAG, "arm: no answer after " + CONFIRM_MS + " ms");
-                phase = Phase.IDLE;
-                message = "No answer from the root command after " + (CONFIRM_MS / 1000) + " s: nothing has started.\n"
-                        + "(If it runs late it waits for this app to close; MENU then still cancels it.)";
+                phase = StatusView.Phase.IDLE;
+                message = "응답이 없어 시작하지 않았습니다. MENU로 닫고 다시 여세요";
                 render();
             } else {
                 handler.postDelayed(this, 250);
@@ -247,10 +231,10 @@ public class MainActivity extends Activity {
     /** While armed: the wrapper gives up by itself if the app stays open too long. */
     private final Runnable armedPoll = new Runnable() {
         public void run() {
-            if (phase != Phase.ARMED) return;
+            if (phase != StatusView.Phase.ARMED) return;
             if (outHas("b2e: app still open", true)) {
-                phase = Phase.IDLE;
-                message = "The start timed out (the shutter was not half-pressed): nothing was started.";
+                phase = StatusView.Phase.IDLE;
+                message = "시간이 지나 취소됐습니다. 다시 시작하세요";
                 refresh();
                 return;
             }
@@ -261,7 +245,7 @@ public class MainActivity extends Activity {
     private void cancelAndClose() {
         int rc = RootExec.exec(RootExec.cancelCommand());
         Log.i(TAG, "cancel: rc " + rc);
-        phase = Phase.IDLE;
+        phase = StatusView.Phase.IDLE;
         exitApp();
     }
 
@@ -287,7 +271,7 @@ public class MainActivity extends Activity {
             Log.i(TAG, "shutter key scan=" + scan + " ignored (" + phase + ")");
             return true;
         }
-        if (phase == Phase.ARMED) {
+        if (phase == StatusView.Phase.ARMED) {
             // Leaving through a key other than the shutter would run the launcher with the
             // camera elsewhere (playback, movie, menu). Every other key that reaches the app cancels.
             Log.i(TAG, "armed: key scan=" + scan + " code=" + keyCode + " -> cancel");
@@ -296,7 +280,7 @@ public class MainActivity extends Activity {
         }
         if (scan == SCAN_MENU || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU
                 || keyCode == KeyEvent.KEYCODE_DEL) {
-            if (phase == Phase.IDLE) exitApp();
+            if (phase == StatusView.Phase.IDLE) exitApp();
             return true;
         }
         if (scan == SCAN_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
