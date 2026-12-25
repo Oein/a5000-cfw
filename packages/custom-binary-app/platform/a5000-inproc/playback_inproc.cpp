@@ -29,11 +29,9 @@
 //  * Thumbnails come from the EXIF embedded thumbnail (IFD1 JPEGInterchangeFormat, a
 //    ~160x120 baseline JPEG inside APP1) -- so a 6000x4000 24 MP still never fully
 //    decodes. Only that tiny JPEG is decoded (NanoJPEG).
-//  * I/O is SEGMENT-STREAMED: we walk the JPEG markers with lseek, read ONLY the APP1
-//    (Exif) body (<=64 KB, holds the thumbnail + the dimensions + the date) and stop at
-//    the scan -- instead of slurping a fixed 160 KB head. Non-JPEG/SOF bodies are
-//    skipped, not read. Original W/H and the capture date come straight out of EXIF
-//    (PixelXDimension / DateTimeOriginal), so no deep read is needed.
+//  * The JPEG markers and TIFF offsets identify the metadata and thumbnail.
+//    Two small windows cover the common headers and skip the rest of the
+//    MakerNote and the main image scan.
 //  * The screen caches decoded thumbnails. NanoJPEG's small lookup tables are
 //    part of its context and never occupy the plane buffers.
 //  * A file with NO EXIF thumbnail falls back to decoding the MAIN image, but only when
@@ -50,6 +48,7 @@
 #include "nanojpeg.h"
 #include "avchd_thumb.h"
 #include "card_read.h"
+#include "gallery_index.h"
 #include "kept_buffers.h"
 
 #include <dirent.h>
@@ -61,6 +60,7 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -84,17 +84,20 @@ void *keptGet(size_t n) {
     pthread_mutex_lock(&g_keptMutex);
     void *p = g_kept.get(n);
     pthread_mutex_unlock(&g_keptMutex);
-    return p;
+    return p ? p : malloc(n);
 }
 void keptPut(void *p) {
     pthread_mutex_lock(&g_keptMutex);
-    g_kept.put(p);
+    const bool reused = g_kept.put(p);
     pthread_mutex_unlock(&g_keptMutex);
+    if (!reused) free(p);
 }
 
+bool (*playbackStopping)() = 0;
 __thread int *previewCancel;
 int previewCancelled() {
-    return previewCancel && __sync_fetch_and_add(previewCancel, 0);
+    return (previewCancel && __sync_fetch_and_add(previewCancel, 0)) ||
+           (playbackStopping && playbackStopping());
 }
 void decodeBeat() {
     if (!previewCancel) uicore::beat();
@@ -113,9 +116,6 @@ bool readImage(int fd, unsigned char *b, size_t n, off_t at) {
 // bytes. The common 1920x1080 camera preview needs 2,580,480 bytes in all.
 enum { kPreviewBytes = 800 * 480 * 4 };
 void keepDecodeBuffers() {
-    static bool done = false;
-    if (done) return;
-    done = true;
     g_kept.add(960 * 544); g_kept.add(480 * 544); g_kept.add(480 * 544);
     g_kept.add(kPreviewBytes);
     njSetAlloc(keptGet, keptPut);
@@ -133,6 +133,7 @@ struct Entry {
     char folder[12];
     int  folderNo, fileNo;
     bool movie, raw, dead;          // dead = deduped (ARW hidden behind a JPG)
+    unsigned char stemLength;
     // lazily filled by info():
     bool   meta;
     bool   panorama;
@@ -144,8 +145,7 @@ struct Entry {
 
 // What one streamed pass over a JPEG/ARW head yields.
 struct JpegMeta {
-    unsigned char *app1;    // malloc'd Exif APP1 body ("Exif\0\0" + TIFF...) or 0; for an ARW the same layout
-    int            app1len;
+    unsigned       tiffOffset, tiffSize; // EXIF APP1's TIFF section, or the ARW header
     int            sofW, sofH;
     unsigned       thO, thL; // IFD1 thumbnail: offset (TIFF-relative) + length
     unsigned       pvO, pvL; // full-screen preview JPEG: file offset + length, 0 = none
@@ -163,14 +163,64 @@ static unsigned rd32(const unsigned char *p, bool be) {
               : ((unsigned)p[3] << 24) | (p[2] << 16) | (p[1] << 8) | p[0];
 }
 
-static bool sonySweepPanorama(const unsigned char *note, unsigned size, bool be) {
+class ImageHeader {
+public:
+    enum { PAGE = 4096 };
+    explicit ImageHeader(int fd) : fd_(fd), next_(0) { windows_[0].len = windows_[1].len = 0; }
+
+    const unsigned char *get(unsigned at, unsigned n) {
+        if (n > PAGE) return 0;
+        for (int i = 0; i < 2; ++i) {
+            const Window &w = windows_[i];
+            if (w.len >= n && at >= w.at && at - w.at <= w.len - n)
+                return w.data + (at - w.at);
+        }
+        Window &w = windows_[next_++ & 1];
+        unsigned start = at & ~(PAGE - 1u);
+        if (at - start > PAGE - n) start = at;
+        const ssize_t got = PreviewReader{fd_}(w.data, PAGE, start);
+        w.at = start;
+        w.len = got > 0 ? (unsigned)got : 0;
+        if (w.len >= n && at - start <= w.len - n) {
+            decodeBeat();
+            return w.data + (at - start);
+        }
+        // A short read may have stopped before the requested field.
+        w.at = at;
+        w.len = readImage(fd_, w.data, n, at) ? n : 0;
+        return w.len ? w.data : 0;
+    }
+
+private:
+    struct Window { unsigned at, len; unsigned char data[PAGE]; };
+    Window windows_[2];
+    int fd_;
+    unsigned next_;
+};
+
+struct TiffSource {
+    ImageHeader *file;
+    const unsigned char *memory;
+    unsigned start, size;
+    bool bounds(unsigned at, unsigned n) const { return at <= size && n <= size - at; }
+    const unsigned char *get(unsigned at, unsigned n) const {
+        if (!bounds(at, n)) return 0;
+        return memory ? memory + at : file->get(start + at, n);
+    }
+};
+
+static bool sonySweepPanorama(const TiffSource &t, unsigned at, unsigned size, bool be) {
     static const char header[] = "SONY DSC \0\0\0";
     const unsigned headerSize = sizeof header - 1;
-    if (size < headerSize + 2 || memcmp(note, header, headerSize)) return false;
+    if (size < headerSize + 2 || !t.bounds(at, size)) return false;
+    const unsigned char *note = t.get(at, headerSize + 2);
+    if (!note || memcmp(note, header, headerSize)) return false;
     unsigned entries = rd16(note + headerSize, be);
     if (entries > (size - headerSize - 2) / 12) return false;
-    const unsigned char *field = note + headerSize + 2;
-    for (unsigned i = 0; i < entries; ++i, field += 12) {
+    unsigned off = at + headerSize + 2;
+    for (unsigned i = 0; i < entries; ++i, off += 12) {
+        const unsigned char *field = t.get(off, 12);
+        if (!field) return false;
         if (rd16(field, be) == 0xb041 && rd16(field + 2, be) == 3 && rd32(field + 4, be) == 1)
             return rd16(field + 8, be) == 34; // Sony ExposureMode: Sweep Panorama.
     }
@@ -180,21 +230,24 @@ static bool sonySweepPanorama(const unsigned char *note, unsigned size, bool be)
 // Parse one IFD at buf[ifd] (tiff base = buf[0], length n). Collects, where present:
 //  thumbnail (0x0201/0x0202), Exif sub-IFD ptr (0x8769), date (0x9003/0x0132),
 //  dims (0xA002/0xA003 PixelXY, else 0x0100/0x0101 ImageWidth/Length). Returns next IFD.
-static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
+static unsigned exifIfd(const TiffSource &t, unsigned ifd, bool be,
                         JpegMeta *m, unsigned *exifSub, unsigned *orientation) {
-    if (ifd > (unsigned)n || (unsigned)n - ifd < 2) return 0;
-    unsigned cnt = rd16(buf + ifd, be), e = ifd + 2;
+    const unsigned char *count = t.get(ifd, 2);
+    if (!count) return 0;
+    unsigned cnt = rd16(count, be), e = ifd + 2;
     for (unsigned i = 0; i < cnt; i++, e += 12) {
-        if (e + 12 > (unsigned)n) return 0;
-        unsigned tag = rd16(buf + e, be), typ = rd16(buf + e + 2, be), num = rd32(buf + e + 4, be);
-        const unsigned char *vp = buf + e + 8;
+        const unsigned char *field = t.get(e, 12);
+        if (!field) return 0;
+        unsigned tag = rd16(field, be), typ = rd16(field + 2, be), num = rd32(field + 4, be);
+        const unsigned char *vp = field + 8;
         switch (tag) {
             case 0x0110: {
                 static const char model[] = "ILCE-5000";
                 unsigned off = rd32(vp, be);
-                if (exifSub && typ == 2 && num == sizeof model &&
-                    off <= (unsigned)n && num <= (unsigned)n - off &&
-                    !memcmp(buf + off, model, sizeof model)) m->a5000 = true;
+                if (exifSub && typ == 2 && num == sizeof model) {
+                    const unsigned char *name = t.get(off, sizeof model);
+                    if (name && !memcmp(name, model, sizeof model)) m->a5000 = true;
+                }
                 break;
             }
             case 0x0112:
@@ -208,8 +261,7 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
             case 0x8769: if (exifSub) *exifSub = rd32(vp, be); break;
             case 0x927C: {
                 unsigned note = rd32(vp, be);
-                if (typ == 7 && note <= (unsigned)n && num <= (unsigned)n - note)
-                    m->panorama |= sonySweepPanorama(buf + note, num, be);
+                if (typ == 7) m->panorama |= sonySweepPanorama(t, note, num, be);
                 break;
             }
             case 0xA002: m->exW = (typ == 3) ? rd16(vp, be) : rd32(vp, be); break;  // PixelXDimension
@@ -219,8 +271,9 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
             case 0x9003: case 0x0132:
                 if (typ == 2 && num >= 19 && !m->date[0]) {
                     unsigned off = rd32(vp, be);
-                    if (off <= (unsigned)n && (unsigned)n - off >= 19) {
-                        memcpy(m->date, buf + off, 19);
+                    const unsigned char *date = t.get(off, 19);
+                    if (date) {
+                        memcpy(m->date, date, 19);
                         m->date[19] = 0;
                     }
                 }
@@ -228,22 +281,20 @@ static unsigned exifIfd(const unsigned char *buf, int n, unsigned ifd, bool be,
             default: break;
         }
     }
-    if (e + 4 > (unsigned)n) return 0;
-    return rd32(buf + e, be);
+    const unsigned char *next = t.get(e, 4);
+    return next ? rd32(next, be) : 0;
 }
 
-static void parseExifBody(const unsigned char *app1, int len, JpegMeta *m) {
-    // TIFF offsets start immediately after the Exif signature.
-    if (!app1 || len < 14 || memcmp(app1, "Exif\0\0", 6)) return;
-    const unsigned char *t = app1 + 6; int tn = len - 6;
-    if (tn <= 8) return;
-    bool be = (t[0] == 'M');
-    if ((be && t[1] != 'M') || (!be && (t[0] != 'I' || t[1] != 'I')) || rd16(t + 2, be) != 42) return;
-    unsigned ifd0 = rd32(t + 4, be), exifSub = 0;
-    unsigned ifd1 = exifIfd(t, tn, ifd0, be, m, &exifSub, &m->orientation);
+static void parseTiff(const TiffSource &t, JpegMeta *m) {
+    const unsigned char *h = t.get(0, 8);
+    if (!h || t.size <= 8) return;
+    bool be = (h[0] == 'M');
+    if ((be && h[1] != 'M') || (!be && (h[0] != 'I' || h[1] != 'I')) || rd16(h + 2, be) != 42) return;
+    unsigned ifd0 = rd32(h + 4, be), exifSub = 0;
+    unsigned ifd1 = exifIfd(t, ifd0, be, m, &exifSub, &m->orientation);
     if (m->thL) { m->pvO = m->thO; m->pvL = m->thL; m->thO = m->thL = 0; }   // ARW: IFD0 names the preview
-    if (exifSub) exifIfd(t, tn, exifSub, be, m, 0, 0);       // PixelXY / DateTimeOriginal
-    if (ifd1) exifIfd(t, tn, ifd1, be, m, 0, &m->thumbnailOrientation);
+    if (exifSub) exifIfd(t, exifSub, be, m, 0, 0);       // PixelXY / DateTimeOriginal
+    if (ifd1) exifIfd(t, ifd1, be, m, 0, &m->thumbnailOrientation);
 }
 
 static unsigned embeddedOrientation(const unsigned char *jpeg, int size) {
@@ -256,9 +307,10 @@ static unsigned embeddedOrientation(const unsigned char *jpeg, int size) {
         if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
         int length = rd16(jpeg + at, true);
         if (length < 2 || length > size - at) break;
-        if (marker == 0xe1) {
+        if (marker == 0xe1 && length >= 16 && !memcmp(jpeg + at + 2, "Exif\0\0", 6)) {
             JpegMeta own = {};
-            parseExifBody(jpeg + at + 2, length - 2, &own);
+            const TiffSource t = {0, jpeg + at + 8, 0, (unsigned)length - 8};
+            parseTiff(t, &own);
             if (own.orientation) return own.orientation;
         }
         at += length;
@@ -284,56 +336,44 @@ static void parseMpf(const unsigned char *t, int n, off_t base, JpegMeta *m) {
     }
 }
 
-// An ARW is a plain TIFF file. Its head goes into app1 behind a made-up Exif mark, so that the
-// offsets of parseExif() stay valid.
-static void readArwHead(int fd, JpegMeta *m) {
-    unsigned char *a = (unsigned char *)malloc(6 + kApp1Max);
-    if (!a) return;
-    memcpy(a, "Exif\0\0", 6);
-    int got = (int)pread(fd, a + 6, kApp1Max, 0);
-    if (got < 16) { free(a); return; }
-    m->app1 = a; m->app1len = 6 + got;
-    parseExifBody(m->app1, m->app1len, m);
-}
-
-// Stream the JPEG/ARW markers from fd: read only segment headers (lseek over bodies),
-// capture the Exif APP1 body and the first SOF dims, stop at SOS. Minimal I/O.
-static void streamJpeg(int fd, JpegMeta *m) {
+// Follow the JPEG marker offsets, then the TIFF directories. ARW files have
+// the same directories at offset zero.
+static void streamJpeg(ImageHeader &head, JpegMeta *m) {
     memset(m, 0, sizeof *m);
-    unsigned char h[4];
-    if (pread(fd, h, 4, 0) != 4) return;
-    if (!memcmp(h, "II*\0", 4) || !memcmp(h, "MM\0*", 4)) { readArwHead(fd, m); return; }
-    if (h[0] != 0xFF || h[1] != 0xD8) return;                              // SOI
-    off_t p = 2;
-    for (int guard = 0; guard < 64; guard++) {
-        if (pread(fd, h, 4, p) != 4) break;
-        if (h[0] != 0xFF) break;
-        unsigned mk = h[1];
-        if (mk == 0xD9 || mk == 0xDA) break;                               // EOI / SOS
-        if (mk == 0x01 || (mk >= 0xD0 && mk <= 0xD7)) { p += 2; continue; } // standalone
-        int seg = (h[2] << 8) | h[3];                                       // length incl. the 2 bytes
-        int blen = seg - 2; off_t body = p + 4;
-        if (blen < 0) break;
-        if (mk == 0xE1 && blen >= 14 && !m->app1) {                         // APP1: maybe Exif
-            int want = blen < kApp1Max ? blen : kApp1Max;
-            unsigned char *a = (unsigned char *)malloc(want);
-            if (a) {
-                if (pread(fd, a, want, body) == want && !memcmp(a, "Exif\0\0", 6)) { m->app1 = a; m->app1len = want; }
-                else free(a);
+    const unsigned char *h = head.get(0, 4);
+    if (!h) return;
+    if (!memcmp(h, "II*\0", 4) || !memcmp(h, "MM\0*", 4)) {
+        m->tiffSize = kApp1Max;
+    } else if (h[0] == 0xFF && h[1] == 0xD8) {
+        unsigned p = 2;
+        for (int guard = 0; guard < 64; guard++) {
+            h = head.get(p, 4);
+            if (!h || h[0] != 0xFF) break;
+            const unsigned mk = h[1];
+            if (mk == 0xD9 || mk == 0xDA) break;                               // EOI / SOS
+            if (mk == 0x01 || (mk >= 0xD0 && mk <= 0xD7)) { p += 2; continue; } // standalone
+            const int blen = rd16(h + 2, true) - 2;
+            if (blen < 0) break;
+            const unsigned body = p + 4;
+            if (mk == 0xE1 && blen >= 14 && !m->tiffSize) {
+                const unsigned char *s = head.get(body, 6);
+                if (s && !memcmp(s, "Exif\0\0", 6)) {
+                    m->tiffOffset = body + 6;
+                    m->tiffSize = blen - 6;
+                }
+            } else if (mk == 0xE2 && blen >= 12 && !m->pvL) {
+                const int want = blen < 256 ? blen : 256;
+                const unsigned char *s = head.get(body, want);
+                if (s && !memcmp(s, "MPF\0", 4)) parseMpf(s + 4, want - 4, body + 4, m);
+            } else if ((mk == 0xC0 || mk == 0xC1 || mk == 0xC2) && blen >= 5) {
+                const unsigned char *s = head.get(body, 5);
+                if (s) { m->sofH = rd16(s + 1, true); m->sofW = rd16(s + 3, true); }
             }
-        } else if (mk == 0xE2 && blen >= 12 && !m->pvL) {                   // APP2: maybe MPF
-            unsigned char s[256]; int want = blen < (int)sizeof s ? blen : (int)sizeof s;
-            if (pread(fd, s, want, body) == want && !memcmp(s, "MPF\0", 4)) parseMpf(s + 4, want - 4, body + 4, m);
-        } else if ((mk == 0xC0 || mk == 0xC1 || mk == 0xC2) && blen >= 5) { // SOF -> dims
-            unsigned char s[5];
-            if (pread(fd, s, 5, body) == 5) { m->sofH = (s[1] << 8) | s[2]; m->sofW = (s[3] << 8) | s[4]; }
+            p = body + blen;
         }
-        p = body + blen;
     }
-    parseExifBody(m->app1, m->app1len, m);
+    if (m->tiffSize) parseTiff(TiffSource{&head, 0, m->tiffOffset, m->tiffSize}, m);
 }
-
-static void freeMeta(JpegMeta *m) { if (m->app1) { free(m->app1); m->app1 = 0; } }
 
 // ======================= decode glue (NanoJPEG -> RGBA, bounded) ==============
 struct RgbaOrientation {
@@ -365,6 +405,23 @@ static RgbaOrientation orientRgba(int w, int h, unsigned orientation) {
     }
 }
 
+enum { kMaxSampleColumns = 1280 };
+struct SampleColumn { unsigned short first, width, chroma; };
+
+static SampleColumn sampleColumn(int x, int sw, int dw, int cw) {
+    const int first = x * sw / dw, end = (x + 1) * sw / dw;
+    return SampleColumn{(unsigned short)first, (unsigned short)(end - first),
+                        (unsigned short)(first * cw / sw)};
+}
+
+static inline uint32_t rgbaWord(unsigned r, unsigned g, unsigned b) {
+    return r | (g << 8) | (b << 16) | 0xff000000u;  // little-endian ARM RGBA
+}
+
+static inline unsigned boxMean(unsigned sum, unsigned count) {
+    return count == 1 ? sum : count == 2 ? sum >> 1 : count == 4 ? sum >> 2 : sum / count;
+}
+
 // Decode the baseline JPEG in [jpg,len] and box-downscale into a fresh RGBA buffer
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
 static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
@@ -382,53 +439,69 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
     // A thumbnail can outlive the decoder. Never pin a reserved Y/Cb/Cr
     // plane as a small cached image while the full preview needs the pool.
-    unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
+    uint32_t *px = (uint32_t *)malloc((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
+    const bool unscaled = sw == dw && sh == dh;
+    const bool mapColumns = !unscaled && dw <= kMaxSampleColumns;
+    SampleColumn columns[kMaxSampleColumns];
+    if (mapColumns)
+        for (int x = 0; x < dw; ++x) columns[x] = sampleColumn(x, sw, dw, 0);
     for (int y = 0; y < dh; y++) {
-        int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
-        if (sy1 <= sy0) sy1 = sy0 + 1; if (sy1 > sh) sy1 = sh;
-        ptrdiff_t row = layout.first + y * layout.yStep;
+        ptrdiff_t offset = layout.first + y * layout.yStep;
         if (previewCancelled()) { keptPut(px); njDone(); return false; }
         decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
-        if (sw == dw && sh == dh) {
-            // Camera thumbnails normally fit unchanged. Avoid five software
-            // divisions per pixel on ARMv7 when the box is a single sample.
+        if (unscaled) {
             const unsigned char *in = src + (size_t)y * sw * comp;
-            for (int x = 0; x < dw; ++x, in += comp) {
-                unsigned char *o = px + 4 * (row + x * layout.xStep);
-                o[0] = in[0];
-                o[1] = comp == 3 ? in[1] : in[0];
-                o[2] = comp == 3 ? in[2] : in[0];
-                o[3] = 255;
+            if (comp == 3) {
+                for (int x = 0; x < dw; ++x, in += 3, offset += layout.xStep)
+                    px[offset] = rgbaWord(in[0], in[1], in[2]);
+            } else {
+                for (int x = 0; x < dw; ++x, ++in, offset += layout.xStep)
+                    px[offset] = rgbaWord(*in, *in, *in);
             }
             continue;
         }
-        for (int x = 0; x < dw; x++) {
-            unsigned char *o = px + 4 * (row + x * layout.xStep);
-            int sx0 = (int)((long)x * sw / dw), sx1 = (int)((long)(x + 1) * sw / dw);
-            if (sx1 <= sx0) sx1 = sx0 + 1; if (sx1 > sw) sx1 = sw;
-            unsigned r = 0, g = 0, b = 0, cnt = 0;
+        const int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
+        for (int x = 0; x < dw; x++, offset += layout.xStep) {
+            const SampleColumn col = mapColumns ? columns[x] : sampleColumn(x, sw, dw, 0);
+            unsigned r = 0, g = 0, b = 0;
             for (int yy = sy0; yy < sy1; yy++) {
-                const unsigned char *sp = src + ((size_t)yy * sw + sx0) * comp;
-                for (int xx = sx0; xx < sx1; xx++, sp += comp) {
+                const unsigned char *sp = src + ((size_t)yy * sw + col.first) * comp;
+                for (int xx = 0; xx < col.width; xx++, sp += comp) {
                     if (comp == 3) { r += sp[0]; g += sp[1]; b += sp[2]; }
                     else           { r += sp[0]; g += sp[0]; b += sp[0]; }
-                    cnt++;
                 }
             }
-            if (!cnt) cnt = 1;
-            o[0] = (unsigned char)(r / cnt); o[1] = (unsigned char)(g / cnt);
-            o[2] = (unsigned char)(b / cnt); o[3] = 255;
+            const unsigned count = (sy1 - sy0) * col.width;
+            px[offset] = rgbaWord(boxMean(r, count), boxMean(g, count), boxMean(b, count));
         }
     }
     njDone();
-    out->w = layout.w; out->h = layout.h; out->px = px;
+    out->w = layout.w; out->h = layout.h; out->px = reinterpret_cast<unsigned char *>(px);
     return true;
 }
 
 // The 1920x1080 preview: decoded at half size, then averaged down to maxW x maxH straight from the
 // Y, Cb and Cr planes. The caller transfers the input allocation only on success.
-static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
+static inline unsigned previewChannel(int fixed) {
+#if defined(__ARM_ARCH_7A__)
+    unsigned result;
+    // Saturate the shifted fixed-point channel in one ARMv7 instruction.
+    __asm__("usat %0, #8, %1, asr #8" : "=r"(result) : "r"(fixed));
+    return result;
+#else
+    const int v = fixed >> 8;
+    return v < 0 ? 0 : v > 255 ? 255 : (unsigned)v;
+#endif
+}
+
+static inline uint32_t previewRgba(int y, int cb, int cr) {
+    const unsigned r = previewChannel(y + 359 * cr);
+    const unsigned g = previewChannel(y - 88 * cb - 183 * cr);
+    const unsigned b = previewChannel(y + 454 * cb);
+    return rgbaWord(r, g, b);
+}
+
 static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW, int maxH,
                           MediaImage *out, unsigned orientation) {
     njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
@@ -444,46 +517,56 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
     fitImage(&dw, &dh, maxW, maxH, orientation);
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
     // The preview is reused across fit and zoom. Scale and chroma offsets repeat on each row.
-    struct SampleColumn { unsigned short first, end, chroma; };
-    const int kMaxPreviewWidth = 1280;
-    if (dw > kMaxPreviewWidth) { njDone(); return false; }
-    SampleColumn columns[kMaxPreviewWidth];
-    for (int x = 0; x < dw; ++x) {
-        const int first = x * w / dw;
-        int end = (x + 1) * w / dw;
-        if (end <= first) end = first + 1;
-        columns[x].first = first;
-        columns[x].end = end;
-        columns[x].chroma = first * cw / w;
-    }
+    if (dw > kMaxSampleColumns) { njDone(); return false; }
+    SampleColumn columns[kMaxSampleColumns];
+    for (int x = 0; x < dw; ++x) columns[x] = sampleColumn(x, w, dw, cw);
     if ((size_t)dw * dh * 4 > capacity) { njDone(); return false; }
-    unsigned char *px = jpg; // njDecode finished. All samples are in separate planes.
+    uint32_t *px = reinterpret_cast<uint32_t *>(jpg); // input allocation is now free to reuse
+    const bool smallColumns = w <= 2 * dw;
+    const bool color = pb && pr;
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * h / dh), sy1 = (int)((long)(y + 1) * h / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1;
-        const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
-        ptrdiff_t row = layout.first + y * layout.yStep;
+        const size_t chromaRow = color ? (size_t)(sy0 * ch / h) * cst : 0;
+        const unsigned char *cb = color ? pb + chromaRow : 0, *cr = color ? pr + chromaRow : 0;
+        const unsigned char *y0 = py + (size_t)sy0 * st;
+        const int rows = sy1 - sy0;
+        ptrdiff_t offset = layout.first + y * layout.yStep;
         if (previewCancelled()) { njDone(); return false; }
         decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
-        for (int x = 0; x < dw; x++) {
-            unsigned char *o = px + 4 * (row + x * layout.xStep);
+        // At panel and zoom sizes the box is usually 1x1, 2x1, 1x2 or 2x2.
+        // These cases only need a few loads and an exact power-of-two divide.
+        if (smallColumns && rows <= 2 && color) {
+            const unsigned char *y1 = rows == 2 ? y0 + st : y0;
+            for (int x = 0; x < dw; ++x, offset += layout.xStep) {
+                const SampleColumn &col = columns[x];
+                int sum = y0[col.first] + y1[col.first];
+                int shift = 7;
+                if (col.width == 2) {
+                    sum += y0[col.first + 1] + y1[col.first + 1];
+                    shift = 6;
+                }
+                px[offset] = previewRgba((sum << shift) + 128, cb[col.chroma] - 128, cr[col.chroma] - 128);
+            }
+            continue;
+        }
+        for (int x = 0; x < dw; x++, offset += layout.xStep) {
             const SampleColumn &col = columns[x];
             int sum = 0;
-            for (int yy = sy0; yy < sy1; yy++)
-                for (int xx = col.first; xx < col.end; xx++) sum += py[(size_t)yy * st + xx];
-            const int count = (sy1 - sy0) * (col.end - col.first);
+            for (int yy = 0; yy < rows; yy++) {
+                const unsigned char *line = y0 + (size_t)yy * st + col.first;
+                for (int xx = 0; xx < col.width; xx++) sum += line[xx];
+            }
+            const int count = rows * col.width;
             const int yScaled = count == 1 ? sum << 8 : count == 2 ? sum << 7 :
                                 count == 4 ? sum << 6 : (sum << 8) / count;
-            int Y = yScaled + 128, u = 0, v = 0;
-            if (cb && cr) { u = cb[col.chroma] - 128; v = cr[col.chroma] - 128; }
-            o[0] = clip8((Y + 359 * v) >> 8);
-            o[1] = clip8((Y - 88 * u - 183 * v) >> 8);
-            o[2] = clip8((Y + 454 * u) >> 8);
-            o[3] = 255;
+            const int u = color ? cb[col.chroma] - 128 : 0;
+            const int v = color ? cr[col.chroma] - 128 : 0;
+            px[offset] = previewRgba(yScaled + 128, u, v);
         }
     }
     njDone();
-    out->w = layout.w; out->h = layout.h; out->px = px;
+    out->w = layout.w; out->h = layout.h; out->px = jpg;
     return true;
 }
 
@@ -491,15 +574,24 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
 class InprocMedia : public Media {
 public:
     explicit InprocMedia(const char *root)
-        : previewActive_(false), previewDone_(0), previewCancel_(0), previewIndex_(-1),
-          previewW_(0), previewH_(0), previewThumb_(false), n_(0) {
+        : previewActive_(false), previewStopping_(false), previewRunning_(false),
+          previewReady_(false), previewCancel_(0), n_(0) {
+        pthread_mutex_init(&previewMutex_, 0);
+        pthread_cond_init(&previewChanged_, 0);
+        previewRequest_.index = -1;
         memset(&previewImage_, 0, sizeof previewImage_);
         strncpy(root_, root, sizeof root_ - 1); root_[sizeof root_ - 1] = 0;
         a5kinproc::avchdStep = decodeBeat;
+        a5kinproc::avchdCancel = previewCancelled;
         keepDecodeBuffers();
         scan(root_);
     }
-    ~InprocMedia() { cancelPreview(true); g_kept.clear(); }                      // the gallery is closed: no image is in use
+    ~InprocMedia() {
+        cancelPreview(true);
+        pthread_cond_destroy(&previewChanged_);
+        pthread_mutex_destroy(&previewMutex_);
+        g_kept.clear();                       // the gallery is closed: no image is in use
+    }
 
     // pictures taken in this session (stock capture) appear when the gallery opens again (boot/0029 s5)
     void refresh() { cancelPreview(true); n_ = 0; scan(root_); }
@@ -588,70 +680,108 @@ public:
     }
 
     PreviewState preview(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
-        if (i < 0 || i >= n_) return PREVIEW_MISSING;
-        if (previewActive_) {
-            if (previewIndex_ != i || previewW_ != maxW || previewH_ != maxH || previewThumb_ != thumb ||
-                __sync_fetch_and_add(&previewCancel_, 0)) {
-                cancelPreview(false);
-                if (previewActive_) return PREVIEW_LOADING;
-            } else {
-                if (!__sync_fetch_and_add(&previewDone_, 0)) return PREVIEW_LOADING;
-                finishPreview();
+        if (i < 0 || i >= n_ || previewCancelled() || !out) return PREVIEW_MISSING;
+        pthread_mutex_lock(&previewMutex_);
+        PreviewState state = PREVIEW_LOADING;
+        if (previewRequest_.index == i && previewRequest_.w == maxW &&
+            previewRequest_.h == maxH && previewRequest_.thumb == thumb) {
+            if (previewReady_) {
+                if (previewRequest_.entry.meta && !ent_[i].meta) ent_[i] = previewRequest_.entry;
                 *out = previewImage_;
                 previewImage_.px = 0;
-                return out->px ? PREVIEW_READY : PREVIEW_MISSING;
+                previewRequest_.index = -1;
+                previewReady_ = false;
+                state = out->px ? PREVIEW_READY : PREVIEW_MISSING;
             }
+        } else {
+            discardPreview();
+            if (previewActive_ || startPreviewThread()) {
+                // The worker gets its own copy and never reads the gallery index.
+                previewRequest_ = PreviewRequest{i, maxW, maxH, thumb, ent_[i]};
+                pthread_cond_signal(&previewChanged_);
+            } else state = PREVIEW_MISSING;
         }
-        previewIndex_ = i;
-        // The worker owns this copy until join. It can parse EXIF without
-        // racing the input thread's explicit info or stock-position query.
-        previewEntry_ = ent_[i];
-        previewW_ = maxW;
-        previewH_ = maxH;
-        previewThumb_ = thumb;
-        previewDone_ = previewCancel_ = 0;
-        pthread_attr_t attr;
-        if (pthread_attr_init(&attr) != 0) return PREVIEW_MISSING;
-        pthread_attr_setstacksize(&attr, 128 * 1024);
-        const int started = pthread_create(&previewThread_, &attr, loadPreview, this);
-        pthread_attr_destroy(&attr);
-        if (started != 0) return PREVIEW_MISSING;
-        previewActive_ = true;
-        return PREVIEW_LOADING;
+        pthread_mutex_unlock(&previewMutex_);
+        return state;
     }
 
     void cancelPreview(bool wait) {
-        if (!previewActive_) return;
-        __sync_lock_test_and_set(&previewCancel_, 1);
-        if (!wait && !__sync_fetch_and_add(&previewDone_, 0)) return;
-        finishPreview();
-        release(&previewImage_);
+        pthread_mutex_lock(&previewMutex_);
+        discardPreview();
+        const bool stop = wait && previewActive_;
+        if (stop) {
+            previewStopping_ = true;
+            pthread_cond_signal(&previewChanged_);
+        }
+        pthread_mutex_unlock(&previewMutex_);
+        if (stop) {
+            pthread_join(previewThread_, 0);
+            previewActive_ = previewStopping_ = false;
+        }
     }
 
     bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (i < 0 || i >= n_) return false;
         cancelPreview(false);
-        if (previewActive_) return false;
-        return loadEntry(ent_[i], maxW, maxH, thumb, out);
+        pthread_mutex_lock(&previewMutex_);
+        const bool busy = previewRunning_;
+        pthread_mutex_unlock(&previewMutex_);
+        return !busy && loadEntry(ent_[i], maxW, maxH, thumb, out);
     }
 
 private:
-    static void *loadPreview(void *arg) {
-        InprocMedia *m = static_cast<InprocMedia *>(arg);
-        previewCancel = &m->previewCancel_;
-        njSetCancelHook(previewCancelled);
-        loadEntry(m->previewEntry_, m->previewW_, m->previewH_, m->previewThumb_, &m->previewImage_);
-        njSetCancelHook(0);
-        previewCancel = 0;
-        __sync_lock_test_and_set(&m->previewDone_, 1);
+    bool startPreviewThread() {
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) return false;
+        previewActive_ = pthread_attr_setstacksize(&attr, 128 * 1024) == 0 &&
+                         pthread_create(&previewThread_, &attr, previewThreadMain, this) == 0;
+        pthread_attr_destroy(&attr);
+        return previewActive_;
+    }
+
+    // The caller holds previewMutex_. A new request can replace the slot while
+    // the worker is still leaving the previous read or MCU row.
+    void discardPreview() {
+        previewRequest_.index = -1;
+        previewReady_ = false;
+        if (previewRunning_) __sync_lock_test_and_set(&previewCancel_, 1);
+        release(&previewImage_);
+    }
+
+    static void *previewThreadMain(void *arg) {
+        static_cast<InprocMedia *>(arg)->runPreviewThread();
         return 0;
     }
 
-    void finishPreview() {
-        pthread_join(previewThread_, 0);
-        if (!previewCancel_ && previewEntry_.meta && !ent_[previewIndex_].meta)
-            ent_[previewIndex_] = previewEntry_;
-        previewActive_ = false;
+    void runPreviewThread() {
+        previewCancel = &previewCancel_;
+        pthread_mutex_lock(&previewMutex_);
+        while (!previewStopping_) {
+            if (previewRequest_.index < 0 || previewReady_) {
+                pthread_cond_wait(&previewChanged_, &previewMutex_);
+                continue;
+            }
+            PreviewRequest request = previewRequest_;
+            previewRunning_ = true;
+            previewCancel_ = 0;
+            pthread_mutex_unlock(&previewMutex_);
+
+            MediaImage image = {};
+            njSetCancelHook(previewCancelled);
+            loadEntry(request.entry, request.w, request.h, request.thumb, &image);
+            njSetCancelHook(0);
+
+            pthread_mutex_lock(&previewMutex_);
+            previewRunning_ = false;
+            if (previewCancelled()) release(&image);
+            if (!previewCancel_) {
+                previewRequest_.entry = request.entry;
+                previewImage_ = image;
+                previewReady_ = true;
+            }
+        }
+        pthread_mutex_unlock(&previewMutex_);
+        previewCancel = 0;
     }
 
     // Stills use the embedded preview or EXIF thumbnail. Movies use their sidecar or AV index.
@@ -671,7 +801,8 @@ private:
         if (fd < 0) return false;
         decodeBeat();
         long openMs = nowMs() - t0;
-        JpegMeta m; streamJpeg(fd, &m);
+        ImageHeader head(fd);
+        JpegMeta m; streamJpeg(head, &m);
         if (!en.meta && !previewCancelled()) {
             struct stat st;
             if (fstat(fd, &st) == 0) en.size = (unsigned)st.st_size;
@@ -699,16 +830,24 @@ private:
             }
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
-        unsigned tiffSize = m.app1len >= 6 ? (unsigned)m.app1len - 6 : 0;
-        if (!ok && !previewCancelled() && m.app1 && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
-            m.thO <= tiffSize && m.thL <= tiffSize - m.thO) {
-            const unsigned char *tj = m.app1 + 6 + m.thO;      // TIFF base = app1+6
-            if (tj[0] == 0xFF && tj[1] == 0xD8) {
+        if (!ok && !previewCancelled() && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
+            m.thO <= m.tiffSize && m.thL <= m.tiffSize - m.thO) {
+            const unsigned at = m.tiffOffset + m.thO;
+            unsigned char *largeThumb = 0;
+            const unsigned char *tj = 0;
+            if (m.thL <= ImageHeader::PAGE) {
+                tj = head.get(at, m.thL);
+            } else {
+                largeThumb = (unsigned char *)malloc(m.thL);
+                if (largeThumb && readImage(fd, largeThumb, m.thL, at)) tj = largeThumb;
+            }
+            if (tj && tj[0] == 0xFF && tj[1] == 0xD8) {
                 unsigned orientation = embeddedOrientation(tj, (int)m.thL);
                 if (!orientation) orientation = m.thumbnailOrientation;
                 if (!orientation && m.a5000) orientation = m.orientation;
                 ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out, orientation);
             }
+            free(largeThumb);
         }
         // --- fallback: decode the MAIN image, only when provably small ---
         if (!ok && !previewCancelled() && !en.raw) {
@@ -725,7 +864,6 @@ private:
                 }
             }
         }
-        freeMeta(&m);
         close(fd);
         long all = nowMs() - t0;
         if (all >= 1500) uicore::logf("media: slow load %s %ld ms (open %ld | head %ld | preview read %ld | decode %ld)",
@@ -766,18 +904,25 @@ public:
     // remove() deliberately NOT overridden: READ-ONLY (brick-safe). The delete UI stays inert.
 
 private:
+    struct PreviewRequest {
+        int index, w, h;
+        bool thumb;
+        Entry entry;
+    };
+    pthread_mutex_t previewMutex_;
+    pthread_cond_t previewChanged_;
     pthread_t previewThread_;
-    bool previewActive_;
-    int previewDone_, previewCancel_;
-    int previewIndex_, previewW_, previewH_;
-    bool previewThumb_;
+    bool previewActive_, previewStopping_, previewRunning_, previewReady_;
+    int previewCancel_;
+    PreviewRequest previewRequest_;
     MediaImage previewImage_;
-    Entry previewEntry_;
     int   n_;
     char  root_[256];
     Entry ent_[kMaxEntries];
 
     // ---- enumeration ------------------------------------------------------
+    uint16_t order_[kMaxEntries];  // scratch indices for the 4000-entry cap
+
     static bool isDcfFolder(const char *d, int *folderNo) {
         if (strlen(d) < 3 || !isdigit((unsigned char)d[0]) || !isdigit((unsigned char)d[1]) || !isdigit((unsigned char)d[2])) return false;
         *folderNo = (d[0] - '0') * 100 + (d[1] - '0') * 10 + (d[2] - '0');
@@ -798,39 +943,35 @@ private:
         }
         return v;
     }
-    // filename stem (name without the final extension), lower-cased, for dedup
-    static void stemOf(const char *name, char *out, int outN) {
-        const char *dot = strrchr(name, '.'); int len = dot ? (int)(dot - name) : (int)strlen(name);
-        int k = 0; for (; k < len && k < outN - 1; k++) out[k] = (char)tolower((unsigned char)name[k]);
-        out[k] = 0;
-    }
-
     void addFile(const char *folder, int folderNo, const char *fname) {
-        if (n_ >= kMaxEntries) return;
         bool jpg = hasExt(fname, ".JPG") || hasExt(fname, ".JPEG");
         bool raw = hasExt(fname, ".ARW");
         bool mov = hasExt(fname, ".MP4") || hasExt(fname, ".MTS") || hasExt(fname, ".MOV") || hasExt(fname, ".M2TS");
         if (!jpg && !raw && !mov) return;
         Entry &e = ent_[n_];
         memset(&e, 0, sizeof e);
-        snprintf(e.path, sizeof e.path, "%s/%s", folder, fname);
+        if (snprintf(e.path, sizeof e.path, "%s/%s", folder, fname) >= (int)sizeof e.path) return;
         strncpy(e.name, fname, sizeof e.name - 1);
         strncpy(e.folder, strrchr(folder, '/') ? strrchr(folder, '/') + 1 : folder, sizeof e.folder - 1);
         e.folderNo = folderNo; e.fileNo = fileNoOf(fname);
         e.movie = mov; e.raw = raw;
+        e.stemLength = strrchr(fname, '.') - fname;
         n_++;
     }
 
     void scanFolder(const char *folderPath, int folderNo) {
         DIR *d = opendir(folderPath);
         if (!d) return;
+        int first = n_;
+        unsigned seen = 0;
         struct dirent *de;
-        while ((de = readdir(d)) && n_ < kMaxEntries) {
+        while (n_ < kMaxEntries && (de = readdir(d))) {
+            if ((++seen & 63) == 0) uicore::beat();
             if (de->d_name[0] == '.') continue;
             addFile(folderPath, folderNo, de->d_name);
-            if ((n_ & 63) == 63) uicore::beat();
         }
         closedir(d);
+        a5kinproc::hidePairedRaw(ent_ + first, n_ - first, strlen(folderPath) + 1, order_, uicore::beat);
         uicore::beat();
     }
 
@@ -838,21 +979,21 @@ private:
         DIR *d = opendir(root);
         if (d) {
             struct dirent *de;
-            while ((de = readdir(d))) {
+            while (n_ < kMaxEntries && (de = readdir(d))) {
                 if (de->d_name[0] == '.') continue;
                 int fno = 0;
                 if (!isDcfFolder(de->d_name, &fno)) continue;
-                char sub[256]; snprintf(sub, sizeof sub, "%s/%s", root, de->d_name);
+                char sub[256];
+                if (snprintf(sub, sizeof sub, "%s/%s", root, de->d_name) >= (int)sizeof sub) continue;
                 struct stat st;
                 if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) scanFolder(sub, fno);
             }
             closedir(d);
         }
-        scanMovies(root);  // A movie-only card may have no DCIM directory.
-        int hidden = dedupRawJpeg();
-        sortByDcf();
-        placeMovies();
-        uicore::logf("media: DCIM '%s' -> %d item(s) (%d ARW hidden by JPG), oldest-first", root, liveCount(), hidden);
+        if (n_ < kMaxEntries) scanMovies(root);  // A movie-only card may have no DCIM directory.
+        int discovered = n_;
+        a5kinproc::orderGallery(ent_, n_, order_, mtimeOf, uicore::beat);
+        uicore::logf("media: DCIM '%s' -> %d item(s) (%d ARW hidden by JPG), oldest-first", root, n_, discovered - n_);
     }
 
     // Stock recordings live beside DCIM: MP_ROOT/<nnn>ANV01/*.MP4 and PRIVATE/AVCHD/BDMV/STREAM/*.MTS.
@@ -860,14 +1001,16 @@ private:
         const char *sl = strrchr(root, '/');
         int len = sl ? (int)(sl - root) : 0;
         char p[256];
-        snprintf(p, sizeof p, "%.*s/PRIVATE/AVCHD/BDMV/STREAM", len, root);
-        scanFolder(p, 0);
-        snprintf(p, sizeof p, "%.*s/MP_ROOT", len, root);
+        if (snprintf(p, sizeof p, "%.*s/PRIVATE/AVCHD/BDMV/STREAM", len, root) < (int)sizeof p) scanFolder(p, 0);
+        if (n_ == kMaxEntries || snprintf(p, sizeof p, "%.*s/MP_ROOT", len, root) >= (int)sizeof p) return;
         DIR *d = opendir(p);
         if (!d) return;
         struct dirent *de; int fno;
-        while ((de = readdir(d)))
-            if (isDcfFolder(de->d_name, &fno)) { char sub[256]; snprintf(sub, sizeof sub, "%s/%s", p, de->d_name); scanFolder(sub, fno); }
+        while (n_ < kMaxEntries && (de = readdir(d))) {
+            if (!isDcfFolder(de->d_name, &fno)) continue;
+            char sub[256];
+            if (snprintf(sub, sizeof sub, "%s/%s", p, de->d_name) < (int)sizeof sub) scanFolder(sub, fno);
+        }
         closedir(d);
     }
     static long mtimeOf(Entry &e) {
@@ -875,53 +1018,6 @@ private:
         if (!e.mtime) e.mtime = stat(e.path, &st) == 0 ? (long)st.st_mtime : 1;
         return e.mtime;
     }
-    // Movies have their own numbering, so file them between the stills by time. A binary search keeps
-    // this to a few stat() calls per movie on a full card.
-    void placeMovies() {
-        for (int i = 0; i < n_; i++) {
-            if (!ent_[i].movie) continue;
-            Entry tmp = ent_[i]; long t = mtimeOf(tmp);
-            int lo = 0, hi = i;
-            while (lo < hi) { int mid = (lo + hi) / 2; if (mtimeOf(ent_[mid]) <= t) lo = mid + 1; else hi = mid; }
-            memmove(&ent_[lo + 1], &ent_[lo], (size_t)(i - lo) * sizeof ent_[0]);
-            ent_[lo] = tmp;
-            uicore::beat();
-        }
-    }
-
-    // RAW+JPEG dedup: mark an ARW dead when a JPG with the same folder+stem exists.
-    int dedupRawJpeg() {
-        int hidden = 0;
-        for (int i = 0; i < n_; i++) {
-            if (!ent_[i].raw || ent_[i].dead) continue;
-            if ((i & 63) == 63) uicore::beat();
-            char si[64]; stemOf(ent_[i].name, si, sizeof si);
-            for (int j = 0; j < n_; j++) {
-                if (j == i || ent_[j].raw || ent_[j].movie) continue;
-                if (ent_[j].folderNo != ent_[i].folderNo) continue;
-                char sj[64]; stemOf(ent_[j].name, sj, sizeof sj);
-                if (!strcmp(si, sj)) { ent_[i].dead = true; hidden++; break; }
-            }
-        }
-        // compact out the dead ARW entries
-        int w = 0;
-        for (int i = 0; i < n_; i++) if (!ent_[i].dead) ent_[w++] = ent_[i];
-        n_ = w;
-        return hidden;
-    }
-    int liveCount() const { return n_; }
-
-    static long dcfKey(const Entry &e) { return (e.movie ? 1000000000L : 0) + (long)e.folderNo * 100000 + e.fileNo; }   // stills first
-    void sortByDcf() {
-        for (int i = 1; i < n_; i++) {
-            if ((i & 63) == 63) uicore::beat();
-            Entry tmp = ent_[i]; int j = i - 1;
-            long ki = dcfKey(tmp);
-            while (j >= 0 && dcfKey(ent_[j]) > ki) { ent_[j + 1] = ent_[j]; j--; }
-            ent_[j + 1] = tmp;
-        }
-    }
-
     // ---- lazy metadata (dims + date + size) -------------------------------
     void fillMeta(Entry &e) {
         e.meta = true;
@@ -931,9 +1027,9 @@ private:
         if (e.movie) return;
         int fd = open(e.path, O_RDONLY);
         if (fd < 0) return;
-        JpegMeta m; streamJpeg(fd, &m);
+        ImageHeader head(fd);
+        JpegMeta m; streamJpeg(head, &m);
         setMeta(e, m);
-        freeMeta(&m);
         close(fd);
     }
 
@@ -967,5 +1063,6 @@ static const char *resolveDcimRoot() {
 } // namespace
 
 namespace a5kinproc {
+void setPlaybackStopPredicate(bool (*stopping)()) { playbackStopping = stopping; }
 uicore::Media *createInprocMedia() { return new InprocMedia(resolveDcimRoot()); }
 }

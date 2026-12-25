@@ -16,8 +16,11 @@
 #include <set>
 
 void (*a5kinproc::avchdStep)() = 0;
+int (*a5kinproc::avchdCancel)() = 0;
 
 namespace {
+
+bool cancelled() { return a5kinproc::avchdCancel && a5kinproc::avchdCancel(); }
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -30,14 +33,15 @@ struct File {
     u32 size;
     File(const char *card, const char *dir, const char *name) : fd(-1), size(0) {
         char p[320];
-        if (snprintf(p, sizeof p, "%s/%s/%s", card, dir, name) >= (int)sizeof p) return;
+        if (cancelled() || snprintf(p, sizeof p, "%s/%s/%s", card, dir, name) >= (int)sizeof p) return;
         fd = open(p, O_RDONLY);
         struct stat st;
         if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < 0x40000000) size = (u32)st.st_size;
     }
     ~File() { if (fd >= 0) close(fd); }
     bool get(u32 off, void *b, u32 n) const {
-        return fd >= 0 && n <= size && off <= size - n && pread(fd, b, n, (off_t)off) == (ssize_t)n;
+        return fd >= 0 && n <= size && off <= size - n && !cancelled() &&
+               pread(fd, b, n, (off_t)off) == (ssize_t)n;
     }
     bool g16(u32 off, u32 *v) const { u8 b[2]; if (!get(off, b, 2)) return false; *v = be16(b); return true; }
     bool g32(u32 off, u32 *v) const { u8 b[4]; if (!get(off, b, 4)) return false; *v = be32(b); return true; }

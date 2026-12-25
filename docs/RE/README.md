@@ -1,6 +1,6 @@
 # RE Documentation Index (Sony a5000 / ILCE-5000 route-b)
 
-JPEG cost, retained views, pan and OSD transfer benchmarks, burst input, and the emulated-panel sampler are covered in the [gallery response measurements](<playback/0011. gallery-response-measurements.md>).
+Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and emulated panel timing are covered in the [gallery response measurements](<playback/0011. gallery-response-measurements.md>).
 
 The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 

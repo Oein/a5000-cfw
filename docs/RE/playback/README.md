@@ -1,6 +1,6 @@
 # docs/RE/playback
 
-JPEG cost, retained views, pan and OSD transfer benchmarks, burst input, and the emulated-panel sampler are covered in the [gallery response measurements](<0011. gallery-response-measurements.md>).
+Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and emulated panel timing are covered in the [gallery response measurements](<0011. gallery-response-measurements.md>).
 
 The [gallery worker and incremental grid](<0010. gallery-worker-and-incremental-grid.md>) record preview cancellation, shared zoom source and the QEMU playback checks.
 
