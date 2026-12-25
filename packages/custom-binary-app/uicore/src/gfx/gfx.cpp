@@ -83,10 +83,14 @@ int Gfx::text(Canvas &c, int fontId, int x, int baseline, const char *s, Color c
         static const int d2[8][2] = { {-2,0},{2,0},{0,-2},{0,2},{-2,-2},{2,-2},{-2,2},{2,2} };
         static const int d1[8][2] = { {-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1} };
         Color wide = rgba(0, 0, 0, 40), tight = rgba(0, 0, 0, 105);
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < 8; k++) {
             f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x + d2[k][0], baseline + d2[k][1], s, wide, 0);
-        for (int k = 0; k < 8; k++)
+            beat();                             // one outlined string took 4.5 s during a photo save (input/0004 s8)
+        }
+        for (int k = 0; k < 8; k++) {
             f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x + d1[k][0], baseline + d1[k][1], s, tight, 0);
+            beat();
+        }
     }
     return f->draw(px, PANEL_W, PANEL_H, PANEL_W * 4, x, baseline, s, col, 0);
 }

@@ -263,6 +263,7 @@ static void forceStockSubmit(a5kinproc::Engine *e) {
 // nothing scanned (S57 / S58, and S73 too). So the disable waits until a stock submit carried our buffer again.
 static volatile int      g_pdPending = 0;    // 1 = disable the stock present once a swapped submit was seen
 static volatile unsigned g_pdSwap0   = 0;    // g_vh.nswap when the wait began
+static int g_gatePd = 0;                     // stock present-disable state when the funcMode gate engaged
 static void presentDisableCancelPending() { g_pdPending = 0; }
 
 static void presentDisableWhenLatched(const char *why) {
@@ -1563,6 +1564,22 @@ void handToStock_begin(Engine *eng, HandoffExit exit) {
     plog("hts: BEGIN preOpenView=0x%08x", g_hts.preOpen);
 }
 
+// Key hook, engine thread: the worker is hung (worker_watch.h), so nobody runs funcModeTick(). Do the part of its
+// hand-over that is plain memory writes: stop swapping our buffer in, let the stock present, give the keys back.
+// Our buffer is not released here (the worker may still be in the middle of a draw). The state is the gate's own,
+// so a worker that comes back resumes through the gate once stock is on a shooting screen.
+void handToStock_workerHung() {
+    if (g_hts.active) return;
+    g_gatePd = g_pdSet || g_pdPending;
+    g_hts.autoStock = 1;
+    __sync_synchronize();
+    g_hts.active = 1;
+    presentDisableCancelPending();
+    presentDisable(false);
+    handToStock_forceReleaseInput();
+    forceStockSubmit(g_hts.eng ? g_hts.eng : g_fmEng);
+}
+
 // Key hook, engine thread, on every press while we do not own input: true = the stock view that had the
 // screen has closed already and only our worker has not taken the screen back yet (handoff_watch.h). Plain
 // reads only. The capture hold and the stock-shooting passthrough keep their own key rules.
@@ -1887,8 +1904,7 @@ void funcModeTick() {
         if (m != lastFm || nat != lastNat) { uicore::logf("fmtrace: funcMode %d -> %d native %d", lastFm, m, nat); lastFm = m; lastNat = nat; }
     }
 #endif
-    static int pdAtGate = 0;              // stock present-disable state when the gate engaged
-    if (captureHoldTick(e, m, stockView, now, &pdAtGate)) return;
+    if (captureHoldTick(e, m, stockView, now, &g_gatePd)) return;
     static bool clockSetupRequested = false;
     static long lastClockSetupCheck = 0;
     if (!clockSetupRequested && !stockView && !g_hts.active &&
@@ -1912,7 +1928,7 @@ void funcModeTick() {
         __sync_synchronize();
         g_hts.active = 1;
         releaseStockBuf();
-        pdAtGate = g_pdSet || g_pdPending;
+        g_gatePd = g_pdSet || g_pdPending;
         presentDisableCancelPending();
         presentDisable(false);
         handToStock_forceReleaseInput();
@@ -1928,7 +1944,7 @@ void funcModeTick() {
             // when the gate engaged (our menu was up). On the shooting screen the in-place present
             // needs stock submits to re-latch our buffer (measured boot/0028: re-disabling it there
             // left the stock frame on the panel after a USB session).
-            if (pdAtGate) presentDisableWhenLatched("funcMode gate resume");
+            if (g_gatePd) presentDisableWhenLatched("funcMode gate resume");
         }
         uicore::logf("hts: funcMode gate -> back to shooting (funcMode=%d)", m);
     }

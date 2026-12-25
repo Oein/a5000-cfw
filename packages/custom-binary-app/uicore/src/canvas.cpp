@@ -48,10 +48,26 @@ void Canvas::fillRect(int x, int y, int w, int h, Color c) {
     markDirty(x0, y0, x1 - x0, y1 - y0);
     if (c.a == 0) return;
     int a = c.a, ia = 255 - a;
+    // A large translucent fill (the menu dims its two columns with one) looks the blend up: four divisions
+    // per pixel made each of them over 1 s of CPU on the emulated a5000, and up to 7 s without a beat while
+    // the camera saved a photo (input/0004 s8).
+    u8 lut[4][256];
+    const bool useLut = a != 255 && (x1 - x0) * (y1 - y0) >= 4096;
+    if (useLut) for (int v = 0; v < 256; v++) {
+        lut[0][v] = (u8)((c.r * a + v * ia) / 255);
+        lut[1][v] = (u8)((c.g * a + v * ia) / 255);
+        lut[2][v] = (u8)((c.b * a + v * ia) / 255);
+        lut[3][v] = (u8)(a + v * ia / 255);
+    }
+    int sinceBeat = 0;
     for (int j = y0; j < y1; j++) {
         u8 *p = &px_[(j * PANEL_W + x0) * 4];
         if (a == 255) {
             for (int i = x0; i < x1; i++, p += 4) { p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255; }
+        } else if (useLut) {
+            for (int i = x0; i < x1; i++, p += 4) {
+                p[0] = lut[0][p[0]]; p[1] = lut[1][p[1]]; p[2] = lut[2][p[2]]; p[3] = lut[3][p[3]];
+            }
         } else {
             for (int i = x0; i < x1; i++, p += 4) {
                 p[0] = (u8)((c.r * a + p[0] * ia) / 255);
@@ -60,8 +76,9 @@ void Canvas::fillRect(int x, int y, int w, int h, Color c) {
                 p[3] = (u8)(a + p[3] * ia / 255);
             }
         }
+        sinceBeat += x1 - x0;
+        if (sinceBeat >= 16384) { sinceBeat = 0; beat(); }
     }
-    if ((x1 - x0) * (y1 - y0) >= 16384) beat();
 }
 
 void Canvas::rectOutline(int x, int y, int w, int h, Color c) {

@@ -27,19 +27,21 @@
 #include "uicore/keymap_shoot.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "worker_watch.h"
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdlib.h>
 
 using namespace uicore;
 
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
@@ -79,6 +81,7 @@ enum { OFF_reloadIdleTimers = 0x380020, RELOAD_PROLOGUE = 0xB5B0 };
 volatile unsigned g_ring[512];
 volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
 static volatile bool g_ringHalfPress[512];
+static volatile bool g_ringStock[512];      // a press meant for us that went to stock (worker hung): our UI must not act on it too
 static volatile bool g_ringKept[512];       // ours although stock still had the screen: outlives the hand-off
 static volatile unsigned g_lastPress;      // code of the last key pressed, whoever it went to
 static volatile long     g_moviePressMs;   // last MOVIE press, 0 = handled
@@ -120,18 +123,15 @@ static const long DIAL_DETENT_MS = 50;
 // keys we handle, and every stock createEvent caller null-checks the return and then
 // simply drops the event (verified in libObj.so.c: `if (Event != nullptr) { addParameter;
 // post; }`), so the stock views never see the key -> our UI, not stock, acts on it.
-// Fail-safe: poll() (our worker loop) refreshes g_hb_ms every frame. If the worker
-// hangs or dies, g_hb_ms goes stale and consume AUTO-DISABLES, so keys flow back to
+// Fail-safe: poll() (our worker loop) refreshes the heartbeat every frame. If the worker
+// hangs or dies, it goes stale and consume AUTO-DISABLES, so keys flow back to
 // the stock camera -> the device never goes input-dead (brick-safe). Non-key events
 // (touch/dial/internal 0x1700xxxx/0x1101xxxx) ALWAYS pass through untouched.
 volatile int  g_own   = 0;       // our UI claims key input (set by poll())
-volatile long g_hb_ms = 0;       // worker heartbeat (monotonic ms), refreshed each frame
-// 4 s (input/0004). The heartbeat is refreshed by poll() AND by uicore::beat(), which the core calls
-// between the steps of every long pass (each loop phase, each menu row), so a live worker beats
-// even while a pass takes many seconds; only one single step blocking for > 4 s (a hung engine call)
-// lets keys through to the stock camera. With a poll-only heartbeat and 2 s, a live worker under
-// load (2.4-7.5 s iterations) passed keys to stock: the "first MENU also opens the stock menu" leak.
-static const long HB_STALE_MS = 4000;   // fail-safe: consume only while heartbeat fresh
+// Worker heartbeat, refreshed by poll() AND by uicore::beat(), which the core calls between the steps of
+// every long pass (each loop phase, each menu row, each text run; input/0004). Slow is not hung: see
+// worker_watch.h for when keys go back to stock.
+static WorkerWatch g_worker;
 
 static long mono_ms() {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
@@ -168,7 +168,7 @@ static KTrace g_kt[256]; static volatile unsigned g_ktHead = 0; static unsigned 
 static void ktRec(unsigned id, int dec) {
     unsigned i = __sync_fetch_and_add(&g_ktHead, 1) & 255;
     long now = mono_ms();
-    g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_hb_ms;
+    g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_worker.beatMs;
     g_kt[i].mapped = codeToIsv((id >> 4) & 0xFFFu) >= 0;
 }
 #define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && (((id) >> 4) & 0xFFFu) != 0x22u && (((id) >> 4) & 0xFFFu) != 0x23u) ktRec((id), (dec)); } while (0)
@@ -194,6 +194,14 @@ static unsigned nativeShootingKeyBit(unsigned code) {
     }
 }
 
+// For a key or a wheel step that is ours if the worker lives. With the worker hung, the stock camera gets the
+// screen as well as the key: its view would open under our last frame, and the user could not see it.
+static bool workerAlive(long now) {
+    if (g_worker.alive(now)) return true;
+    if (g_worker.beatMs) a5kinproc::handToStock_workerHung();
+    return false;
+}
+
 static void *passEvent(unsigned int id, unsigned char type) {
     void *e = malloc(0x10);                   // pass-through: reimplement the stock function
     ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
@@ -207,7 +215,8 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         bool down = (id & 0xFu) != 1u;
         long now = mono_ms();
         const bool app = appInFront(g_target - OFF_createEvent);
-        const bool own = g_own && now - g_hb_ms < HB_STALE_MS && !app;
+        const bool mapped = codeToIsv(code) >= 0;
+        const bool own = g_own && !app;             // read once: workerAlive() can take the ownership away
         // A native custom gesture goes straight to stock, including its release.
         // Do not put either edge in the CFW event ring.
         if (g_pressDec[code] == NATIVE_CUSTOM_PRESS) {
@@ -217,18 +226,21 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         }
         unsigned nativeKeys = __sync_fetch_and_or(&g_nativeShootingKeys, 0u);
         if (down && own && g_pressDec[code] == NO_PRESS &&
-            (nativeKeys & nativeShootingKeyBit(code))) {
+            (nativeKeys & nativeShootingKeyBit(code)) && workerAlive(now)) {
             g_pressDec[code] = NATIVE_CUSTOM_PRESS;
             KTRACE(id, 6);
             return passEvent(id, type);
         }
         // A stock view closed on the last key and our worker has not taken the screen back yet: the next
         // press is for our UI, not for the stock shooting screen (input/0004 s7). The fail-safe stays: a
-        // stale heartbeat or an app in front leaves the key with stock. Only a fresh press (edge 2) decides:
+        // hung worker or an app in front leaves the key with stock. Only a fresh press (edge 2) decides:
         // the repeats of the held key that closed the view are not a second press.
-        const bool kept = (id & 0xFu) == 2u ? !g_own && !app && now - g_hb_ms < HB_STALE_MS &&
-                                                  codeToIsv(code) >= 0 && a5kinproc::handToStock_keyIsOurs()
+        const bool kept = (id & 0xFu) == 2u ? !g_own && !app && mapped && a5kinproc::handToStock_keyIsOurs() &&
+                                                  workerAlive(now)
                                             : g_pressDec[code] == KEPT_PRESS;
+        // Consume only the buttons we handle (the control-wheel rotation does not
+        // come through createEvent).
+        const bool ours = down && !kept && own && mapped && workerAlive(now);
         bool shutterPressEdge = false;
         // Observe the primary S1 code and the full-press S2 code. The other
         // S1 codes fan out to stock views and can repeat while held.
@@ -250,6 +262,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             g_ring[i & 511] = id;
             g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
             g_ringKept[i & 511] = kept;
+            g_ringStock[i & 511] = down && own && mapped && !ours;
             g_head = i + 1;
         }
         // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
@@ -268,9 +281,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             g_pressDec[code] = KEPT_PRESS;
             return 0;
         }
-        // Consume only the buttons we handle (the control-wheel rotation does not come
-        // through createEvent -- it is read from event0, which we do not need to gate).
-        if (own && codeToIsv(code) >= 0) {
+        if (ours) {
             // This input may open a menu or an on-screen picker before the next poll.
             __sync_lock_test_and_set(&g_nativeShootingKeys, 0u);
             KTRACE(id, 1);
@@ -350,15 +361,14 @@ static void unpatchDialHook() {
 // callback and run it for THIS event too, so the stock view gets every detent (menu/0012: dropping
 // the event here lost the first wheel step in a stock screen, and the hook then stayed off for the
 // rest of the session). A hand-off sets g_dial_handback; poll() re-installs the hook once our UI owns
-// input again. A stale heartbeat (worker gone) leaves it restored for good.
+// input again. With the worker gone nothing re-installs it.
 volatile int g_dial_handback;
 __attribute__((used))
 static int my_dialRecv(int *a1, int a2) {
     typedef int (*free_fn)(unsigned long);
     free_fn freemsg = (free_fn)((g_dial_libobj + OFF_osal_free_msg) | 1UL);
-    bool stale = (mono_ms() - g_hb_ms) >= HB_STALE_MS;
-    if (!g_own || stale || appInFront(g_dial_libobj)) {   // app in front: the step goes to the app (input/0006 s9)
-        if (!stale) g_dial_handback = 1;
+    if (!g_own || appInFront(g_dial_libobj) || !workerAlive(mono_ms())) {   // app in front: the step goes to the app (input/0006 s9)
+        g_dial_handback = 1;                     // poll() takes it back once the worker runs again
         unpatchDialHook();                       // hand the dial back to stock
         if (!g_dial_patched) {                   // restored (by us or a concurrent teardown): run stock
             typedef int (*recv_fn)(int *, int);
@@ -453,7 +463,7 @@ public:
         if (!eng_ || !eng_->ok()) { logf("input: engine not resolved -> keys inert"); return true; }
         bool ok = patchCreateEvent(eng_->libObj());
         g_tail = g_head;                 // drop any pre-hook backlog
-        g_hb_ms = 0; g_polled = false;   // gaps are logged from the first poll on (g_own is 0 before it)
+        g_worker.beatMs = 0; g_polled = false;   // gaps are logged from the first poll on (g_own is 0 before it)
         uicore::beat_set(hbBeat);        // long core passes keep the heartbeat fresh (input/0004)
         logf("input: createEvent hook @libObj+0x37F854 %s", ok ? "installed" : "FAILED");
         // Control-wheel ROTATION does NOT come through createEvent on the real
@@ -476,17 +486,29 @@ public:
     // The worker's liveness beat (also installed as uicore::beat()). Logs the gaps that approach the
     // fail-safe window (> 1.5 s) so the worst observed gap can be read from ui.log.
     static void hbBeat() {
-        if (g_polled && !pthread_equal(pthread_self(), g_worker)) return;   // only the worker's own progress counts
-        long n0 = mono_ms(), gap = g_hb_ms ? n0 - g_hb_ms : 0;
-        g_hb_ms = n0;
+        if (g_polled && !pthread_equal(pthread_self(), g_workerThread)) return;   // only the worker's own progress counts
+        long n0 = mono_ms(), gap = g_worker.beatMs ? n0 - g_worker.beatMs : 0;
+        g_worker.beat(n0);
         static long worst = 0;
         if (!g_polled) return;           // before the first poll g_own is 0: no key depends on the beat yet
         if (gap > 1500) logf("input: heartbeat gap %ld ms%s", gap, gap > worst ? " (worst so far)" : "");
         if (gap > worst) worst = gap;
     }
 
+#ifdef A5K_DEBUG
+    // Test of the fail-safe: /android/a5k/hang = seconds the worker stops for, without a beat.
+    static void hangTest() {
+        int fd = ::open("/android/a5k/hang", O_RDONLY);
+        if (fd < 0) return;
+        char b[16]; int n = ::read(fd, b, sizeof b - 1); ::close(fd); ::unlink("/android/a5k/hang");
+        b[n > 0 ? n : 0] = 0;
+        logf("hangtest: worker stops for %d s", atoi(b));
+        for (int i = atoi(b); i > 0; i--) ::usleep(990 * 1000);
+        logf("hangtest: worker runs again");
+    }
+#endif
     static bool g_polled;
-    static pthread_t g_worker;       // the UI worker (the thread that polls): the only one whose beats count
+    static pthread_t g_workerThread;       // the UI worker (the thread that polls): the only one whose beats count
     void setNativeShootingKeys(unsigned mask) {
         __sync_lock_test_and_set(&g_nativeShootingKeys, mask);
     }
@@ -495,12 +517,13 @@ public:
 
     int poll(InputEvent *out, int max, int timeoutMs) {
         // Heartbeat + ownership: this runs once per app.run() frame on the worker.
-        // Refreshing g_hb_ms here is the fail-safe -- if the loop stops, consume
+        // Refreshing the heartbeat here is the fail-safe -- if the loop stops, consume
         // self-disables and keys return to the stock camera.
-        if (!g_polled) g_worker = pthread_self();
+        if (!g_polled) g_workerThread = pthread_self();
         hbBeat();
         g_polled = true;
 #ifdef A5K_DEBUG
+        hangTest();
         while (g_ktTail != g_ktHead) {
             KTrace &k = g_kt[g_ktTail & 255]; g_ktTail++;
             logf("ktrace: id=0x%08x %s own=%d ours=%d hbAge=%ld at %ld", k.id,
@@ -652,6 +675,10 @@ private:
                 out[n++].kind = EV_RETURN_TO_SHOOTING;
                 continue;
             }
+            if (g_ringStock[slot]) {                            // the stock camera acted on it
+                logf("input: id=0x%08x went to stock (worker taken for hung)", id);
+                continue;
+            }
             if ((id & 0xFFFF0000u) != 0x15010000u) continue;   // our key namespace (skip 0x17005006 idle)
             unsigned code = (id >> 4) & 0xFFFu;
             unsigned edge = id & 0xFu;                          // 2 = key-down (press), 1 = key-up (release)
@@ -738,7 +765,7 @@ private:
     int ev0fd_;        // /dev/input/event0, for the control-wheel rotation (525/526)
 };
 bool CreateEventInput::g_polled = false;
-pthread_t CreateEventInput::g_worker;
+pthread_t CreateEventInput::g_workerThread;
 
 } // namespace
 

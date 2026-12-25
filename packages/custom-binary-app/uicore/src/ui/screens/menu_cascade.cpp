@@ -149,6 +149,7 @@ void rasterShapes(Canvas &c, const Shape *sh, int n, int x0, int y0, int x1, int
     // slow CPU -- fine on the dev host where this was tuned, far too slow here. One
     // sample is aliased but ~16x cheaper; the icons stay legible.
     for (int py = y0; py < y1; py++) {
+        if ((py & 3) == 0) beat();              // liveness inside a large icon (input/0004 s8)
         for (int px = px0; px < px1; px++) {
             float lx = (px + 0.5f) * 4.0f / 3.0f;
             float ly = py + 0.5f;
