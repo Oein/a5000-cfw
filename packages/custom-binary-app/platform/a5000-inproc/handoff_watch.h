@@ -29,6 +29,11 @@ struct HandoffWatch {
     void begin(int mode, long now) {
         pre = mode; item = -1; placed = saw = back = false; start = now; backSince = missedSince = 0;
     }
+    // The key hook saw the stock view before the worker did (a stalled worker must not miss the view).
+    void viewSeen(int mode) {
+        if (!funcModeIsStockView(mode) && mode != 24) return;
+        if (!saw || funcModeIsShooting(item)) { saw = true; item = mode; }
+    }
     // m: funcMode (-1 unknown). foreign: an Android view is in front. moved: the current view is not the
     // one from begin().
     Result step(int m, bool foreign, bool moved, long now, long timeoutMs) {
@@ -54,3 +59,14 @@ struct HandoffWatch {
         return m < 0 && now - start >= timeoutMs ? TIMEOUT : WAIT;
     }
 };
+
+// Whose is a key pressed while a stock view has the screen? The stock view closes on a key at once, but our
+// worker takes the screen back later (the 400 ms debounce above, plus whatever its loop is busy with). A key
+// in between used to reach the stock shooting screen: a second MENU opened the stock tile menu (input/0004
+// s7). Read live in the key hook. true = the stock view was up and has closed, so the key is ours.
+// view: the funcMode the stock view ran in, -1 = not seen yet. live: funcMode now, -1 = unknown.
+// moved: the ViewManager current view is not the one from the hand-off. Every doubt leaves the key with
+// stock, so an open stock view always gets the keys that close it.
+static inline bool handoffKeyIsOurs(int view, int live, bool native, bool moved) {
+    return (funcModeIsStockView(view) || view == 24) && funcModeIsShooting(live) && native && !moved;
+}

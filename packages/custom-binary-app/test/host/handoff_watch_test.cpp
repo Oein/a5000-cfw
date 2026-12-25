@@ -47,5 +47,27 @@ int main() {
     ends("half press in Version", EXIT_MENU, 0x02, true);
     ends("MOVIE in Version", EXIT_MENU, 0x05, true);
     ends("Focus Magnifier closed with MENU", EXIT_SHOOTING, 0x11, true);
+    // A key pressed while a stock view has the screen: handoffKeyIsOurs(view, live, native, moved).
+    auto key = [&](const char *name, bool got, bool want) {
+        printf("%s key: %s\n", got == want ? "PASS" : "FAIL", name); failures += got != want;
+    };
+    key("Drive Mode closed, second MENU (recorded 2026-12-25)", handoffKeyIsOurs(23, 8, true, false), true);
+    key("playback closed", handoffKeyIsOurs(21, 3, true, false), true);
+    key("Focus Magnifier closed", handoffKeyIsOurs(24, 3, true, false), true);
+    key("the MENU that closes the view", handoffKeyIsOurs(23, 23, true, false), false);
+    key("list went on to the frame placing screen", handoffKeyIsOurs(23, 24, true, false), false);
+    key("view not seen yet", handoffKeyIsOurs(-1, 8, true, false), false);
+    key("only the shooting mode changed", handoffKeyIsOurs(7, 8, true, false), false);
+    key("funcMode unknown", handoffKeyIsOurs(23, -1, true, false), false);
+    key("Android app in front", handoffKeyIsOurs(23, 8, false, false), false);
+    key("another stock view is current", handoffKeyIsOurs(23, 8, true, true), false);
+    {   // the view opened and closed while the worker was stalled, but the key hook saw it
+        HandoffWatch w; w.begin(8, 1000);
+        w.viewSeen(8);
+        key("a shooting mode is no view", w.saw, false);
+        w.viewSeen(23);
+        H::Result a = w.step(8, false, false, 3000, 60000), b = w.step(8, false, false, 3400, 60000);
+        key("view seen by the key hook only: closed after the debounce", a == H::WAIT && b == H::CLOSED, true);
+    }
     return failures != 0;
 }

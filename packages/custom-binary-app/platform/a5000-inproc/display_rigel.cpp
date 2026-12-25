@@ -1520,6 +1520,8 @@ int vdfStatus(char *buf, int n) {
 // ---- HAND-TO-STOCK manager (see the HandToStock comment block above) ---------
 // Defined in input_createevent.cpp: force the input hooks to pass keys to stock.
 void handToStock_forceReleaseInput();
+// The hand-off is over: keys are ours from now on, not from the next poll() (a slow render can come first).
+void handToStock_reclaimInput();
 
 // Is our overlay currently stepped back for a stock view? (read by present() and
 // by the input hook / poll()).
@@ -1531,6 +1533,7 @@ bool handToStock_active() { return g_hts.active != 0; }
 unsigned lastKeyPressed();   // input_createevent.cpp
 static int g_htsGroup, g_htsItem;
 static long g_htsPositionAfter;
+static volatile int g_htsKeyView = -1;   // stock view funcMode seen during this hand-off, -1 = none yet
 
 void handToStock_expectPosition(int group, int item) {
     g_htsGroup = group;
@@ -1548,6 +1551,7 @@ void handToStock_begin(Engine *eng, HandoffExit exit) {
     g_hts.startMs     = hts_mono_ms();
     g_htsWatch.begin(g_hts.preFm, g_hts.startMs);
     g_hts.exit = exit;
+    g_htsKeyView = -1;
     __sync_synchronize();
     g_hts.pdAtBegin = g_pdSet || g_pdPending;
     g_hts.active = 1;                    // present()/my_vdfSend now step back
@@ -1557,6 +1561,25 @@ void handToStock_begin(Engine *eng, HandoffExit exit) {
     handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
     uicore::logf("hts: BEGIN preOpenView=0x%08x funcMode=%d (suspend present + release input)", g_hts.preOpen, g_hts.preFm);
     plog("hts: BEGIN preOpenView=0x%08x", g_hts.preOpen);
+}
+
+// Key hook, engine thread, on every press while we do not own input: true = the stock view that had the
+// screen has closed already and only our worker has not taken the screen back yet (handoff_watch.h). Plain
+// reads only. The capture hold and the stock-shooting passthrough keep their own key rules.
+bool handToStock_keyIsOurs() {
+    if (!g_hts.active || g_hts.passthrough || !g_hts.eng || !g_hts.eng->ok()) return false;
+    const int live = g_hts.eng->currentFuncEventMode();
+    if (funcModeIsStockView(live) || live == 24) g_htsKeyView = live;
+    // The gate has no hand-off snapshot of the current view: only the funcMode counts there.
+    const bool moved = !g_hts.autoStock && g_hts.curViewAddr &&
+                       *(volatile unsigned *)g_hts.curViewAddr != g_hts.preOpen;
+    return handoffKeyIsOurs(g_htsKeyView, live, g_hts.eng->viewIsNative(), moved);
+}
+
+// The stock view is on the screen (again): keys kept for us before that are stale.
+bool handToStock_viewUp() {
+    const int m = g_hts.eng && g_hts.eng->ok() ? g_hts.eng->currentFuncEventMode() : -1;
+    return funcModeIsStockView(m) || m == 24;
 }
 
 // Poll (called every frame from input poll(), which ALWAYS runs -- unlike present).
@@ -1582,6 +1605,7 @@ bool handToStock_poll() {
     int  m = g_funcMode;
     int  native = (g_hts.eng && g_hts.eng->ok()) ? (g_hts.eng->viewIsNative() ? 1 : 0) : -1;
     bool sawBefore = g_htsWatch.saw;
+    if (g_htsKeyView >= 0) g_htsWatch.viewSeen(g_htsKeyView);
     HandoffWatch::Result r = g_htsWatch.step(m, native == 0, cur != g_hts.preOpen, now, HTS_TIMEOUT_MS);
     if (g_htsWatch.saw && !sawBefore)
         uicore::logf("hts: stock view up (funcMode %d, view %s, cur %s)", m,
@@ -1623,6 +1647,7 @@ bool handToStock_poll() {
         if (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) invalidateMenuRows();
         g_hts.active = 0;
         __sync_synchronize();
+        handToStock_reclaimInput();
         // our UI is back: the stock present stays on until a stock submit carried our buffer again, and is
         // disabled then only if it was disabled before the hand-off (boot/0029 s1)
         if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off resume");
@@ -1643,6 +1668,7 @@ void handToStock_cancel() {
     if (!g_hts.active || g_hts.passthrough || g_hts.autoStock) return;
     g_hts.active = 0;
     __sync_synchronize();
+    handToStock_reclaimInput();
     if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off cancel");
     uicore::logf("hts: CANCEL (nothing opened) -> restore present + input");
 }
@@ -1851,6 +1877,7 @@ void funcModeTick() {
     }
     int m = e->currentFuncEventMode();
     g_funcMode = m;
+    if (funcModeIsStockView(m) || m == 24) g_htsKeyView = m;
     // 24 is the magnified view. MF Assist opens it on its own when the focus ring turns (focus/0004 s11).
     bool stockView = funcModeIsStockView(m) || m == 24 || !e->viewIsNative();
 #ifdef A5K_DEBUG

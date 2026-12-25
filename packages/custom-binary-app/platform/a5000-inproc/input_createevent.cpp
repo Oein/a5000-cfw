@@ -39,7 +39,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
@@ -79,6 +79,7 @@ enum { OFF_reloadIdleTimers = 0x380020, RELOAD_PROLOGUE = 0xB5B0 };
 volatile unsigned g_ring[512];
 volatile long     g_ringMs[512];   // when each ring entry was recorded (key->paint latency, input/0004)
 static volatile bool g_ringHalfPress[512];
+static volatile bool g_ringKept[512];       // ours although stock still had the screen: outlives the hand-off
 static volatile unsigned g_lastPress;      // code of the last key pressed, whoever it went to
 static volatile long     g_moviePressMs;   // last MOVIE press, 0 = handled
 volatile unsigned g_head;        // producer cursor
@@ -177,7 +178,7 @@ static void ktRec(unsigned id, int dec) {
 // Press/release pairing (boot/0029 s5b): a key is wholly ours or wholly stock's. The decision is made
 // on the press and the release follows it, whatever the ownership state is by the time the release
 // arrives (the press itself often changes it: our MENU opens a screen, an action hands off to stock).
-enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS };
+enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
 static volatile int g_zoomOurs;                  // zoom lever: ours over the menu / gallery, else the camera's
@@ -221,6 +222,13 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             KTRACE(id, 6);
             return passEvent(id, type);
         }
+        // A stock view closed on the last key and our worker has not taken the screen back yet: the next
+        // press is for our UI, not for the stock shooting screen (input/0004 s7). The fail-safe stays: a
+        // stale heartbeat or an app in front leaves the key with stock. Only a fresh press (edge 2) decides:
+        // the repeats of the held key that closed the view are not a second press.
+        const bool kept = (id & 0xFu) == 2u ? !g_own && !app && now - g_hb_ms < HB_STALE_MS &&
+                                                  codeToIsv(code) >= 0 && a5kinproc::handToStock_keyIsOurs()
+                                            : g_pressDec[code] == KEPT_PRESS;
         bool shutterPressEdge = false;
         // Observe the primary S1 code and the full-press S2 code. The other
         // S1 codes fan out to stock views and can repeat while held.
@@ -231,7 +239,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             wasHeld = down;
         }
         if (down) {
-            g_lastPress = code;
+            if (!kept) g_lastPress = code;       // the key that closed the stock view decides the exit
             if (code == 0x05u) { g_moviePressMs = now; a5kinproc::g_moviePress++; }
             if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
@@ -241,6 +249,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             g_ringMs[i & 511] = now;
             g_ring[i & 511] = id;
             g_ringHalfPress[i & 511] = shutterPressEdge && g_own;
+            g_ringKept[i & 511] = kept;
             g_head = i + 1;
         }
         // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
@@ -248,11 +257,16 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         if (code == 0x02u || code == 0x03u || code == 0x25u || code == 0x2bu)
             a5kinproc::shutterEvent(down, code == 0x03u && shutterPressEdge);
         if (!down) {                              // release: same fate as its press
-            int consumed = g_pressDec[code] == CFW_PRESS;   // no press seen (held before the hook) -> stock's
+            int consumed = g_pressDec[code] == CFW_PRESS || kept;   // no press seen (held before the hook) -> stock's
             g_pressDec[code] = NO_PRESS;
             KTRACE(id, consumed ? 4 : 5);
             if (consumed) return 0;
             return passEvent(id, type);
+        }
+        if (kept) {
+            KTRACE(id, 8);
+            g_pressDec[code] = KEPT_PRESS;
+            return 0;
         }
         // Consume only the buttons we handle (the control-wheel rotation does not come
         // through createEvent -- it is read from event0, which we do not need to gate).
@@ -492,7 +506,8 @@ public:
             logf("ktrace: id=0x%08x %s own=%d ours=%d hbAge=%ld at %ld", k.id,
                  k.dec == 1 ? "CONSUMED" : k.dec == 2 ? "CONSUMED(ss-menu)" : k.dec == 3 ? "CONSUMED(disp)" :
                  k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" :
-                 k.dec == 6 ? "PASSED(native custom)" : k.dec == 7 ? "PASSED(native custom release)" : "PASSED",
+                 k.dec == 6 ? "PASSED(native custom)" : k.dec == 7 ? "PASSED(native custom release)" :
+                 k.dec == 8 ? "CONSUMED(stock view closed)" : "PASSED",
                  (int)k.own, (int)k.mapped, k.hbAge, k.ms % 100000);
         }
 #endif
@@ -503,7 +518,7 @@ public:
         if (a5kinproc::handToStock_active()) g_own = 0;
         else if (g_patched) {                     // own input only once the hook is live
             if (wasStock) {                       // the gate just took the panel back: what is queued went to stock
-                g_tail = g_head; g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
+                dropStockKeys(); g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
             }
             g_own = 1;
             if (g_dial_handback && !g_dial_patched && access("/android/a5k/stop", F_OK) != 0) {
@@ -544,7 +559,7 @@ public:
                     }
                 }
             }
-            g_tail = g_head;                       // drop remaining observed keys (stock owns them)
+            dropStockKeys();                       // drop remaining observed keys (stock owns them)
             g_dial_cw_seen = g_dial_cw;            // drop native-dial detents
             g_dial_ccw_seen = g_dial_ccw;
             if (ev0fd_ >= 0) { Ev0Rec ev; while (::read(ev0fd_, &ev, sizeof ev) == (ssize_t)sizeof ev) {} }  // flush dial
@@ -594,6 +609,14 @@ private:
         const bool on = eng_ && eng_->ok() && eng_->readModelParam("@M0D4", 1, 0x101, &rec) && (rec == 1 || rec == 2);
         if (on || now - t > 6000) g_moviePressMs = 0;
         return on;
+    }
+
+    // Drop the queued keys that stock handled. What was pressed after its view closed stays queued for our
+    // UI, unless a stock view is up again.
+    void dropStockKeys() {
+        const unsigned h = g_head;
+        if (a5kinproc::handToStock_viewUp()) { g_tail = h; return; }
+        while (g_tail != h && !g_ringKept[g_tail & 511]) g_tail++;
     }
 
     // DEBUG key injection (self-test with NO physical input, e.g. operator away):
@@ -727,4 +750,6 @@ uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput
 // keys to the stock view NOW (called by handToStock_begin, before poll() next runs).
 // poll() keeps g_own at 0 while handToStock_active(); it re-owns on resume.
 void handToStock_forceReleaseInput() { g_own = 0; }
+// Runs on the worker. Before the first poll() there is no heartbeat to rely on, so nothing is claimed then.
+void handToStock_reclaimInput() { if (g_patched && CreateEventInput::g_polled) g_own = 1; }
 }
