@@ -1,5 +1,7 @@
 # RE Documentation Index (Sony a5000 / ILCE-5000 route-b)
 
+The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
+
 The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record progress in tmpfs and show when the custom UI is visible.
 
 The [custom Fn panel](<input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) covers the twelve factory entries and has a verified ISO apply and direct return to shooting.
