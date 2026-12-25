@@ -1,3 +1,112 @@
+# HANDOFF — 2026-12-25 14:20 (UTC), custom UI on the camera, gallery rebuild, im.elf-free tests stopped
+
+The owner asked to record the state and to stop all agents. Everything below was stopped by hand; no
+agent, VM or log watcher of this session is running. `main` is pushed and holds only finished work.
+Unfinished work is in local branches (not pushed, not verified). Older sections of this file are history.
+
+## 1. What the owner wants
+1. **Custom UI on the real camera**, tested together with the owner. The owner's verdict today:
+   "the gallery has to be made again, it is much too slow".
+2. **im.elf-free CFW**: test that every function works, by agents in the emulator (active session goal, **not
+   reached**), and measure its RAM use. Saving RAM is a goal; the free part is for mods.
+3. **emuNAND app**: the state must be readable at a glance, and it must show whether our UI is loaded.
+
+## 2. Camera and card
+- Session running at 14:15: emuNAND `state=UP`, resync ok, usbx up, UI up, started from the app. Telnet on.
+  Access goes through `ssh mbp`, work dir `~/oein/a5k` (`cam.py`, `miniftp.py`), camera 192.168.10.181.
+- App **b2e-9** is installed (stock boot, `pm install -r`, md5 `ff7eea46...`). Install script note: the chroot
+  shell has no `[`; read the exports of `/init.rc` with `while read a b c; do case "$a" in export) ...`.
+- The card (128 GB exFAT) holds release **858973f**: A5KUI.SO `29b989a9...`, A5KRSYNC.SO `9d9e5898...`, EMUNAND.KO
+  `3d076cc1...`; all 7 MD5SUMS entries OK. Previous files: mac, `~/oein/a5k/card-backup/before-858973f`.
+- **Confirmed on hardware:** `NOHOT armed ... res_vec 800523bc ssboot_stat 4`, the value that was only inferred.
+- Log copy (private): `packages/data/device-evidence/card-cfw-858973f-20261225/ui-latest.txt`.
+- MemFree on the camera with our UI: 2.3-2.5 MB around the gallery use, **496 kB** in the last sample.
+- Last log minutes: about 18 `RETURN_TO_SHOOTING` actions between 00:22:33 and 00:22:42. Not explained yet.
+- Owner checks, no result reported yet: MENU while saving; double MENU in Drive Mode; 2 s timer then MENU; video from
+  the gallery and back; zoom; settings kept after power-off (last, telnet must be turned on again).
+
+## 3. Done and on main in this session
+| Commit | What |
+|---|---|
+| `e937e25` | a slow UI worker keeps its keys, a hung one hands the screen to stock |
+| `36853c6` `677dd1a` | NOHOT compares the whole cpu_resume chain; 128 GiB acceptance matrix |
+| `858973f` | gallery returns to the same item after the stock player |
+| `8a3df92` | app b2e-9: Korean status screen, icon. QEMU: install, open, cancel, start to UI up. Error texts: host test only |
+| `3963673` | im.elf-free handover: NAND write inhibit, ARM7 start, card start (QEMU only) |
+
+Check of 858973f in QEMU (`packages/data/emulator-evidence/merged-release-858973f-20261225/`): MENU during save 8/8,
+gallery with stock player 38/38, guard passes. Defects found: section 4.2.
+
+## 4. Open work, in suggested order
+### 4.1 Gallery rebuild (agent stopped before any code; branch `worktree-agent-a9757448c6da67c62` = main)
+Measured on the camera: open a still 2.0 s (JPEG decode 1542 ms), first zoom 3.9 s after the key (same preview decoded
+again), selection move 237-265 ms, zoom step with the source loaded 187-212 ms, PLAY to grid 431 ms.
+Causes: reading and decoding on the UI worker; nanojpeg built `-Os -mthumb` with one global context; the whole grid is
+redrawn per key. CPU: 4x Cortex-A5, vfpv4-d16, no NEON.
+Design: loader thread (newest request wins, cancel between MCU rows), thumbnail first and then the sharp preview, one
+decode for fit and zoom, redraw only changed cells, faster decoder, prefetch only if memory allows. Targets: key to
+paint 100 ms, sharp preview 500 ms (not known to be possible). Peak memory not above the present 3.4 MB. No hardware
+JPEG or SA DSP. The loader must stop before the stock player, card removal, power-off and hand-to-stock.
+
+### 4.2 Input defects (branch `fix5-hold-keys`, WIP `0dd1d60`, not verified)
+1. With Auto Review on, the first MENU after a shot is lost (5 of 8 in the release check; 2 of 8 in the agent's own run).
+   The WIP moves the key queue to `key_ring.h` and changes the end of the capture hold.
+2. Zoom during a save, in the gallery, goes to stock (1 of 1). Reproduction had just begun: two tries gave no zoom
+   action at all, cause open.
+3. An 11.5 s heartbeat gap once, at a 15 s preview decode on a busy host. The gallery rebuild should remove the cause.
+
+### 4.3 Start progress strip (branch `worktree-agent-ac5d165cba3ff58c1`, `f84d90e` + WIP `59b0b62`)
+Works in QEMU: four steps on the stock shooting screen, failure reasons, "emuNAND 준비 완료" in our UI.
+**Do not put A5KBANR of the first version on the card:** it reads VPH registers every 15 ms, and a read with the
+display clock stopped could hang the camera (battery pull). The WIP removes all register access and writes only the two
+stock OSD buffers in DRAM. Still to prove: with the camera's own DmmConfig.bin both addresses are OSD slots for the
+whole boot. Then: full flow from the app, lever off in each step, idle power save, failure strips. The stage file and
+the ready notice do not need the helper and can ship without it.
+
+### 4.4 im.elf-free CFW
+**Not safe for the hardware.** Report: `docs/RE/boot/0033`, `packages/custom-firmware/docs/CARD_START.md`.
+- Works in QEMU: no NAND command under injected faults, HOT entry with the ARM7 stopped, card start on 128 GiB exFAT.
+  The first prototype wrote to NAND on a corrected-ECC read: never use a build older than `1a0232d`.
+- **Blocker:** lever OFF hangs after the card start (15-20 s: 0/8 clean; 120 s first enrolment 0/2; 120 s re-entry
+  2/3). The engine waits forever for the stop answer `0x102`. Branch `cfw-lever-off` has no code yet. Also open: no
+  recovery if a core other than CPU0 hangs after the guard is up.
+- Hardware probe steps A-F are only designed (0033 s11). Each needs the owner's approval.
+
+### 4.5 im.elf-free function test (122 items) and RAM
+**No item has a final PASS or FAIL; no result-A/B/C.tsv exists.** Partial raw data:
+- A (63 settings): the sweep wrote 47 records. Nearly all options read back the value that was set. Look at: ISO
+  option 0 and DRO/HDR 7-13 greyed; USB Connection 2 of 4 (Auto and Mass Storage refused, may be the guard's intended
+  block); Airplane Mode 0 of 2. Read-back is not yet proof of the effect.
+- B (39 playback and action items): screenshots and logs for about 12 items, not judged. 6 of the 9 VMs with a power-off
+  result had no clean power-off within 90 s; NAND unchanged. Probably the blocker of 4.4, not proven.
+- C (20 shooting, movie, power items): stills saved in most shooting modes (`c/run*.log`), Fn cells change values and HUD
+  (agent's note). Movie and power items not done.
+- RAM: `memprobe` (branch `cfwtest-bench`, `442a392`) and `mem/run.py` exist; **no measurement yet**. Planned
+  report: docs/RE/memory/0005.
+- Items that QEMU cannot judge go in their own list and never count as a pass.
+
+## 5. Where things are
+- Plan, partial results, scripts, logs, screenshots (private, 2.4 MB):
+  `packages/data/emulator-evidence/stopped-20261225/` (`cfwtest/plan.tsv`, `cfwtest/{A,B,c,mem,bench}`, `fix5`, `banner`).
+- Runnable bench with card and NAND images (temporary, about 950 MB):
+  `/tmp/claude-1000/s/013282752193/scratchpad/cfwtest/bench/` (README.md, `mkcards.py` rebuilds the cards). Its NAND has no
+  Android; for app tests use `packages/emulator/state/a5000_clean.nand`, run `pm` in the background and press half
+  every 8 s, or auto power-off ends the run.
+- Worktrees: `.claude/worktrees/agent-*` and `scratchpad/wt-gallery`. Merged ones can be removed after a look.
+- Host limits: 12 GB RAM; six VMs at once gave a load near 10 and timing failures that were not real.
+
+## 6. Next step
+Ask the owner for the results of the checks in section 2, then do 4.1 and 4.2, rebuild A5KUI.SO, retest in QEMU and
+update the card once with all UI changes together. Continue 4.4 and 4.5 in the background.
+
+## 7. Rules that still apply
+Zero brick risk; no internal flash writes; no hardware state change without an explicit instruction (a status report is
+not approval); app installs only in a stock boot; never `boot_mode=1` for the new kernel's nand.ko; never force the NOHOT
+check. Commit and push finished work to `origin main`; no Sony data, dumps or photos in git. Documents in English, chat
+in Korean.
+
+---
+
 # HANDOFF — 2026-12-25 (UTC), CFW UI fixes + build-env restore
 
 The owner asked for this handoff mid-session. This session is a batch of
