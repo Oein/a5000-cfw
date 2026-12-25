@@ -1,5 +1,7 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
+The [im.elf-free function acceptance](<0034. im-elf-free-function-acceptance.md>) records the current 122-row QEMU matrix, including verified recording and open power cases.
+
 The [stock HOT physical-row trace](<0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
 maps the ordinary and compressed NAND reads before final SD disk registration.
 The [replacement physical OFF refusal](../../../packages/custom-firmware/docs/RUNG2_IMPLEMENTATION_SPEC.md#749161--physical-off-while-the-guarded-card-is-away)
