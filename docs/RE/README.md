@@ -10,7 +10,7 @@ Paired N20 runs measure live idle growth and mixed gallery and Fn use after clos
 
 Gallery measurements cover the image memory budget, bounded JPEG streaming and large-input fallbacks. [Gallery decode memory and large JPEGs](<memory/0007. gallery-decode-memory.md>)
 
-The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages in serial logs and verify the ready HUD and the app's loaded and stopped states on the QEMU panel.
+The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages and verify the app's loading, refusal, loaded and stopped screens and the ready HUD in QEMU.
 
 The custom Fn panel opens with UP and shows twelve live settings in two rows of six. The default RIGHT and DOWN keys open ISO and EV where available. The first full custom shooting HUD after Fn MENU was captured at 149 ms in QEMU. [Fn panel and keymap](<input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) · [Quick-key follow-up](<boot/0034. im-elf-free-function-acceptance.md#2026-12-25--quick-keys-and-custom-fn-n04>)
 

@@ -101,8 +101,14 @@ final class StatusView {
                 : s.payloadOk ? new Row(OK, "카드", "정상") : new Row(BAD, "카드", "파일 문제"));
         rows.add(s.usbMode == null ? new Row(OFF, "USB 설정", "읽는 중")
                 : new Row(s.usbModeOk ? OK : BAD, "USB 설정", s.usbMode));
-        rows.add(s.guardActive ? new Row(s.guardOwnsCard ? OK : BAD, "emuNAND", s.guardOwnsCard ? "켜짐" : "카드 끊김")
-                : new Row(s.guardLoaded ? BAD : OFF, "emuNAND", s.guardLoaded ? "실패" : "꺼짐"));
+        boolean guardStarting = s.launcherBusy && "2/4 guard".equals(s.launchStage)
+                && (!s.lastThisBoot || s.lastExit <= 0 || s.lastExit == 5);
+        if (s.guardLoaded && !s.guardActive && guardStarting) {
+            rows.add(new Row(BUSY, "emuNAND", "시작 중"));
+        } else {
+            rows.add(s.guardActive ? new Row(s.guardOwnsCard ? OK : BAD, "emuNAND", s.guardOwnsCard ? "켜짐" : "카드 끊김")
+                    : new Row(s.guardLoaded ? BAD : OFF, "emuNAND", s.guardLoaded ? "실패" : "꺼짐"));
+        }
         rows.add(s.uiRunning ? new Row(OK, "우리 UI", "로딩됨")
                 : s.launcherBusy ? new Row(BUSY, "우리 UI", "로딩 중")
                 : new Row(OFF, "우리 UI", s.uiStopped ? "종료됨" : "로딩 안 됨"));

@@ -22,6 +22,12 @@ public final class StatusViewTest {
     }
     private static StatusView v(CamState s) { return StatusView.of(s, StatusView.Phase.IDLE, false, ""); }
 
+    private static void guardRow(String name, CamState s, String value, int color) {
+        StatusView.Row row = v(s).rows.get(2);
+        is(name + ": value", value, row.value);
+        is(name + ": color", Integer.toHexString(color), Integer.toHexString(row.color));
+    }
+
     public static void main(String[] a) {
         CamState s;
         is("reading", "확인 중", v(null).headline);
@@ -33,6 +39,31 @@ public final class StatusViewTest {
         s = stock(); s.launcherBusy = true;
         is("busy", "로딩 중", v(s).headline); is("busy: ui row", "로딩 중", v(s).rows.get(3).value);
         is("busy: no start", "[MENU] 닫기", v(s).keys);
+        s.launchStage = "2/4 guard";
+        guardRow("guard module absent", s, "꺼짐", StatusView.OFF);
+        s.guardLoaded = true;
+        guardRow("guard module loading", s, "시작 중", StatusView.BUSY);
+        is("guard loading: no start", "[MENU] 닫기", v(s).keys);
+        s.lastExit = 1;
+        guardRow("previous boot failure", s, "시작 중", StatusView.BUSY);
+        is("previous boot failure stays visible", "지난 실행: 시작 실패, 순정 유지", v(s).last);
+        s.lastThisBoot = true;
+        guardRow("current boot failure", s, "실패", StatusView.BAD);
+        s.lastThisBoot = false;
+        s.lastExit = -1;
+        s.launchStage = "2/4 fail-power";
+        guardRow("terminal stage with lock still present", s, "실패", StatusView.BAD);
+        s.launchStage = "2/4 guard";
+        s.launcherBusy = false;
+        guardRow("inactive resident guard after launch", s, "실패", StatusView.BAD);
+        is("inactive resident guard: no start", "[MENU] 닫기", v(s).keys);
+        s = up();
+        s.launcherBusy = true;
+        s.launchStage = "2/4 guard";
+        guardRow("engaged guard while stage catches up", s, "켜짐", StatusView.OK);
+        s.guardState = "DETACHED"; s.guardOwnsCard = false;
+        guardRow("card ownership lost while starting", s, "카드 끊김", StatusView.BAD);
+        s = stock(); s.launcherBusy = true;
         s.launchStage = "3/4 settings";
         is("busy: settings stage", "3/4 설정 불러오는 중", v(s).next);
         s.launchStage = "4/4 ui";
@@ -53,7 +84,28 @@ public final class StatusViewTest {
         s = stock(); s.rootProblem = "x"; is("no root", "시작할 수 없음", v(s).headline);
         s = stock(); s.lastExit = 0; is("earlier run", "지난 실행: 정상", v(s).last);
         s = stock(); s.lastExit = 1; s.lastReason = "FAIL x"; s.lastThisBoot = true; is("failed run", "이번 결과: 시작 실패, 순정 유지\nFAIL x", v(s).last);
-        is("armed", "반셔터를 누르면 시작합니다", StatusView.of(stock(), StatusView.Phase.ARMED, false, "").next);
+        StatusView posted = StatusView.of(stock(), StatusView.Phase.POSTED, false, "");
+        is("start posted", "준비 중", posted.headline);
+        is("start posted: no actions", "", posted.keys);
+        StatusView armed = StatusView.of(stock(), StatusView.Phase.ARMED, false, "");
+        is("armed", "반셔터를 누르면 시작합니다", armed.next);
+        is("armed: start or cancel", "[반셔터] 시작    [다른 버튼] 취소", armed.keys);
+        is("cancel returns to idle actions", "[가운데] 시작    [MENU] 닫기", v(stock()).keys);
+        is("cancel keeps stock with no launch result", "", v(stock()).last);
+        s = stock(); s.guardLoaded = s.guardActive = s.guardOwnsCard = true;
+        s.launcherBusy = true;
+        s.launchStage = "3/4 wait";
+        is("foreground settings wait", "촬영 화면에서 설정을 불러옵니다", v(s).next);
+        s.launchStage = "4/4 wait";
+        is("foreground UI wait", "촬영 화면에서 설정을 불러옵니다", v(s).next);
+        s.launcherBusy = false; s.uiRunning = s.resyncDone = true;
+        is("ready after wait", "실행 중", v(s).headline);
+        s.uiRunning = false; s.uiStopped = true;
+        is("stopped after ready", "종료됨", v(s).rows.get(3).value);
+        is("partial launcher failure", "시작 도중 실패. 껐다 켜세요", StatusView.exitText(2));
+        is("custom UI failure", "우리 UI 로딩 실패", StatusView.exitText(3));
+        is("resync failure", "설정 적용 실패. 순정 메뉴에서 설정을 바꾸지 마세요", StatusView.exitText(4));
+        is("resync pending result", "정상 (설정 적용은 촬영 화면에서 완료)", StatusView.exitText(5));
         is("message wins", "m", StatusView.of(stock(), StatusView.Phase.IDLE, false, "m").next);
         System.out.println(bad == 0 ? "all passed" : bad + " FAILED");
         if (bad != 0) System.exit(1);
