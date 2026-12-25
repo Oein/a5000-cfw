@@ -431,6 +431,19 @@ NJ_FORCE_INLINE unsigned char njClip(const int x) {
     return (x < 0) ? 0 : ((x > 0xFF) ? 0xFF : (unsigned char) x);
 }
 
+// Clip the fixed-point chroma and RGB values with one Thumb-2 instruction.
+#if defined(__GNUC__) && defined(__ARM_ARCH_7A__)
+static inline __attribute__((always_inline)) unsigned char njClipShift(int x, int shift) {
+    unsigned value;
+    __asm__("usat %0, #8, %1, asr %2" : "=r"(value) : "r"(x), "i"(shift) : "cc");
+    return (unsigned char)value;
+}
+#else
+NJ_FORCE_INLINE unsigned char njClipShift(int x, int shift) {
+    return njClip(x >> shift);
+}
+#endif
+
 #define W1 2841
 #define W2 2676
 #define W3 2408
@@ -979,7 +992,7 @@ NJ_FORCE_INLINE void njDecodeScan(int streaming) {
 #define CF3Z (-3)
 #define CF2A (139)
 #define CF2B (-11)
-#define CF(x) njClip(((x) + 64) >> 7)
+#define CF(x) njClipShift((x) + 64, 7)
 
 NJ_INLINE void njUpsampleH(nj_component_t* c) {
     const int xmax = c->width - 3;
@@ -1250,9 +1263,9 @@ NJ_INLINE void njConvert(void) {
                 register int y = py[x] << 8;
                 register int cb = pcb[x] - 128;
                 register int cr = pcr[x] - 128;
-                *prgb++ = njClip((y            + 359 * cr + 128) >> 8);
-                *prgb++ = njClip((y -  88 * cb - 183 * cr + 128) >> 8);
-                *prgb++ = njClip((y + 454 * cb            + 128) >> 8);
+                *prgb++ = njClipShift(y            + 359 * cr + 128, 8);
+                *prgb++ = njClipShift(y -  88 * cb - 183 * cr + 128, 8);
+                *prgb++ = njClipShift(y + 454 * cb            + 128, 8);
             }
             py += nj.comp[0].stride;
             pcb += nj.comp[1].stride;

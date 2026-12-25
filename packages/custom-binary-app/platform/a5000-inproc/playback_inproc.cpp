@@ -631,6 +631,21 @@ static inline uint32_t previewRgba(int y, int cb, int cr) {
     return rgbaWord(r, g, b);
 }
 
+template<bool TwoRows>
+static void renderSmallPreviewRow(uint32_t *out, ptrdiff_t offset, ptrdiff_t step, int width,
+                            const SampleColumn *columns, const unsigned char *y0, const unsigned char *y1,
+                            const unsigned char *cb, const unsigned char *cr) {
+    for (int x = 0; x < width; ++x, offset += step) {
+        const SampleColumn &column = columns[x];
+        const int first = column.first, last = first + column.width - 1;
+        // A one-pixel box repeats its sample, so both widths share one shift.
+        int sum = y0[first] + y0[last];
+        if (TwoRows) sum += y1[first] + y1[last];
+        const int y = (sum << (TwoRows ? 6 : 7)) + 128;
+        out[offset] = previewRgba(y, cb[column.chroma] - 128, cr[column.chroma] - 128);
+    }
+}
+
 static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW, int maxH,
                           MediaImage *out, unsigned orientation) {
     njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
@@ -667,17 +682,8 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
         // At panel and zoom sizes the box is usually 1x1, 2x1, 1x2 or 2x2.
         // These cases only need a few loads and an exact power-of-two divide.
         if (smallColumns && rows <= 2 && color) {
-            const unsigned char *y1 = rows == 2 ? y0 + st : y0;
-            for (int x = 0; x < dw; ++x, offset += layout.xStep) {
-                const SampleColumn &col = columns[x];
-                int sum = y0[col.first] + y1[col.first];
-                int shift = 7;
-                if (col.width == 2) {
-                    sum += y0[col.first + 1] + y1[col.first + 1];
-                    shift = 6;
-                }
-                px[offset] = previewRgba((sum << shift) + 128, cb[col.chroma] - 128, cr[col.chroma] - 128);
-            }
+            if (rows == 1) renderSmallPreviewRow<false>(px, offset, layout.xStep, dw, columns, y0, 0, cb, cr);
+            else renderSmallPreviewRow<true>(px, offset, layout.xStep, dw, columns, y0, y0 + st, cb, cr);
             continue;
         }
         for (int x = 0; x < dw; x++, offset += layout.xStep) {
