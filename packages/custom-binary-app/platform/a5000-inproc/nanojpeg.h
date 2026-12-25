@@ -1,7 +1,7 @@
 // NanoJPEG public API (KeyJ's Tiny Baseline JPEG Decoder, v1.3.5, MIT).
 // The decoder itself lives in nanojpeg.c (compiled as C). Baseline-only,
-// single global context (NOT thread-safe) -- the uicore worker is the sole
-// caller, and playback_inproc.cpp serialises every decode (njInit .. njDone).
+// single global context (NOT thread-safe). InprocMedia serialises the worker
+// and synchronous callers across the whole decode (njInit .. njDone).
 #pragma once
 #ifdef __cplusplus
 #include <stddef.h>

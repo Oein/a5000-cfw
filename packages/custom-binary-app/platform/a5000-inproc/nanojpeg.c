@@ -316,10 +316,16 @@ typedef struct _nj_cmp {
     unsigned char *pixels;
 } nj_component_t;
 
-// Modified structure: Change vlctab[4][65536] to *vlctab[4] so as to minimize
-// stack use. (The original code caused the refind_x64.efi binary to blow up
-// from ~260KiB to ~790KiB!) This change, of course, also necessitates changes
-// to the njInit() and njDone() functions, as well.
+// Short Huffman codes use one direct lookup. Longer codes use the canonical
+// end code and symbol offset for each length. Keep only the four small tables
+// in the context, so decoder setup never occupies the preview buffer pool.
+enum { NJ_FAST_BITS = 10 };
+typedef struct {
+    nj_vlc_code_t fast[1 << NJ_FAST_BITS];
+    int end[17], offset[17];
+    const unsigned char *symbols;
+} nj_huffman_t;
+
 typedef struct _nj_ctx {
     nj_result_t error;
     const unsigned char *pos;
@@ -332,8 +338,9 @@ typedef struct _nj_ctx {
     nj_component_t comp[3];
     int qtused, qtavail;
     unsigned char qtab[4][64];
-    nj_vlc_code_t *vlctab[4];
-    int buf, bufbits;
+    nj_huffman_t vlctab[4];
+    unsigned buf;
+    int bufbits;
     int block[64];
     int rstinterval;
     unsigned char *rgb;
@@ -359,8 +366,6 @@ const unsigned char *njGetPlane(int i, int *w, int *h, int *stride) {
     return nj.comp[i].pixels;
 }
 void njSetScale(int shift) { nj_shift = shift < 0 ? 0 : shift > 2 ? 2 : shift; }
-
-nj_vlc_code_t *nj_vlctab[] = {NULL, NULL, NULL, NULL};
 
 static const char njZZ[64] = { 0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18,
 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35,
@@ -608,42 +613,40 @@ NJ_INLINE void njDecodeSOF(void) {
 }
 
 NJ_INLINE void njDecodeDHT(void) {
-    int codelen, currcnt, remain, spread, i, j;
-    nj_vlc_code_t *vlc;
-    static unsigned char counts[16];
     njDecodeLength();
     njCheckError();
     while (nj.length >= 17) {
-        i = nj.pos[0];
-        if (i & 0xEC) njThrow(NJ_SYNTAX_ERROR);
-        if (i & 0x02) njThrow(NJ_UNSUPPORTED);
-        i = (i | (i >> 3)) & 3;  // combined DC/AC + tableid value
-        for (codelen = 1;  codelen <= 16;  ++codelen)
-            counts[codelen - 1] = nj.pos[codelen];
+        int id = nj.pos[0], code = 0, count = 0, bits;
+        const unsigned char *counts = nj.pos;
+        if (id & 0xEC) njThrow(NJ_SYNTAX_ERROR);
+        if (id & 0x02) njThrow(NJ_UNSUPPORTED);
+        nj_huffman_t *table = &nj.vlctab[(id | (id >> 3)) & 3];
         njSkip(17);
-        vlc = &nj.vlctab[i][0];
-        remain = spread = 65536;
-        for (codelen = 1;  codelen <= 16;  ++codelen) {
-            spread >>= 1;
-            currcnt = counts[codelen - 1];
-            if (!currcnt) continue;
-            if (nj.length < currcnt) njThrow(NJ_SYNTAX_ERROR);
-            remain -= currcnt << (16 - codelen);
-            if (remain < 0) njThrow(NJ_SYNTAX_ERROR);
-            for (i = 0;  i < currcnt;  ++i) {
-                register unsigned char code = nj.pos[i];
-                for (j = spread;  j;  --j) {
-                    vlc->bits = (unsigned char) codelen;
-                    vlc->code = code;
-                    ++vlc;
+        table->symbols = nj.pos;
+        for (bits = 1; bits <= 16; ++bits) {
+            int n = counts[bits];
+            code <<= 1;
+            if (count + n > nj.length || code + n > (1 << bits)) njThrow(NJ_SYNTAX_ERROR);
+            table->offset[bits] = count - code;
+            table->end[bits] = code + n;
+            if (bits <= NJ_FAST_BITS) {
+                int repeat = 1 << (NJ_FAST_BITS - bits);
+                nj_vlc_code_t *dst = table->fast + code * repeat;
+                for (int i = 0; i < n; ++i) {
+                    unsigned char symbol = nj.pos[count + i];
+                    for (int j = 0; j < repeat; ++j, ++dst) {
+                        dst->bits = (unsigned char) bits;
+                        dst->code = symbol;
+                    }
                 }
             }
-            njSkip(currcnt);
+            code += n;
+            count += n;
         }
-        while (remain--) {
-            vlc->bits = 0;
-            ++vlc;
-        }
+        // Multiple definitions of a table may occur before the scan.
+        int filled = table->end[NJ_FAST_BITS];
+        njFillMem(table->fast + filled, 0, ((1 << NJ_FAST_BITS) - filled) * sizeof(nj_vlc_code_t));
+        njSkip(count);
         NJ_STEP(1, 0);
     }
     if (nj.length) njThrow(NJ_SYNTAX_ERROR);
@@ -674,43 +677,58 @@ NJ_INLINE void njDecodeDRI(void) {
     njSkip(nj.length);
 }
 
-static int njGetVLC(nj_vlc_code_t* vlc, unsigned char* code) {
-    int value = njShowBits(16);
-    int bits = vlc[value].bits;
-    if (!bits) { nj.error = NJ_SYNTAX_ERROR; return 0; }
-    njSkipBits(bits);
-    value = vlc[value].code;
+NJ_INLINE int njGetVLC(const nj_huffman_t* table, unsigned char* code) {
+    int prefix = njShowBits(16);
+    nj_vlc_code_t entry = table->fast[prefix >> (16 - NJ_FAST_BITS)];
+    int bits = entry.bits;
+    int value = entry.code;
+    if (!bits) {
+        for (bits = NJ_FAST_BITS + 1; bits <= 16; ++bits) {
+            int key = prefix >> (16 - bits);
+            if (key < table->end[bits]) {
+                value = table->symbols[table->offset[bits] + key];
+                break;
+            }
+        }
+        if (bits > 16) { nj.error = NJ_SYNTAX_ERROR; return 0; }
+    }
+    nj.bufbits -= bits;
     if (code) *code = (unsigned char) value;
     bits = value & 15;
     if (!bits) return 0;
     value = njGetBits(bits);
     if (value < (1 << (bits - 1)))
-        value += ((-1) << bits) + 1;
+        value -= (1 << bits) - 1;
     return value;
 }
 
 NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
     unsigned char code = 0;
-    int value, coef = 0, flat = 1;
+    int coef = 0;
+    const nj_huffman_t *ac = &nj.vlctab[c->actabsel];
+    c->dcpred += njGetVLC(&nj.vlctab[c->dctabsel], NULL);
+    int dc = c->dcpred * nj.qtab[c->qtsel][0];
+    int value = njGetVLC(ac, &code);
+    if (!code) {   // DC only: no coefficient scratch or transform needed
+        unsigned char v = njClip((dc + 4 + 1024) >> 3);
+        if (nj_shift == 1) {
+            for (int y = 0; y < 4; ++y, out += c->stride) njFillMem(out, v, 4);
+        } else {
+            int n = 8 >> nj_shift;
+            for (int y = 0; y < n; ++y, out += c->stride) njFillMem(out, v, n);
+        }
+        return;
+    }
     njFillMem(nj.block, 0, sizeof(nj.block));
-    c->dcpred += njGetVLC(&nj.vlctab[c->dctabsel][0], NULL);
-    nj.block[0] = (c->dcpred) * nj.qtab[c->qtsel][0];
+    nj.block[0] = dc;
     do {
-        value = njGetVLC(&nj.vlctab[c->actabsel][0], &code);
-        if (!code) break;  // EOB
         if (!(code & 0x0F) && (code != 0xF0)) njThrow(NJ_SYNTAX_ERROR);
         coef += (code >> 4) + 1;
         if (coef > 63) njThrow(NJ_SYNTAX_ERROR);
         nj.block[(int) njZZ[coef]] = value * nj.qtab[c->qtsel][coef];
-        flat = 0;
-    } while (coef < 63);
-    if (flat) {   // DC only: one value for the whole block
-        int n = 8 >> nj_shift;
-        unsigned char v = njClip((nj.block[0] + 4 + 1024) >> 3);
-        for (value = 0;  value < n;  ++value, out += c->stride)
-            njFillMem(out, v, n);
-        return;
-    }
+        if (coef == 63) break;
+        value = njGetVLC(ac, &code);
+    } while (code);
     for (coef = 0;  coef < 64;  coef += 8)
         njRowIDCT(&nj.block[coef]);
     if (!nj_shift) {
@@ -721,6 +739,14 @@ NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
         int n = 8 >> nj_shift, step = 1 << nj_shift, x, y, i, j, sum;
         for (coef = 0;  coef < 8;  ++coef)
             njColIDCT(&nj.block[coef], &full[coef], 8);
+        if (nj_shift == 1) {
+            for (y = 0; y < 4; ++y, out += c->stride) {
+                const unsigned char *p = full + y * 16;
+                for (x = 0; x < 4; ++x, p += 2)
+                    out[x] = (unsigned char)((p[0] + p[1] + p[8] + p[9] + 2) >> 2);
+            }
+            return;
+        }
         for (y = 0;  y < n;  ++y, out += c->stride)
             for (x = 0;  x < n;  ++x) {
                 for (sum = 0, j = 0;  j < step;  ++j)
@@ -926,52 +952,16 @@ NJ_INLINE void njConvert(void) {
     }
 }
 
-// Modified njInit(); uses dynamic assignment of nj.vlctab[i] variable, to
-// avoid a 3x increase in binary size caused by the original static (stack)
-// definition.
-// Returns 1 on success, 0 on failure. DO NOT USE SUBSEQUENT FUNCTIONS IF
-// njInit() FAILS!
 int njInit(void) {
-    int i, retval = 1;
     njFillMem(&nj, 0, sizeof(nj_context_t));
-    for (i = 0; i < 4; i++) {
-        if (!nj_vlctab[i]) {
-            nj_vlctab[i] = njAllocMem(sizeof (nj_vlc_code_t) * 65536);
-        }
-        if (nj_vlctab[i]) {
-            nj.vlctab[i] = nj_vlctab[i];
-            const int size = sizeof (nj_vlc_code_t) * 65536, part = 4096;
-            int at;
-            for (at = 0;  at < size;  at += part) {
-                njFillMem((char*) nj.vlctab[i] + at, 0, part);
-                NJ_STEP(1, at);
-            }
-        }
-        else {
-            retval = 0;
-        }
-    } // for
-    if (retval == 0) {
-        for (i = 0; i < 4; i++) {
-            njFreeMem(nj_vlctab[i]);
-            nj_vlctab[i] = NULL;
-        } // for
-    } // if
-    return retval;
+    return 1;
 }
 
-// Modified njDone(); uses dynamic assignment of nj.vlctab[i] variable, to
-// avoid a 3x increase in binary size caused by the original static (stack)
-// definition.
 void njDone(void) {
     int i;
     for (i = 0;  i < 3;  ++i)
         if (nj.comp[i].pixels) njFreeMem((void*) nj.comp[i].pixels);
     if (nj.rgb) njFreeMem((void*) nj.rgb);
-    // a5000 speed: KEEP the Huffman tables (nj_vlctab, 4 x 256 KB) resident across
-    // decodes instead of free()ing + re-malloc()ing ~1 MB every thumbnail. njInit()
-    // below re-zeroes their contents, so correctness is unchanged; they are simply
-    // never released (process-lifetime, within the gallery's RAM budget).
     njInit();
 }
 

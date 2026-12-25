@@ -34,9 +34,8 @@
 //    the scan -- instead of slurping a fixed 160 KB head. Non-JPEG/SOF bodies are
 //    skipped, not read. Original W/H and the capture date come straight out of EXIF
 //    (PixelXDimension / DateTimeOriginal), so no deep read is needed.
-//  * Decoded-thumbnail caching is the screen's job (playback.cpp keeps 24 RGBA slots);
-//    we keep the per-call allocation minimal and let NanoJPEG reuse its Huffman tables
-//    across decodes (nanojpeg.c: vlctab kept resident) to cut per-image cost.
+//  * The screen caches decoded thumbnails. NanoJPEG's small lookup tables are
+//    part of its context and never occupy the plane buffers.
 //  * A file with NO EXIF thumbnail falls back to decoding the MAIN image, but only when
 //    provably small (file <= kMainMaxFile AND dims <= kMainMaxPix); otherwise the cell
 //    stays the placeholder grey (honest, never an OOM).
@@ -387,6 +386,19 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
         ptrdiff_t row = layout.first + y * layout.yStep;
         if (previewCancelled()) { keptPut(px); njDone(); return false; }
         decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
+        if (sw == dw && sh == dh) {
+            // Camera thumbnails normally fit unchanged. Avoid five software
+            // divisions per pixel on ARMv7 when the box is a single sample.
+            const unsigned char *in = src + (size_t)y * sw * comp;
+            for (int x = 0; x < dw; ++x, in += comp) {
+                unsigned char *o = px + 4 * (row + x * layout.xStep);
+                o[0] = in[0];
+                o[1] = comp == 3 ? in[1] : in[0];
+                o[2] = comp == 3 ? in[2] : in[0];
+                o[3] = 255;
+            }
+            continue;
+        }
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * sw / dw), sx1 = (int)((long)(x + 1) * sw / dw);
