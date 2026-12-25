@@ -7,8 +7,10 @@
  *   4. put the FTL table left in DDR into MUMIN's own read-only state before nand.ko adopts it.
  * Any failure restarts the SoC before nand.ko is loaded; with (1) that is a cold stock boot.
  *
- * It stays loaded. An oops or panic restarts too. When the emuNAND guard has replaced every leaf it returns the FTL to
- * read-write: from then on FTL writes end on the card. The sunk leaves stay underneath.
+ * It stays loaded. An oops or panic restarts too, and so does a start that has not got the guard up
+ * after DEADLINE_S (an init that hangs on an unreadable NAND, for example). When the emuNAND guard
+ * has replaced every leaf it returns the FTL to read-write: from then on FTL writes end on the card.
+ * The sunk leaves stay underneath.
  */
 typedef unsigned int u32;
 typedef unsigned short u16;
@@ -20,7 +22,8 @@ extern int printk(const char *fmt, ...);
 #include "../../../custom-binary-app/emunand/a5k_nohot.h"
 
 #define SINK_RET   0xe3e00802u                 /* mvn r0, #0x20000: lld's own "unsupported" code */
-#define GUARD_JMP  0xe51ff004u                 /* ldr pc, [pc, #-4] */
+/* what the guard puts there: a jump to its handler, or "return 0" where nothing is emulated */
+#define GUARD_OWNS(p) ((p)[0] == 0xe51ff004u || ((p)[0] == 0xe3a00000u && (p)[1] == 0xe12fff1eu))
 #define FTL        ((volatile u32 *)0x40000000u)   /* MUMIN table, PA 0x80000000 */
 #define FTL_MAGIC  0x4d754d69u
 #define FTL_STAT   (*(volatile u16 *)0x400000b0u)  /* 1 read-write, 2 read-only */
@@ -95,7 +98,7 @@ static int on_module(struct nb *n, ulong state, void *mod)
     if (state == 0 && FTL_STAT == 2) {         /* live: init_module returned 0 */
         for (i = 0; i < NGUARD; i++) {
             volatile u32 *p = (volatile u32 *)kallsyms_lookup_name(LEAF[i]);
-            if (!p || p[0] != GUARD_JMP) {
+            if (!p || !GUARD_OWNS(p)) {
                 printk("a5k_early: guard loaded but %s is not hooked: FTL stays read-only\n", LEAF[i]);
                 return 0;
             }
@@ -122,16 +125,31 @@ static int on_die(struct nb *n, ulong why, void *args)
 }
 static struct nb die_nb = { on_die, 0, 0x7fffffff };
 
+#define DEADLINE_S 300
+static void (*msleep_)(u32);
+static int deadline(void *unused)
+{
+    int i;
+    for (i = 0; i < DEADLINE_S; i++) { msleep_(1000); if (opened) return 0; }
+    printk("a5k_early: no guard after %d s: restart to stock\n", DEADLINE_S);
+    restart();
+    return 0;
+}
+
 int init_module(void)
 {
     struct nohot_id id;
     int (*reg)(struct nb *) = (void *)kallsyms_lookup_name("register_module_notifier");
     int (*reg_die)(struct nb *) = (void *)kallsyms_lookup_name("register_die_notifier");
     volatile u32 *setup = (volatile u32 *)kallsyms_lookup_name("cxd90014_pm_setup");
+    void *(*create)(int (*)(void *), void *, int, const char *, ...) = (void *)kallsyms_lookup_name("kthread_create_on_node");
+    int (*wake)(void *) = (void *)kallsyms_lookup_name("wake_up_process");
+    void *t;
     int why, bad = 0;
 
+    msleep_ = (void *)kallsyms_lookup_name("msleep");
     restart = (void *)kallsyms_lookup_name("emergency_restart");
-    if (!restart || !reg_die) return -2;       /* wrong kernel: a5k_handover never arms on one */
+    if (!restart || !reg_die || !create || !wake || !msleep_) return -2;       /* wrong kernel: a5k_handover never arms on one */
     reg_die(&die_nb);
     /* a5k_handover made pm_setup store 1 instead of 0; put the stock instruction back so that
      * the identity check here and in the guard sees stock code. pm_setup runs once, at boot. */
@@ -140,6 +158,10 @@ int init_module(void)
     if ((bad = nohot_identify(&id))) goto fail;
     printk("a5k_early: pm.sus_error %u -> 1\n", *id.word);
     *id.word = 1;
+    why = 5;
+    t = create(deadline, 0, -1, "a5k_deadline");
+    if ((ulong)t >= (ulong)-4095) goto fail;
+    wake(t);
     why = 2;
     if (!reg || !sunk()) goto fail;
     why = 3;

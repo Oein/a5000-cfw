@@ -49,6 +49,7 @@ ho_stub_flush: .word 0
 ho_stub_sus:   .word 0
     .ltorg
 ho_stub_end:
+    .data
 ho_early:      .incbin "a5k_early.ko"
 ho_early_end:
 ho_script:     .incbin SCRIPT
