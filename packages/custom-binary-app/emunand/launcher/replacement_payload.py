@@ -19,6 +19,8 @@ def add_arguments(parser):
                              '(im.elf-free start; needs the UI; not run on hardware yet)')
     parser.add_argument('--engine-host', default=ENGINE)
     parser.add_argument('--boot-tool', default=TOOL)
+    parser.add_argument('--handover', help='also add this a5k_handover.ko as HANDOVER.KO '
+                                           '(entry from a stock boot, docs/RE/boot/0033)')
     parser.add_argument('--replace-sh', default=os.path.join(HERE, 'REPLACE.SH'))
 
 
@@ -27,7 +29,8 @@ def from_arguments(args):
         return None
     if args.no_ui:
         raise ValueError('--replacement needs the UI (drop --no-ui)')
-    return [('REPLACE.SH', args.replace_sh), ('A5KBOOT', args.boot_tool), ('ENGHOST', args.engine_host)]
+    files = [('REPLACE.SH', args.replace_sh), ('A5KBOOT', args.boot_tool), ('ENGHOST', args.engine_host)]
+    return files + ([('HANDOVER.KO', args.handover)] if args.handover else [])
 
 
 def contents(files, shared):

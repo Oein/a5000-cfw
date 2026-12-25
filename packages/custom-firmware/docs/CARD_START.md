@@ -7,10 +7,11 @@ a camera.** Do not run it on hardware without the user's explicit instruction (C
 The UART stager (`scripts/stage-replacement.py`) still works and still knows only the fixture
 layouts. It stays the development path.
 
-## 1. Entry precondition (separate, not solved here)
+## 1. Entry precondition
 
-The launcher starts from a bare guest and refuses anything else. Something else has to reach
-this state first:
+The launcher starts from a bare guest and refuses anything else. In QEMU `a5k_handover.ko`
+([boot/0033](<../../../docs/RE/boot/0033. im-elf-free-entry-without-flash-write.md>), section 10)
+reaches this state from a normal stock boot, places the two seed files and runs the script:
 
 - `im.elf` is not running and has not left a guard, `liro` or an `engine_host` behind;
 - nothing has mounted the card, and `/setting` is the plain NAND partition;
@@ -19,9 +20,10 @@ this state first:
   `/android/a5k/a5kstore` (mode 755).
 
 The seed is needed because the card has no power on a bare guest: `/dev/mmca` returns `ENXIO`
-until the native media library opens it. The kernel also has no exFAT driver. How a real camera
-gets to this state, and who copies the seed, is a separate task. In QEMU the test harness typed
-the two files in over UART2; everything else came from the card.
+until the native media library opens it. The kernel also has no exFAT driver. The handover module
+reads both files while stock still powers the card, checks them against `REPLACE.MD5` and keeps them
+in the new kernel's ramdisk. In the runs of section 5 below, the test harness typed them in over UART2
+instead; everything else came from the card.
 
 ## 2. Card files
 
@@ -33,6 +35,7 @@ unchanged. `REPLACE.MD5` is separate from `MD5SUMS` for that reason.
 | `REPLACE.SH` | the launcher |
 | `A5KBOOT` | `a5kstore` plus the commands below. Installed as `/android/a5k/a5kstore`, the path the UI expects |
 | `ENGHOST` | `engine_host-replacement-enroll-shutdown`, used for first enrollment and re-entry |
+| `HANDOVER.KO` | optional (`--handover FILE`): the entry module, loaded by hand in the stock session |
 | `REPLACE.LOG` | 64 KiB, preallocated; overwritten in place with the last run's log |
 | `REPLACE.MD5` | md5 of the three programs above and of `EMUNAND.KO`, `BKRELOAD.KO`, `A5KUI.SO` |
 
@@ -68,6 +71,7 @@ Checks come first. `replace.sh --check` stops after step 4.
    mode; then release the engine's gate.
 10. **watch**, **ui**: native card mount, watcher heartbeat, guarded USB read, UI running.
 
+Started by the handover, a non-zero exit (and a finished `--check`) restarts the camera to stock.
 Any failure stops there. Until the guard is proven, `/setting` is left read-only or unmounted, and
 the engine leaves by itself when its 120 s gate expires. There is no undo: power-cycle.
 
@@ -85,6 +89,8 @@ only printed, or is in tmpfs.
 - A card with a flush marker (cut during shutdown) is refused, not repaired.
 - The guard's cold path is used on every start. HOT resume is still open (SPEC §7.49).
 - Kernel module order, timing and card power were checked against the QEMU machine only.
+- After an entry through the handover, a lever OFF soon after the start hangs, and later ones sometimes do
+  (boot/0033, section 10). Not solved.
 
 ## 5. Tests (QEMU, 2026-12-25)
 
@@ -97,6 +103,7 @@ also when read once with the guard up. The two seed files came over UART2, the r
 | same card: cold re-entry; again after the VM was killed while running | UI running, new nonce each time |
 | exFAT 32 GiB, 700 MiB of other data first (1471488, 2651392): first enrollment, cold re-entry | UI running both times |
 | exFAT 256 GiB, two-cluster bitmap (52480, 1232384): first enrollment | UI running |
+| exFAT 128 GiB (44032, 1223936), entered from a stock boot by the handover: `--check`, first enrollment, cold re-entry | see boot/0033, section 10 |
 | `im.elf` alive (stock boot) | exit 10; mounts and modules unchanged |
 | no card | stops at **card** |
 | card without the replacement files, `EMUNAND.KO` missing, wrong md5 | stops at **payload** |
