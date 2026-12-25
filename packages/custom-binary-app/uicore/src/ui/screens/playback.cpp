@@ -56,6 +56,20 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || !im.px) return;
     c.markDirty(dx, dy, dw, dh);   // writes c.pixels() directly below -> report dirty bbox
     long stepX = ((long)sw << 16) / dw, stepY = ((long)sh << 16) / dh;
+    const int firstX = dx < 0 ? -dx : 0;
+    const int endX = dw < PANEL_W - dx ? dw : PANEL_W - dx;
+    if (firstX >= endX) return;
+    struct Column { int left, right, weight; };
+    Column columns[PANEL_W];
+    for (int x = firstX; x < endX; x++) {
+        long fx = ((long)sx0 << 16) + stepX * x + (stepX >> 1) - 0x8000;
+        if (fx < 0) fx = 0;
+        int left = (int)(fx >> 16);
+        int right = left + 1;
+        if (left >= im.w) left = im.w - 1;
+        if (right >= im.w) right = im.w - 1;
+        columns[dx + x] = Column{left * 4, right * 4, (int)((fx >> 8) & 0xff)};
+    }
     u8 *dst = c.pixels();
     for (int y = 0; y < dh; y++) {
         int Y = dy + y; if (Y < 0 || Y >= PANEL_H) continue;
@@ -65,17 +79,13 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
         int y0 = (int)(fy >> 16), wy = (int)((fy >> 8) & 0xff);
         int y1 = y0 + 1; if (y0 >= im.h) y0 = im.h - 1; if (y1 >= im.h) y1 = im.h - 1;
         const u8 *r0 = im.px + (size_t)y0 * im.w * 4, *r1 = im.px + (size_t)y1 * im.w * 4;
-        for (int x = 0; x < dw; x++) {
-            int X = dx + x; if (X < 0 || X >= PANEL_W) continue;
-            long fx = ((long)sx0 << 16) + stepX * x + (stepX >> 1) - 0x8000;
-            if (fx < 0) fx = 0;
-            int x0 = (int)(fx >> 16), wx = (int)((fx >> 8) & 0xff);
-            int x1 = x0 + 1; if (x0 >= im.w) x0 = im.w - 1; if (x1 >= im.w) x1 = im.w - 1;
+        for (int X = dx + firstX; X < dx + endX; X++) {
+            const Column &col = columns[X];
             u8 *o = dst + ((size_t)Y * PANEL_W + X) * 4;
             for (int ch = 0; ch < 3; ch++) {
-                int a = r0[x0 * 4 + ch] * (256 - wx) + r0[x1 * 4 + ch] * wx;
-                int b = r1[x0 * 4 + ch] * (256 - wx) + r1[x1 * 4 + ch] * wx;
-                o[ch] = dither4((a * (256 - wy) + b * wy) >> 16, X, Y);
+                int a = (r0[col.left + ch] << 8) + (r0[col.right + ch] - r0[col.left + ch]) * col.weight;
+                int b = (r1[col.left + ch] << 8) + (r1[col.right + ch] - r1[col.left + ch]) * col.weight;
+                o[ch] = dither4(((a << 8) + (b - a) * wy) >> 16, X, Y);
             }
             o[3] = 255;
         }
