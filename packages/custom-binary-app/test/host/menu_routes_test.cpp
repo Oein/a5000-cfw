@@ -1,0 +1,176 @@
+/* From uicore, run make TARGET=host, then:
+ *   g++ -std=c++11 -fno-rtti -fno-exceptions -Iinclude ../test/host/menu_routes_test.cpp \
+ *       build/host/libuicore.a -o /tmp/menu_routes_test
+ *   /tmp/menu_routes_test [assets-directory]
+ * Uses the real menu and App dispatch with an inert camera adapter.
+ */
+#include "uicore/app.h"
+#include "uicore/canvas.h"
+#include "uicore/menu_gen.h"
+#include "uicore/screen.h"
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace uicore;
+
+namespace {
+
+struct Route {
+    const char *key;
+    int stock;
+    int group;
+};
+
+const Route routes[] = {
+    {"send-smartphone", 56, 173}, {"send-computer", 57, 174},
+    {"view-on-tv", 58, 175},      {"nfc", 59, 213},
+    {"wps-push", 61, 162},        {"access-point", 62, 164},
+    {"device-name", 63, 163},     {"mac-address", 64, 161},
+    {"ssid-pw-reset", 65, 165},   {"network-reset", 66, 166},
+    {"app-list", 67, 211},        {"introduction", 68, 212},
+};
+
+int failures = 0;
+
+bool check(bool ok, const Route &route, const char *step) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL S%02d %s: %s\n", route.stock, route.key, step);
+        ++failures;
+    }
+    return ok;
+}
+
+struct MockCamera : CameraControl {
+    int disabledItem = -1, generation = 0, preparations = 0, writes = 0;
+    int action = -1, calls = 0, result = SA_NOT_AVAILABLE;
+    std::string argument;
+    bool handedOff = false;
+
+    bool connect() override { return true; }
+    void disconnect() override {}
+    bool connected() const override { return true; }
+    bool dryrun() const override { return false; }
+    int readInfo(int *, int *, int) override { return 0; }
+    bool readState(CameraState *out) override { *out = CameraState(); return true; }
+    int applySetting(int, int) override { ++writes; return 0; }
+    int itemAvail(int item, int) override { return item == disabledItem ? AV_GREYED : AV_OK; }
+    int menuPrepGen() override { return generation; }
+    void menuOpened() override { ++preparations; }
+    bool stockScreenOpen() override { return handedOff; }
+    int systemAction(int kind, const char *arg) override {
+        ++calls;
+        action = kind;
+        argument = arg ? arg : "";
+        handedOff = result == SA_DONE;
+        return result;
+    }
+
+    void setDisabled(int item) {
+        disabledItem = item;
+        ++generation;
+    }
+
+    bool matches(const Route &route, int count) const {
+        return action == SYS_STOCK_ITEM && argument == std::to_string(route.group) &&
+               calls == count && writes == 0;
+    }
+};
+
+void tap(App &app, const MockCamera &camera, Action action) {
+    app.injectAction(action, 1);
+    // The mock hand-off keeps further input outside the custom menu until close.
+    if (!camera.handedOff) app.injectAction(action, 0);
+}
+
+bool selectItem(App &app, const MockCamera &camera, int item) {
+    for (int cat = 0; cat < MENU_CATS; ++cat) {
+        for (int j = 0; j < kMenuCats[cat].nGroups; ++j) {
+            const MenuGroup &group = kMenuGroups[kMenuCats[cat].firstGroup + j];
+            if (item < group.first || item >= group.first + group.count) continue;
+            for (int i = 0; i < cat; ++i) tap(app, camera, ACT_NAV_DOWN);
+            tap(app, camera, ACT_NAV_RIGHT);
+            for (int i = 0; i < j; ++i) tap(app, camera, ACT_NAV_DOWN);
+            tap(app, camera, ACT_NAV_RIGHT);
+            for (int i = group.first; i < item; ++i) tap(app, camera, ACT_NAV_DOWN);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isMenu(const App &app) {
+    return !std::strcmp(app.topTitle(), "MENU");
+}
+
+std::vector<u8> render(Screen *menu, App &app) {
+    if (!isMenu(app)) return {};
+    Canvas &frame = app.canvas();
+    menu->draw(frame, app);
+    return std::vector<u8>(frame.pixels(), frame.pixels() + PANEL_W * PANEL_H * 4);
+}
+
+void run(const Route &route, const char *assets) {
+    const int item = menuItemIndex(route.key);
+    if (!check(item >= 0, route, "missing menu item")) return;
+    const MenuItem &entry = kMenuItems[item];
+    check(entry.stock == route.stock && entry.group == route.group &&
+          entry.type == MT_ACTION && entry.route == MR_STOCK_ITEM, route, "catalog route");
+
+    MockCamera camera;
+    Platform platform = {};
+    platform.camera = &camera;
+    Options opts = {};
+    opts.assetsDir = assets;
+    App app;
+    if (!check(app.init(opts, platform) && app.model().refresh(), route, "mock setup")) return;
+    if (assets && !check(app.gfx().hasFonts(), route, "supplied font atlases did not load")) return;
+
+    Screen *menu = createMenuScreen();
+    app.pushScreen(menu);
+    if (!check(selectItem(app, camera, item), route, "row is not in the menu tree")) return;
+    const auto selected = render(menu, app);
+    if (!check(!selected.empty(), route, "custom menu did not open")) return;
+    check(camera.calls == 0 && camera.writes == 0, route, "navigation dispatched an action");
+
+    camera.setDisabled(item);
+    const auto disabled = render(menu, app);
+    check(!disabled.empty() && disabled != selected, route, "greyed row did not change its drawing");
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.calls == 0 && camera.writes == 0 && render(menu, app) == disabled,
+          route, "Confirm acted on a greyed row");
+    camera.setDisabled(-1);
+    check(render(menu, app) == selected, route, "availability refresh did not restore the row");
+
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.matches(route, 1) && !camera.handedOff && isMenu(app) && render(menu, app) != selected,
+          route, "unavailable result did not show a caution after the expected action");
+    tap(app, camera, ACT_BACK);
+    check(camera.calls == 1 && render(menu, app) == selected,
+          route, "Back did not dismiss the caution to the same row");
+
+    camera.result = SA_DONE;
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.matches(route, 2) && camera.handedOff && isMenu(app),
+          route, "mock hand-off lost the menu or used the wrong route");
+    const int preparations = camera.preparations;
+    camera.handedOff = false;
+    ++camera.generation;
+    check(render(menu, app) == selected && camera.preparations == preparations + 1,
+          route, "mock hand-off close did not refresh and restore the same row");
+    tap(app, camera, ACT_MENU);
+    check(!std::strcmp(app.topTitle(), "SHOOTING") && camera.matches(route, 2),
+          route, "Menu did not return to shooting");
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    const char *assets = argc > 1 ? argv[1] : nullptr;
+    for (const Route &route : routes) run(route, assets);
+    if (!failures)
+        std::printf("PASS 12 menu routes (%s)\n", assets ? "with font atlases" : "fallback font");
+    return failures ? 1 : 0;
+}
