@@ -1,0 +1,1172 @@
+/* Build from uicore with make TARGET=host, then compile and run:
+ *   c++ -std=c++11 -fno-rtti -fno-exceptions -Iinclude \
+ *       ../test/host/left_picker_test.cpp build/host/libuicore.a -o /tmp/left_picker_test
+ *   /tmp/left_picker_test [assets-directory] [preview-directory]
+ */
+#include "uicore/app.h"
+#include "uicore/canvas.h"
+#include "uicore/keymap_shoot.h"
+#include "uicore/left_rail.h"
+#include "uicore/screen.h"
+#include "../../uicore/src/ui/screens/wifi.h"
+#include "../../uicore/src/ui/screens/menu_picker_labels.h"
+#include "uicore/menu_gen.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace uicore;
+
+namespace {
+
+const Rect kLiveView = {480, 142, 160, 240};
+enum { RAW_CONFIRM = 1000, RAW_BACK, RAW_RIGHT, RAW_FN };
+const Binding kRawPickerKeys[] = {
+    {RAW_CONFIRM, CTX_GLOBAL, ACT_CONFIRM},
+    {RAW_BACK, CTX_GLOBAL, ACT_BACK},
+    {RAW_RIGHT, CTX_GLOBAL, ACT_NAV_RIGHT},
+    {RAW_FN, CTX_GLOBAL, ACT_FN},
+};
+
+struct Frame {
+    std::vector<u8> rgb;
+
+    const u8 *pixel(int x, int y) const { return &rgb[3 * (y * PANEL_W + x)]; }
+
+    bool save(const std::string &path) const {
+        FILE *file = std::fopen(path.c_str(), "wb");
+        if (!file) return false;
+        std::fprintf(file, "P6\n%d %d\n255\n", PANEL_W, PANEL_H);
+        const bool written = std::fwrite(rgb.data(), 1, rgb.size(), file) == rgb.size();
+        return std::fclose(file) == 0 && written;
+    }
+};
+
+void require(bool condition, const std::string &message) {
+    if (!condition) {
+        std::fprintf(stderr, "FAIL %s\n", message.c_str());
+        std::exit(1);
+    }
+}
+
+class CaptureDisplay : public Display {
+public:
+    Frame last;
+
+    bool init() override { return true; }
+    void shutdown() override {}
+    const char *name() const override { return "host frame capture"; }
+
+    void present(const Canvas &canvas, const Rect &dirty) override {
+        require(dirty.x == 0 && dirty.y == 0 && dirty.w == PANEL_W &&
+                dirty.h == PANEL_H, "panel presents all screen coordinates");
+        last.rgb.resize(PANEL_W * PANEL_H * 3);
+        for (int y = 0; y < PANEL_H; ++y) {
+            for (int x = 0; x < PANEL_W; ++x) {
+                const int pixel = y * PANEL_W + x;
+                const u8 *overlay = canvas.pixels() + pixel * 4;
+                u8 *scene = last.rgb.data() + pixel * 3;
+                // Compose the real premultiplied RGBA OSD over a visible synthetic live view.
+                const u8 backdrop[] = {u8(24 + 12 * (x / 80 % 2)),
+                                       u8(105 + 20 * (y / 60 % 2)),
+                                       u8(150 + 18 * ((x / 80 + y / 60) % 2))};
+                for (int channel = 0; channel < 3; ++channel) {
+                    const int value = overlay[channel] + backdrop[channel] * (255 - overlay[3]) / 255;
+                    scene[channel] = u8(std::min(value, 255));
+                }
+            }
+        }
+    }
+};
+
+class ZoomRouteProbe : public Input {
+public:
+    bool routesZoomThroughCfw = false;
+
+    bool init() override { return true; }
+    void shutdown() override {}
+    int poll(InputEvent *, int, int) override { return 0; }
+    void setZoomKeys(bool ours, bool, bool) override { routesZoomThroughCfw = ours; }
+};
+
+class TestClock : public Clock {
+public:
+    long time = 1000;
+    long nowMs() override { return time; }
+};
+
+struct Camera : CameraControl {
+    CameraState state;
+    int lastItem = -1;
+    int lastOption = -1;
+    int calls = 0;
+    int handoffs = 0;
+    int rejectedItem = -1;
+    int availability[MENU_ITEMS] = {};
+    int options[MENU_ITEMS] = {};
+    int optionAvailability[MENU_ITEMS][64] = {};
+    int generation = 0;
+    int watchedItem = -1;
+    int watchedCurrentReads = 0, watchedGroupReads = 0;
+    int watchedOptionReads[64] = {};
+    int lastAction = -1;
+    bool stockOpen = false;
+    int systemResult = SA_NOT_AVAILABLE;
+    std::string lastGroup;
+
+    Camera() {
+        state.valid = true;
+        state.shutterNum = 30;
+        state.shutterDen = 1;
+        setState(SET_EXPOSURE_MODE, 16);
+        setState(SET_DRIVE, 0);
+        setState(SET_SELF_TIMER, 0);
+        setState(SET_FOCUS_MODE, 6);
+    }
+
+    void setState(int key, int value) {
+        state.has[key] = true;
+        state.v[key] = value;
+    }
+
+    bool connect() override { return true; }
+    void disconnect() override {}
+    bool connected() const override { return true; }
+    bool dryrun() const override { return false; }
+    int readInfo(int *, int *, int) override { return 0; }
+    bool readState(CameraState *out) override { *out = state; return true; }
+    int readSettingOption(int item) override {
+        if (item == watchedItem) ++watchedCurrentReads;
+        return options[item];
+    }
+    int menuPrepGen() override { return generation; }
+
+    int itemAvail(int item, int option) override {
+        if (option < 0) {
+            if (item == watchedItem) ++watchedGroupReads;
+            return availability[item];
+        }
+        require(option < 64, "mock option range");
+        if (item == watchedItem) ++watchedOptionReads[option];
+        return optionAvailability[item][option];
+    }
+
+    int applySetting(int item, int option) override {
+        ++calls;
+        lastItem = item;
+        lastOption = option;
+        if (item == rejectedItem) return APPLY_REJECTED;
+        options[item] = option;
+        return APPLY_OK;
+    }
+
+    bool setSetting(int key, int value) override {
+        ++calls;
+        setState(key, value);
+        return true;
+    }
+
+    int systemAction(int kind, const char *argument) override {
+        ++handoffs;
+        lastAction = kind;
+        lastGroup = argument ? argument : "";
+        stockOpen = systemResult == SA_DONE;
+        return systemResult;
+    }
+
+    bool stockScreenOpen() override { return stockOpen; }
+};
+
+class Fixture {
+public:
+    Camera camera;
+    TestClock clock;
+    CaptureDisplay display;
+    App app;
+    const char *path;
+    const bool baked;
+
+    Fixture(const char *assets, const char *preview, Wifi *wifi = nullptr, Input *input = nullptr)
+        : path(preview), baked(assets != nullptr) {
+        Platform platform = {};
+        platform.camera = &camera;
+        platform.clock = &clock;
+        platform.display = &display;
+        platform.wifi = wifi;
+        platform.input = input;
+        platform.bindings = kRawPickerKeys;
+        platform.bindingCount = sizeof kRawPickerKeys / sizeof kRawPickerKeys[0];
+        Options options = {};
+        options.frameMs = 66;
+        options.assetsDir = assets;
+        require(app.init(options, platform) && app.model().refresh(), "initialize host App");
+        require(app.gfx().hasFonts() == baked && app.gfx().hasIcons() == baked, "load requested rendering assets");
+    }
+
+    void tap(Action action, int n = 1) {
+        for (int i = 0; i < n; ++i) {
+            app.injectAction(action, 1);
+            app.injectAction(action, 0);
+        }
+    }
+
+    Frame capture(const std::string &name) const {
+        if (path && !name.empty()) {
+            const std::string file = std::string(path) + "/" + (baked ? "baked-" : "fallback-") + name + ".ppm";
+            require(display.last.save(file), "capture " + file);
+        }
+        return display.last;
+    }
+
+    Frame frame(const std::string &name = {}) {
+        // Capture the complete active screen through the App render/present path.
+        require(app.remotePanel(ACT_NONE, "/dev/null", true), "present host frame");
+        return capture(name);
+    }
+
+    void fn(int slot) {
+        tap(ACT_FN);
+        if (slot >= 6) tap(ACT_NAV_DOWN);
+        tap(ACT_NAV_RIGHT, slot % 6);
+    }
+
+    void menu(int item) {
+        tap(ACT_MENU);
+        for (int category = 0; category < MENU_CATS; ++category) {
+            for (int index = 0; index < kMenuCats[category].nGroups; ++index) {
+                const MenuGroup &group = kMenuGroups[kMenuCats[category].firstGroup + index];
+                if (item < group.first || item >= group.first + group.count) continue;
+                tap(ACT_NAV_DOWN, category);
+                tap(ACT_NAV_RIGHT);
+                tap(ACT_NAV_DOWN, index);
+                tap(ACT_NAV_RIGHT);
+                tap(ACT_NAV_DOWN, item - group.first);
+                return;
+            }
+        }
+        require(false, "menu item exists in the cascade");
+    }
+};
+
+int changed(const Frame &a, const Frame &b, Rect region) {
+    int count = 0;
+    for (int y = region.y; y < region.y + region.h; ++y)
+        for (int x = region.x; x < region.x + region.w; ++x)
+            count += std::memcmp(a.pixel(x, y), b.pixel(x, y), 3) != 0;
+    return count;
+}
+
+bool amber(const u8 *p) {
+    return p[0] > 150 && p[0] > p[1] + 55 && p[1] > p[2] + 24;
+}
+
+Rect highlight(const Frame &after, const Frame &before, Rect region) {
+    int minX = PANEL_W, minY = PANEL_H, maxX = -1, maxY = -1;
+    for (int y = region.y; y < region.y + region.h; ++y) {
+        int run = 0;
+        for (int x = region.x; x < region.x + region.w; ++x) {
+            const u8 *p = after.pixel(x, y);
+            const bool match = amber(p) && std::memcmp(p, before.pixel(x, y), 3) != 0;
+            run = match ? run + 1 : 0;
+            // Focus is a solid accent stroke. Exclude orange letters and icons.
+            if (run >= 25) {
+                minX = std::min(minX, x - run + 1);
+                minY = std::min(minY, y);
+                maxX = std::max(maxX, x);
+                maxY = std::max(maxY, y);
+            }
+        }
+    }
+    if (maxX < 0) return Rect{0, 0, 0, 0};
+    return Rect{minX, minY, maxX - minX + 1, maxY - minY + 1};
+}
+
+Rect leftPicker(const Frame &base, const Frame &picker, const std::string &name,
+                bool live, bool doubleColumn = false) {
+    const Rect body = {0, 55, PANEL_W, 367};
+    const int focusLimit = doubleColumn ? 452 : 288;
+    const Rect active = highlight(picker, base, body);
+    require(active.w >= 25 && active.x < focusLimit && active.x + active.w <= focusLimit,
+            name + " has its visible selection in a left rail");
+    const Rect leftEdge = {0, body.y, 80, body.h};
+    require(changed(base, picker, leftEdge) > 3000, name + " covers the left edge rather than floating at center");
+    if (live)
+        require(changed(base, picker, kLiveView) == 0, name + " leaves live view unchanged at center-right");
+    return active;
+}
+
+bool hasLabelInk(const Frame &frame, Rect row) {
+    int bright = 0;
+    for (int y = row.y + 4; y < row.y + row.h - 4; ++y) {
+        for (int x = row.x + 6; x < row.x + row.w - 20; ++x) {
+            const u8 *p = frame.pixel(x, y);
+            bright += p[0] > 170 && p[1] > 170 && p[2] > 170;
+        }
+    }
+    return bright > 10;
+}
+
+void expectCancel(Fixture &f, const Frame &before, const std::string &label, int changes = 0) {
+    const Frame after = f.frame();
+    require(before.rgb == after.rgb, label + " restores the underlying frame");
+    require(f.camera.calls == changes && f.camera.handoffs == 0, label + " leaves camera controls alone");
+}
+
+struct FnRoute {
+    const char *key;
+    int slot;
+};
+
+const FnRoute kOneRailFn[] = {
+    {"flash-mode", 2}, {"flash-comp", 3}, {"focus-mode", 4}, {"focus-area", 5},
+    {"exposure-comp", 6}, {"iso", 7}, {"metering", 8}, {"white-balance", 9},
+    {"dro-hdr", 10},
+};
+
+void fnGrid(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const Frame live = f.frame();
+    f.tap(ACT_NAV_UP);
+    Rect cells[12];
+    for (int slot = 0; slot < 12; ++slot) {
+        const Frame grid = f.frame(slot == 0 ? "fn-grid" : "");
+        const Rect area = {0, 315, PANEL_W, 125};
+        cells[slot] = highlight(grid, live, area);
+        require(cells[slot].w > 45 && cells[slot].w < 120, "Fn shows a dedicated focus rectangle for each cell");
+        if (slot % 6 != 0)
+            require(cells[slot].x > cells[slot - 1].x && cells[slot].y == cells[slot - 1].y,
+                    "Fn row contains six columns");
+        if (slot >= 6)
+            require(cells[slot].x == cells[slot - 6].x && cells[slot].y > cells[slot - 6].y,
+                    "Fn second row keeps the same six columns");
+        f.tap(ACT_NAV_RIGHT);
+    }
+    require(f.camera.handoffs == 0, "opening and navigating Fn makes no native calls");
+    f.tap(ACT_MENU);
+    expectCancel(f, live, "Fn grid Menu");
+}
+
+void fnPickers(const char *assets, const char *path) {
+    for (const FnRoute &route : kOneRailFn) {
+        Fixture f(assets, path);
+        const Frame live = f.frame();
+        f.fn(route.slot);
+        const Frame grid = f.frame(std::string("fn-grid-") + route.key);
+        require(live.rgb != grid.rgb && f.camera.handoffs == 0, "Fn grid opens with no camera handoff");
+        f.tap(ACT_CONFIRM);
+        const Frame first = f.frame(std::string("fn-") + route.key + "-first");
+        const Rect firstFocus = leftPicker(live, first, route.key, true);
+        f.tap(ACT_DIAL_MAIN_CW);
+        const Frame next = f.frame(std::string("fn-") + route.key + "-next");
+        const Rect nextFocus = leftPicker(live, next, route.key, true);
+        require(nextFocus.x == firstFocus.x && first.rgb != next.rgb, std::string(route.key) + " moves vertically");
+        require(f.camera.calls == 0 && f.camera.handoffs == 0, std::string(route.key) + " selection is staged");
+        f.tap(ACT_BACK);
+        expectCancel(f, grid, std::string(route.key) + " Back");
+        f.tap(ACT_MENU);
+        expectCancel(f, live, std::string(route.key) + " closes Fn");
+    }
+}
+
+void directPickers(const char *assets, const char *path) {
+    for (Action entry : {ACT_NAV_DOWN, ACT_NAV_RIGHT}) {
+        Fixture f(assets, path);
+        const char *key = entry == ACT_NAV_DOWN ? "exposure-comp" : "iso";
+        const int item = menuItemIndex(key);
+        const int last = kMenuItems[item].nOpts - 1;
+        const Frame live = f.frame();
+        f.tap(entry);
+        const Frame first = f.frame(std::string("direct-") + key + "-first");
+        leftPicker(live, first, key, true);
+        f.tap(ACT_DIAL_MAIN_CW, last / 2);
+        const Frame middle = f.frame(std::string("direct-") + key + "-middle");
+        leftPicker(live, middle, key, true);
+        f.tap(ACT_DIAL_MAIN_CW, last - last / 2);
+        const Frame end = f.frame(std::string("direct-") + key + "-last");
+        leftPicker(live, end, key, true);
+        require(first.rgb != middle.rgb && first.rgb != end.rgb && middle.rgb != end.rgb,
+                std::string(key) + " draws the first, middle, and last windows");
+        f.tap(ACT_CONFIRM);
+        require(f.frame().rgb == live.rgb && f.camera.calls == 1 &&
+                f.camera.lastItem == item && f.camera.lastOption == last,
+                std::string(key) + " confirms the last option and closes");
+        f.tap(entry);
+        f.tap(ACT_SHUTTER_HALF);
+        expectCancel(f, live, std::string(key) + " half-shutter", 1);
+    }
+}
+
+
+
+int optionForRaw(const char *key, int raw) {
+    const MenuItem &item = kMenuItems[menuItemIndex(key)];
+    for (int i = 0; i < item.nOpts; ++i)
+        if (item.opts[i].eng == raw) return i;
+    require(false, std::string(key) + " contains expected raw option");
+    return -1;
+}
+
+void shootingDisabled(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const int iso = menuItemIndex("iso");
+    const Frame live = f.frame();
+    f.camera.availability[iso] = AV_GREYED;
+    f.tap(ACT_NAV_RIGHT);
+    const Frame refusal = f.frame("direct-iso-unavailable");
+    require(changed(live, refusal, Rect{0, 0, 288, PANEL_H}) > 3000 &&
+            changed(live, refusal, kLiveView) == 0, "unavailable ISO remains left-docked");
+    f.tap(ACT_DIAL_MAIN_CW);
+    f.tap(ACT_CONFIRM);
+    require(f.frame().rgb == refusal.rgb && f.camera.calls == 0 && f.camera.handoffs == 0,
+            "unavailable item blocks navigation and apply");
+    f.tap(ACT_BACK);
+    expectCancel(f, live, "unavailable ISO Back");
+
+    const int focus = menuItemIndex("focus-area");
+    f.camera.optionAvailability[focus][1] = AV_GREYED;
+    f.camera.optionAvailability[focus][2] = AV_HIDDEN;
+    f.fn(5);
+    const Frame grid = f.frame();
+    f.tap(ACT_CONFIRM);
+    f.tap(ACT_NAV_DOWN);
+    const Frame grey = f.frame("fn-focus-area-greyed");
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 0 && f.camera.handoffs == 0, "greyed focused area is inert");
+    require(changed(live, grey, kLiveView) == 0, "greyed focus rail leaves the live view visible");
+    f.tap(ACT_NAV_UP);
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 1 && f.camera.lastItem == focus && f.camera.lastOption == 0 &&
+            f.frame().rgb == grid.rgb, "supported focus area confirms locally and returns to Fn");
+    f.tap(ACT_CONFIRM);
+    for (int step = 0; step < 2; ++step) f.tap(ACT_NAV_DOWN);
+    f.camera.systemResult = SA_DONE;
+    f.tap(ACT_CONFIRM);
+    require(f.camera.lastAction == SYS_STOCK_ITEM && f.camera.lastGroup == "187" &&
+            f.camera.handoffs == 1 && f.camera.calls == 1,
+            "flexible spot exposes native placement without applying a scalar");
+}
+
+void styleHandoff(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const Frame live = f.frame();
+    f.fn(11);
+    const Frame grid = f.frame("fn-style");
+    require(f.camera.handoffs == 0, "Fn highlights Style without opening stock");
+    f.camera.systemResult = SA_DONE;
+    f.tap(ACT_CONFIRM);
+    require(f.camera.stockOpen && f.camera.handoffs == 1 && f.camera.lastAction == SYS_STOCK_ITEM &&
+            f.camera.lastGroup == "25", "Style confirms directly into the working native editor");
+    f.camera.stockOpen = false;
+    ++f.camera.generation;
+    require(f.frame().rgb == grid.rgb, "native Style cancel restores the selected Fn cell");
+    f.tap(ACT_CONFIRM);
+    require(f.camera.stockOpen && f.camera.handoffs == 2, "Style is still selected after native cancel");
+    f.camera.stockOpen = false;
+    f.tap(ACT_RETURN_TO_SHOOTING);
+    require(f.frame().rgb == live.rgb, "native Style confirmation returns to shooting");
+}
+
+void nativeChoiceAvailability(const char *assets, const char *path) {
+    const int focus = menuItemIndex("focus-area");
+    const int spot = optionForRaw("focus-area", 3);
+    struct SpotCase {
+        int availability[3];
+        bool hidden, native;
+        const char *name;
+    };
+    const SpotCase cases[] = {
+        {{AV_HIDDEN, AV_HIDDEN, AV_HIDDEN}, true, false, "hidden"},
+        {{AV_GREYED, AV_HIDDEN, AV_GREYED}, false, false, "greyed"},
+        {{AV_HIDDEN, AV_UNKNOWN, AV_GREYED}, false, true, "native"},
+    };
+    for (const SpotCase &test : cases) {
+        Fixture f(assets, path);
+        for (int i = 0; i < 3; ++i)
+            f.camera.optionAvailability[focus][spot + i] = test.availability[i];
+        f.camera.systemResult = SA_DONE;
+        const Frame live = f.frame();
+        f.fn(5);
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_UP);
+        const Frame picker = f.frame(std::string("fn-focus-flexible-") + test.name);
+        require(changed(live, picker, kLiveView) == 0, "Flexible Spot availability preserves the preview");
+        f.tap(ACT_CONFIRM);
+        if (test.hidden) {
+            // The collapsed Flexible Spot row disappears. Up wraps to Center.
+            require(f.camera.handoffs == 0 && f.camera.calls == 1 &&
+                    f.camera.lastOption == optionForRaw("focus-area", 1),
+                    "fully hidden Flexible Spot does not appear or take focus");
+        } else if (test.native) {
+            require(f.camera.handoffs == 1 && f.camera.stockOpen &&
+                    f.camera.lastGroup == "187" && f.camera.calls == 0,
+                    "unknown Flexible Spot availability can enter native placement without a scalar write");
+        } else {
+            require(f.camera.handoffs == 0 && f.camera.calls == 0,
+                    "known-grey Flexible Spot refuses both local apply and native handoff");
+        }
+    }
+
+    const int wb = menuItemIndex("white-balance");
+    for (int raw : {11, 13}) {
+        Fixture f(assets, path);
+        const int option = optionForRaw("white-balance", raw);
+        f.camera.options[wb] = option;
+        f.camera.optionAvailability[wb][option] = AV_GREYED;
+        f.camera.systemResult = SA_DONE;
+        f.fn(9);
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_CONFIRM);
+        require(f.camera.handoffs == 0 && f.camera.calls == 0,
+                "known-grey White Balance detail does not hand off to stock");
+        f.tap(ACT_NAV_DOWN, kMenuItems[wb].nOpts - option);
+        f.tap(ACT_CONFIRM);
+        require(f.camera.handoffs == 1 && f.camera.lastGroup == "23" && f.camera.calls == 0,
+                "the explicit White Balance details row remains available");
+    }
+
+}
+
+void pickerSnapshot(const char *assets) {
+    Fixture f(assets, nullptr);
+    const int iso = menuItemIndex("iso");
+    f.camera.watchedItem = iso;
+    const auto sameReadCount = [&](int count) {
+        require(f.camera.watchedCurrentReads == count && f.camera.watchedGroupReads == count,
+                "picker reads current value and group once per snapshot");
+        for (int option = 0; option < kMenuItems[iso].nOpts; ++option)
+            require(f.camera.watchedOptionReads[option] == count,
+                    "picker reuses every option availability within a snapshot");
+    };
+
+    f.tap(ACT_NAV_RIGHT);
+    f.frame();
+    sameReadCount(1);
+    f.frame();
+    f.tap(ACT_NAV_DOWN);
+    const Frame available = f.frame();
+    sameReadCount(1);
+    ++f.camera.generation;
+    f.frame();
+    sameReadCount(2);
+    require(f.app.model().refresh(), "camera snapshot changes its revision");
+    f.frame();
+    sameReadCount(3);
+
+    f.camera.optionAvailability[iso][1] = AV_GREYED;
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 0 && f.camera.watchedGroupReads == 4 &&
+            f.camera.watchedCurrentReads == 3 && f.camera.watchedOptionReads[1] == 4,
+            "Confirm rechecks the exact selected option and group before applying");
+    require(f.frame().rgb != available.rgb, "picker repaints an option greyed after its last frame");
+}
+
+void directDrive(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const Frame live = f.frame();
+    f.tap(ACT_NAV_LEFT);
+    const Frame first = f.frame("direct-drive-first");
+    const Rect primary = leftPicker(live, first, "direct Drive family", true, true);
+    f.tap(ACT_NAV_RIGHT);
+    f.tap(ACT_NAV_DOWN);
+    const Frame timer = f.frame("direct-drive-timer");
+    const Rect secondary = leftPicker(live, timer, "direct Drive timer", true, true);
+    require(secondary.x >= primary.x + primary.w, "timer selection sits to the right of the drive selection");
+    f.tap(ACT_NAV_DOWN);
+    const Frame timerEnd = f.frame("direct-drive-timer-last");
+    require(timerEnd.rgb != timer.rgb, "direct Drive 10-second timer draws independently of 2-second timer");
+    f.tap(ACT_MENU);
+    expectCancel(f, live, "direct Drive Menu");
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_NAV_UP);
+    const Frame bracket = f.frame("direct-drive-bracket-timer-unavailable");
+    const Rect focus = leftPicker(live, bracket, "direct Drive bracket", true, true);
+    require(focus.x == primary.x, "bracket restores the primary selection");
+    f.tap(ACT_NAV_RIGHT);
+    const Frame blocked = f.frame();
+    const Rect blockedFocus = leftPicker(live, blocked, "direct Drive blocked timer", true, true);
+    require(blockedFocus.x == focus.x && blockedFocus.y == focus.y && f.camera.calls == 0,
+            "bracket blocks unavailable timer column");
+    f.tap(ACT_SHUTTER_HALF);
+    expectCancel(f, live, "direct Drive half-shutter");
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_RETURN_TO_SHOOTING);
+    expectCancel(f, live, "direct Drive return-to-shooting");
+
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_NAV_DOWN);
+    f.tap(ACT_CONFIRM);
+    int activeDrive = -1;
+    require(f.camera.state.get(SET_DRIVE, &activeDrive) && activeDrive == 1 &&
+            f.camera.calls == 1 && f.camera.handoffs == 0, "direct continuous mode applies locally");
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_NAV_RIGHT);
+    f.tap(ACT_NAV_DOWN);
+    f.camera.systemResult = SA_DONE;
+    f.tap(ACT_CONFIRM);
+    require(f.camera.handoffs == 1 && f.camera.lastAction == SYS_STOCK_ITEM &&
+            f.camera.lastGroup == "7" && f.camera.calls == 1,
+            "direct self-timer preserves the native detail route");
+}
+
+struct DriveFamily {
+    int n;
+    int raw[5];
+    const char *name;
+};
+
+const DriveFamily kDriveFamilies[] = {
+    {1, {0}, "single"}, {1, {1}, "continuous"}, {1, {4}, "speed-priority"},
+    {2, {6, 5}, "self-timer"}, {2, {7, 8}, "self-timer-burst"},
+    {5, {13, 17, 19, 20, 21}, "continuous-bracket"},
+    {5, {23, 27, 29, 30, 31}, "single-bracket"},
+    {2, {32, 33}, "wb-bracket"}, {2, {34, 35}, "dro-bracket"},
+};
+
+void fnDrive(const char *assets, const char *path) {
+    for (unsigned group = 0; group < sizeof kDriveFamilies / sizeof kDriveFamilies[0]; ++group) {
+        const DriveFamily &family = kDriveFamilies[group];
+        for (int variant = 0; variant < family.n; ++variant) {
+            Fixture f(assets, path);
+            const Frame live = f.frame();
+            f.fn(1);
+            f.frame();
+            f.tap(ACT_CONFIRM);
+            f.tap(ACT_NAV_DOWN, group);
+            const Frame familyFrame = f.frame(variant == 0 ? std::string("fn-drive-") + family.name : "");
+            const Rect primary = leftPicker(live, familyFrame, family.name, true, true);
+            if (family.n > 1) {
+                f.tap(ACT_NAV_RIGHT);
+                f.tap(ACT_NAV_DOWN, variant);
+                const std::string name = std::string("fn-drive-") + family.name + "-" + std::to_string(variant);
+                const Frame secondaryFrame = f.frame(name);
+                const Rect secondary = leftPicker(live, secondaryFrame, name, true, true);
+                require(secondary.x >= primary.x + primary.w, name + " moves focus into the second rail");
+            }
+            require(f.camera.calls == 0 && f.camera.handoffs == 0, "Fn Drive stages both selections");
+            f.tap(ACT_CONFIRM);
+            require(f.camera.lastItem == menuItemIndex("drive") &&
+                    f.camera.lastOption == optionForRaw("drive", family.raw[variant]) &&
+                    f.camera.calls == 1 && f.camera.handoffs == 0,
+                    std::string("Fn Drive applies stock group 7 option: ") + family.name);
+            f.frame();
+            f.tap(ACT_MENU);
+            expectCancel(f, live, "Fn Drive confirms back to Fn", 1);
+        }
+    }
+}
+
+void fnDriveAvailability(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const int drive = menuItemIndex("drive");
+    f.camera.optionAvailability[drive][optionForRaw("drive", 6)] = AV_HIDDEN;
+    for (int raw : kDriveFamilies[5].raw)
+        f.camera.optionAvailability[drive][optionForRaw("drive", raw)] = AV_HIDDEN;
+    f.fn(1);
+    f.tap(ACT_CONFIRM);
+    f.tap(ACT_NAV_DOWN, 3);
+    f.frame("fn-drive-first-visible-timer");
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 1 && f.camera.lastOption == optionForRaw("drive", 5),
+            "timer family starts on the first usable variant after a hidden variant");
+
+    f.tap(ACT_CONFIRM);
+    f.tap(ACT_NAV_DOWN, 2);
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 2 && f.camera.lastOption == optionForRaw("drive", 23),
+            "Fn Drive skips a bracket family when every variant is hidden");
+}
+
+struct RailLabels {
+    const char *primary;
+    const char *secondary;
+};
+
+LeftRailRow railRow(const void *context, int column, int row) {
+    const RailLabels &labels = *static_cast<const RailLabels *>(context);
+    return LeftRailRow{column == 0 ? labels.primary : labels.secondary,
+                       -1, row != 2, row == 0, row != 1, false};
+}
+
+Frame componentFrame(Fixture &f, const LeftRail &rail, const char *name = "") {
+    Canvas canvas;
+    canvas.clear(rgba(0, 0, 0, 0));
+    drawLeftRail(canvas, f.app.gfx(), rail);
+    f.display.present(canvas, Rect{0, 0, PANEL_W, PANEL_H});
+    return f.capture(name);
+}
+
+void component(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    Canvas backdrop;
+    backdrop.clear(rgba(0, 0, 0, 0));
+    f.display.present(backdrop, Rect{0, 0, PANEL_W, PANEL_H});
+    const Frame scene = f.capture("");
+    const char *longText = assets
+        ? "드라이브 모드 셀프타이머 연속 촬영 브래킷 사용 불가 플렉스블 스팟 초점 영역"
+          " 크리에이티브 스타일 셀프타이머 연속 촬영 브래킷 사용 불가 세계 시간 설정"
+        : "A very long Self-timer heading with focus area, continuous shooting and brackets unavailable";
+    RailLabels labels = {longText, longText};
+    LeftRail rail = {longText, longText, nullptr,
+                     {{longText, 160, 14, 0, true}, {longText, 160, 5, 0, true}},
+                     1, 0, false, 240, railRow, &labels};
+    const Frame first = componentFrame(f, rail, "component-long-single-start");
+    const Rect firstFocus = leftPicker(scene, first, "long single rail", true);
+    require(changed(scene, first, Rect{253, 0, PANEL_W - 253, PANEL_H}) == 0,
+            "long single-rail title, rows and footer remain in the panel");
+
+    require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 2,
+            "rail navigation skips the hidden choice");
+    require(handleLeftRail(ACT_CONFIRM, rail) == LEFT_RAIL_UNAVAILABLE,
+            "grey choice cannot be confirmed");
+    const Frame disabled = componentFrame(f, rail, "component-disabled-option");
+    require(first.rgb != disabled.rgb, "grey choice has distinct focus styling");
+    require(handleLeftRail(ACT_DIAL_MAIN_CW, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 3,
+            "main dial steps over the grey choice");
+    for (int i = 0; i < 9; ++i)
+        require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED, "long column can scroll");
+    require(rail.columns[0].selected == 12, "selection reaches the rows below the first page");
+    const Frame nearEnd = componentFrame(f, rail, "component-long-single-end");
+    require(nearEnd.rgb != first.rgb, "scrolling produces a new composed frame");
+    require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 13,
+            "rail reaches final row");
+    require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 0,
+            "rail wraps from final row to first");
+    require(handleLeftRail(ACT_BACK, rail) == LEFT_RAIL_CANCEL &&
+            handleLeftRail(ACT_NAV_LEFT, rail, LEFT_RAIL_BACK_ON_LEFT) == LEFT_RAIL_CANCEL,
+            "back and configured left key report cancellation");
+
+    rail.columnCount = 2;
+    rail.maxWidth = 360;
+    const Frame left = componentFrame(f, rail, "component-long-dual-left");
+    const Rect leftFocus = leftPicker(scene, left, "long dual rail primary focus", true, true);
+    require(firstFocus.x == leftFocus.x, "single and dual rails share the same primary left anchor");
+    require(handleLeftRail(ACT_NAV_RIGHT, rail) == LEFT_RAIL_MOVED && rail.activeColumn == 1,
+            "right arrow moves focus to the second rail");
+    const Frame right = componentFrame(f, rail, "component-long-dual-right");
+    const Rect rightFocus = leftPicker(scene, right, "long dual rail secondary focus", true, true);
+    require(rightFocus.x >= leftFocus.x + leftFocus.w, "secondary focus is beside the first rail");
+    require(changed(scene, right, Rect{373, 0, PANEL_W - 373, PANEL_H}) == 0,
+            "long dual-rail text stays inside the panel");
+
+    // Only the affected rail should change when we replace its long heading and labels.
+    const Rect primaryArea = {0, 70, rightFocus.x - 4, 270};
+    const Rect secondaryArea = {rightFocus.x, 70, 372 - rightFocus.x, 270};
+    rail.columns[0].selected = 3;
+    const Frame otherPrimary = componentFrame(f, rail);
+    require(changed(right, otherPrimary, primaryArea) > 100 &&
+            changed(right, otherPrimary, secondaryArea) == 0,
+            "inactive primary rail still displays the selected group");
+    rail.columns[0].selected = 0;
+    const char *shortText = assets ? "끔" : "Off";
+    labels.secondary = shortText;
+    rail.columns[1].heading = shortText;
+    const Frame shortRight = componentFrame(f, rail);
+    require(changed(right, shortRight, primaryArea) == 0 && changed(right, shortRight, secondaryArea) > 100,
+            "secondary heading and row glyphs stay clear of the primary rail");
+    labels.primary = shortText;
+    rail.columns[0].heading = shortText;
+    const Frame shortBoth = componentFrame(f, rail);
+    require(changed(shortRight, shortBoth, secondaryArea) == 0 &&
+            changed(shortRight, shortBoth, primaryArea) > 100,
+            "primary heading and row glyphs stay clear of the secondary rail");
+
+    require(handleLeftRail(ACT_NAV_LEFT, rail) == LEFT_RAIL_MOVED && rail.activeColumn == 0,
+            "left arrow returns to the first column");
+    rail.columns[1].enabled = false;
+    handleLeftRail(ACT_NAV_RIGHT, rail);
+    require(rail.activeColumn == 0, "disabled column cannot take focus");
+    rail.skipDisabled = true;
+    require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 3,
+            "skip-disabled mode skips both hidden and unavailable choices");
+}
+
+void menuPickers(const char *assets, const char *path) {
+    int covered = 0;
+    for (int item = 0; item < MENU_ITEMS; ++item) {
+        const MenuItem &entry = kMenuItems[item];
+        if ((entry.type != MT_ENUM && entry.type != MT_BOOL && entry.type != MT_RANGE &&
+             entry.type != MT_PREF) || (entry.flags & MF_DISABLED)) continue;
+        Fixture f(assets, path);
+        const Frame live = f.frame();
+        f.menu(item);
+        const Frame menu = f.frame();
+        f.tap(ACT_CONFIRM);
+        const std::string name = std::string("menu-") + entry.key;
+        const bool capture = !std::strcmp(entry.key, "custom-key-center") ||
+                             !std::strcmp(entry.key, "protect") ||
+                             !std::strcmp(entry.key, "lens-comp-shading");
+        const Frame picker = f.frame(capture ? name : "");
+        const Rect focus = leftPicker(menu, picker, name, false);
+        require(hasLabelInk(picker, focus), name + " shows readable option text");
+        f.tap(ACT_NAV_LEFT);
+        expectCancel(f, menu, name + " Left");
+        f.tap(ACT_MENU);
+        expectCancel(f, live, name + " Menu");
+        ++covered;
+    }
+    std::printf("PASS %d menu value pickers with %s fonts\n", covered, assets ? "baked" : "fallback");
+}
+
+
+
+void menuScroll(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const int item = menuItemIndex("custom-key-center");
+    const int last = kMenuItems[item].nOpts - 1;
+    f.menu(item);
+    const Frame parent = f.frame();
+    f.tap(ACT_CONFIRM);
+    const Frame first = f.frame("menu-custom-key-center-first");
+    leftPicker(parent, first, "menu long first page", false);
+    for (int i = 0; i < last / 2; ++i) {
+        f.tap(ACT_DIAL_MAIN_CW);
+        f.frame();
+    }
+    const Frame middle = f.frame("menu-custom-key-center-middle");
+    f.tap(ACT_DIAL_MAIN_CW, last - last / 2);
+    const Frame end = f.frame("menu-custom-key-center-last");
+    leftPicker(parent, middle, "menu long middle page", false);
+    leftPicker(parent, end, "menu long last page", false);
+    require(first.rgb != middle.rgb && middle.rgb != end.rgb && first.rgb != end.rgb,
+            "menu draws distinct windows at the first, middle, and last options");
+    const Rect rightSide = {320, 0, PANEL_W - 320, PANEL_H};
+    require(changed(first, middle, rightSide) == 0 && changed(middle, end, rightSide) == 0,
+            "menu scroll keeps the backdrop intact");
+    f.tap(ACT_DIAL_MAIN_CW);
+    require(f.frame().rgb == first.rgb, "menu wraps to the original frame without stale rows");
+    f.tap(ACT_MENU);
+    expectCancel(f, parent, "long menu picker Menu");
+}
+
+void namedMenuPickers(const char *assets, const char *path) {
+    for (const char *key : {"focus-area", "drive", "creative-style"}) {
+        ZoomRouteProbe input;
+        Fixture f(assets, path, nullptr, &input);
+        const int item = menuItemIndex(key);
+        const Frame live = f.frame();
+        f.menu(item);
+        const Frame menu = f.frame();
+        f.camera.systemResult = SA_DONE;
+        f.tap(ACT_CONFIRM);
+        if (!std::strcmp(key, "creative-style")) {
+            require(f.camera.stockOpen && f.camera.handoffs == 1 &&
+                    f.camera.lastGroup == "25" && f.camera.lastAction == SYS_STOCK_ITEM,
+                    "menu Style keeps the native choice and adjustment axes");
+            f.camera.stockOpen = false;
+            ++f.camera.generation;
+            require(f.frame().rgb == menu.rgb, "native Style cancel returns to the same menu row");
+            continue;
+        }
+        const bool drive = !std::strcmp(key, "drive");
+        require(input.routesZoomThroughCfw, std::string(key) + " keeps menu ownership of zoom keys");
+        const Frame picker = f.frame(std::string("menu-") + key);
+        leftPicker(live, picker, std::string("menu ") + key, true, drive);
+        require(f.camera.handoffs == 0 && f.camera.calls == 0, std::string(key) + " opens a local chooser");
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_BACK);
+        expectCancel(f, menu, std::string("menu ") + key + " Back");
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_CONFIRM);
+        require(!std::strcmp(f.app.topTitle(), "MENU") && f.camera.calls == 1 &&
+                f.camera.lastItem == item && f.camera.lastOption == 1,
+                std::string(key) + " applies once and returns to the same menu screen");
+        const Frame applied = f.frame(std::string("menu-") + key + "-applied");
+        if (assets)
+            require(applied.rgb != menu.rgb, std::string(key) + " parent displays the applied value");
+        require(changed(applied, menu, Rect{0, 70, 298, 290}) == 0,
+                std::string(key) + " Confirm clears the overlay without leaving a stale frame");
+    }
+}
+
+
+struct RawKey {
+    int scan, value;
+    EventKind kind;
+    bool stockReturns;
+
+    RawKey(int key, int edge, EventKind event = EV_KEY, bool resume = false)
+        : scan(key), value(edge), kind(event), stockReturns(resume) {}
+};
+
+class RawPickerInput : public Input {
+public:
+    TestClock *clock = nullptr;
+    Camera *camera = nullptr;
+
+    RawPickerInput(const RawKey *keys, int count) : keys_(keys), count_(count) {}
+    bool init() override { return true; }
+    void shutdown() override {}
+
+    int poll(InputEvent *out, int, int wait) override {
+        clock->time += wait + 30;
+        if (next_ == count_) out->kind = EV_QUIT;
+        else {
+            const RawKey &key = keys_[next_++];
+            if (key.stockReturns) {
+                require(camera && camera->stockOpen, "mock releases a stock-owned screen");
+                camera->stockOpen = false;
+            }
+            out->kind = key.kind;
+            out->raw = key.scan;
+            out->value = key.value;
+        }
+        return 1;
+    }
+
+private:
+    const RawKey *keys_;
+    int count_;
+    int next_ = 0;
+};
+
+void rawMenuCase(const RawKey *keys, int count, int applies, bool child,
+                 const char *description) {
+    RawPickerInput input(keys, count);
+    Fixture f(nullptr, nullptr, nullptr, &input);
+    input.clock = &f.clock;
+    f.menu(menuItemIndex("focus-area"));
+    f.frame();
+    f.app.run();
+    require(f.camera.calls == applies && f.camera.handoffs == 0, description);
+    require(!std::strcmp(f.app.topTitle(), child ? "SHOOTING" : "MENU"), description);
+}
+
+void rawMenuPickers() {
+    const RawKey repeatedConfirm[] = {
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2}, {RAW_CONFIRM, 0},
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2}, {RAW_CONFIRM, 0},
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0},
+    };
+    rawMenuCase(repeatedConfirm, 4, 0, true, "holding opener cannot confirm new picker");
+    rawMenuCase(repeatedConfirm, 8, 1, false, "holding Confirm cannot reopen the parent picker");
+    rawMenuCase(repeatedConfirm, 10, 1, true, "fresh Confirm may reopen after hold and release");
+
+    const RawKey cancelThenReopen[] = {
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0}, {RAW_BACK, 1}, {RAW_BACK, 0},
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0},
+    };
+    rawMenuCase(cancelThenReopen, 6, 0, true,
+                "Confirm released in the child may reopen after Back returns to the parent");
+
+    const RawKey applyThenReopen[] = {
+        {RAW_RIGHT, 1}, {RAW_RIGHT, 0}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0},
+        {RAW_RIGHT, 1}, {RAW_RIGHT, 0},
+    };
+    rawMenuCase(applyThenReopen, 6, 1, true,
+                "Right released in the child may reopen after Confirm returns to the parent");
+
+    const RawKey discrete[] = {{RAW_CONFIRM, 1, EV_KEY_ONESHOT}, {RAW_CONFIRM, 1, EV_KEY_ONESHOT}};
+    rawMenuCase(discrete, 2, 1, false, "separate console actions do not require physical release");
+}
+
+void heldFnGrid() {
+    Fixture expected(nullptr, nullptr);
+    expected.fn(3);
+    const Frame grid = expected.frame();
+
+    Fixture injected(nullptr, nullptr);
+    injected.tap(ACT_FN);
+    injected.app.injectAction(ACT_NAV_RIGHT, 1);
+    injected.app.injectAction(ACT_NAV_RIGHT, 1);
+    injected.app.injectAction(ACT_NAV_RIGHT, 2);
+    require(injected.frame().rgb == grid.rgb, "Fn grid uses injected horizontal repeats");
+
+    const RawKey held[] = {
+        {RAW_FN, 1}, {RAW_FN, 1}, {RAW_FN, 0},
+        {RAW_RIGHT, 1}, {RAW_RIGHT, 1}, {RAW_RIGHT, 2}, {RAW_RIGHT, 0},
+    };
+    RawPickerInput input(held, sizeof held / sizeof held[0]);
+    Fixture physical(nullptr, nullptr, nullptr, &input);
+    input.clock = &physical.clock;
+    physical.app.run();
+    require(physical.display.last.rgb == grid.rgb && physical.camera.handoffs == 0,
+            "Fn opens once and continues across all physical horizontal repeats");
+}
+
+void nativeFocusCase(const RawKey *keys, int count, int nativeResult,
+                     int handoffs, bool child, const char *description) {
+    RawPickerInput input(keys, count);
+    Fixture f(nullptr, nullptr, nullptr, &input);
+    input.clock = &f.clock;
+    input.camera = &f.camera;
+    const int focus = menuItemIndex("focus-area");
+    f.camera.options[focus] = optionForRaw("focus-area", 3);
+    f.camera.systemResult = nativeResult;
+    f.menu(focus);
+    f.app.run();
+    require(f.camera.handoffs == handoffs && f.camera.lastAction == SYS_STOCK_ITEM &&
+            f.camera.lastGroup == "187" && f.camera.calls == 0, description);
+    require(!std::strcmp(f.app.topTitle(), child ? "SHOOTING" : "MENU"), description);
+}
+
+void nativeFocusInput() {
+    const RawKey resume[] = {
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0}, // Open the local picker.
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2}, // Native placement owns the view.
+        // The native owner consumes the prior release. This is a new physical press.
+        {RAW_CONFIRM, 1, EV_KEY, true}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2}, {RAW_CONFIRM, 0},
+    };
+    nativeFocusCase(resume, 5, SA_DONE, 1, false,
+                    "holding Confirm cannot re-enter the chooser during native ownership");
+    nativeFocusCase(resume, sizeof resume / sizeof resume[0], SA_DONE, 1, true,
+                    "first fresh Confirm after native return opens the chooser without reapplying");
+
+    const RawKey refused[] = {
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 0}, // Open the local picker.
+        {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2},
+        {RAW_CONFIRM, 0}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1},
+    };
+    nativeFocusCase(refused, 5, SA_NOT_AVAILABLE, 1, true,
+                    "refused native placement keeps the chooser and ignores held Confirm");
+    nativeFocusCase(refused, sizeof refused / sizeof refused[0], SA_NOT_AVAILABLE, 2, true,
+                    "a new Confirm after release may retry refused native placement once");
+}
+
+void asciiMenuLabels() {
+    for (int i = 0; i < MENU_ITEMS; ++i) {
+        const MenuItem &item = kMenuItems[i];
+        if (item.type != MT_ENUM && item.type != MT_BOOL && item.type != MT_RANGE &&
+            item.type != MT_PREF) continue;
+        for (int j = 0; j < item.nOpts; ++j) {
+            const char *label = menuPickerEnglish(item.opts[j].label);
+            const std::string option = std::string(item.key) + " / " + item.opts[j].raw;
+            require(label && *label, option + " requires a readable picker fallback");
+            for (const char *p = label; *p; ++p)
+                require(static_cast<unsigned char>(*p) < 0x80, option + " fallback must use ASCII glyphs");
+        }
+    }
+}
+
+void disabledMenuOption(const char *assets, const char *path) {
+    Fixture f(assets, path);
+    const int item = menuItemIndex("iso");
+    f.camera.optionAvailability[item][1] = AV_HIDDEN;
+    f.camera.optionAvailability[item][2] = AV_GREYED;
+    f.menu(item);
+    const Frame menu = f.frame();
+    f.tap(ACT_CONFIRM);
+    const Frame first = f.frame();
+    f.tap(ACT_NAV_DOWN);
+    const Frame moved = f.frame("menu-iso-skipped");
+    require(first.rgb != moved.rgb && f.camera.calls == 0, "menu scroll stages selection");
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 1 && f.camera.lastItem == item && f.camera.lastOption == 3,
+            "menu applies the next available option");
+    require(f.frame().rgb != moved.rgb && !std::strcmp(f.app.topTitle(), "MENU"),
+            "menu remains focused on the parent screen");
+    f.tap(ACT_RETURN_TO_SHOOTING);
+    require(!std::strcmp(f.app.topTitle(), "SHOOTING") && f.frame().rgb != menu.rgb,
+            "return-to-shooting clears the menu stack");
+}
+
+class TestWifi : public Wifi {
+public:
+    const char *ssid = "LONG-SAVED-NETWORK-FOR-LEFT-RAIL";
+    bool enabled() override { return true; }
+    void setEnabled(bool) override {}
+    int mode() override { return WM_STA; }
+    void setMode(int) override {}
+    bool beginScan() override { return true; }
+    bool scanning() override { return false; }
+    int scanResults(WifiNetwork *, int) override { return 0; }
+    bool connect(const char *target, const char *) override {
+        ++connectCalls;
+        require(std::strcmp(target, ssid) == 0, "Wi-Fi connects to selected SSID");
+        return true;
+    }
+    void disconnect() override {}
+    int savedCount() override { return 1; }
+    bool savedAt(int index, char out[33], bool *secured) override {
+        if (index != 0) return false;
+        std::snprintf(out, 33, "%s", ssid);
+        *secured = true;
+        return true;
+    }
+    bool forget(const char *) override { ++forgetCalls; return true; }
+    bool startAp(const char *, const char *) override { return false; }
+    void stopAp() override {}
+    void status(WifiStatusInfo *out) override {
+        *out = WifiStatusInfo{};
+        out->state = WS_IDLE;
+        out->mode = WM_STA;
+    }
+
+    int connectCalls = 0;
+    int forgetCalls = 0;
+};
+
+void utilityPickers(const char *assets, const char *path) {
+    {
+        Fixture f(assets, path);
+        f.app.pushScreen(createKeyConfigScreen());
+        const ShootFunc current = shootKeymap().func(SK_UP);
+        const Frame keys = f.frame();
+        f.tap(ACT_NAV_RIGHT);
+        const Frame picker = f.frame("key-configuration");
+        const Rect focus = leftPicker(keys, picker, "custom key picker", false);
+        require(hasLabelInk(picker, focus), "key picker shows its current assignment");
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_NAV_LEFT);
+        expectCancel(f, keys, "key picker Left");
+        require(shootKeymap().func(SK_UP) == current, "cancelling leaves the key assignment");
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_NAV_RIGHT);
+        require(shootKeymap().func(SK_UP) == static_cast<ShootFunc>((current + 1) % SF_COUNT),
+                "key picker preserves Right confirmation");
+    }
+    {
+        TestWifi wifi;
+        Fixture f(assets, path, &wifi);
+        f.app.pushScreen(createWifiScreen(WP_SAVED));
+        const Frame saved = f.frame();
+        f.tap(ACT_CONFIRM);
+        const Frame picker = f.frame("wifi-network-options");
+        const Rect focus = leftPicker(saved, picker, "Wi-Fi network options", false);
+        require(hasLabelInk(picker, focus), "Wi-Fi options show readable actions");
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_MENU);
+        require(wifi.connectCalls == 0 && wifi.forgetCalls == 0, "cancelling doesn't change Wi-Fi");
+        expectCancel(f, saved, "Wi-Fi options Menu");
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_CONFIRM);
+        require(wifi.connectCalls == 1 && wifi.forgetCalls == 0, "confirm connects to the right network");
+    }
+}
+
+void run(const char *assets, const char *path) {
+    component(assets, path);
+    fnGrid(assets, path);
+    fnPickers(assets, path);
+    directPickers(assets, path);
+    shootingDisabled(assets, path);
+    nativeChoiceAvailability(assets, path);
+    pickerSnapshot(assets);
+    styleHandoff(assets, path);
+    directDrive(assets, path);
+    fnDrive(assets, path);
+    fnDriveAvailability(assets, path);
+    menuPickers(assets, path);
+    menuScroll(assets, path);
+    namedMenuPickers(assets, path);
+    disabledMenuOption(assets, path);
+    utilityPickers(assets, path);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    const char *path = argc > 2 ? argv[2] : nullptr;
+    run(nullptr, path);
+    if (argc > 1) run(argv[1], path);
+    rawMenuPickers();
+    heldFnGrid();
+    nativeFocusInput();
+    asciiMenuLabels();
+    std::puts("PASS left picker composition and dispatch");
+}

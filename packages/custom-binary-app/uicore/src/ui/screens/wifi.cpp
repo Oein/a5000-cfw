@@ -17,6 +17,7 @@
 #include "uicore/app.h"
 #include "uicore/canvas.h"
 #include "uicore/gfx.h"
+#include "uicore/left_rail.h"
 #include "uicore/log.h"
 #include "../widgets/text_input.h"
 #include <math.h>
@@ -124,7 +125,8 @@ public:
     Context context() const { return CTX_MENU; }
 
     // ------------------------------------------------------------------ logic
-    void onAction(Action a, int, App &app) {
+    void onAction(Action a, int value, App &app) {
+        if (!app.pickerActionAllowed()) return;
         app_ = &app;
         Wifi *w = app.wifi();
         if (!w) { if (a == ACT_BACK || a == ACT_NAV_LEFT || a == ACT_MENU || a == ACT_CONFIRM) app.popScreen(); return; }
@@ -345,13 +347,64 @@ public:
         mSel_ = 0; modal_ = M_OPTS;
     }
     void openConfirm() { mN_ = 2; mItem_[0] = O_CANCEL; mItem_[1] = O_FORGET_YES; mSel_ = 0; modal_ = M_CONFIRM; }
-    const char *optLabel(int o) const {
+    const char *optLabel(int o, bool localized = true) const {
+        if (!localized) {
+            switch (o) {
+                case O_CONNECT: return "Connect";
+                case O_DISCONNECT: return "Disconnect";
+                case O_PASSWORD: return "Enter password";
+                case O_FORGET: return "Forget network";
+                case O_FORGET_YES: return "Forget";
+                default: return "Cancel";
+            }
+        }
         switch (o) {
             case O_CONNECT: return "연결"; case O_DISCONNECT: return "연결 해제"; case O_PASSWORD: return "비밀번호 입력";
             case O_FORGET: return "저장 삭제"; case O_FORGET_YES: return "삭제"; default: return "취소";
         }
     }
+    struct OptionRows {
+        const WifiScreen *screen;
+        bool localized;
+    };
+
+    static LeftRailRow optionRow(const void *context, int, int row) {
+        const OptionRows &rows = *static_cast<const OptionRows *>(context);
+        const WifiScreen &screen = *rows.screen;
+        const int option = screen.mItem_[row];
+        LeftRailRow item = { screen.optLabel(option, rows.localized), -1, true, false, true, option == O_FORGET };
+        return item;
+    }
+
+    LeftRail optionsRail(OptionRows &rows, bool localized) const {
+        LeftRail rail = LeftRail();
+        rows.screen = this;
+        rows.localized = localized;
+        const unsigned char *p = reinterpret_cast<const unsigned char *>(target_);
+        while (*p >= 0x20 && *p < 0x7f) ++p;
+        rail.title = localized || (!*p && *target_) ? target_ : "Network options";
+        rail.footer = localized ? "▲▼ 선택  ● 확정  MENU 뒤로" : "Up/Dn  OK  MENU Back";
+        rail.columns[0].count = mN_;
+        rail.columns[0].selected = mSel_;
+        rail.columns[0].enabled = true;
+        rail.columnCount = 1;
+        rail.rowAt = optionRow;
+        rail.context = &rows;
+        return rail;
+    }
+
     void modalAction(Action a, App &app) {
+        if (modal_ == M_OPTS) {
+            // This picker has always used directional events, not raw dial actions.
+            if (a == ACT_DIAL_MAIN_CW || a == ACT_DIAL_MAIN_CCW ||
+                a == ACT_DIAL_SUB_CW || a == ACT_DIAL_SUB_CCW) return;
+            OptionRows rows;
+            LeftRail rail = optionsRail(rows, true);
+            LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_BACK_ON_LEFT);
+            mSel_ = rail.columns[0].selected;
+            if (result == LEFT_RAIL_CANCEL) modal_ = M_NONE;
+            if (result != LEFT_RAIL_CONFIRM) return;
+        }
         Wifi *w = app.wifi();
         switch (a) {
             case ACT_NAV_UP:   mSel_ = (mSel_ + mN_ - 1) % mN_; break;
@@ -457,7 +510,12 @@ public:
         else if (page_ == WP_AP) h = "▲▼ 선택   ● 편집   FN 비밀번호 표시   ◀ 이전";
         hint(c, g, h);
         if (toastEnd_ > app.nowMs()) drawToast(c, g);
-        if (modal_ != M_NONE) drawModal(c, g);
+        if (modal_ == M_OPTS) {
+            OptionRows rows;
+            c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
+            drawLeftRail(c, g, optionsRail(rows, g.hasFonts()));
+        }
+        if (modal_ == M_CONFIRM) drawConfirm(c, g);
     }
 
     void rules(Canvas &c) const { c.fillRect(0, 50, PANEL_W, 2, kRule); c.fillRect(0, 443, PANEL_W, 2, kRule); }
@@ -680,13 +738,13 @@ public:
         g.text(c, GF_UI_24, x + 18, y + 26, b, kWhite, false);
     }
 
-    void drawModal(Canvas &c, const Gfx &g) const {
+    void drawConfirm(Canvas &c, const Gfx &g) const {
         c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
         int rows = mN_, H = 62 + rows * 48 + 18;
         int x0 = LX(161), x1 = LX(691), top = (PANEL_H - H) / 2;
         c.fillRect(x0, top, x1 - x0, H, kCard); c.rectOutline(x0, top, x1 - x0, H, kCardLn);
         char b[80];
-        if (modal_ == M_CONFIRM) snprintf(b, sizeof b, "\"%s\" 삭제?", target_); else snprintf(b, sizeof b, "%s", target_);
+        snprintf(b, sizeof b, "\"%s\" 삭제?", target_);
         char f[80]; fitText(g, GF_UI_26, b, x1 - x0 - 40, f, sizeof f);
         g.text(c, GF_UI_26, x0 + 20, top + 40, f, kWhite, false);
         for (int i = 0; i < mN_; i++) {

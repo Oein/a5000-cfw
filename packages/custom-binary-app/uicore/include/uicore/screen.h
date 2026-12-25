@@ -22,6 +22,8 @@ public:
 
 Screen *createTestScreen();
 Screen *createShootingScreen();
+// Open the shared Drive or Focus Area picker above the current menu row.
+Screen *createShootingSettingPicker(App &app, int item);
 Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)

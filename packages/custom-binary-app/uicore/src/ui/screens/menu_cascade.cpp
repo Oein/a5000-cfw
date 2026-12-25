@@ -21,11 +21,13 @@
 #include "uicore/camera_model.h"
 #include "uicore/gfx.h"
 #include "uicore/menu_gen.h"
+#include "uicore/left_rail.h"
 #include "uicore/log.h"
 #include "../widgets/text_input.h"
 #include "wifi.h"
 #include "nfc.h"
 #include "menu_actions.h"
+#include "menu_picker_labels.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -404,7 +406,7 @@ public:
     // ---------------------------------------------------------- input
     void onAction(Action a, int value, App &app) {
         if (!synced_) { syncFromModel(app); synced_ = true; }
-        if (value == 0 && a != ACT_NONE) return;              // act on key down / repeat only
+        if (!app.pickerActionAllowed()) return;
         refreshModelRows(app);
         if (a == ACT_DIAL_MAIN_CW || a == ACT_DIAL_SUB_CW) a = ACT_NAV_DOWN;
         if (a == ACT_DIAL_MAIN_CCW || a == ACT_DIAL_SUB_CCW) a = ACT_NAV_UP;
@@ -456,6 +458,14 @@ public:
         const MenuItem &it = kMenuItems[idx];
         if (disabled(idx)) return;
         if (isShootMode(idx)) { app.openModeGrid(); return; }
+        if (it.group == 7 || it.group == 187) {
+            if (Screen *picker = createShootingSettingPicker(app, idx)) {
+                dirty_ = true;
+                synced_ = false;
+                app.pushScreen(picker);
+                return;
+            }
+        }
         if (it.group == 154 && app.camera()) {
             int major, minor;
             if (app.camera()->firmwareVersion(major, minor)) {
@@ -499,22 +509,59 @@ public:
         modal_ = n_ > 0;
     }
 
-    void pickerAction(Action a, App &app) {
-        switch (a) {
-            case ACT_NAV_UP:   pickMove(-1); break;
-            case ACT_NAV_DOWN: pickMove(+1); break;
-            case ACT_CONFIRM: if (!optOff(valSel_)) commit(app); break;
-            case ACT_NAV_LEFT: case ACT_BACK: case ACT_MENU: modal_ = false; break;
-            default: break;
+    struct PickerRows {
+        const MenuScreen *screen;
+        int item;
+        bool localized;
+        char title[48];
+        mutable char raw[24], label[48];
+    };
+
+    static LeftRailRow pickerRow(const void *context, int, int row) {
+        const PickerRows &rows = *static_cast<const PickerRows *>(context);
+        const MenuScreen &menu = *rows.screen;
+        menu.optAt(rows.item, row, rows.raw, rows.label);
+        const char *label = rows.localized ? rows.label : menuPickerEnglish(rows.label);
+        if (!label) {
+            snprintf(rows.label, sizeof rows.label, "Option %d", row + 1);
+            label = rows.label;
         }
+        LeftRailRow item = { label, -1, !menu.optOff(row),
+                             !strcmp(rows.raw, menu.val_[rows.item]), !menu.optHidden(row), false };
+        return item;
     }
 
-    // Options the stock menu greys or does not offer in the current state are skipped / refused.
+    LeftRail pickerRail(PickerRows &rows, bool localized) const {
+        rows.screen = this;
+        rows.item = curItem();
+        LeftRail rail = LeftRail();
+        rows.localized = localized;
+        const MenuItem &item = kMenuItems[rows.item];
+        if (!localized) prettyOf(item.key, rows.title, sizeof rows.title);
+        rail.title = localized ? item.label : rows.title;
+        rail.footer = localized ? "▲▼ 선택  ● 확정  MENU 뒤로" : "Up/Dn  OK  MENU Back";
+        rail.columns[0].count = n_;
+        rail.columns[0].selected = valSel_;
+        rail.columns[0].enabled = true;
+        rail.columnCount = 1;
+        rail.skipDisabled = true;
+        rail.rowAt = pickerRow;
+        rail.context = &rows;
+        return rail;
+    }
+
+    void pickerAction(Action a, App &app) {
+        PickerRows rows;
+        LeftRail rail = pickerRail(rows, true);
+        LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_BACK_ON_LEFT);
+        valSel_ = rail.columns[0].selected;
+        if (result == LEFT_RAIL_CONFIRM) commit(app);
+        else if (result == LEFT_RAIL_CANCEL) modal_ = false;
+    }
+
+    // A hidden option takes no space. A greyed option remains visible but cannot be selected.
     bool optHidden(int i) const { return i >= 0 && i < MAX_OPTS && optAv_[i] == AV_HIDDEN; }
     bool optOff(int i) const { return optHidden(i) || (i >= 0 && i < MAX_OPTS && optAv_[i] == AV_GREYED); }
-    void pickMove(int d) {
-        for (int k = 0; k < n_; k++) { valSel_ = (valSel_ + d + n_) % n_; if (!optOff(valSel_)) return; }
-    }
 
     void commit(App &app) {
         int idx = curItem();
@@ -679,7 +726,10 @@ public:
             cardSess_ = cs.cardSession; cardSync_ = cs.settingsSyncPending;
             offRefused_ = cs.mechanicalOffRefused;
         }
-        if (handoff_) { handoff_ = false; dirty_ = true; }    // first frame back from a stock screen
+        if (handoff_) {
+            handoff_ = false;
+            dirty_ = true;
+        }
         if (!synced_) { syncFromModel(app); synced_ = true; dirty_ = true; }
         clampSel();
         int startI, endI, nI;
@@ -700,15 +750,19 @@ public:
             itemRow(c, g, k, startI, pItem_);             // old row loses the highlight
             itemRow(c, g, k, startI, item_);              // new row gains it
             redrawHeaderPos(c, g);
-        } else if (!(layoutSame && modal_ && pPickerSel_ >= 0 && item_ == pItem_
-                     && drawPicker(c, g, true))) {
+        } else if (layoutSame && modal_ && pPickerSel_ >= 0 && item_ == pItem_) {
+            drawPicker(c, g);
+        } else {
             c.clear(kBg);
             drawHeader(c, g);
             drawBody(c, g, k, startI, endI, nI);
             c.fillRect(0, TOP_RULE_Y, PANEL_W, 2, kRule);
             c.fillRect(0, BOT_RULE_Y, PANEL_W, 2, kRule);
             drawHint(c, g);
-            if (modal_) drawPicker(c, g);
+            if (modal_) {
+                c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
+                drawPicker(c, g);
+            }
             if (actModal_ != AMK_NONE) drawActModal(c, g);
         }
         pFocus_ = focus_; pCat_ = cat_; pGroup_ = group_; pItem_ = item_; pStartI_ = startI;
@@ -895,72 +949,9 @@ public:
         if (end < n) drawMore(c, g, k.cx0, LOGICAL_W, y, false);
     }
 
-    // ---------------------------------------------------------- value picker (modal card)
-    bool drawPicker(Canvas &c, const Gfx &g, bool optionsOnly = false) const {
-        int idx = curItem();
-        const MenuItem &it = kMenuItems[idx];
-        const int VISM = 6;
-        int visible = 0, selected = 0;
-        for (int i = 0; i < n_; i++) {
-            if (optHidden(i)) continue;
-            if (i == valSel_) selected = visible;
-            ++visible;
-        }
-        int start = clampStart(selected, visible, VISM);
-        int end = start + VISM < visible ? start + VISM : visible;
-        bool up = start > 0, down = end < visible;
-        int rows = end - start;
-        // card height: title 62 + rows*48.5 + more rows 20 + hint tail 54.5 (+ border)
-        int H = 62 + (rows * 97) / 2 + (up ? MORE_H : 0) + (down ? MORE_H : 0) + 55;
-        int top = (PANEL_H - H) / 2;
-        const int x0 = 161, x1 = 691;
-        int y = top + 62;
-        if (optionsOnly) {
-            // A fixed-size picker can reuse the scrim and card border. Keep
-            // every repainted label inside the card's opaque inset.
-            if (up || down || !rows) return false;
-            const int left = LX(x0) + 10;
-            const int right = LX(x1) - 10;
-            for (int i = 0; i < n_; i++) {
-                if (optHidden(i)) continue;
-                char raw[24], lab[48];
-                optAt(idx, i, raw, lab);
-                if (LX(249) + g.textWidth(GF_UI_27, lab) + 4 > right)
-                    return false;
-            }
-            c.fillRect(left, y, right - left, ((rows - 1) * 97) / 2 + 50, kCardBg);
-        } else {
-            c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
-            cardRect(c, x0, top, x1, top + H);
-            textL(c, g, GF_UI_27, 192, top + 43, it.label, kWhite);
-        }
-        if (up) { drawMore(c, g, x0, x1, y, true); y += MORE_H; }
-        char cur[24]; strncpy(cur, val_[idx], sizeof cur - 1); cur[sizeof cur - 1] = 0;
-        for (int i = 0, pos = 0; i < n_ && pos < end; i++) {
-            if (optHidden(i)) continue;
-            int row = pos++;
-            if (row < start) continue;
-            int ry = y + ((row - start) * 97) / 2;
-            bool sel = i == valSel_;
-            char raw[24], lab[48]; optAt(idx, i, raw, lab);
-            bool isCur = !strcmp(raw, cur), off = optOff(i);
-            if (sel) fillL(c, 191, ry, 660, ry + 50, off ? kSelDim : kSel);
-            Color rc = off ? kDisabled : sel ? kWhite : (isCur ? kAccent : kDim);
-            {
-                Shape rs; memset(&rs, 0, sizeof rs);
-                rs.a = 220.0f; rs.b = (float)(ry + 24);
-                if (isCur) { rs.kind = SH_DISC; rs.c = 5.5f; } else { rs.kind = SH_RING; rs.c = 5.0f; rs.d = 1.6f; }
-                rasterShapes(c, &rs, 1, 212, ry + 14, 230, ry + 34, 0, 0, 0, 255, rc);
-            }
-            textL(c, g, GF_UI_27, 249, ry + 34, lab, off ? kDisabled : sel ? kWhite : kDim);
-        }
-        if (optionsOnly) return true;
-        y += (rows * 97) / 2;
-        if (down) { drawMore(c, g, x0, x1, y, false); y += MORE_H; }
-        const char *h = "\xe2\x96\xb2\xe2\x96\xbc \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xed\x99\x95\xec\xa0\x95   MENU \xeb\x92\xa4\xeb\xa1\x9c";
-        int w = g.textWidth(GF_UI_20, h);
-        g.text(c, GF_UI_20, LX(659) - w, y + 30, h, kDim, false);
-        return true;
+    void drawPicker(Canvas &c, const Gfx &g) const {
+        PickerRows rows;
+        drawLeftRail(c, g, pickerRail(rows, g.hasFonts()));
     }
 
     // Action confirm / toast card. CONFIRM = destructive action gate (취소 / 실행 rows, 실행 in red);

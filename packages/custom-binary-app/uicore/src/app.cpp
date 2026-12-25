@@ -6,10 +6,33 @@
 #include <stdio.h>
 
 namespace uicore {
+namespace {
+
+bool acceptPickerAction(Action a, int value, bool edgeBearing, unsigned &held) {
+    switch (a) {
+        case ACT_NAV_UP: case ACT_NAV_DOWN:
+        case ACT_DIAL_MAIN_CW: case ACT_DIAL_MAIN_CCW:
+        case ACT_DIAL_SUB_CW: case ACT_DIAL_SUB_CCW:
+            return value > 0;
+        case ACT_NAV_LEFT: case ACT_NAV_RIGHT:
+        case ACT_CONFIRM: case ACT_BACK: case ACT_MENU: case ACT_FN:
+            break;
+        default:
+            return value == 1;
+    }
+    if (!edgeBearing) return value == 1;
+    const unsigned key = 1u << a;
+    if (value == 0) held &= ~key;
+    if (value != 1 || (held & key)) return false;
+    held |= key;
+    return true;
+}
+
+} // namespace
 
 App::App()
     : canvas_(0), nScreens_(0), count_(0), infoN_(0),
-      popPending_(false), modeGrid_(false), stop_(false), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
+      popPending_(false), modeGrid_(false), stop_(false), pickerActionAllowed_(true), pickerKeys_(0), pickerStockOpen_(false), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
 
 App::~App() {
     for (int i = 0; i < nScreens_; i++) delete screens_[i];
@@ -66,18 +89,25 @@ bool App::init(const Options &opt, const Platform &plat) {
     return true;
 }
 
-void App::handleRaw(int raw, int value) {
+void App::handleRaw(int raw, int value, bool oneShot) {
     Action a = keymap_.resolve(raw, activeContext());
-    dispatch(a, value, raw);
+    dispatch(a, value, raw, oneShot);
 }
 
 void App::injectAction(Action a, int value) { dispatch(a, value, 0); }
 
-void App::dispatch(Action a, int value, int raw) {
+void App::dispatch(Action a, int value, int raw, bool oneShot) {
     int idx = count_ % kLog;
     log_[idx].action = a; log_[idx].raw = raw; log_[idx].value = value;
     count_++;
     logf("action: %s raw=%d value=%d", action_name(a), raw, value);
+    // The native item may have received the edge that released an earlier UI key.
+    if (pickerStockOpen_ && !plat_.camera->stockScreenOpen()) resetPickerKeys();
+    const bool startedInCfw = !stockShooting_;
+    const bool previousPickerAction = pickerActionAllowed_;
+    const unsigned previousPickerKeys = pickerKeys_;
+    pickerActionAllowed_ = acceptPickerAction(a, value, raw != 0 && !oneShot, pickerKeys_);
+    const bool newPickerKey = pickerActionAllowed_ && previousPickerKeys != pickerKeys_;
     int sc0 = nScreens_;
     if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
         while (nScreens_ > 1) {
@@ -86,10 +116,12 @@ void App::dispatch(Action a, int value, int raw) {
             delete closing;
         }
         modeGrid_ = false;
+        resetPickerKeys();
         if (nScreens_) screens_[0]->onAction(a, value, *this);
     } else if (a != ACT_NONE && nScreens_ > 0) {
         screens_[nScreens_ - 1]->onAction(a, value, *this);
     }
+    pickerActionAllowed_ = previousPickerAction;
     if (popPending_) {                                  // screen asked to be closed (never the last one)
         popPending_ = false;
         if (nScreens_ > 1) {
@@ -101,6 +133,10 @@ void App::dispatch(Action a, int value, int raw) {
     updateZoomKeys(a == ACT_PLAYBACK && value == 1);
     if (nScreens_ != sc0) logf("dispatch: %s v=%d -> screens %d->%d stock=%d", action_name(a), value, sc0, nScreens_, stockShooting_ ? 1 : 0);
     updateStockShooting();      // a push/pop may have crossed the shooting-root boundary
+    // Observe ownership after actions capable of starting a stock item or app.
+    if (newPickerKey && startedInCfw && !stockShooting_ && !pickerStockOpen_ &&
+        plat_.camera && plat_.camera->stockScreenOpen())
+        pickerStockOpen_ = true;
     if (plat_.coverLiveView && (sc0 <= 1) != (nScreens_ <= 1))
         plat_.coverLiveView(nScreens_ <= 1);
 }
@@ -114,6 +150,7 @@ void App::updateStockShooting() {
     bool want = plat_.setStockShooting && !opt_.testScreen && nScreens_ <= 1;
     if (want == stockShooting_) return;
     stockShooting_ = want;
+    if (want) resetPickerKeys();
     logf("app: stock-shooting passthrough %s (screens=%d)", want ? "ON (stock OSD)" : "OFF (our UI)", nScreens_);
     plat_.setStockShooting(want);
 }
@@ -219,9 +256,10 @@ int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
         int keyAge = -1, keyRaw = 0;         // the oldest key press of this poll, for the key->paint log
         for (int i = 0; i < n; i++) {
             if (terminalRequested(terminalStop)) return 0;
-            if ((evs[i].kind == EV_KEY || evs[i].kind == EV_CFW_ZOOM || evs[i].kind == EV_GALLERY_ZOOM) && evs[i].value == 1 && evs[i].ageMs > keyAge) { keyAge = evs[i].ageMs; keyRaw = evs[i].raw; }
+            if ((evs[i].kind == EV_KEY || evs[i].kind == EV_KEY_ONESHOT || evs[i].kind == EV_CFW_ZOOM || evs[i].kind == EV_GALLERY_ZOOM) && evs[i].value == 1 && evs[i].ageMs > keyAge) { keyAge = evs[i].ageMs; keyRaw = evs[i].raw; }
             switch (evs[i].kind) {
                 case EV_KEY:  handleRaw(evs[i].raw, evs[i].value); inputHandled = true; break;
+                case EV_KEY_ONESHOT: handleRaw(evs[i].raw, evs[i].value, true); inputHandled = true; break;
                 case EV_CFW_ZOOM:
                     if (activeContext() != CTX_SHOOTING) handleRaw(evs[i].raw, evs[i].value);
                     inputHandled = true;

@@ -49,7 +49,7 @@ UICORE_SRCS := \
   src/screen_test.cpp src/gfx/assets_loader.cpp src/gfx/gfx.cpp \
   src/model/catalog.cpp src/model/catalog_gen.cpp src/model/camera_model.cpp \
   src/ui/screens/shooting_osd.cpp src/ui/screens/menu_cascade.cpp src/ui/screens/key_config.cpp \
-  src/ui/screens/playback.cpp src/ui/screens/wifi.cpp src/ui/screens/nfc.cpp src/ui/screens/menu_actions.cpp src/ui/widgets/text_input.cpp \
+  src/ui/screens/playback.cpp src/ui/screens/wifi.cpp src/ui/screens/nfc.cpp src/ui/screens/menu_actions.cpp src/ui/widgets/text_input.cpp src/ui/widgets/left_rail.cpp \
   src/model/menu_gen.cpp src/model/apply.cpp src/model/apply_gen.cpp
 
 # this backend + reused a5000 data/sys

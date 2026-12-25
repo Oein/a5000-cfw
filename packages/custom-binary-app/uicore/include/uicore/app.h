@@ -36,6 +36,8 @@ public:
     void emergencyShutdown();          // crash-safe: camera disconnect + display free
 
     void injectAction(Action a, int value);
+    // Picker input may span a screen push/pop. Every screen still receives its original events.
+    bool pickerActionAllowed() const { return pickerActionAllowed_; }
     bool saveScreenshot(const char *path);
     void pushScreen(Screen *s);
     void popScreen() { popPending_ = true; }     // deferred: applied after the current dispatch
@@ -68,8 +70,9 @@ public:
     int  panelShown() const { return plat_.display ? plat_.display->panelShown() : -1; }
 
 private:
-    void handleRaw(int raw, int value);
-    void dispatch(Action a, int value, int raw);
+    void handleRaw(int raw, int value, bool oneShot = false);
+    void dispatch(Action a, int value, int raw, bool oneShot = false);
+    void resetPickerKeys() { pickerKeys_ = 0; pickerStockOpen_ = false; }
     void refreshInfo();
     void render(bool contentChanged = true);
     Context activeContext() const;
@@ -96,6 +99,9 @@ private:
     bool      popPending_;
     bool      modeGrid_;
     bool      stop_;
+    bool      pickerActionAllowed_;
+    unsigned  pickerKeys_;
+    bool      pickerStockOpen_;
     unsigned  frame_;
     long      lastDrawMs_, lastPresentMs_;   // split of the last render (slow-iteration log, input/0004)
     long      lastInfoMs_;

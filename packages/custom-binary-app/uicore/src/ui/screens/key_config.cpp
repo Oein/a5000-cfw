@@ -8,6 +8,7 @@
 #include "uicore/canvas.h"
 #include "uicore/gfx.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/left_rail.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -20,8 +21,6 @@ const Color kAccent   = { 0xff, 0x9a, 0x2e, 255 };
 const Color kWhite    = { 255, 255, 255, 255 };
 const Color kDim      = { 0xb9, 0xbc, 0xc0, 255 };
 const Color kRule     = { 0x3a, 0x3d, 0x42, 255 };
-const Color kCardBg   = { 0x20, 0x22, 0x26, 255 };
-const Color kCardLine = { 0x44, 0x47, 0x4c, 255 };
 
 // UTF-8 aware truncation to fit maxPx physical pixels (whole characters).
 void fitPx(const Gfx &g, int font, const char *s, int maxPx, char *out, int outN) {
@@ -42,7 +41,7 @@ public:
     Context context() const { return CTX_MENU; }     // wheel scrolls, OK confirms (menu bindings)
 
     void onAction(Action a, int value, App &app) {
-        if (value == 0 && a != ACT_NONE) return;     // key-down / repeat only
+        if (!app.pickerActionAllowed()) return;
         if (a == ACT_DIAL_MAIN_CW || a == ACT_DIAL_SUB_CW)  a = ACT_NAV_DOWN;
         if (a == ACT_DIAL_MAIN_CCW || a == ACT_DIAL_SUB_CCW) a = ACT_NAV_UP;
         if (modal_) { pickerAction(a); return; }
@@ -65,18 +64,18 @@ public:
     }
 
     void pickerAction(Action a) {
-        switch (a) {
-            case ACT_NAV_UP:   pickSel_ = (pickSel_ - 1 + SF_COUNT) % SF_COUNT; break;
-            case ACT_NAV_DOWN: pickSel_ = (pickSel_ + 1) % SF_COUNT; break;
-            case ACT_CONFIRM:
-            case ACT_NAV_RIGHT:
-                shootKeymap().set((ShootKey)sel_, (ShootFunc)pickSel_);
-                shootKeymapSave();                   // persist (conf file; no-op on host)
-                modal_ = false; break;
-            case ACT_NAV_LEFT:
-            case ACT_BACK:
-            case ACT_MENU:     modal_ = false; break;
-            default: break;
+        PickerRows rows;
+        LeftRail rail = pickerRail(rows, true);
+        // Right has always confirmed a key assignment on this screen.
+        if (a == ACT_NAV_RIGHT) a = ACT_CONFIRM;
+        LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_BACK_ON_LEFT);
+        pickSel_ = rail.columns[0].selected;
+        if (result == LEFT_RAIL_CONFIRM) {
+            shootKeymap().set((ShootKey)sel_, (ShootFunc)pickSel_);
+            shootKeymapSave();
+            modal_ = false;
+        } else if (result == LEFT_RAIL_CANCEL) {
+            modal_ = false;
         }
     }
 
@@ -84,7 +83,8 @@ public:
         const Gfx &g = app.gfx();
         c.clear(kBg);
         // header
-        g.text(c, GF_UI_27, 24, 34, "\xec\x82\xac\xec\x9a\xa9\xec\x9e\x90 \xed\x82\xa4 \xec\x84\xa4\xec\xa0\x95", kAccent, false); // 사용자 키 설정
+        const bool localized = g.hasFonts();
+        g.text(c, GF_UI_27, 24, 34, localized ? "사용자 키 설정" : "Custom key settings", kAccent, false);
         char pos[24]; snprintf(pos, sizeof pos, "%d / %d", sel_ + 1, SK_COUNT);
         int pw = g.textWidth(GF_UI_24, pos);
         g.text(c, GF_UI_24, PANEL_W - 24 - pw, 32, pos, kDim, false);
@@ -98,9 +98,9 @@ public:
             if (sel) c.fillRect(0, y, PANEL_W, rowH, kSel);
             Color lc = sel ? kWhite : kWhite;
             Color vc = sel ? kWhite : kAccent;
-            char lb[64]; fitPx(g, GF_UI_26, shootKeyLabel((ShootKey)i), 300, lb, sizeof lb);
+            char lb[64]; fitPx(g, GF_UI_26, keyLabel((ShootKey)i, localized), 300, lb, sizeof lb);
             g.text(c, GF_UI_26, 24, y + 38, lb, lc, false);
-            const char *fl = shootFuncLabel(shootKeymap().func((ShootKey)i));
+            const char *fl = functionLabel(shootKeymap().func((ShootKey)i), localized);
             char vb[64]; fitPx(g, GF_UI_26, fl, 320, vb, sizeof vb);
             int vw = g.textWidth(GF_UI_26, vb);
             g.text(c, GF_UI_26, PANEL_W - 24 - vw, y + 38, vb, vc, false);
@@ -109,53 +109,65 @@ public:
         c.fillRect(0, PANEL_H - 30, PANEL_W, 2, kRule);
         // hint: "▲▼ 선택   ● 변경   MENU 닫기"
         const char *h = "\xe2\x96\xb2\xe2\x96\xbc \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xeb\xb3\x80\xea\xb2\xbd   MENU \xeb\x8b\xab\xea\xb8\xb0";
-        int hw = g.textWidth(GF_UI_20, h);
-        g.text(c, GF_UI_20, PANEL_W - 24 - hw, PANEL_H - 10, h, kDim, false);
+        const char *hint = localized ? h : "Up/Dn  OK Change  MENU Close";
+        int hw = g.textWidth(GF_UI_20, hint);
+        g.text(c, GF_UI_20, PANEL_W - 24 - hw, PANEL_H - 10, hint, kDim, false);
 
-        if (modal_) drawPicker(c, g);
+        if (modal_) {
+            c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));
+            PickerRows rows;
+            drawLeftRail(c, g, pickerRail(rows, localized));
+        }
     }
 
 private:
-    // Function picker: centred dark card listing every assignable function, current one accented.
-    void drawPicker(Canvas &c, const Gfx &g) {
-        c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));   // scrim
-        const int VIS = 7;
-        int start = pickSel_ - VIS / 2;
-        if (start > SF_COUNT - VIS) start = SF_COUNT - VIS;
-        if (start < 0) start = 0;
-        int end = start + VIS < SF_COUNT ? start + VIS : SF_COUNT;
-        const int rowH = 44, titleH = 46, hintH = 40;
-        int rows = end - start;
-        bool up = start > 0, down = end < SF_COUNT;
-        int H = titleH + rows * rowH + (up ? 18 : 0) + (down ? 18 : 0) + hintH;
-        int x0 = 120, x1 = PANEL_W - 120;
-        int top = (PANEL_H - H) / 2;
-        c.fillRect(x0, top, x1 - x0, H, kCardBg);
-        c.rectOutline(x0, top, x1 - x0, H, kCardLine);
+    static const char *keyLabel(ShootKey key, bool localized) {
+        static const char *const english[] = { "Up", "Down", "Left", "Right", "Center", "C1" };
+        return localized ? shootKeyLabel(key) : english[key];
+    }
 
-        char tb[96]; snprintf(tb, sizeof tb, "%s", shootKeyLabel((ShootKey)sel_));
-        g.text(c, GF_UI_27, x0 + 22, top + 32, tb, kWhite, false);
-
-        int y = top + titleH;
-        if (up) { const char *u = "\xe2\x96\xb2"; int w = g.textWidth(GF_UI_19, u); g.text(c, GF_UI_19, (x0 + x1) / 2 - w / 2, y + 14, u, kDim, false); y += 18; }
-        ShootFunc curFn = shootKeymap().func((ShootKey)sel_);
-        for (int i = start; i < end; i++) {
-            int ry = y + (i - start) * rowH;
-            bool sel = i == pickSel_;
-            bool isCur = (ShootFunc)i == curFn;
-            if (sel) c.fillRect(x0 + 8, ry + 3, x1 - x0 - 16, rowH - 6, kSel);
-            Color tc = sel ? kWhite : (isCur ? kAccent : kDim);
-            // bullet: filled for the current assignment, ring otherwise
-            if (isCur) c.fillRect(x0 + 24, ry + rowH / 2 - 4, 8, 8, tc);
-            else       c.rectOutline(x0 + 24, ry + rowH / 2 - 4, 8, 8, tc);
-            char lb[64]; fitPx(g, GF_UI_26, shootFuncLabel((ShootFunc)i), x1 - (x0 + 44) - 14, lb, sizeof lb);
-            g.text(c, GF_UI_26, x0 + 44, ry + rowH / 2 + 9, lb, sel ? kWhite : (isCur ? kAccent : kWhite), false);
+    static const char *functionLabel(ShootFunc function, bool localized) {
+        if (localized || function == SF_STOCK_FN) return shootFuncLabel(function);
+        switch (function) {
+            case SF_QUICK_BAR: return "Quick bar";
+            case SF_EXPO_TARGET: return "Shutter / aperture";
+            case SF_ISO_EV: return "Switch ISO / EV";
+            case SF_ISO: return "Direct ISO";
+            case SF_MODE_PICKER: return "Shoot mode";
+            case SF_DRIVE_PICKER: return "Drive mode";
+            case SF_AE_LOCK: return "AE Lock";
+            case SF_ISO_PICKER: return "ISO picker";
+            case SF_EXPOSURE_CONTROL: return "Exposure controls";
+            default: return shootFuncToken(function);
         }
-        y += rows * rowH;
-        if (down) { const char *d = "\xe2\x96\xbc"; int w = g.textWidth(GF_UI_19, d); g.text(c, GF_UI_19, (x0 + x1) / 2 - w / 2, y + 14, d, kDim, false); y += 18; }
-        const char *h = "\xe2\x96\xb2\xe2\x96\xbc \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xed\x99\x95\xec\xa0\x95   MENU \xeb\x92\xa4\xeb\xa1\x9c"; // 선택 확정 뒤로
-        int hw = g.textWidth(GF_UI_20, h);
-        g.text(c, GF_UI_20, x1 - 20 - hw, top + H - 14, h, kDim, false);
+    }
+
+    struct PickerRows {
+        ShootFunc current;
+        bool localized;
+    };
+
+    static LeftRailRow pickerRow(const void *context, int, int row) {
+        const PickerRows &rows = *static_cast<const PickerRows *>(context);
+        const ShootFunc function = (ShootFunc)row;
+        LeftRailRow item = { functionLabel(function, rows.localized), -1, true,
+                             function == rows.current, true, false };
+        return item;
+    }
+
+    LeftRail pickerRail(PickerRows &rows, bool localized) const {
+        rows.current = shootKeymap().func((ShootKey)sel_);
+        rows.localized = localized;
+        LeftRail rail = LeftRail();
+        rail.title = keyLabel((ShootKey)sel_, localized);
+        rail.footer = localized ? "▲▼ 선택  ● 확정  MENU 뒤로" : "Up/Dn  OK  MENU Back";
+        rail.columns[0].count = SF_COUNT;
+        rail.columns[0].selected = pickSel_;
+        rail.columns[0].enabled = true;
+        rail.columnCount = 1;
+        rail.rowAt = pickerRow;
+        rail.context = &rows;
+        return rail;
     }
 
     int  sel_;        // selected key row

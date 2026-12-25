@@ -66,3 +66,39 @@ app/native/build.sh a5000-ndk
 app/native/build.sh launcher
 ```
 For detailed M0 run/verification procedures see `app/docs/M0_STATUS.md`.
+
+## Left-side option pickers
+
+Use [left_rail.h](include/uicore/left_rail.h) for a single vertical list
+or a pair of related lists such as Drive and its timer or bracket
+choices. Set `LeftRail::columnCount` to one or two, and supply each
+column's row count, selected row, and availability. Set the active
+column and provide `rowAt` for labels, icons, and row availability.
+A row label may borrow scratch storage until the next callback.
+
+Call `drawLeftRail` after drawing the underlying screen. The widget
+draws inside its own panel and scrolls when the visible rows exceed
+the available height. A zero width uses the default. A negative icon
+ID omits the icon. Hidden rows never occupy space. Disabled rows stay
+visible, and `skipDisabled` skips them during navigation.
+
+Pass abstract actions to `handleLeftRail`. Up, Down, and dial steps
+move through the active list. Left and Right change the active column
+in a paired picker. A single picker can map them to steps or use Left
+to go back. Confirm returns an apply request only for a visible,
+enabled row. The caller owns setting reads, writes, and any native
+handoff. Use `App::pickerActionAllowed()` for activation and cancel
+edges. Held Confirm must never apply a newly opened picker or reopen a
+closed one. Preserve movement repeats and independent injected actions.
+
+Choose localized labels when `Gfx::hasFonts()` reports a baked atlas.
+Otherwise supply readable ASCII titles, rows, status text, and hints.
+Add localized choices to the
+[menu fallback catalog](src/ui/screens/menu_picker_labels.h) when
+extending generated menu pickers. The host picker test checks fallback
+coverage. Keep option IDs and values from the generated catalog.
+
+Creative Style (S21) opens the stock editor from both Menu and Fn.
+Its style choice and separate contrast, saturation, and sharpness
+controls need a multi-axis editor. Fixed two-button confirmations
+use their existing dialogs.

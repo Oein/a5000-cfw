@@ -227,15 +227,25 @@ int main(int argc, char **argv) {
     s->onAction(ACT_DIAL_MAIN_CW, 1, app);
     check("inline wheel skips hidden and greyed ISO choices", cam.item == iso && cam.option == 10);
     for (int i = 0; i < 4; ++i) s->onAction(ACT_NAV_RIGHT, 1, app);
+    s->onAction(ACT_DIAL_MAIN_CW, 1, app);
+    check("the Style cell does not open or change the picker on the wheel",
+          cam.actions == 0 && cam.item == iso && !s->acceptsNativeShootingKeys());
+    cam.greyItem = style;
+    cam.greyOption = -1;
+    s->onAction(ACT_CONFIRM, 1, app);
+    check("unavailable Style cannot open the editor", cam.actions == 0);
+    cam.greyItem = -1;
     s->onAction(ACT_CONFIRM, 1, app);
     shot(s, app, canvas, shots, "fn-style");
-    check("Creative Style exposes its detail link inside Fn", cam.actions == 0 && !s->acceptsNativeShootingKeys());
-    s->onAction(ACT_MENU, 1, app);
-    check("cancelling details leaves the grid open", cam.actions == 0 && !s->acceptsNativeShootingKeys());
+    check("one explicit OK opens the native Style editor and remembers the Fn cell",
+          cam.actions == 1 && cam.lastKind == SYS_STOCK_ITEM && !strcmp(cam.lastArg, "25") &&
+          !s->acceptsNativeShootingKeys());
     s->onAction(ACT_CONFIRM, 1, app);
-    s->onAction(ACT_CONFIRM, 1, app);
-    check("the explicit Style details link preserves the native editor",
-          cam.actions == 1 && cam.lastKind == SYS_STOCK_ITEM && !strcmp(cam.lastArg, "25"));
+    check("the same Style cell is ready after native MENU returns to Fn",
+          cam.actions == 2 && !strcmp(cam.lastArg, "25"));
+    s->onAction(ACT_RETURN_TO_SHOOTING, 1, app);
+    check("native Style confirmation restores the custom shooting HUD",
+          s->acceptsNativeShootingKeys() && cam.item == iso);
 
     KeymapStore saved("# a5k shooting custom-key map v1\nup stock-fn\ndown expo-target\nright iso-ev\nc1 ae-lock\n");
     shootKeymapBindStore(&saved);
@@ -266,6 +276,10 @@ int main(int argc, char **argv) {
     check("CENTER applies a shooting mode and returns to live view",
           cam.setId == SET_EXPOSURE_MODE && cam.setValue == 18 && s->acceptsNativeShootingKeys());
     s->onAction(ACT_NAV_LEFT, 1, app);
+    shot(s, app, canvas, shots, "left-drive");
+    s->onAction(ACT_NAV_DOWN, 1, app);
+    shot(s, app, canvas, shots, "left-drive-disabled-timer");
+    s->onAction(ACT_NAV_UP, 1, app);
     s->onAction(ACT_NAV_UP, 1, app);
     s->onAction(ACT_CONFIRM, 1, app);
     check("LEFT applies ordinary Drive and returns to live view",
@@ -282,12 +296,20 @@ int main(int argc, char **argv) {
         const int row = menuItemIndex(key);
         const int before = cam.optionIndex[row];
         factoryGrid->onAction(ACT_NAV_RIGHT, 1, app);
+        if (row == menuItemIndex("drive")) {
+            factoryGrid->onAction(ACT_CONFIRM, 1, app);
+            shot(factoryGrid, app, canvas, shots, "fn-drive");
+            factoryGrid->onAction(ACT_MENU, 1, app);
+        }
+        if (row == menuItemIndex("focus-area")) {
+            factoryGrid->onAction(ACT_CONFIRM, 1, app);
+            shot(factoryGrid, app, canvas, shots, "fn-focus");
+            factoryGrid->onAction(ACT_MENU, 1, app);
+        }
         factoryGrid->onAction(ACT_DIAL_MAIN_CW, 1, app);
         check(key, cam.item == row && cam.optionIndex[row] != before && cam.actions == 0);
     }
     factoryGrid->onAction(ACT_NAV_RIGHT, 1, app);
-    factoryGrid->onAction(ACT_CONFIRM, 1, app);
-    factoryGrid->onAction(ACT_MENU, 1, app);
     factoryGrid->onAction(ACT_MENU, 1, app);
     check("all factory cells remain reachable in order and exit without native input",
           cam.actions == 0 && factoryGrid->acceptsNativeShootingKeys());

@@ -5,6 +5,7 @@
 #include "uicore/platform.h"
 #include "uicore/camera_model.h"
 #include "uicore/log.h"
+#include "uicore/menu_gen.h"
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -116,10 +117,40 @@ public:
         return false;                                  // ignored, like the camera
     }
 
+    int itemAvail(int item, int option) {
+        if (item < 0 || item >= MENU_ITEMS) return AV_UNKNOWN;
+        const MenuItem &row = kMenuItems[item];
+        if (row.group != 7 && row.group != 187) return AV_UNKNOWN;
+        if (option < 0) return AV_OK;
+        if (option >= row.nOpts) return AV_HIDDEN;
+        const int raw = row.opts[option].eng;
+        if (row.group == 7) return raw == 0 || raw == 1 || raw == 4 ? AV_OK : AV_GREYED;
+        return raw == 0 || raw == 1 || raw == 6 ? AV_OK : AV_GREYED;
+    }
+
+    int readSettingOption(int item) {
+        if (item < 0 || item >= MENU_ITEMS) return -1;
+        const MenuItem &row = kMenuItems[item];
+        if (row.group != 7 && row.group != 187) return -1;
+        const int raw = row.group == 187 ? focusArea_ : drive_ == 3 ? 4 : drive_;
+        for (int i = 0; i < row.nOpts; ++i)
+            if (row.opts[i].eng == raw) return i;
+        return -1;
+    }
+
     // Generic apply (conversion table). Catalog-backed items keep the mode-gated setSetting path; every
     // other mapped item is accepted by the fake engine and kept in a param-id keyed store (like the
     // camera's 0x1002 snapshot) so host tests can read it back. Local/action/backup/unmapped never apply.
     int applySetting(int item, int value) {
+        if (item >= 0 && item < MENU_ITEMS) {
+            const MenuItem &row = kMenuItems[item];
+            if (row.group == 7 || row.group == 187) {
+                if (value < 0 || itemAvail(item, value) != AV_OK) return APPLY_REJECTED;
+                const int raw = row.opts[value].eng;
+                const int catalog = row.group == 187 ? SET_FOCUS_AREA : SET_DRIVE;
+                return setSetting(catalog, row.group == 7 && raw == 4 ? 3 : raw) ? APPLY_OK : APPLY_REJECTED;
+            }
+        }
         ApplyCmd c;
         if (!applyResolve(item, value, &c)) return APPLY_UNMAPPED;
         if (c.catalogId && c.sdcomOk) return CameraControl::applySetting(item, value);

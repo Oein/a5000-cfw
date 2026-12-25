@@ -14,6 +14,7 @@
 #include "uicore/camera_model.h"
 #include "uicore/gfx.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/left_rail.h"
 #include "uicore/log.h"
 #include "../../../gen/icons.h"
 #include <algorithm>
@@ -138,6 +139,36 @@ const struct FnCell { const char *key, *label, *fallback; } kFnCells[] = {
     { "creative-style","스타일",   "Style" },
 };
 enum { FN_COLS = 6, FN_COUNT = sizeof kFnCells / sizeof kFnCells[0] };
+
+// S09 catalog ranges for the stock mode families. The timer rail orders 2 s before 10 s.
+const struct FnDriveFamily { int first, count; const char *label, *fallback; } kFnDriveFamilies[] = {
+    {  0, 1, "단일 촬영", "Single" },
+    {  1, 1, "연속 촬영", "Continuous" },
+    {  2, 1, "속도우선 연속", "Speed Priority" },
+    {  3, 2, "셀프타이머", "Self-timer" },
+    {  5, 2, "연속 셀프타이머", "Cont. Self-timer" },
+    {  7, 5, "연속 브래킷", "Cont. Bracket" },
+    { 12, 5, "단일 브래킷", "Single Bracket" },
+    { 17, 2, "WB 브래킷", "WB Bracket" },
+    { 19, 2, "DRO 브래킷", "DRO Bracket" },
+};
+const int kFnDriveFamilyCount = sizeof kFnDriveFamilies / sizeof kFnDriveFamilies[0];
+
+int fnDriveFamily(int option) {
+    for (int i = kFnDriveFamilyCount - 1; i > 0; --i)
+        if (option >= kFnDriveFamilies[i].first) return i;
+    return 0;
+}
+
+int fnDriveOption(int family, int variant) {
+    const FnDriveFamily &range = kFnDriveFamilies[family];
+    return range.first + (family == 3 ? range.count - 1 - variant : variant);
+}
+
+int fnDriveVariant(int family, int option) {
+    const FnDriveFamily &range = kFnDriveFamilies[family];
+    return family == 3 ? range.first + range.count - 1 - option : option - range.first;
+}
 
 struct QbSlot { int id; const char *name; };
 const QbSlot kQbSlots[] = {
@@ -288,11 +319,15 @@ public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
-                       qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1),
-                       fnError_(false), fnStamp_(-1), fnValues_(), fnAvail_(), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
-                       dSel_(0), tSel_(0), dCol_(0) {}
+                       qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1), fnColumn_(0),
+                       fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
+                       dSel_(0), tSel_(0), dCol_(0), driveError_(false) {}
+    void openMenuPicker(App &app, int item) {
+        pickerFromMenu_ = true;
+        openFnPicker(app.model(), item);
+    }
     const char *title() const { return "SHOOTING"; }
-    Context context() const { return CTX_SHOOTING; }
+    Context context() const { return pickerFromMenu_ ? CTX_MENU : CTX_SHOOTING; }
     bool acceptsNativeShootingKeys() const {
         return modal_ == MOD_NONE && !qbOpen_ && !fnOpen_ && fnItem_ < 0;
     }
@@ -328,18 +363,35 @@ public:
         takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         if (a == ACT_SHUTTER_HALF) {
-            if (value && (fnOpen_ || fnItem_ >= 0)) {
+            if (value && (fnOpen_ || fnItem_ >= 0 || modal_ == MOD_DRIVE)) {
                 fnOpen_ = false;
                 closeFnPicker();
                 modal_ = MOD_NONE;
+                if (pickerFromMenu_) app.popScreen();
             }
             m.halfShutter(value != 0);
             return;
         }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
-        if (value == 0) return;                      // act on key down / repeat only
+        if (value == 0) return;
+        switch (a) {
+            case ACT_NAV_LEFT: case ACT_NAV_RIGHT: {
+                const bool moves = (fnOpen_ && fnItem_ < 0) || modal_ == MOD_MODE ||
+                                   (qbOpen_ && (a == ACT_NAV_RIGHT || qbSel_ > 0));
+                if (!moves && !app.pickerActionAllowed()) return;
+                break;
+            }
+            case ACT_CONFIRM: case ACT_BACK: case ACT_MENU: case ACT_FN:
+                if (!app.pickerActionAllowed()) return;
+                break;
+            default: break;
+        }
         if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
-        if (fnItem_ >= 0) { fnPickerAction(a, m); return; }
+        if (fnItem_ >= 0) {
+            fnPickerAction(a, m);
+            if (pickerFromMenu_ && fnItem_ < 0) app.popScreen();
+            return;
+        }
         if (fnOpen_) { fnAction(a, m); return; }
         if (qbOpen_) { quickBarAction(a, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
@@ -460,6 +512,7 @@ public:
             dSel_ = indexOf(kDriveOrder, kDriveOrderN, dv);
             tSel_ = indexOf(kTimerOrder, kTimerOrderN, tv);
             dCol_ = 0;
+            driveError_ = false;
             if (bracketSel()) tSel_ = 0;                          // off
         }
     }
@@ -528,42 +581,42 @@ public:
     // DrivePicker: LEFT/RIGHT switch column (right blocked while bracket), UP/DOWN/dial move in the active
     // column (wrap), OK applies drive + self-timer, MENU cancels.
     void driveAction(Action a, CameraModel &m) {
-        switch (a) {
-            case ACT_NAV_LEFT:  dCol_ = 0; break;
-            case ACT_NAV_RIGHT: if (!bracketSel()) dCol_ = 1; break;
-            case ACT_NAV_UP: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: driveMove(-1); break;
-            case ACT_NAV_DOWN: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW:  driveMove(+1); break;
-            case ACT_CONFIRM: {
-                // Single / Cont. / Spd Priority Cont. are plain Drive Mode values (group 7, stock-identical).
-                // Self-timer 2/10 s and the brackets carry a sub-value (delay, step) that only the stock
-                // Drive Mode screen sets (menu/0012 s3): hand those to the stock item, the same screen the
-                // stock Left key opens, rather than store a drive mode with a wrong or stale sub-value.
-                bool needStock = bracketSel() || kTimerOrder[tSel_] != 0;
-                if (!needStock) m.setSetting(SET_DRIVE, kDriveOrder[dSel_]);
-                else stockItem(m, "drive");
-                modal_ = MOD_NONE; break;
-            }
-            case ACT_MENU: case ACT_BACK: modal_ = MOD_NONE; break;
-            default: break;
+        if (a == ACT_CONFIRM) fnRailState_.item = -1;
+        DriveRailContext context = { this, &m, 0, menuItemIndex("drive") };
+        LeftRail rail = makeDriveRail(context);
+        const LeftRailResult result = handleLeftRail(a, rail);
+        if (result == LEFT_RAIL_CANCEL) { modal_ = MOD_NONE; return; }
+        if (result == LEFT_RAIL_MOVED) {
+            dSel_ = rail.columns[0].selected;
+            tSel_ = rail.columns[1].selected;
+            dCol_ = rail.activeColumn;
+            if (bracketSel()) { dCol_ = 0; tSel_ = 0; }
+            driveError_ = false;
+            return;
         }
-    }
-    void driveMove(int d) {
-        if (dCol_ == 0) {
-            dSel_ = (dSel_ + d + kDriveOrderN) % kDriveOrderN;
-            if (bracketSel()) { dCol_ = 0; tSel_ = 0; }           // bracket -> timer off, stay in drive column
-        } else {
-            if (bracketSel()) { dCol_ = 0; return; }
-            tSel_ = (tSel_ + d + kTimerOrderN) % kTimerOrderN;
-        }
+        if (result == LEFT_RAIL_UNAVAILABLE) { driveError_ = true; return; }
+        if (result != LEFT_RAIL_CONFIRM) return;
+        const bool needStock = bracketSel() || kTimerOrder[tSel_] != 0;
+        // Preserve the direct key's native timer/bracket editor and ordinary checked writes.
+        const bool available = driveRailRow(&context, 0, dSel_).enabled &&
+                               (bracketSel() || driveRailRow(&context, 1, tSel_).enabled);
+        const bool applied = available && (needStock ? stockItem(m, "drive") : m.setSetting(SET_DRIVE, kDriveOrder[dSel_]));
+        if (applied) modal_ = MOD_NONE;
+        else driveError_ = true;
     }
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
     // the wheel (rotation or UP/DOWN) changes the selected value inline, OK/MENU/Fn close.
     // OK on the Fn cell opens the full panel.
     void quickBarAction(Action a, CameraModel &m) {
-        if (a == ACT_CONFIRM && kQbSlots[qbSel_].id == QB_FN) {
-            openFn();
-            return;
+        if (a == ACT_CONFIRM) {
+            const int setting = kQbSlots[qbSel_].id;
+            if (setting == QB_FN) { openFn(); return; }
+            if (setting == SET_FOCUS_AREA) {
+                qbOpen_ = false;
+                openFnPicker(m, menuItemIndex("focus-area"));
+                return;
+            }
         }
         switch (a) {
             case ACT_NAV_RIGHT: qbSel_ = (qbSel_ + 1) % kQbCount; break;
@@ -590,20 +643,73 @@ public:
     static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
 
     static int fnOptionCount(const MenuItem &row) {
-        if (row.group == 25) return 1; // Style and its per-style axes share the native editor.
-        return row.nOpts + (row.group == 23 || row.group == 187 ? 1 : 0);
+        if (row.group == 187) return std::min(4, static_cast<int>(row.nOpts));
+        return row.nOpts + (row.group == 23 ? 1 : 0);
     }
 
     static bool fnNeedsDetails(const MenuItem &row, int option) {
-        if (row.group == 25 || option == row.nOpts) return true;
+        if (option == row.nOpts) return true;
         const int value = row.opts[option].eng;
         return (row.group == 23 && value >= 11) || (row.group == 187 && value >= 3 && value <= 5);
     }
 
+    static bool fnCheckedGroup(const MenuItem &row) { return row.group == 7 || row.group == 187; }
+
+    static bool fnGroupDisabled(const MenuItem &row, int avail) {
+        return fnDisabled(avail) || (fnCheckedGroup(row) && avail != AV_OK);
+    }
+
+    static bool fnGroupDisabled(CameraModel &m, int item) {
+        return fnGroupDisabled(kMenuItems[item], m.itemAvail(item, -1));
+    }
+
     static int fnOptionAvail(CameraModel &m, int item, int option) {
         const MenuItem &row = kMenuItems[item];
-        if (row.group == 25 || option == row.nOpts) return AV_OK;
-        return m.itemAvail(item, option);
+        if (option < 0 || option >= fnOptionCount(row)) return AV_HIDDEN;
+        if (option == row.nOpts) return AV_OK;
+        if (row.group == 187 && fnNeedsDetails(row, option)) {
+            // The native editor handles the size variants. Unknown means it
+            // owns the inhibition check; known hidden and grey variants do not.
+            bool visible = false;
+            for (int i = option; i < row.nOpts && i < 6; ++i) {
+                const int avail = m.itemAvail(item, i);
+                if (avail == AV_OK || avail == AV_UNKNOWN) return AV_OK;
+                visible |= avail == AV_GREYED;
+            }
+            return visible ? AV_GREYED : AV_HIDDEN;
+        }
+        const int avail = m.itemAvail(item, option);
+        if (avail != AV_UNKNOWN) return avail;
+        if (fnNeedsDetails(row, option)) return AV_OK;
+        return fnCheckedGroup(row) ? AV_GREYED : AV_UNKNOWN;
+    }
+
+    struct FnRailState {
+        enum { CAPACITY = 64, UNQUERIED = -2 };
+        FnRailState() : item(-1), generation(0), current(-1), group(AV_UNKNOWN), reads(0) {}
+        int item, generation, current, group;
+        unsigned reads;
+        signed char options[CAPACITY];
+    };
+
+    void refreshFnRail(CameraModel &m, int item) {
+        const int generation = m.menuPrepGen();
+        const unsigned reads = m.refreshCount();
+        if (fnRailState_.item == item && fnRailState_.generation == generation && fnRailState_.reads == reads) return;
+        fnRailState_.item = item;
+        fnRailState_.generation = generation;
+        fnRailState_.reads = reads;
+        fnRailState_.group = m.itemAvail(item, -1);
+        fnRailState_.current = m.readOption(item);
+        for (int i = 0; i < FnRailState::CAPACITY; ++i)
+            fnRailState_.options[i] = FnRailState::UNQUERIED;
+    }
+
+    int railOptionAvail(CameraModel &m, int item, int option) {
+        if (option < 0 || option >= FnRailState::CAPACITY) return fnOptionAvail(m, item, option);
+        signed char &avail = fnRailState_.options[option];
+        if (avail == FnRailState::UNQUERIED) avail = fnOptionAvail(m, item, option);
+        return avail;
     }
 
     static int nextFnOption(CameraModel &m, int item, int previous, int step, bool inlineChange) {
@@ -622,63 +728,96 @@ public:
     void openFnPicker(CameraModel &m, int item) {
         if (item < 0) return;
         fnItem_ = item;
-        fnError_ = fnDisabled(m.itemAvail(item, -1));
+        fnApplyUnconfirmed_ = false;
+        fnRailState_.item = -1;
+        refreshFnRail(m, item);
+        fnError_ = fnGroupDisabled(kMenuItems[item], fnRailState_.group);
         fnOption_ = -1;
+        fnColumn_ = 0;
         if (fnError_) return;
         const MenuItem &row = kMenuItems[item];
-        const int current = row.group == 25 ? 0 : m.readOption(item);
-        if (current >= 0 && current < fnOptionCount(row) && fnOptionAvail(m, item, current) != AV_HIDDEN)
+        const int live = fnRailState_.current;
+        const int current = row.group == 187 && live > 3 ? 3 : live;
+        if (current >= 0 && current < fnOptionCount(row) && railOptionAvail(m, item, current) != AV_HIDDEN) {
             fnOption_ = current;
-        else fnOption_ = nextFnOption(m, item, -1, 1, false);
+        } else {
+            for (int i = 0; i < fnOptionCount(row); ++i) {
+                if (railOptionAvail(m, item, i) == AV_HIDDEN) continue;
+                fnOption_ = i;
+                break;
+            }
+        }
         fnError_ = fnOption_ < 0;
     }
 
     void fnPickerAction(Action a, CameraModel &m) {
-        if (a == ACT_MENU || a == ACT_BACK || a == ACT_FN) {
+        if (a == ACT_FN) {
             closeFnPicker();
-            if (a == ACT_FN) fnOpen_ = false;
+            fnOpen_ = false;
             return;
         }
-        if (fnOption_ < 0) return;
-        const MenuItem &row = kMenuItems[fnItem_];
         if (a == ACT_CONFIRM) {
-            fnError_ = fnDisabled(m.itemAvail(fnItem_, -1)) || fnDisabled(fnOptionAvail(m, fnItem_, fnOption_));
-            if (fnError_) return;
-            if (fnNeedsDetails(row, fnOption_)) {
-                if (stockItem(m, row.key)) {
-                    fnOpen_ = false;
-                    closeFnPicker();
-                } else fnError_ = true;
-                return;
-            }
-            fnError_ = m.applySetting(fnItem_, fnOption_) != APPLY_OK;
-            if (!fnError_) {
-                fnStamp_ = -1;
-                closeFnPicker();
-            }
+            commitFnOption(m);
             return;
         }
-        int step = 0;
-        switch (a) {
-            case ACT_NAV_DOWN: case ACT_NAV_RIGHT: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW: step = 1; break;
-            case ACT_NAV_UP: case ACT_NAV_LEFT: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: step = -1; break;
-            default: return;
+        FnRailContext context = { this, &m, 0, {}, 0 };
+        LeftRail rail = makeFnRail(context);
+        const MenuItem &row = kMenuItems[fnItem_];
+        const LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_STEP_HORIZONTAL);
+        if (result == LEFT_RAIL_CANCEL) {
+            closeFnPicker();
+            return;
         }
-        int option = nextFnOption(m, fnItem_, fnOption_, step, false);
-        if (option >= 0) fnOption_ = option;
-        fnError_ = false;
+        if (result == LEFT_RAIL_MOVED) {
+            if (row.group == 7) {
+                const int family = rail.columns[0].selected;
+                const int oldFamily = fnDriveFamily(fnOption_);
+                if (family != oldFamily) {
+                    fnOption_ = initialDriveOption(m, family, context.current);
+                } else fnOption_ = fnDriveOption(family, rail.columns[1].selected);
+                fnColumn_ = rail.activeColumn;
+            } else fnOption_ = rail.columns[0].selected;
+            fnError_ = fnApplyUnconfirmed_ = false;
+            return;
+        }
+        if (result == LEFT_RAIL_UNAVAILABLE) {
+            fnError_ = true;
+            fnApplyUnconfirmed_ = false;
+        }
+    }
+
+    void commitFnOption(CameraModel &m) {
+        fnApplyUnconfirmed_ = false;
+        fnRailState_.item = -1;
+        if (fnOption_ < 0) { fnError_ = true; return; }
+        const MenuItem &row = kMenuItems[fnItem_];
+        // A displayed snapshot is useful for navigation, but never authorizes a write.
+        fnError_ = fnGroupDisabled(m, fnItem_) || fnDisabled(fnOptionAvail(m, fnItem_, fnOption_));
+        if (fnError_) return;
+        if (fnNeedsDetails(row, fnOption_)) {
+            if (stockItem(m, row.key)) {
+                fnOpen_ = false;
+                closeFnPicker();
+            } else fnError_ = true;
+            return;
+        }
+        const int applied = m.applySetting(fnItem_, fnOption_);
+        fnError_ = applied != APPLY_OK;
+        fnApplyUnconfirmed_ = applied == APPLY_REJECTED;
+        if (!fnError_) {
+            fnStamp_ = -1;
+            closeFnPicker();
+        }
     }
 
     void fnAdjust(CameraModel &m, int item, int step) {
-        fnError_ = item < 0 || fnDisabled(m.itemAvail(item, -1));
+        fnError_ = item < 0 || fnGroupDisabled(m, item);
         if (fnError_) return;
         if (fnSel_ == 0) {
             const int selection = indexOf(kModeOrder, kModeOrderN, currentPick(m.state()));
             if (!m.state().capturing)
                 fnError_ = !m.setSetting(SET_EXPOSURE_MODE, kModeOrder[(selection + step + kModeOrderN) % kModeOrderN]);
-        } else if (kMenuItems[item].group == 25) {
-            openFnPicker(m, item);
-        } else {
+        } else if (kMenuItems[item].group != 25) {
             const int current = m.readOption(item);
             // Start at the end when stepping backwards from an unknown value.
             const int next = nextFnOption(m, item, current < 0 && step < 0 ? 0 : current, step, true);
@@ -702,6 +841,9 @@ public:
                 else if (fnSel_ == 0) {
                     fnError_ = fnDisabled(m.itemAvail(item, -1));
                     if (!fnError_) openModal(MOD_MODE, m);
+                } else if (kMenuItems[item].group == 25) {
+                    fnError_ = m.itemAvail(item, -1) != AV_OK || !stockItem(m, kMenuItems[item].key);
+                    if (!fnError_) fnStamp_ = -1;
                 } else openFnPicker(m, item);
                 break;
             default: break;
@@ -709,7 +851,7 @@ public:
     }
 
     static const char *fnOptionLabel(const MenuItem &row, int index) {
-        if (row.group == 25 || index == row.nOpts) return "세부 설정 열기";
+        if (index == row.nOpts) return "세부 설정 열기";
         if (row.group == 7) {
             switch (row.opts[index].eng) {
                 case 5: return "셀프타이머 10초";
@@ -802,6 +944,8 @@ public:
         } else if (row.group == 8 && compact && fonts) {
             static const char *const values[] = { "끔", "자동", "필", "저속", "후막" };
             snprintf(value, size, "%s", fnFallbackAt(values, option));
+        } else if (row.group == 21 && compact && (raw == 1 || raw == 34)) {
+            snprintf(value, size, "%s", raw == 1 ? "AUTO" : fonts ? "다중 NR" : "MFNR");
         } else if (row.group == 13 && compact) {
             snprintf(value, size, "%s", fnEnglishValue(row, option));
         } else if (row.group == 25) {
@@ -945,61 +1089,128 @@ public:
         }
         const char *hint = fonts ? "방향 이동   휠 변경   OK 설정   MENU 닫기" : "Arrows Move   Wheel Adjust   OK Options   MENU Close";
         if (fnError_ || fnDisabled(fnAvail_[fnSel_]))
-            hint = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in the current mode";
+            hint = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
         else if (entry && entry->group == 25)
             hint = fonts ? "방향 이동   OK 세부 설정   MENU 닫기" : "Arrows Move   OK Style Details   MENU Close";
         g.text(c, GF_UI_19, x + pad + 5, y + 175, hint, fnError_ ? accent : dim, false);
     }
 
-    void drawFnPicker(Canvas &c, const Gfx &g, CameraModel &m) {
+    int initialDriveOption(CameraModel &m, int family, int live) {
+        if (live >= 0 && fnDriveFamily(live) == family && railOptionAvail(m, fnItem_, live) == AV_OK) return live;
+        int visible = fnDriveOption(family, 0);
+        for (int i = 0; i < kFnDriveFamilies[family].count; ++i) {
+            const int option = fnDriveOption(family, i);
+            const int avail = railOptionAvail(m, fnItem_, option);
+            if (avail == AV_OK) return option;
+            if (avail != AV_HIDDEN) visible = option;
+        }
+        return visible;
+    }
+
+    struct FnRailContext {
+        ShootingScreen *screen;
+        CameraModel *model;
+        const Gfx *gfx;
+        mutable char label[96];
+        int current;
+    };
+
+    static LeftRailRow fnRailRow(const void *data, int column, int index) {
+        const FnRailContext &ctx = *static_cast<const FnRailContext *>(data);
+        ShootingScreen &screen = *ctx.screen;
+        const int item = screen.fnItem_;
+        const MenuItem &row = kMenuItems[item];
+        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
+        if (row.group == 7 && column == 0) {
+            const FnDriveFamily &family = kFnDriveFamilies[index];
+            bool enabled = false, visible = false;
+            for (int i = 0; i < family.count; ++i) {
+                const int avail = screen.railOptionAvail(*ctx.model, item, family.first + i);
+                enabled |= avail == AV_OK;
+                visible |= avail != AV_HIDDEN;
+            }
+            const bool current = ctx.current >= 0 && fnDriveFamily(ctx.current) == index;
+            const bool selected = screen.fnOption_ >= 0 && fnDriveFamily(screen.fnOption_) == index;
+            const int iconOption = selected ? screen.fnOption_ : current ? ctx.current : family.first;
+            LeftRailRow result = { fonts ? family.label : family.fallback,
+                                   fnIcon(row, iconOption, ctx.model->state()), enabled, current, visible, false };
+            return result;
+        }
+
+        int opt = index;
+        if (row.group == 7) {
+            opt = fnDriveOption(fnDriveFamily(screen.fnOption_), index);
+            static const char *const variants[] = {
+                "Single", "Continuous", "Speed Priority", "10 s", "2 s", "3 shots", "5 shots",
+                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV",
+                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV", "Lo", "Hi", "Lo", "Hi"
+            };
+            static const char *const variantsKo[] = {
+                "단일 촬영", "연속 촬영", "속도우선 연속", "10초", "2초", "3장", "5장",
+                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV",
+                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV", "낮음", "높음", "낮음", "높음"
+            };
+            snprintf(ctx.label, sizeof ctx.label, "%s",
+                     fonts ? fnFallbackAt(variantsKo, opt) : fnFallbackAt(variants, opt));
+        } else if (index == row.nOpts) {
+            snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "세부 설정 열기" : "Open details");
+        } else if (row.group == 187 && index == 3) {
+            snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "플렉스블 스팟  >" : "Flexible Spot  >");
+        } else fnValueText(row, opt, fonts, false, ctx.label, sizeof ctx.label);
+        const int avail = screen.railOptionAvail(*ctx.model, item, opt);
+        const int current = row.group == 187 && ctx.current > 3 ? 3 : ctx.current;
+        LeftRailRow result = { ctx.label, row.group == 7 ? -1 : fnIcon(row, opt, ctx.model->state()),
+                               !fnDisabled(avail), current == opt, avail != AV_HIDDEN, false };
+        return result;
+    }
+
+    LeftRail makeFnRail(FnRailContext &ctx) {
         const MenuItem &row = kMenuItems[fnItem_];
-        const Color panel = rgb(19, 25, 31), tile = rgb(35, 43, 52), accent = rgb(255, 188, 74);
-        const Color dim = rgb(140, 147, 155);
-        const int visible = 5;
-        const int rows = fnOption_ < 0 ? 0 : std::min(visible, fnOptionCount(row));
-        const int height = 87 + rows * 37;
-        const int x = 107, y = 440 - height, width = PANEL_W - 2 * x;
-        const bool fonts = g.hasFonts();
-        const char *title = row.label;
+        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
+        refreshFnRail(*ctx.model, fnItem_);
+        const bool enabled = !fnGroupDisabled(row, fnRailState_.group) && fnOption_ >= 0;
+        ctx.current = fnRailState_.current;
+        LeftRail rail = LeftRail();
+        rail.title = row.label;
         if (!fonts) {
             for (int i = 0; i < FN_COUNT; ++i)
-                if (!strcmp(kFnCells[i].key, row.key)) { title = kFnCells[i].fallback; break; }
-            if (row.group == 20) title = "Exposure Compensation";
-            if (row.group == 25) title = "Creative Style";
+                if (!strcmp(kFnCells[i].key, row.key)) { rail.title = kFnCells[i].fallback; break; }
+            if (row.group == 20) rail.title = "Exposure Compensation";
+            if (row.group == 187) rail.title = "Focus Area";
         }
-        c.fillRect(x, y, width, height, panel);
-        c.rectOutline(x, y, width, height, rgb(74, 87, 98));
-        g.text(c, GF_UI_24, x + 15, y + 34, title, accent, false);
-        if (fnOption_ >= 0) {
-            const int count = fnOptionCount(row);
-            int start = fnOption_;
-            int earlier = 0, later = 0;
-            for (int i = fnOption_ + 1; i < count && later < visible / 2; ++i)
-                if (fnOptionAvail(m, fnItem_, i) != AV_HIDDEN) ++later;
-            for (int i = fnOption_ - 1; i >= 0 && earlier < visible - 1 - later; --i) {
-                if (fnOptionAvail(m, fnItem_, i) == AV_HIDDEN) continue;
-                ++earlier;
-                start = i;
-            }
-            for (int i = start, line = 0; i < count && line < visible; ++i) {
-                const int avail = fnOptionAvail(m, fnItem_, i);
-                if (avail == AV_HIDDEN) continue;
-                const int cy = y + 48 + line++ * 37;
-                const bool active = i == fnOption_;
-                const Color color = fnDisabled(avail) ? dim : active ? accent : kWhite;
-                c.fillRect(x + 15, cy, width - 30, 34, tile);
-                if (active) c.rectOutline(x + 15, cy, width - 30, 34, accent);
-                char value[96];
-                if (row.group == 25 || i == row.nOpts)
-                    snprintf(value, sizeof value, "%s", fonts ? fnOptionLabel(row, i) : "Open details");
-                else fnValueText(row, i, fonts, false, value, sizeof value);
-                g.text(c, GF_UI_19, x + 27, cy + 24, value, color, false);
-            }
+        const bool details = fnOption_ >= 0 && fnNeedsDetails(row, fnOption_);
+        rail.footer = details ? (fonts ? "OK 세부 설정   MENU 뒤로" : "OK Details   MENU Back")
+                              : (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
+        if (fnApplyUnconfirmed_)
+            rail.status = fonts ? "설정 결과 확인 실패" : "Setting could not be confirmed";
+        else if (fnError_)
+            rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
+        rail.rowAt = fnRailRow;
+        rail.context = &ctx;
+        rail.columnCount = row.group == 7 ? 2 : 1;
+        rail.activeColumn = rail.columnCount == 2 ? fnColumn_ : 0;
+        if (rail.columnCount == 2) {
+            rail.footer = fonts ? "좌우 열 이동   휠 선택   OK 적용   MENU 뒤로"
+                                : "Left/Right Column   Wheel   OK Apply   MENU Back";
+            const int family = fnDriveFamily(fnOption_);
+            const int count = std::max(0, std::min(kFnDriveFamilies[family].count,
+                                                   row.nOpts - kFnDriveFamilies[family].first));
+            LeftRailColumn modes = { fonts ? "촬영 방식" : "Drive Mode", 188, kFnDriveFamilyCount, family, enabled };
+            LeftRailColumn variants = { fonts ? "옵션" : "Options", 206, count,
+                                        fnDriveVariant(family, fnOption_), enabled && count > 1 };
+            rail.columns[0] = modes;
+            rail.columns[1] = variants;
+        } else {
+            LeftRailColumn choices = { 0, 0, fnOptionCount(row), fnOption_, enabled };
+            rail.columns[0] = choices;
         }
-        const char *hint = fonts ? "휠 값 선택   OK 적용   MENU 뒤로" : "Wheel Select   OK Apply   MENU Back";
-        if (fnError_)
-            hint = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in the current mode";
-        g.text(c, GF_UI_19, x + 15, y + height - 13, hint, fnError_ ? accent : dim, false);
+        return rail;
+    }
+
+    void drawFnPicker(Canvas &c, const Gfx &g, CameraModel &m) {
+        FnRailContext context = { this, &m, &g, {}, 0 };
+        const LeftRail rail = makeFnRail(context);
+        drawLeftRail(c, g, rail);
     }
 
     void qbAdjust(CameraModel &m, int dir) {
@@ -1036,10 +1247,11 @@ public:
         }
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
-        if (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO) drawTop(c, g, s, now);
-        if (disp_ != DISP_NO_INFO || s.monitorDisplayMask) drawBottom(c, g, s, app);
-        drawZoom(c, g, s, now);
-        if (disp_ == DISP_GRAPHIC) {
+        const bool leftPicker = fnItem_ >= 0 || modal_ == MOD_DRIVE;
+        if (!leftPicker && (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO)) drawTop(c, g, s, now);
+        if (!leftPicker && (disp_ != DISP_NO_INFO || s.monitorDisplayMask)) drawBottom(c, g, s, app);
+        if (!leftPicker) drawZoom(c, g, s, now);
+        if (!leftPicker && disp_ == DISP_GRAPHIC) {
             if (s.monitorDisplayMask && s.modeMark != MODE_MARK_PANORAMA) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
             if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE &&
@@ -1047,8 +1259,8 @@ public:
                 g.text(c, GF_UI_24, 345, 262, "촬영 모드 전환", kWhite);
         }
         if (s.modeMark == MODE_MARK_PANORAMA && s.panoDir >= 0) drawPanoramaGuide(c, g, s);
-        if (disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s, app, now);
-        if (disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
+        if (!leftPicker && disp_ == DISP_ALL_INFO) drawDisplayDetails(c, g, s, app, now);
+        if (!leftPicker && disp_ == DISP_HISTOGRAM) drawHistogram(c, app, now);
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
         drawCautions(c, g, s, now);
@@ -1061,7 +1273,7 @@ public:
         if (fnItem_ >= 0) drawFnPicker(c, g, app.model());
         else if (fnOpen_ && modal_ == MOD_NONE) drawFnGrid(c, g, app.model());
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
-        if (modal_ != MOD_NONE) drawModal(c, g, s); // mode / drive picker card
+        if (modal_ != MOD_NONE) drawModal(c, g, app.model());
         drawOffRefused(c, g, s);
     }
 
@@ -1375,9 +1587,9 @@ private:
         g.text(c, hf, (PANEL_W - hw) / 2, PANEL_H - 8, hint, kHint);
     }
 
-    void drawModal(Canvas &c, const Gfx &g, const CameraState &s) {
-        if (modal_ == MOD_MODE) drawModeGrid(c, g, s);
-        else                    drawDrivePicker(c, g, s);
+    void drawModal(Canvas &c, const Gfx &g, CameraModel &m) {
+        if (modal_ == MOD_MODE) drawModeGrid(c, g, m.state());
+        else drawDrivePicker(c, g, m);
     }
 
     // OptionPicker.openGridScreen: a full-screen black grid of GRID_COLS icon+name cells. The whole
@@ -1451,89 +1663,81 @@ private:
         g.text(c, GF_UI_24, PANEL_W - 30 - gw, PANEL_H - 16, gd, kHint, false);
     }
 
-    // DrivePicker: centred dark card with two columns -- drive mode (with icons) + self-timer. The active
-    // column's selection is Sony accent, the inactive column's is a dim accent; bracket greys the timer
-    // column. Opaque card only (no full-screen scrim) to stay cheap on the a5000 CPU.
-    void drawDrivePicker(Canvas &c, const Gfx &g, const CameraState &s) {
-        const Color kCard  = { 0x20, 0x22, 0x26, 255 };
-        const Color kLine  = { 0x44, 0x47, 0x4c, 255 };
-        const Color kSel   = { 0xd3, 0x41, 0x00, 255 };
-        const Color kSelDim= { 0x5a, 0x33, 0x20, 255 };
-        const Color kDim   = { 0xb9, 0xbc, 0xc0, 255 };
-        const Color kHead  = { 0x8a, 0x8d, 0x92, 255 };
-        const Color kGrey  = { 0x5a, 0x5d, 0x62, 255 };
-        const Color kHint  = { 0xb9, 0xbc, 0xc0, 255 };
-        (void)s;
-        const char *title = "드라이브 모드";
-        const char *driveHead = "드라이브";
-        const char *timerHead = "셀프타이머";
-        const char *timerUnavailable = "셀프타이머 (사용 불가)";
-        const char *hint = "◀▶ 열   ▲▼ 선택   ● 확인   MENU 취소";
-        const int pad = 20, gapW = 17, screenMargin = 8;
-        const int titleH = 40, headH = 30, rowH = 42, rowInset = 6, hintH = 34;
-        const int timerTextInset = rowInset + 4;
+    struct DriveRailContext {
+        ShootingScreen *screen;
+        CameraModel *model;
+        const Gfx *gfx;
+        int item;
+    };
 
-        int iconWidth[kDriveOrderN] = {}, iconHeight[kDriveOrderN] = {};
-        int iconSlotW = 0, driveLabelW = 0;
-        for (int i = 0; i < kDriveOrderN; i++) {
-            int v = kDriveOrder[i];
-            g.iconSize(driveIcon(v, 0), &iconWidth[i], &iconHeight[i]);
-            iconSlotW = std::max(iconSlotW, iconWidth[i]);
-            driveLabelW = std::max(driveLabelW, g.textWidth(GF_UI_26, driveLabelKo(v)));
-        }
-        const int driveTextInset = rowInset + (iconSlotW ? iconSlotW + 12 : 4);
-        const int driveW = std::max(210, std::max(g.textWidth(GF_UI_20, driveHead) + 2 * rowInset,
-                                                driveTextInset + driveLabelW + rowInset));
-        // Reserve room for both timer headings so the panel stays still when you select a bracket.
-        int rcolW = std::max(g.textWidth(GF_UI_20, timerHead), g.textWidth(GF_UI_20, timerUnavailable)) + 2 * rowInset;
-        for (int i = 0; i < kTimerOrderN; i++) {
-            const int labelW = g.textWidth(GF_UI_26, timerLabelKo(kTimerOrder[i]));
-            rcolW = std::max(rcolW, timerTextInset + labelW + rowInset);
-        }
-        const int lcolW = std::min(driveW, PANEL_W - 2 * (screenMargin + pad) - gapW - rcolW);
-        const int hintW = g.textWidth(GF_UI_20, hint);
-        const int cardW = 2 * pad + std::max(lcolW + gapW + rcolW, std::max(g.textWidth(GF_UI_27, title), hintW));
-        const int bodyRows = kDriveOrderN < kTimerOrderN ? kTimerOrderN : kDriveOrderN;
-        const int cardH = pad + titleH + headH + bodyRows * rowH + hintH + pad;
-        int x0 = (PANEL_W - cardW) / 2, y0 = (PANEL_H - cardH) / 2;
-        bool bracket = bracketSel();
+    static int driveOptionFor(const MenuItem &row, int raw) {
+        for (int i = 0; i < row.nOpts; ++i)
+            if (row.opts[i].eng == raw) return i;
+        return -1;
+    }
 
-        c.fillRect(x0, y0, cardW, cardH, kCard);
-        c.rectOutline(x0, y0, cardW, cardH, kLine);
-        g.text(c, GF_UI_27, x0 + pad, y0 + pad + 24, title, kWhite);
-        int colsY = y0 + pad + titleH;
-        int lx = x0 + pad, rx = lx + lcolW + gapW;
-        // column heads
-        g.text(c, GF_UI_20, lx + rowInset, colsY + 18, driveHead, dCol_ == 0 ? kWhite : kHead, false);
-        g.text(c, GF_UI_20, rx + rowInset, colsY + 18, bracket ? timerUnavailable : timerHead,
-               bracket ? kGrey : (dCol_ == 1 ? kWhite : kHead), false);
-        // vertical rule between columns
-        c.fillRect(lx + lcolW + gapW / 2, colsY, 1, headH + bodyRows * rowH, kLine);
-        int rowsY = colsY + headH;
+    static LeftRailRow driveRailRow(const void *data, int column, int index) {
+        const DriveRailContext &ctx = *static_cast<const DriveRailContext *>(data);
+        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
+        const int item = ctx.item;
+        const bool groupEnabled = item >= 0 && ctx.screen->fnRailState_.group == AV_OK;
+        static const int modes[] = { 0, 1, 4, 13 };
+        static const int timers[] = { -1, 6, 5 };
+        const int raw = column == 0 ? modes[index] : timers[index];
+        bool enabled = groupEnabled;
+        if (raw >= 0 && enabled) {
+            const int option = driveOptionFor(kMenuItems[item], raw);
+            enabled = option >= 0 && ctx.screen->railOptionAvail(*ctx.model, item, option) == AV_OK;
+        }
+        int drive = 0, timer = 0;
+        ctx.model->state().get(SET_DRIVE, &drive);
+        ctx.model->state().get(SET_SELF_TIMER, &timer);
+        if (column == 0) {
+            static const char *const fallback[] = { "Single", "Continuous", "Speed Priority", "Bracket" };
+            const int mode = kDriveOrder[index];
+            const int icon = driveIcon(mode, 0);
+            const char *label = fonts ? driveLabelKo(mode) : fallback[index];
+            LeftRailRow result = { label, icon, enabled, mode == drive, true, false };
+            return result;
+        }
+        static const char *const fallback[] = { "Off", "2 s", "10 s" };
+        const int seconds = kTimerOrder[index];
+        const char *label = fonts ? timerLabelKo(seconds) : fallback[index];
+        LeftRailRow result = { label, -1, enabled && !ctx.screen->bracketSel(),
+                               seconds == timer && !ctx.screen->bracketSel(), true, false };
+        return result;
+    }
 
-        // left column: drive modes with icons
-        for (int i = 0; i < kDriveOrderN; i++) {
-            int v = kDriveOrder[i];
-            bool sel = i == dSel_;
-            int y = rowsY + i * rowH;
-            if (sel) c.fillRect(lx, y + 3, lcolW, rowH - 6, dCol_ == 0 ? kSel : kSelDim);
-            if (iconWidth[i]) {
-                g.icon(c, driveIcon(v, 0), lx + rowInset + 2 + (iconSlotW - iconWidth[i]) / 2,
-                       y + (rowH - iconHeight[i]) / 2);
-            }
-            char label[48];
-            fitPx(g, GF_UI_26, driveLabelKo(v), lcolW - driveTextInset - rowInset, label, sizeof label);
-            g.text(c, GF_UI_26, lx + driveTextInset, y + rowH / 2 + 9, label, sel ? kWhite : kDim, false);
-        }
-        // right column: self-timer
-        for (int i = 0; i < kTimerOrderN; i++) {
-            int v = kTimerOrder[i];
-            bool sel = i == tSel_ && !bracket;
-            int y = rowsY + i * rowH;
-            if (sel) c.fillRect(rx, y + 3, rcolW, rowH - 6, dCol_ == 1 ? kSel : kSelDim);
-            g.text(c, GF_UI_26, rx + timerTextInset, y + rowH / 2 + 9, timerLabelKo(v), bracket ? kGrey : (sel ? kWhite : kDim), false);
-        }
-        g.text(c, GF_UI_20, x0 + cardW - pad - hintW, y0 + cardH - 14, hint, kHint, false);
+    LeftRail makeDriveRail(const DriveRailContext &ctx) {
+        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
+        const bool bracket = bracketSel();
+        LeftRail rail = LeftRail();
+        rail.title = fonts ? "드라이브 모드" : "Drive Mode";
+        rail.footer = fonts ? "◀▶ 열   ▲▼ 선택   OK 확인   MENU 취소" : "Left/Right Column   OK   MENU Back";
+        if (driveError_)
+            rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
+        const int item = ctx.item;
+        if (item >= 0) refreshFnRail(*ctx.model, item);
+        const bool enabled = item >= 0 && !fnGroupDisabled(kMenuItems[item], fnRailState_.group);
+        if (!enabled)
+            rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
+        const char *timer = fonts ? (bracket ? "셀프타이머 (사용 불가)" : "셀프타이머")
+                                  : (bracket ? "Self-timer (Unavailable)" : "Self-timer");
+        LeftRailColumn drive = { fonts ? "드라이브" : "Drive", 182, kDriveOrderN, dSel_, enabled };
+        LeftRailColumn delay = { timer, 226, kTimerOrderN, tSel_, enabled && !bracket };
+        rail.columns[0] = drive;
+        rail.columns[1] = delay;
+        rail.columnCount = 2;
+        rail.activeColumn = dCol_;
+        rail.rowAt = driveRailRow;
+        rail.context = &ctx;
+        return rail;
+    }
+
+    void drawDrivePicker(Canvas &c, const Gfx &g, CameraModel &m) {
+        DriveRailContext context = { this, &m, &g, menuItemIndex("drive") };
+        const LeftRail rail = makeDriveRail(context);
+        drawLeftRail(c, g, rail);
     }
 
     void drawTop(Canvas &c, const Gfx &g, const CameraState &s, long now) {
@@ -2247,19 +2451,31 @@ private:
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot
     bool fnOpen_;
-    int fnSel_, fnItem_, fnOption_;
-    bool fnError_;
+    int fnSel_, fnItem_, fnOption_, fnColumn_;
+    bool fnError_, fnApplyUnconfirmed_;
     long fnStamp_;
     int fnValues_[FN_COUNT], fnAvail_[FN_COUNT];
+    FnRailState fnRailState_;
+    bool pickerFromMenu_;
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
     bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu
     int    modalSel_;   // mode grid: selected index into kModeOrder
-    int    dSel_, tSel_, dCol_;   // drive picker: drive row, timer row, active column (0=drive,1=timer)
+    int    dSel_, tSel_, dCol_;
+    bool   driveError_;   // drive picker: drive row, timer row, active column (0=drive,1=timer)
 };
 
 } // namespace
 
 Screen *createShootingScreen() { return new ShootingScreen(); }
+
+Screen *createShootingSettingPicker(App &app, int item) {
+    if (item < 0 || item >= MENU_ITEMS) return 0;
+    const int group = kMenuItems[item].group;
+    if (group != 7 && group != 187) return 0;
+    ShootingScreen *screen = new ShootingScreen();
+    screen->openMenuPicker(app, item);
+    return screen;
+}
 
 const char *shootModeLabel(const CameraState &s) {
     int v = 0;

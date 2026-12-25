@@ -46,7 +46,7 @@ int CtlServer::service(InputEvent *out, int max) {
     int n = 0;
 
     if (nt >= 2 && strcmp(cmd, "key") == 0 && max > 0) {
-        out[0].kind = uicore::EV_KEY;
+        out[0].kind = uicore::EV_KEY_ONESHOT;
         out[0].raw = (int)strtol(a1, 0, 0);
         out[0].value = (nt >= 3) ? (int)strtol(a2, 0, 0) : 1;
         out[0].arg[0] = 0;
