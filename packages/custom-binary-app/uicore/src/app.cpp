@@ -73,6 +73,7 @@ void App::dispatch(Action a, int value, int raw) {
     if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
         while (nScreens_ > 1) delete screens_[--nScreens_];
         modeGrid_ = false;
+        if (nScreens_) screens_[0]->onAction(a, value, *this);
     } else if (a != ACT_NONE && nScreens_ > 0) {
         screens_[nScreens_ - 1]->onAction(a, value, *this);
     }
@@ -82,6 +83,8 @@ void App::dispatch(Action a, int value, int raw) {
     }
     if (nScreens_ != sc0) logf("dispatch: %s v=%d -> screens %d->%d stock=%d", action_name(a), value, sc0, nScreens_, stockShooting_ ? 1 : 0);
     updateStockShooting();      // a push/pop may have crossed the shooting-root boundary
+    if (plat_.coverLiveView && (sc0 <= 1) != (nScreens_ <= 1))
+        plat_.coverLiveView(nScreens_ <= 1);
 }
 
 // route-b stock-shooting passthrough: when only the shooting root is on the stack we hand

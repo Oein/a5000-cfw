@@ -304,6 +304,13 @@ public:
     }
 
     void onAction(Action a, int value, App &app) {
+        if (a == ACT_RETURN_TO_SHOOTING) {
+            fnOpen_ = qbOpen_ = false;
+            fnOption_ = -1;
+            modal_ = MOD_NONE;
+            gridFromMenu_ = false;
+            return;
+        }
         CameraModel &m = app.model();
         long now = app.nowMs();
         takeModeGrid(app);

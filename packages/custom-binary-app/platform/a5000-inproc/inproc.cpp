@@ -50,7 +50,7 @@ void                   stockShooting_end();                   // route-b: re-eng
 void                   setOurScreenOpen(bool open);           // display_rigel.cpp: read by the capture hold
 bool                   stockOwnsScreen();
 uicore::Input         *createCreateEventInput(Engine *eng);   // §21 engine-input hook
-uicore::CameraControl *createInprocCamera(Engine *eng);
+uicore::CameraControl *createInprocCamera(Engine *eng, bool replacement);
 void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng);   // no-op unless A5K_DEBUG
 void                   stopDebugChannel();
 uicore::Media         *createInprocMedia();                   // M3 playback: DCF card gallery (READ-ONLY)
@@ -219,7 +219,8 @@ void *worker(void *) {
     a5kinproc::startResyncWatcher(&eng, uicore::logf);
     char comm[32];
     comm_of_self(comm, sizeof comm);
-    if (strcmp(comm, "engine_host") == 0)
+    const bool replacement = strcmp(comm, "engine_host") == 0;
+    if (replacement)
         a5kinproc::repairReplacementClockZone(&eng, uicore::logf);
 
     // RE probe (file-gated; writes persistent /setting/rprobe.log). Read-only dump
@@ -328,7 +329,7 @@ void *worker(void *) {
         uicore::logf("inproc: display backend = %s", plat.display->name());
     }
     plat.input   = a5kinproc::createCreateEventInput(&eng);   // live keys via createEvent hook
-    plat.camera  = a5kinproc::createInprocCamera(&eng);
+    plat.camera  = a5kinproc::createInprocCamera(&eng, replacement);
     plat.media   = a5kinproc::createInprocMedia();            // M3 playback gallery (DCF card, READ-ONLY)
 
     // Optional apply-path self-test (A5K_UI_APPLYTEST=1): drives the generic applySetting() path

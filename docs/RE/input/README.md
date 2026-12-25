@@ -1,5 +1,7 @@
 # input — Key, Dial, and ABT Input RE
 
+The [capture-hold key replay](<0004. first-menu-leak-heartbeat-and-key-pairing.md#9-capture-hold-key-replay>) confirms three custom MENU dispatches. Visible return timing remains open.
+
 The [custom Fn panel](<0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) covers the twelve factory entries and wraps the custom shooting controls.
 
 The stock native UI receives keys and dial events through the firmware input queues and the view event filter. Android apps receive the separate virtual evdev output (`/dev/input/event0`), where foreground key ownership depends on ABT.

@@ -529,7 +529,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng) : eng_(eng), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
+    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -540,6 +540,7 @@ public:
     int systemAction(int kind, const char *arg) { return a5kinproc::runSystemAction(eng_, kind, arg); }
 
     bool firmwareVersion(int &major, int &minor) {
+        if (!replacement_) return false;
         // The native version query reads the same two packed-BCD bytes (boot/0034).
         int fd = open("/setting/updater/dat4", O_RDONLY);
         if (fd < 0) return false;
@@ -1730,6 +1731,7 @@ private:
         if (id > SET_NONE && id < SET_COUNT) { s->has[id] = true; s->v[id] = v; }
     }
     a5kinproc::Engine *eng_;
+    const bool replacement_;
     bool connected_;
     unsigned reads_;
     AfInfo af_;                                  // readAfFrames: last state, frames and read times
@@ -1913,7 +1915,7 @@ void runFocusTest(CameraControl *cam, Engine *eng) {
 
 // The image-aspect self-test (§18) is driven directly through the Engine from
 // inproc.cpp, so the adapter only needs the factory here.
-uicore::CameraControl *createInprocCamera(Engine *eng) { return new InprocCamera(eng); }
+uicore::CameraControl *createInprocCamera(Engine *eng, bool replacement) { return new InprocCamera(eng, replacement); }
 #ifdef A5K_DEBUG
 SdcomClient *debugSdcom(uicore::CameraControl *cam) { return cam ? static_cast<InprocCamera *>(cam)->debugSdcom() : 0; }
 #endif

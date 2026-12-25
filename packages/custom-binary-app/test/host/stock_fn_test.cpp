@@ -12,6 +12,8 @@
 using namespace uicore;
 
 static int failures = 0;
+static bool shootingVisible = true;
+static void coverLiveView(bool shooting) { shootingVisible = shooting; }
 static void check(const char *name, bool ok) { printf("%s %s\n", ok ? "PASS" : "FAIL", name); failures += !ok; }
 
 static void put(CameraState &s, int id, int v) { s.v[id] = v; s.has[id] = true; }
@@ -50,6 +52,7 @@ int main() {
     Platform plat = Platform();
     plat.camera = &cam;
     plat.clock = &clk;
+    plat.coverLiveView = coverLiveView;
     Options opt = Options();
     App app;
     if (!app.init(opt, plat)) { printf("FAIL init\n"); return 1; }
@@ -82,6 +85,9 @@ int main() {
     s->onAction(ACT_FN, 1, app);
     check("Fn closes the panel", s->acceptsNativeShootingKeys());
     shootKeymap().set(SK_UP, SF_STOCK_FN);
+    s->onAction(ACT_NAV_UP, 1, app);
+    s->onAction(ACT_RETURN_TO_SHOOTING, 1, app);
+    check("half-press return closes the Fn overlay", s->acceptsNativeShootingKeys());
 
     // A native details screen can still change settings while the model reads on its idle period.
     for (int i = 0; i < 3; i++) { clk.t += 66; m.tick(); }
@@ -99,6 +105,11 @@ int main() {
     check("the HUD model has the stock grid's ISO and WB", iso == 500 && wb == 4);
     clk.t += 66; m.tick();
     check("one read per return (no read storm)", cam.reads == readsBefore + 1);
+
+    app.injectAction(ACT_MENU, 1);
+    check("opening a menu publishes panel ownership on dispatch", !shootingVisible);
+    app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
+    check("returning to shooting publishes ownership on dispatch", shootingVisible);
 
     delete s;
     return failures != 0;
