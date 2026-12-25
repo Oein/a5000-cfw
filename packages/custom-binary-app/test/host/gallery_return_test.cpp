@@ -108,6 +108,30 @@ static void settle(Screen *s, Canvas &canvas, App &app) {
     if (!frames) check("finite gallery refresh", false);
 }
 
+static void checkPendingGrid(const Options &options) {
+    TestMedia media;
+    media.paused = media.prefetch = true;
+    Platform plat = Platform();
+    plat.media = &media;
+    App app;
+    app.init(options, plat);
+    Canvas canvas;
+    canvas.clear(rgba(100, 150, 200, 255));
+    Screen *s = createPlaybackScreen();
+    s->draw(canvas, app);
+    const u8 *p = canvas.pixels();
+    const u8 gray[] = {0x1a, 0x1a, 0x1a, 255};
+    const u8 black[] = {0, 0, 0, 255};
+    check("a partially populated grid paints only its five placeholders",
+          s->wantsFrame() && media.requests == 1 &&
+          !memcmp(p + (70 * PANEL_W + 80) * 4, gray, 4) &&
+          !memcmp(p + (200 * PANEL_W + 80) * 4, gray, 4) &&
+          !memcmp(p + (200 * PANEL_W + 240) * 4, black, 4) &&
+          !memcmp(p + (350 * PANEL_W + 80) * 4, black, 4) &&
+          !memcmp(p + (169 * PANEL_W + 240) * 4, black, 4));
+    delete s;
+}
+
 static void checkPans(int width, int height, const char *name, const Options &options) {
     TestMedia media;
     media.still = true;
@@ -332,6 +356,7 @@ int main(int argc, char **argv) {
           media.held == 6 && media.peakBytes == (5 * 192 * 144 + media.imageWidth * media.imageHeight) * 4);
     app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
     check("returning from a large thumbnail page releases all pixel allocations", media.bytesHeld == 0);
+    checkPendingGrid(options);
     checkPans(270, 480, "portrait pans match full rendering after diagonal moves and edge clamps", options);
     checkPans(800, 450, "landscape pans match full rendering through every zoom level", options);
     checkPans(800, 120, "panorama-shaped still pans match full rendering with bars outside the image", options);

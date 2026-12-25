@@ -28,7 +28,6 @@ namespace uicore {
 namespace {
 
 const Color kBlack  = { 0, 0, 0, 255 };
-const Color kPlace  = { 0x1a, 0x1a, 0x1a, 255 };        // empty thumb cell (Track A 0xff1a1a1a)
 const Color kFrame  = { 0xff, 0xb0, 0x00, 255 };        // selection frame (Track A 0xffffb000)
 const Color kWhite  = { 255, 255, 255, 255 };
 const Color kHint   = { 0xbf, 0xc2, 0xc6, 255 };        // Track A hint 0xffbfc2c6
@@ -221,6 +220,45 @@ void blitCover(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im) 
     }
 }
 
+void repeatRows(u8 *out, const u32 *line, int count) {
+    const int stride = PANEL_W * 4;
+    if (count <= 0) return;
+    memcpy(out, line, stride);
+    for (int ready = 1; ready < count;) {
+        const int next = ready < count - ready ? ready : count - ready;
+        memcpy(out + ready * stride, out, next * stride);
+        ready += next;
+    }
+}
+
+void drawGridBackground(Canvas &c, int cells) {
+    const u32 black = rgbaOrder(0xff000000);
+    const u32 empty = rgbaOrder(0xff1a1a1a);
+    u32 blackLine[PANEL_W], cellLine[PANEL_W];
+    for (int x = 0; x < PANEL_W; ++x) blackLine[x] = black;
+    u8 *pixels = c.pixels();
+    const int stride = PANEL_W * 4;
+    repeatRows(pixels, blackLine, TOP_H + 2);
+    repeatRows(pixels + (GRID_Y + ROWS * CELL_H - 2) * stride, blackLine,
+               PANEL_H - GRID_Y - ROWS * CELL_H + 2);
+    int previous = 0;
+    for (int row = 0; row < ROWS; ++row) {
+        u8 *body = pixels + (GRID_Y + row * CELL_H + 2) * stride;
+        const int occupied = cells > COLS ? COLS : cells;
+        if (occupied > 0 && occupied != previous) {
+            memcpy(cellLine, blackLine, stride);
+            for (int i = 0; i < occupied; ++i)
+                for (int x = i * CELL_W + 2; x < (i + 1) * CELL_W - 2; ++x) cellLine[x] = empty;
+        }
+        repeatRows(body, occupied > 0 ? cellLine : blackLine, CELL_H - 4);
+        if (row + 1 < ROWS) repeatRows(body + (CELL_H - 4) * stride, blackLine, 4);
+        cells -= occupied;
+        previous = occupied;
+        beat();
+    }
+    c.markDirty(0, 0, PANEL_W, PANEL_H);
+}
+
 void frame(Canvas &c, int x, int y, int w, int h, int t, Color col) {
     for (int i = 0; i < t; i++) c.rectOutline(x + i, y + i, w - 2 * i, h - 2 * i, col);
 }
@@ -357,15 +395,15 @@ public:
         if (grid_) {
             drawnPi_ = -1;
             if (zoomPi_ != pidx(n)) releaseZoomSource();
+            const int remaining = n - page() * PER_PAGE;
+            const int cells = remaining < PER_PAGE ? remaining : PER_PAGE;
             if (redrawGrid) {
-                c.clear(kBlack);
+                drawGridBackground(c, cells);
                 gridThumbs_ = 0;
             }
             int loads = LOADS_PER_FRAME;
             drawGrid(c, g, m, n, &loads, redrawGrid);
             if (!previewPending_) {
-                const int remaining = n - page() * PER_PAGE;
-                const int cells = remaining < PER_PAGE ? remaining : PER_PAGE;
                 previewPending_ = gridThumbs_ != ((1u << cells) - 1);
                 if (!previewPending_ && !modal_ && m->canPrefetch()) {
                     // Exactly one source. Selection changes supersede this job, and
@@ -388,7 +426,7 @@ public:
                 }
             }
             if (redrawGrid || gridSelection_ != sel_) {
-                c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
+                if (!redrawGrid) c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
                 drawBarText(c, g, m, n, true, redrawGrid);
             }
             gridCount_ = modal_ || flashing ? -1 : n;
@@ -679,7 +717,7 @@ private:
                     *loads = 0;
                     previewPending_ = true;
                 } else if (im || tryLoad) gridThumbs_ |= bit;
-                if (!full && !im && !focusChanged) continue;
+                if (!im && !focusChanged && !(full && isSel)) continue;
                 const int x = (k % COLS) * CELL_W + 2, y = GRID_Y + (k / COLS) * CELL_H + 2;
                 const int w = CELL_W - 4, h = CELL_H - 4;
                 if (im) {
@@ -689,7 +727,7 @@ private:
                         if (e.movie) playTriangle(c, x + 18, y + h - 20, 12, kWhite);
                         if (e.prot) g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, "잠김") - 4, y + h - 6, "잠김", kFrame, true);
                     }
-                } else if (full) c.fillRect(x, y, w, h, kPlace);
+                }
                 if (isSel) {
                     rim(c, x, y, true);
                     frame(c, x - 2, y - 2, w + 4, h + 4, 3, kFrame);
