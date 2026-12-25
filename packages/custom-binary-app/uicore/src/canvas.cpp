@@ -50,12 +50,16 @@ void Canvas::scrollRect(Rect region, int dx, int dy) {
 }
 
 void Canvas::clear(Color c) {
-    // one 32-bit store per pixel (the byte loop was 4 stores + index math per pixel: a full-panel clear
-    // per frame was a large part of a shooting-screen draw on the emulator, input/0004)
-    u8 b[4] = { c.r, c.g, c.b, c.a };
-    unsigned w; memcpy(&w, b, 4);
-    unsigned *p = (unsigned *)px_;
-    for (int i = 0; i < PANEL_W * PANEL_H; i++) p[i] = w;
+    // Build one RGBA row, then use aligned bulk copies for the panel.
+    const u8 bytes[] = { c.r, c.g, c.b, c.a };
+    u32 pixel;
+    memcpy(&pixel, bytes, sizeof pixel);
+    u32 row[PANEL_W] __attribute__((aligned(8)));
+    for (int x = 0; x < PANEL_W; x++) row[x] = pixel;
+    for (int y = 0; y < PANEL_H; y++) {
+        memcpy(px_ + y * sizeof row, row, sizeof row);
+        if ((y & 63) == 63) beat();
+    }
     markDirty(0, 0, PANEL_W, PANEL_H);
     beat();
 }
