@@ -8508,3 +8508,11 @@ probe indication across the OFF request. The old single snapshot
 refused OFF. The revised owner admitted the same workflow after
 the probe ended and reached native NOHOT suspend and cold boot,
 with byte-identical NAND.
+
+#### 7.49.179 — Start from the card's own files
+
+`A5K/REPLACE.SH` replaces the UART stager and the fixture addresses for a card built with
+`--replacement`: it resolves both extents on the card in the slot, enrolls a blank FAT32 or exFAT
+card before the engine starts, and brings up the guard, the watcher and the UI. Reaching the bare
+guest and copying two seed files to tmpfs remain a separate precondition. QEMU only. Order, limits
+and results are in [CARD_START.md](CARD_START.md).

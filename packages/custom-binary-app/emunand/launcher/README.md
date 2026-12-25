@@ -179,6 +179,14 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
 | `LAUNCH.SH` | the launcher |
 | `LAUNCH.LOG` | appended by the launcher; rotated to `LAUNCH.OLD` above 64 KiB |
 
+### Optional: im.elf-free start (`--replacement`)
+
+`mkcard.py --replacement` and `mkpayload_dir.py --replacement` add `REPLACE.SH`, `A5KBOOT`,
+`ENGHOST`, `REPLACE.LOG` and `REPLACE.MD5`. Without the option the payload is unchanged, and
+`LAUNCH.SH` never uses these files. `REPLACE.SH` starts the im.elf-free firmware from the card on
+a guest where `im.elf` is not running; it refuses otherwise. **QEMU only so far, never run on a
+camera.** Order, limits and tests: `packages/custom-firmware/docs/CARD_START.md`.
+
 ## What the launcher does
 
 0. Exits 0 at once if another instance holds the lock `/android/a5k/launch.lock`. If
