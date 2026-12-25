@@ -11,13 +11,19 @@ using uicore::u8;
 using uicore::u16;
 using uicore::u32;
 
-static inline u16 packPixel(const u8 *rgba) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline u32 pairedNibbles(const u8 *rgba) {
     // Join the R/G and B/A nibbles with a shift that operates on both pairs.
     u32 pixel;
     memcpy(&pixel, rgba, sizeof pixel);
     pixel &= 0xf0f0f0f0u;
-    const u32 pairs = (pixel | (pixel >> 12)) & 0x00ff00ffu;
+    return pixel | (pixel >> 12);
+}
+#endif
+
+static inline u16 packPixel(const u8 *rgba) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const u32 pairs = pairedNibbles(rgba) & 0x00ff00ffu;
     return (u16)((pairs << 8) | (pairs >> 16));
 #else
     return (u16)(((rgba[0] & 0xf0u) << 8) | ((rgba[1] & 0xf0u) << 4) |
@@ -37,6 +43,35 @@ static inline void packSpan(u16 *packed, const u8 *src, int left, int end) {
 #else
     for (int x = left; x < end; x++) packed[x] = packPixel(src + x * 4);
 #endif
+}
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+static inline u32 packPairForCompare(const u8 *src) {
+    const u32 a = pairedNibbles(src);
+    const u32 b = pairedNibbles(src + 4);
+    return ((a >> 16) & 0xffu) | ((a & 0xffu) << 8) |
+           (b & 0x00ff0000u) | (b << 24);
+}
+#endif
+
+// Compare the scanout pixels directly when a sweep reaches a row whose
+// writes were not reported. An equal row needs no scratch conversion.
+static inline bool matchesPackedSpan(const u16 *shadow, const u8 *src, int left, int end) {
+    int x = left;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    for (; x + 3 < end; x += 4) {
+        u32 old0, old1;
+        memcpy(&old0, shadow + x, sizeof old0);
+        memcpy(&old1, shadow + x + 2, sizeof old1);
+        const u32 pair0 = packPairForCompare(src + x * 4);
+        const u32 pair1 = packPairForCompare(src + (x + 2) * 4);
+        if ((old0 ^ pair0) | (old1 ^ pair1)) return false;
+    }
+#endif
+    for (; x < end; ++x) {
+        if (shadow[x] != packPixel(src + x * 4)) return false;
+    }
+    return true;
 }
 
 static inline int copySpan(u16 *dst, u16 *shadow, const u16 *packed, int left, int end) {

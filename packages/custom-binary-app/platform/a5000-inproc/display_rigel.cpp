@@ -1087,7 +1087,8 @@ public:
         for (int row = 0; row < H; row++) {
             if ((row & 63) == 63) uicore::beat();   // worker liveness inside a long present (input/0004)
             const int y = dy > 0 ? H - 1 - row : row;
-            const u32 blocks = sweep ? Canvas::allDirtyBlocks() : c.rowDirtyBlocks(y);
+            const u32 dirty = c.rowDirtyBlocks(y);
+            const u32 blocks = sweep ? Canvas::allDirtyBlocks() : dirty;
             if (!blocks) continue;
             const u8 *sp = src + (size_t)y * rowBytes;
             u16 *dstRow = (u16 *)dst + (size_t)y * W;
@@ -1097,6 +1098,7 @@ public:
                 osd::packSpan(packed, sp, 0, W);
                 written = osd::copySpan(dstRow, shr, packed, 0, W);
             } else {
+                if (sweep && !dirty && osd::matchesPackedSpan(shr, sp, 0, W)) continue;
                 const u16 *oldPixels = scroll && y >= moved.y && y < moved.y + moved.h
                     ? shadow_ + (size_t)(y - dy) * W + (moved.x - dx) : 0;
                 written = osd::updateRow(dstRow, shr, packed, sp, blocks, oldPixels, moved.x, moved.x + moved.w);

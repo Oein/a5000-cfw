@@ -31,6 +31,13 @@ static void testPack() {
             assert(packed[0] == 0xaaaa && packed[PANEL_W + 1] == 0xaaaa);
             for (int x = 0; x < PANEL_W; ++x)
                 assert(packed[x + 1] == (x >= left && x < end ? reference(bytes + offset + x * 4) : 0xaaaa));
+            assert(osd::matchesPackedSpan(packed + 1, bytes + offset, left, end));
+            if (left < end) {
+                const int middle = left + (end - left) / 2;
+                packed[middle + 1] ^= 1;
+                assert(!osd::matchesPackedSpan(packed + 1, bytes + offset, left, end));
+                packed[middle + 1] ^= 1;
+            }
         }
     }
     u8 pixel[] = { 0xe5, 0x79, 0x8c, 0 };
@@ -47,8 +54,12 @@ static void testUpdates() {
     src[1 + 8 * 4 + 3] = 0x0f; // invisible within the target alpha precision
     src[1 + 67 * 4 + 3] = 0xf0;
     src[1 + 639 * 4] = 0xf0;
+    assert(!osd::matchesPackedSpan(shadow, src + 1, 0, PANEL_W));
     assert(osd::updateRow(dst, shadow, packed, src + 1, Canvas::allDirtyBlocks()) == 3);
     assert(dst[3] == 0xf000 && dst[8] == 0 && dst[67] == 0x000f && dst[639] == 0xf000);
+    assert(osd::matchesPackedSpan(shadow, src + 1, 0, PANEL_W));
+    src[1 + 8 * 4 + 3] = 0x03;
+    assert(osd::matchesPackedSpan(shadow, src + 1, 0, PANEL_W));
     assert(osd::updateRow(dst, shadow, packed, src + 1, Canvas::allDirtyBlocks()) == 0);
 
     for (int test = 0; test < 600; ++test) {
