@@ -10,7 +10,7 @@
 // Media comes through the Platform Media interface (list + scaled load -> RGBA); no decoding/file code here.
 //   - Movie and panorama OK, and DELETE without write access, open stock screens. The gallery stays open below
 //     them, loads nothing meanwhile, and shows the same file again when they close (docs/RE/playback/0003).
-// Not yet (follow-ups, see README): EXIF exposure data, async thumbnail decode on the device.
+// Asynchronous providers share a single decoded still between fit, zoom and pan.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
 #include "uicore/screen.h"
 #include "uicore/app.h"
@@ -39,20 +39,33 @@ const Color kBtn    = { 0x3a, 0x3d, 0x42, 255 };
 
 enum {
     COLS = 4, ROWS = 3, PER_PAGE = COLS * ROWS,
-    TOP_H = 34, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H, HINT_Y = GRID_Y + ROWS * CELL_H,
-    CACHE = 24, THUMB_W = 192, THUMB_H = 144,          // thumbs are requested up to this (>= cell, cropped)
+    TOP_H = 34, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H,
+    CACHE = PER_PAGE, THUMB_W = 192, THUMB_H = 144,
+    CACHE_BYTES = 600 * 1024,  // eight 160x120 RGBA thumbnails or more smaller ones
     LOADS_PER_FRAME = 3, FLASH_MS = 1800
 };
 
 // The panel plane holds 4 bits per colour. Spread the rounding error over a 4x4 pattern, so that smooth
 // areas of a photo do not show steps. The result is one of the 16 values that the plane can show.
-inline u8 dither4(int v, int x, int y) {
-    static const u8 kBayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-    return (u8)((v * 15 + kBayer[(y & 3) * 4 + (x & 3)] * 16 + 8) / 255 * 17);
+struct Dither {
+    u8 values[16][256];
+    Dither() {
+        static const u8 bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+        for (int i = 0; i < 16; ++i)
+            for (int v = 0; v < 256; ++v)
+                values[i][v] = (u8)((v * 15 + bayer[i] * 16 + 8) / 255 * 17);
+    }
+};
+const Dither dither;
+
+inline int filtered(const u8 *a, const u8 *b, int left, int right, int wx, int wy) {
+    const int top = (a[left] << 8) + (a[right] - a[left]) * wx;
+    const int bottom = (b[left] << 8) + (b[right] - b[left]) * wx;
+    return ((top << 8) + (bottom - top) * wy) >> 16;
 }
 
 // ---- bilinear scaled blit of src sub-rect (16.16 fixed) into a canvas rect (clipped) ----
-void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int sx0, int sy0, int sw, int sh) {
+void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int sx0, int sy0, int sw, int sh, bool temporary = false) {
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || !im.px) return;
     c.markDirty(dx, dy, dw, dh);   // writes c.pixels() directly below -> report dirty bbox
     long stepX = ((long)sw << 16) / dw, stepY = ((long)sh << 16) / dh;
@@ -79,14 +92,23 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
         int y0 = (int)(fy >> 16), wy = (int)((fy >> 8) & 0xff);
         int y1 = y0 + 1; if (y0 >= im.h) y0 = im.h - 1; if (y1 >= im.h) y1 = im.h - 1;
         const u8 *r0 = im.px + (size_t)y0 * im.w * 4, *r1 = im.px + (size_t)y1 * im.w * 4;
-        for (int X = dx + firstX; X < dx + endX; X++) {
-            const Column &col = columns[X];
-            u8 *o = dst + ((size_t)Y * PANEL_W + X) * 4;
-            for (int ch = 0; ch < 3; ch++) {
-                int a = (r0[col.left + ch] << 8) + (r0[col.right + ch] - r0[col.left + ch]) * col.weight;
-                int b = (r1[col.left + ch] << 8) + (r1[col.right + ch] - r1[col.left + ch]) * col.weight;
-                o[ch] = dither4(((a << 8) + (b - a) * wy) >> 16, X, Y);
+        u8 *o = dst + ((size_t)Y * PANEL_W + dx + firstX) * 4;
+        if (temporary) {
+            // A cached thumbnail shown only until the full preview arrives.
+            const u8 *row = wy < 128 ? r0 : r1;
+            for (int X = dx + firstX; X < dx + endX; ++X, o += 4) {
+                const Column &col = columns[X];
+                memcpy(o, row + (col.weight < 128 ? col.left : col.right), 4);
             }
+            continue;
+        }
+        const u8 (*tones)[256] = &dither.values[(Y & 3) * 4];
+        for (int X = dx + firstX; X < dx + endX; ++X, o += 4) {
+            const Column &col = columns[X];
+            const u8 *lut = tones[X & 3];
+            o[0] = lut[filtered(r0, r1, col.left, col.right, col.weight, wy)];
+            o[1] = lut[filtered(r0 + 1, r1 + 1, col.left, col.right, col.weight, wy)];
+            o[2] = lut[filtered(r0 + 2, r1 + 2, col.left, col.right, col.weight, wy)];
             o[3] = 255;
         }
     }
@@ -120,15 +142,13 @@ void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie b
 class PlaybackScreen : public Screen {
 public:
     PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
-                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0), previewPending_(false),
-                       gridCount_(-1), gridSelection_(-1), gridFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
+                       flashUntil_(0), tick_(0), mediaRef_(0), previewPending_(false),
+                       gridCount_(-1), gridSelection_(-1), lastFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
+                       drawnPi_(-1), drawnLevel_(0), drawnX_(0), drawnY_(0), drawnInfo_(false),
+                       drawnSource_(0), failedPi_(-1), triedThumb_(-1),
                        zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false) {
         memset(&awayFile_, 0, sizeof awayFile_);
         memset(cache_, 0, sizeof cache_);
-        // kept for the next time, and its pages are taken now: see input/0004 s5.4
-        static u8 shown[PANEL_W * PANEL_H * 2];
-        for (size_t i = 0; i < sizeof shown; i += 4096) { shown[i] = 1; if (i % 16384 == 0) beat(); }
-        shown_ = shown; hasShown_ = false;
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
     }
@@ -212,41 +232,74 @@ public:
         if (m && cardGone != cardWasUnavailable_) {
             cardWasUnavailable_ = cardGone;
             if (cardGone) {
-                m->cancelPreview(false);
+                m->cancelPreview(true);
                 dropAll();
+                infoOn_ = modal_ = false;
+                grid_ = true;
             } else m->refresh();
         }
         int n = m && !cardGone ? m->count() : 0;
         if (n > 0 && sel_ >= n) sel_ = n - 1;
         tick_++;
         const bool flashing = flash_[0] && app.nowMs() < flashUntil_;
-        const bool consecutive = app.frame() == gridFrame_ || app.frame() == gridFrame_ + 1;
+        const bool consecutive = app.frame() == lastFrame_ || app.frame() == lastFrame_ + 1;
+        lastFrame_ = app.frame();
         const bool redrawGrid = gridCount_ != n || gridSelection_ / PER_PAGE != page() ||
                                 !consecutive || modal_ || flashing;
-        if (!grid_ || !n || redrawGrid) c.clear(kBlack);
-
-        if (n == 0) { gridCount_ = -1; message(c, g, "사진이 없습니다"); return; }
+        if (!n) {
+            if (gridCount_ || !consecutive) {
+                c.clear(kBlack);
+                message(c, g, "사진이 없습니다");
+                gridCount_ = 0;
+            }
+            return;
+        }
+        if (failedPi_ != pidx(n)) failedPi_ = -1;
+        if (triedThumb_ != pidx(n)) triedThumb_ = -1;
 
         if (grid_) {
-            releaseZoomSource();
-            if (redrawGrid) gridThumbs_ = 0;
+            drawnPi_ = -1;
+            if (zoomPi_ != pidx(n)) releaseZoomSource();
+            if (redrawGrid) {
+                c.clear(kBlack);
+                gridThumbs_ = 0;
+            }
             int loads = LOADS_PER_FRAME;
             drawGrid(c, g, m, n, &loads, redrawGrid);
             if (!previewPending_) {
-                m->cancelPreview(false);
                 const int remaining = n - page() * PER_PAGE;
                 const int cells = remaining < PER_PAGE ? remaining : PER_PAGE;
                 previewPending_ = gridThumbs_ != ((1u << cells) - 1);
+                if (!previewPending_ && !modal_ && m->canPrefetch()) {
+                    // Exactly one source. Selection changes supersede this job, and
+                    // opening the selected still consumes the very same request.
+                    MediaEntry e;
+                    int pi = pidx(n);
+                    if (!m->describe(pi, &e) || e.movie) m->cancelPreview(false);
+                    else if (gridSelection_ != sel_) {
+                        // Paint the focus ring first. Fast wheel motion should
+                        // supersede a request before it starts doing card I/O.
+                        m->cancelPreview(false);
+                        previewPending_ = true;
+                    } else {
+                        // The cell can be visible after its thumbnail was
+                        // evicted. Restore it before a full decode so OK
+                        // never cancels that decode to get a smaller image.
+                        ensureThumb(m, pi);
+                        if (!previewPending_) requestSource(m, pi);
+                    }
+                }
             }
-            if (redrawGrid || gridSelection_ != sel_) drawBars(c, g, m, n);
+            if (redrawGrid || gridSelection_ != sel_) drawBars(c, g, m, n, redrawGrid);
             gridCount_ = modal_ || flashing ? -1 : n;
             gridSelection_ = sel_;
-            gridFrame_ = app.frame();
         } else {
             gridCount_ = -1;
-            drawSingle(c, g, m, n);
-            drawBars(c, g, m, n);
+            if (!consecutive || modal_ || flashing) drawnPi_ = -1;
+            if (!drawSingle(c, g, m, n)) return;
+            drawBars(c, g, m, n, true);
             if (infoOn_) drawInfo(c, g, m, n);
+            if (modal_ || flashing) drawnPi_ = -1;
         }
         if (modal_) drawModal(c, g, m, n);
         if (flashing) drawFlash(c, g);
@@ -261,15 +314,18 @@ private:
 
     struct Slot { int key; long use; MediaImage img; };
     Slot cache_[CACHE];            // thumbnail cache, keyed by provider index
-    u8 *shown_; bool hasShown_;    // the drawn preview of file curIdx_, 4 bits per colour, copied back on every redraw
-    int curIdx_;
-    int seenIdx_;                  // file whose thumbnail is on screen while its preview is still to load
     long tick_;
     Media *mediaRef_;              // provider-owned pixels go back through release()
     bool previewPending_;
     int gridCount_, gridSelection_;
-    unsigned gridFrame_, gridThumbs_;
+    unsigned lastFrame_, gridThumbs_;
     bool cardWasUnavailable_;
+    // Only the inner pixel of the focus frame covers the underlying thumbnail.
+    u32 rim_[2 * (CELL_W + CELL_H)];
+    int drawnPi_, drawnLevel_;
+    float drawnX_, drawnY_;
+    bool drawnInfo_;
+    int drawnSource_, failedPi_, triedThumb_;
 
     // ---- in-gallery zoom (own zoom+pan; a still never falls through to the stock viewer) ----
     enum { ZMAX = 3, PREVIEW_W = 800, PREVIEW_H = 480 };
@@ -400,7 +456,7 @@ private:
         }
         zoomReset();
         releaseZoomSource();
-        hasShown_ = false; curIdx_ = seenIdx_ = -1;
+        drawnPi_ = failedPi_ = triedThumb_ = -1;
     }
 
     const MediaImage *cachedThumb(int pi) {
@@ -422,16 +478,30 @@ private:
         Media::PreviewState state = m->preview(pi, THUMB_W, THUMB_H, true, &im);
         *pending = state == Media::PREVIEW_LOADING;
         if (state != Media::PREVIEW_READY) return 0;
-        int victim = 0;
+        // Already-painted grid cells live on the canvas. Keep the current
+        // selection available for instant fit, even on a full page.
+        const int selected = pidx(m->count());
+        int used = im.w * im.h * 4, slot = -1;
         for (int i = 0; i < CACHE; i++) {
-            if (!cache_[i].img.px) { victim = i; break; }
-            if (cache_[i].use < cache_[victim].use) victim = i;
+            if (!cache_[i].img.px) slot = i;
+            else used += cache_[i].img.w * cache_[i].img.h * 4;
         }
-        if (cache_[victim].img.px) m->release(&cache_[victim].img);
-        cache_[victim].img = im;
-        cache_[victim].key = pi + 1;
-        cache_[victim].use = tick_;
-        return &cache_[victim].img;
+        while (slot < 0 || used > CACHE_BYTES) {
+            int victim = -1;
+            for (int i = 0; i < CACHE; ++i) {
+                if (!cache_[i].img.px || cache_[i].key == selected + 1) continue;
+                if (victim < 0 || cache_[i].use < cache_[victim].use) victim = i;
+            }
+            if (victim < 0) { m->release(&im); return 0; }
+            used -= cache_[victim].img.w * cache_[victim].img.h * 4;
+            m->release(&cache_[victim].img);
+            cache_[victim].img.px = 0;
+            slot = victim;
+        }
+        cache_[slot].img = im;
+        cache_[slot].key = pi + 1;
+        cache_[slot].use = tick_;
+        return &cache_[slot].img;
     }
 
     // ---- drawing ----
@@ -440,10 +510,34 @@ private:
         g.text(c, GF_UI_26, (PANEL_W - w) / 2, 240 + g.fontAscent(GF_UI_26) / 2 - 2, s, kWhite, false);
     }
 
+    void rim(Canvas &c, int x, int y, bool save) {
+        const int w = CELL_W - 4, h = CELL_H - 4;
+        u8 *p = c.pixels() + (y * PANEL_W + x) * 4;
+        for (int i = 0; i < 2; ++i) {
+            u8 *edge = p + i * (h - 1) * PANEL_W * 4;
+            if (save) memcpy(rim_ + i * w, edge, w * 4);
+            else memcpy(edge, rim_ + i * w, w * 4);
+        }
+        for (int j = 1; j < h - 1; ++j) {
+            u8 *row = p + j * PANEL_W * 4;
+            u32 *v = rim_ + 2 * (w + j);
+            if (save) { memcpy(v, row, 4); memcpy(v + 1, row + (w - 1) * 4, 4); }
+            else { memcpy(row, v, 4); memcpy(row + (w - 1) * 4, v + 1, 4); }
+        }
+        if (!save) c.markDirty(x, y, w, h);
+    }
+
     void drawGrid(Canvas &c, const Gfx &g, Media *m, int n, int *loads, bool full) {
         int first = page() * PER_PAGE;
-        // cursor first: load the selected thumb before the rest of the page
-        for (int pass = 0; pass < 2; pass++) {
+        if (!full && gridSelection_ != sel_) {
+            const int k = gridSelection_ - first;
+            const int x = (k % COLS) * CELL_W, y = GRID_Y + (k / COLS) * CELL_H;
+            frame(c, x, y, CELL_W, CELL_H, 2, kBlack);
+            rim(c, x + 2, y + 2, false);
+        }
+        // Cursor first. Paint all resident cells before any more admissions
+        // can evict them on a page larger than the thumbnail cache.
+        for (int pass = 0; pass < 3; pass++) {
             for (int k = 0; k < PER_PAGE; k++) {
                 int si = first + k;
                 if (si >= n) break;
@@ -451,181 +545,155 @@ private:
                 if ((pass == 0) != isSel) continue;
                 const unsigned bit = 1u << k;
                 const bool ready = (gridThumbs_ & bit) != 0;
-                const bool focusChanged = gridSelection_ != sel_ && (isSel || si == gridSelection_);
+                const bool focusChanged = gridSelection_ != sel_ && isSel;
                 if (ready && !focusChanged) continue;
+                if (pass == 1 && !cachedThumb(n - 1 - si)) continue;
                 const bool tryLoad = !ready && *loads > 0;
                 bool pending = false;
-                const MediaImage *im = ready ? cachedThumb(n - 1 - si) :
-                    thumb(m, n - 1 - si, loads, &pending);
+                const MediaImage *im = ready ? 0 : thumb(m, n - 1 - si, loads, &pending);
                 if (pending) {
                     *loads = 0;
                     previewPending_ = true;
-                } else if (tryLoad) gridThumbs_ |= bit;
-                beat();
+                } else if (im || tryLoad) gridThumbs_ |= bit;
                 if (!full && !im && !focusChanged) continue;
-                int x = (k % COLS) * CELL_W + 2, y = GRID_Y + (k / COLS) * CELL_H + 2, w = CELL_W - 4, h = CELL_H - 4;
-                c.fillRect(x - 2, y - 2, w + 4, h + 4, kBlack);
-                c.fillRect(x, y, w, h, kPlace);
-                if (im) blitCover(c, x, y, w, h, *im);
-                int pi = n - 1 - si;
-                MediaEntry e;
-                bool known = im && m->info(pi, &e);
-                beat();
-                if (known) {
-                    if (e.movie) { playTriangle(c, x + 18, y + h - 20, 12, kWhite); }
-                    if (e.prot)  g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, "잠김") - 4, y + h - 6, "잠김", kFrame, true);
+                const int x = (k % COLS) * CELL_W + 2, y = GRID_Y + (k / COLS) * CELL_H + 2;
+                const int w = CELL_W - 4, h = CELL_H - 4;
+                if (im) {
+                    blitCover(c, x, y, w, h, *im);
+                    MediaEntry e;
+                    if (m->describe(n - 1 - si, &e)) {
+                        if (e.movie) playTriangle(c, x + 18, y + h - 20, 12, kWhite);
+                        if (e.prot) g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, "잠김") - 4, y + h - 6, "잠김", kFrame, true);
+                    }
+                } else if (full) c.fillRect(x, y, w, h, kPlace);
+                if (isSel) {
+                    rim(c, x, y, true);
+                    frame(c, x - 2, y - 2, w + 4, h + 4, 3, kFrame);
                 }
-                if (isSel) frame(c, x - 2, y - 2, w + 4, h + 4, 3, kFrame);
+                beat();
             }
         }
     }
 
-    // Show a panned sub-rectangle of the decoded preview.
-    Media::PreviewState drawZoom(Canvas &c, Media *m, int pi) {
-        if (zoomPi_ != pi || !zoomImg_.px) {
-            releaseZoomSource();
-            Media::PreviewState state = m->preview(pi, PREVIEW_W, PREVIEW_H, false, &zoomImg_);
-            if (state != Media::PREVIEW_READY) {
-                if (state == Media::PREVIEW_MISSING) zoomReset();
-                return state;
-            }
+    const MediaImage *ensureThumb(Media *m, int pi) {
+        const MediaImage *im = cachedThumb(pi);
+        if (im || zoomImg_.px || triedThumb_ == pi || !m->canPrefetch()) return im;
+        int budget = 1;
+        im = thumb(m, pi, &budget, &previewPending_);
+        if (!previewPending_) triedThumb_ = pi;
+        return im;
+    }
+
+    void requestSource(Media *m, int pi) {
+        mediaRef_ = m;
+        if (zoomPi_ == pi && zoomImg_.px) return;
+        releaseZoomSource();
+        if (failedPi_ == pi) return;
+        Media::PreviewState state = m->preview(pi, PREVIEW_W, PREVIEW_H, false, &zoomImg_);
+        if (state == Media::PREVIEW_READY) {
             zoomPi_ = pi;
-        }
-        float zf = kZoomFac[zoomLvl_];
-        int sw = (int)(zoomImg_.w / zf), sh = (int)(zoomImg_.h / zf);
-        if (sw < 1) sw = 1;
-        if (sh < 1) sh = 1;
-        int sx = (int)(zcx_ * zoomImg_.w) - sw / 2, sy = (int)(zcy_ * zoomImg_.h) - sh / 2;
-        if (sx < 0) sx = 0;
-        else if (sx > zoomImg_.w - sw) sx = zoomImg_.w - sw;
-        if (sy < 0) sy = 0;
-        else if (sy > zoomImg_.h - sh) sy = zoomImg_.h - sh;
-        drawPreviewRect(c, zoomImg_, sx, sy, sw, sh);
-        return Media::PREVIEW_READY;
+            failedPi_ = -1;
+        } else if (state == Media::PREVIEW_LOADING) previewPending_ = true;
+        else failedPi_ = pi;
     }
 
-    void drawSingle(Canvas &c, const Gfx &g, Media *m, int n) {
+    // The canvas keeps the last complete view. Key releases, heartbeat frames
+    // and polling a running job never rebuild the same fitted or zoomed photo.
+    bool drawSingle(Canvas &c, const Gfx &g, Media *m, int n) {
         int pi = pidx(n);
         mediaRef_ = m;
-        if (zoomLvl_ > 0) {
-            Media::PreviewState state = drawZoom(c, m, pi);
-            if (state == Media::PREVIEW_READY) return;
-            if (state == Media::PREVIEW_LOADING) {
-                previewPending_ = true;
-                if (curIdx_ == pi && hasShown_) {
-                    copyShown(c.pixels());
-                    c.markDirty(0, 0, PANEL_W, PANEL_H);
-                }
-                return;
-            }
-        }
+        if (zoomPi_ != pi) releaseZoomSource();
+        // Wraps, page boundaries and a fast OK can have no cached cell.
+        const MediaImage *small = ensureThumb(m, pi);
         MediaEntry e;
-        bool known = m->info(pi, &e), movie = known && e.movie;
-        beat();
-        const MediaImage *small = 0;
-        bool loading = false;
-        if (curIdx_ != pi) {
-            if (zoomPi_ != pi) releaseZoomSource();
-            hasShown_ = false;
-            curIdx_ = -1;
-            const bool firstFrame = seenIdx_ != pi;
-            small = cachedThumb(pi);
-            seenIdx_ = pi;
-            if (!firstFrame || !small) {
-                MediaImage im = {};
-                const bool reused = zoomPi_ == pi && zoomImg_.px;
-                if (reused) im = zoomImg_;
-                Media::PreviewState state = reused ? Media::PREVIEW_READY :
-                    m->preview(pi, PREVIEW_W, PREVIEW_H, false, &im);
-                loading = state == Media::PREVIEW_LOADING;
-                if (state == Media::PREVIEW_READY) {
-                    drawPreview(c, im, 0, im.h);
-                    if (!reused && known && !movie && !e.panorama) {
-                        zoomImg_ = im;
-                        zoomPi_ = pi;
-                    } else if (!reused) m->release(&im);
-                    keepShown(c.pixels());
-                    small = 0;
-                    beat();
+        bool known = m->describe(pi, &e), movie = known && e.movie;
+        if (!previewPending_) {
+            if (!movie || (!small && !m->canPrefetch())) requestSource(m, pi);
+            else m->cancelPreview(false);
+        }
+        const MediaImage *im = zoomImg_.px ? &zoomImg_ : small;
+        const int source = zoomImg_.px ? 2 : small ? 1 : previewPending_ ? 0 : -1;
+        if (!im && !previewPending_) zoomReset();
+        if (drawnPi_ == pi && drawnLevel_ == zoomLvl_ && drawnSource_ == source &&
+            drawnX_ == zcx_ && drawnY_ == zcy_ && drawnInfo_ == infoOn_) return false;
+        drawnPi_ = pi; drawnLevel_ = zoomLvl_; drawnSource_ = source;
+        drawnX_ = zcx_; drawnY_ = zcy_; drawnInfo_ = infoOn_;
+        c.clear(kBlack);
+        if (im) {
+            int width = im->w, height = im->h;
+            // Embedded thumbnails can contain padding on the panel axis.
+            if (im == small && known && e.w > 0 && e.h > 0 && !movie) {
+                if (width < height && e.w > e.h) {
+                    int w = (int)((long)height * e.h / e.w);
+                    if (w > 0 && w < width && barred(*im, true)) width = w;
+                } else {
+                    int h = (int)((long)width * e.h / e.w);
+                    if (h > 0 && h < height && barred(*im, false)) height = h;
                 }
-                if (!loading) curIdx_ = pi;
-            } else loading = true;
-        } else if (hasShown_) {
-            copyShown(c.pixels());
-            beat();
-            c.markDirty(0, 0, PANEL_W, PANEL_H);
-        }
-        previewPending_ = loading;
-        if (small) {
-            // the 4:3 thumbnail of a wider picture has black bars above and below
-            int h = known && e.w > 0 && e.h > 0 ? (int)((long)small->w * e.h / e.w) : small->h;
-            if (h > small->h || h <= 0 || !barred(*small)) h = small->h;
-            drawPreview(c, *small, (small->h - h) / 2, h);
-        }
-        else if (!hasShown_ && !movie && !loading) message(c, g, "미리보기 없음");
+            }
+            float zf = kZoomFac[zoomLvl_];
+            int sw = (int)(width / zf), sh = (int)(height / zf);
+            if (sw < 1) sw = 1;
+            if (sh < 1) sh = 1;
+            int sx = (int)(zcx_ * width) - sw / 2, sy = (int)(zcy_ * height) - sh / 2;
+            if (sx < 0) sx = 0;
+            else if (sx > width - sw) sx = width - sw;
+            if (sy < 0) sy = 0;
+            else if (sy > height - sh) sy = height - sh;
+            drawPreviewRect(c, *im, sx + (im->w - width) / 2, sy + (im->h - height) / 2,
+                            sw, sh, im == small && previewPending_);
+        } else if (!movie && !previewPending_) message(c, g, "미리보기 없음");
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
         }
+        return true;
     }
 
-    // dither4() only makes multiples of 17, so 4 bits per colour keep the drawn picture exactly
-    void keepShown(const u8 *p) {
-        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) {
-            if (i % (PANEL_W * 4) == 0) beat();
-            shown_[i * 2] = (u8)(p[0] & 0xf0) | (p[1] >> 4); shown_[i * 2 + 1] = p[2] >> 4;
-        }
-        hasShown_ = true;
-    }
-    void copyShown(u8 *p) const {
-        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) {
-            if (i % (PANEL_W * 4) == 0) beat();
-            p[0] = (u8)((shown_[i * 2] >> 4) * 17); p[1] = (u8)((shown_[i * 2] & 15) * 17); p[2] = (u8)(shown_[i * 2 + 1] * 17); p[3] = 255;
-        }
-    }
-
-    // black first and last rows
-    static bool barred(const MediaImage &im) {
-        for (int x = 0; x < im.w; x++)
-            for (int ch = 0; ch < 3; ch++)
-                if (im.px[x * 4 + ch] > 24 || im.px[((size_t)(im.h - 1) * im.w + x) * 4 + ch] > 24) return false;
+    static bool barred(const MediaImage &im, bool sides) {
+        const int end = sides ? im.h : im.w;
+        const int step = sides ? im.w : 1;
+        const int delta = sides ? im.w - 1 : (im.h - 1) * im.w;
+        for (int i = 0; i < end; ++i)
+            for (int ch = 0; ch < 3; ++ch)
+                if (im.px[i * step * 4 + ch] > 24 || im.px[(i * step + delta) * 4 + ch] > 24) return false;
         return true;
     }
 
     // Blit a source sub-rect (sx,sy,sw,sh) fitted into logical 853x480 (aspect of the sub-rect),
     // then squeezed x*0.75 to the panel. The zoom view passes a window; the fit view the full width.
-    void drawPreviewRect(Canvas &c, const MediaImage &im, int sx, int sy, int sw, int sh) {
+    void drawPreviewRect(Canvas &c, const MediaImage &im, int sx, int sy, int sw, int sh, bool temporary) {
         long a = (long)sw * 1000 / sh;                              // aspect in logical space
         int lw, lh;
         if (a >= 853L * 1000 / 480) { lw = 853; lh = (int)(853L * 1000 / a); } else { lh = 480; lw = (int)(480L * a / 1000); }
         int dw = LX(lw), dx = (PANEL_W - dw) / 2, dy = (PANEL_H - lh) / 2;
-        blit(c, dx, dy, dw, lh, im, sx, sy, sw, sh);
+        blit(c, dx, dy, dw, lh, im, sx, sy, sw, sh, temporary);
     }
-    void drawPreview(Canvas &c, const MediaImage &im, int sy, int sh) { drawPreviewRect(c, im, 0, sy, im.w, sh); }
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {
         char extra[24] = ""; if (e.raw) snprintf(extra, sizeof extra, "   RAW"); 
         snprintf(out, outN, "%d-%04d    %d / %d%s%s", e.folderNo, e.fileNo % 10000, sel_ + 1, n, extra, e.prot ? "   [잠김]" : "");
     }
 
-    void drawBars(Canvas &c, const Gfx &g, Media *m, int n) {
+    void drawBars(Canvas &c, const Gfx &g, Media *m, int n, bool footer) {
         MediaEntry e;
-        bool ok = m->info(pidx(n), &e);
-        if (grid_) { c.fillRect(0, 0, PANEL_W, TOP_H, rgba(0, 0, 0, 255)); c.fillRect(0, HINT_Y, PANEL_W, PANEL_H - HINT_Y, rgba(0, 0, 0, 255)); }
+        bool ok = m->describe(pidx(n), &e);
+        if (grid_) c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
         else       { c.fillRect(0, 0, PANEL_W, TOP_H, rgba(0, 0, 0, 120)); c.fillRect(0, PANEL_H - 32, PANEL_W, 32, rgba(0, 0, 0, 120)); }
         if (ok) {
             char line[64];
             if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
             else if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);
             else         infoLine(line, sizeof line, e, n);
-            g.text(c, GF_UI_20, 10, 25, line, kWhite, true);
+            g.text(c, GF_UI_20, 10, 25, line, kWhite, !grid_);
         }
+        if (!footer) return;
         const char *h = "좌우 이동   위 인덱스   OK 정보   T 확대   삭제   재생 나가기";
         if (zoomLvl_ > 0) h = "방향 이동   T 확대   W 축소   OK 원래대로   재생 나가기";
         else if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
         else if (ok && e.movie) h = "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기";
         else if (ok && e.panorama) h = "OK 스크롤   좌우 이동   위 인덱스   삭제   재생 나가기";
-        g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, true);
+        g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, !grid_);
     }
 
     void drawInfo(Canvas &c, const Gfx &g, Media *m, int n) {
@@ -633,7 +701,8 @@ private:
         if (!m->info(pidx(n), &e)) return;
         char l[5][64];
         snprintf(l[0], 64, "파일  %s", e.name);
-        snprintf(l[1], 64, "날짜  %04d-%02d-%02d  %02d:%02d:%02d", e.year, e.mon, e.day, e.hour, e.min, e.sec);
+        if (e.year > 0) snprintf(l[1], 64, "날짜  %04d-%02d-%02d  %02d:%02d:%02d", e.year, e.mon, e.day, e.hour, e.min, e.sec);
+        else snprintf(l[1], 64, "날짜  —");
         snprintf(l[2], 64, "크기  %d x %d", e.w, e.h);
         snprintf(l[3], 64, "용량  %.1f MB", e.size / (1024.0 * 1024.0));
         snprintf(l[4], 64, "폴더  %s%s", e.folder, e.prot ? "   [잠김]" : "");

@@ -130,9 +130,11 @@ static void blitA8(u8 *dst, int dstW, int dstH, int stride, int x, int y,
         if (dy < 0 || dy >= dstH) continue;
         const u8 *s = src + j * srcStride;
         u8 *row = dst + dy * stride;
-        for (int i = 0; i < w; ++i) {
+        const int begin = x < 0 ? -x : 0;
+        const int end = w < dstW - x ? w : dstW - x;
+        for (int i = begin; i < end; ++i) {
+            if (!s[i]) continue;
             int dx = x + i;
-            if (dx < 0 || dx >= dstW) continue;
             u32 a = (u32)s[i] * c.a / 255;
             blendPx(row + dx * 4, c.r, c.g, c.b, a);
         }

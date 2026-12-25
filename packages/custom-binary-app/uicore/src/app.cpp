@@ -123,7 +123,10 @@ void App::render(bool contentChanged) {
     // present() still shadow-compares and writes only the pixels that truly changed, so the only added
     // cost is the compare the shooting OSD (full clear each frame) already pays. Idle heartbeat frames
     // keep the per-row fast path.
-    if (contentChanged) canvas_->markDirty(0, 0, PANEL_W, PANEL_H);
+    // Playback reports every changed span, including direct writes for
+    // images and selection frames. A completed loader poll may touch none.
+    if (contentChanged && activeContext() != CTX_PLAYBACK)
+        canvas_->markDirty(0, 0, PANEL_W, PANEL_H);
     beat();
     long t1 = plat_.clock->nowMs();
     if (plat_.display) { Rect full = { 0, 0, PANEL_W, PANEL_H }; plat_.display->present(*canvas_, full); }
@@ -165,6 +168,7 @@ int App::run(void (*panelTick)(App &)) {
     long start = plat_.clock->nowMs();
     long nextFrame = start;
     long lastRenderMs = start; int warmFrames = 8;                  // render-on-change gating
+    bool inputPending = false;
     const long kMinInputRenderMs = 25;                             // immediate-render rate limit (issue (4))
     lastInfoMs_ = 0;
 
@@ -218,6 +222,7 @@ int App::run(void (*panelTick)(App &)) {
         if (inputHandled && (now - lastRenderMs) >= kMinInputRenderMs) {
             long t = plat_.clock->nowMs();
             render();
+            inputPending = false;
             beat();
             tR1 = plat_.clock->nowMs() - t;
             if (keyAge >= 0) logf("app: key raw=%d -> painted %ld ms (event->poll %d, handling %ld, render %ld)",
@@ -230,6 +235,8 @@ int App::run(void (*panelTick)(App &)) {
             // render to the kMinInputRenderMs boundary after the last one so bursts render evenly.
             long due = lastRenderMs + kMinInputRenderMs;
             if (due < nextFrame) nextFrame = due;
+            // Keep the reason for waking up, even if the next poll times out.
+            inputPending = true;
         }
         if (now >= nextFrame) {
             long t = plat_.clock->nowMs();
@@ -248,11 +255,12 @@ int App::run(void (*panelTick)(App &)) {
             // read (live OSD values), the warm-up frames, or a slow heartbeat (focus
             // fade / self-timer countdown). Idle no longer burns a full draw+blit every
             // frame, and input is handled without competing with a redundant render.
-            bool realChange = inputHandled || (model_.refreshCount() != reads0) || warmFrames > 0;
+            bool realChange = inputPending || (model_.refreshCount() != reads0) || warmFrames > 0;
             const bool screenPending = nScreens_ && screens_[nScreens_ - 1]->wantsFrame();
             bool changed = realChange || screenPending || (now - lastRenderMs) >= 500;
             if (changed) {
                 render(realChange);     // full-frame scan on a real change; heartbeat keeps per-row fast path
+                inputPending = false;
                 beat();
                 lastRenderMs = now; if (warmFrames > 0) warmFrames--;
             }

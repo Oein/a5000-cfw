@@ -108,14 +108,16 @@ struct PreviewReader {
 bool readImage(int fd, unsigned char *b, size_t n, off_t at) {
     return readChunks(PreviewReader{fd}, b, n, at, decodeBeat);
 }
-// One preview decode of a camera file: Y, Cb and Cr of 1920x1080 at half size, the 800x480 picture, the file.
-// About 3.4 MB, plus the decoder's tables. Called once while the UI starts.
+// Half-size Y, Cb and Cr plus a single shared input/output buffer.
+// Once the entropy scan finishes, conversion can overwrite the compressed
+// bytes. The common 1920x1080 camera preview needs 2,580,480 bytes in all.
+enum { kPreviewBytes = 800 * 480 * 4 };
 void keepDecodeBuffers() {
     static bool done = false;
     if (done) return;
     done = true;
     g_kept.add(960 * 544); g_kept.add(480 * 544); g_kept.add(480 * 544);
-    g_kept.add(800 * 480 * 4); g_kept.add(768 * 1024);
+    g_kept.add(kPreviewBytes);
     njSetAlloc(keptGet, keptPut);
     njInit();
 }
@@ -378,7 +380,9 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
     int dw = sw, dh = sh;
     fitImage(&dw, &dh, maxW, maxH, orientation);
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
-    unsigned char *px = (unsigned char *)keptGet((size_t)dw * dh * 4);
+    // A thumbnail can outlive the decoder. Never pin a reserved Y/Cb/Cr
+    // plane as a small cached image while the full preview needs the pool.
+    unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
@@ -423,9 +427,9 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
 }
 
 // The 1920x1080 preview: decoded at half size, then averaged down to maxW x maxH straight from the
-// Y, Cb and Cr planes. Peak = planes (1 MB) + result, without the RGB copy of decodeToRgba().
+// Y, Cb and Cr planes. The caller transfers the input allocation only on success.
 static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
-static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
+static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW, int maxH,
                           MediaImage *out, unsigned orientation) {
     njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
     njInit();
@@ -452,14 +456,14 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
         columns[x].end = end;
         columns[x].chroma = first * cw / w;
     }
-    unsigned char *px = (unsigned char *)keptGet((size_t)dw * dh * 4);
-    if (!px) { njDone(); return false; }
+    if ((size_t)dw * dh * 4 > capacity) { njDone(); return false; }
+    unsigned char *px = jpg; // njDecode finished. All samples are in separate planes.
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * h / dh), sy1 = (int)((long)(y + 1) * h / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1;
         const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
         ptrdiff_t row = layout.first + y * layout.yStep;
-        if (previewCancelled()) { keptPut(px); njDone(); return false; }
+        if (previewCancelled()) { njDone(); return false; }
         decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
@@ -509,10 +513,17 @@ public:
         return -1;
     }
 
+    bool canPrefetch() const { return true; }
+
     bool info(int i, MediaEntry *e) {
         if (i < 0 || i >= n_) return false;
-        Entry &en = ent_[i];
-        if (!en.meta) fillMeta(en);
+        if (!ent_[i].meta) fillMeta(ent_[i]);
+        return describe(i, e);
+    }
+
+    bool describe(int i, MediaEntry *e) {
+        if (i < 0 || i >= n_) return false;
+        const Entry &en = ent_[i];
         memset(e, 0, sizeof *e);
         strncpy(e->name, en.name, sizeof e->name - 1);
         strncpy(e->folder, en.folder, sizeof e->folder - 1);
@@ -592,11 +603,19 @@ public:
             }
         }
         previewIndex_ = i;
+        // The worker owns this copy until join. It can parse EXIF without
+        // racing the input thread's explicit info or stock-position query.
+        previewEntry_ = ent_[i];
         previewW_ = maxW;
         previewH_ = maxH;
         previewThumb_ = thumb;
         previewDone_ = previewCancel_ = 0;
-        if (pthread_create(&previewThread_, 0, loadPreview, this) != 0) return PREVIEW_MISSING;
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) return PREVIEW_MISSING;
+        pthread_attr_setstacksize(&attr, 128 * 1024);
+        const int started = pthread_create(&previewThread_, &attr, loadPreview, this);
+        pthread_attr_destroy(&attr);
+        if (started != 0) return PREVIEW_MISSING;
         previewActive_ = true;
         return PREVIEW_LOADING;
     }
@@ -621,7 +640,7 @@ private:
         InprocMedia *m = static_cast<InprocMedia *>(arg);
         previewCancel = &m->previewCancel_;
         njSetCancelHook(previewCancelled);
-        loadEntry(m->ent_[m->previewIndex_], m->previewW_, m->previewH_, m->previewThumb_, &m->previewImage_);
+        loadEntry(m->previewEntry_, m->previewW_, m->previewH_, m->previewThumb_, &m->previewImage_);
         njSetCancelHook(0);
         previewCancel = 0;
         __sync_lock_test_and_set(&m->previewDone_, 1);
@@ -630,11 +649,13 @@ private:
 
     void finishPreview() {
         pthread_join(previewThread_, 0);
+        if (!previewCancel_ && previewEntry_.meta && !ent_[previewIndex_].meta)
+            ent_[previewIndex_] = previewEntry_;
         previewActive_ = false;
     }
 
     // Stills use the embedded preview or EXIF thumbnail. Movies use their sidecar or AV index.
-    static bool loadEntry(const Entry &en, int maxW, int maxH, bool thumb, MediaImage *out) {
+    static bool loadEntry(Entry &en, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
         if (previewCancelled()) return false;
@@ -651,22 +672,30 @@ private:
         decodeBeat();
         long openMs = nowMs() - t0;
         JpegMeta m; streamJpeg(fd, &m);
+        if (!en.meta && !previewCancelled()) {
+            struct stat st;
+            if (fstat(fd, &st) == 0) en.size = (unsigned)st.st_size;
+            setMeta(en, m);
+        }
         decodeBeat();
         long headMs = nowMs() - t0;
 
         bool ok = false;
         // --- full-screen view: the embedded preview ---
         if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
-            unsigned char *pv = (unsigned char *)keptGet(m.pvL);
+            size_t capacity = (size_t)maxW * maxH * 4;
+            if (capacity < kPreviewBytes) capacity = kPreviewBytes;
+            if (capacity < m.pvL) capacity = m.pvL;
+            unsigned char *pv = (unsigned char *)keptGet(capacity);
             if (pv) {
                 if (readImage(fd, pv, m.pvL, m.pvO)) {
                     readMs = nowMs() - t0 - headMs;
                     unsigned orientation = embeddedOrientation(pv, (int)m.pvL);
                     // A5000 preview pixels stay on the file's original axes.
                     if (!orientation && m.a5000) orientation = m.orientation;
-                    ok = decodePreview(pv, (int)m.pvL, maxW, maxH, out, orientation);
+                    ok = decodePreview(pv, (int)m.pvL, capacity, maxW, maxH, out, orientation);
                 }
-                keptPut(pv);
+                if (!ok) keptPut(pv);
             }
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
@@ -743,6 +772,7 @@ private:
     int previewIndex_, previewW_, previewH_;
     bool previewThumb_;
     MediaImage previewImage_;
+    Entry previewEntry_;
     int   n_;
     char  root_[256];
     Entry ent_[kMaxEntries];
@@ -896,13 +926,19 @@ private:
     void fillMeta(Entry &e) {
         e.meta = true;
         e.w = e.h = 0; e.size = 0;
-        e.year = 2026; e.mon = 1; e.day = 1; e.hour = e.min = e.sec = 0;
         struct stat st;
         if (stat(e.path, &st) == 0) e.size = (unsigned)st.st_size;
         if (e.movie) return;
         int fd = open(e.path, O_RDONLY);
         if (fd < 0) return;
         JpegMeta m; streamJpeg(fd, &m);
+        setMeta(e, m);
+        freeMeta(&m);
+        close(fd);
+    }
+
+    static void setMeta(Entry &e, const JpegMeta &m) {
+        e.meta = true;
         int w = m.exW ? (int)m.exW : m.sofW, h = m.exH ? (int)m.exH : m.sofH;
         e.panorama = !e.raw && m.panorama;
         if (w > 0) { e.w = w; e.h = h; }
@@ -912,8 +948,6 @@ private:
                 e.year = Y; e.mon = M; e.day = D; e.hour = hh; e.min = mm; e.sec = ss;
             }
         }
-        freeMeta(&m);
-        close(fd);
     }
 };
 

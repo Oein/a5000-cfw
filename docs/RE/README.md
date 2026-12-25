@@ -1,6 +1,6 @@
 # RE Documentation Index (Sony a5000 / ILCE-5000 route-b)
 
-The [gallery response measurements](<playback/0011. gallery-response-measurements.md>) cover JPEG cost, output checks and the panel comparison.
+The [gallery response measurements](<playback/0011. gallery-response-measurements.md>) cover JPEG cost, retained views, burst input and the panel comparison.
 
 The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 

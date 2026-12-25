@@ -188,6 +188,9 @@ public:
     virtual ~Media() {}
     virtual int  count() = 0;
     virtual bool info(int i, MediaEntry *out) = 0;
+    // The gallery can draw filenames before the decoder has parsed EXIF.
+    virtual bool describe(int i, MediaEntry *out) { return info(i, out); }
+    virtual bool canPrefetch() const { return false; }
     // thumb = true: grid thumbnail (EXIF/micro thumb is fine); false: full-screen preview.
     virtual bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) = 0;
     virtual void release(MediaImage *img) = 0;

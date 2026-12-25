@@ -22,6 +22,8 @@ struct TestMedia : Media {
     std::vector<int> card, list;         // file numbers on the card, and as last read; oldest first
     int loads, held, refreshes;
     bool still, paused;
+    bool prefetch = false, missing = false, lastThumb = false;
+    int peakHeld = 0, fullRequests = 0;
     int requested, requests, drains;
     TestMedia() : loads(0), held(0), refreshes(0), still(false), paused(false), requested(-1), requests(0), drains(0) { for (int i = 1; i <= 5; i++) card.push_back(i); list = card; }
     int  count() { return (int)list.size(); }
@@ -33,14 +35,26 @@ struct TestMedia : Media {
         snprintf(e->folder, sizeof e->folder, "100ANV01");
         return true;
     }
-    bool load(int, int, int, bool, MediaImage *out) {
+    bool canPrefetch() const { return prefetch; }
+    bool load(int index, int, int, bool thumb, MediaImage *out) {
+        if (missing) return false;
         loads++; held++;
-        out->w = out->h = 16; out->px = (u8 *)calloc(16 * 16, 4);
+        if (peakHeld < held) peakHeld = held;
+        out->w = thumb ? 160 : 240; out->h = thumb ? 120 : 180;
+        out->px = (u8 *)malloc(out->w * out->h * 4);
+        for (int i = 0; i < out->w * out->h; ++i) {
+            out->px[4 * i] = (u8)(index * 29 + (i % out->w));
+            out->px[4 * i + 1] = (u8)(i / out->w);
+            out->px[4 * i + 2] = (u8)(i * 17);
+            out->px[4 * i + 3] = 255;
+        }
         return true;
     }
     PreviewState preview(int i, int w, int h, bool thumb, MediaImage *out) {
         requested = i;
         requests++;
+        lastThumb = thumb;
+        if (!thumb) ++fullRequests;
         if (paused) return PREVIEW_LOADING;
         return Media::preview(i, w, h, thumb, out);
     }
@@ -67,6 +81,20 @@ struct TestCamera : CameraControl {
 };
 
 static bool inGallery(App &app) { return !strcmp(app.topTitle(), "playback"); }
+static bool dirty(const Canvas &c, int first = 0, int end = PANEL_H) {
+    int left, right;
+    for (int y = first; y < end; ++y)
+        if (c.rowDirty(y, &left, &right)) return true;
+    return false;
+}
+static std::vector<u8> pixels(const Canvas &c) {
+    return std::vector<u8>(c.pixels(), c.pixels() + PANEL_W * PANEL_H * 4);
+}
+static void settle(Screen *s, Canvas &canvas, App &app) {
+    int frames = 32;
+    do { s->draw(canvas, app); } while (s->wantsFrame() && --frames);
+    if (!frames) check("finite gallery refresh", false);
+}
 
 int main() {
     TestCamera cam; TestClock clk; TestMedia media;
@@ -123,6 +151,9 @@ int main() {
     int before = cam.actions;
     app.injectAction(ACT_CONFIRM, 1);
     check("an empty card opens nothing", cam.actions == before && inGallery(app));
+    canvas.resetDirty();
+    s->draw(canvas, app);
+    check("an unchanged empty card does not repaint", !dirty(canvas));
 
     app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
     check("a return to shooting closes the gallery", root == app.topTitle());
@@ -149,5 +180,81 @@ int main() {
     int drains = media.drains;
     app.injectAction(ACT_PLAYBACK, 1);
     check("leaving gallery drains the loader and releases the preview", media.drains == drains + 1 && media.held == 0);
+
+    media.prefetch = true;
+    media.list.clear();
+    for (int i = 0; i < 15; ++i) media.list.push_back(i + 1);
+    s = createPlaybackScreen();
+    app.pushScreen(s);
+    media.fullRequests = 0;
+    settle(s, canvas, app);
+    check("one page holds at most eight normal thumbnails and one selected source",
+          media.held == 9 && media.peakHeld == 9 && media.fullRequests == 1 && media.requested == 14);
+    const std::vector<u8> page = pixels(canvas);
+    canvas.resetDirty();
+    requests = media.requests;
+    app.injectAction(ACT_NAV_RIGHT, 1);
+    s->draw(canvas, app);
+    check("a move paints its header and focus before any new I/O",
+          s->wantsFrame() && media.requests == requests && dirty(canvas, 0, 34) &&
+          dirty(canvas, 34, 170) && !dirty(canvas, 170) && pixels(canvas) != page);
+    app.injectAction(ACT_NAV_LEFT, 1);
+    s->draw(canvas, app);
+    check("the frame restores all thumbnail edge pixels on a round trip",
+          pixels(canvas) == page && media.requests == requests);
+    media.paused = true;
+    canvas.resetDirty();
+    s->draw(canvas, app);
+    check("only the final selection starts a prefetch",
+          media.requested == 14 && media.fullRequests == 2 && !dirty(canvas));
+    app.injectAction(ACT_CONFIRM, 1);
+    s->draw(canvas, app);
+    const std::vector<u8> interim = pixels(canvas);
+    check("entering a pending still presents the thumbnail first",
+          s->wantsFrame() && dirty(canvas) && interim != page && !media.lastThumb);
+    canvas.resetDirty();
+    s->draw(canvas, app);
+    check("loader polls leave the temporary image intact", !dirty(canvas) && s->wantsFrame());
+    media.paused = false;
+    settle(s, canvas, app);
+    const std::vector<u8> fit = pixels(canvas);
+    check("the completed source replaces the temporary image", dirty(canvas) && fit != interim);
+    requests = media.requests;
+    for (Action a : { ACT_NONE, ACT_CONFIRM, ACT_CONFIRM, ACT_ZOOM_T, ACT_NAV_LEFT, ACT_NAV_RIGHT, ACT_CONFIRM }) {
+        if (a != ACT_NONE) app.injectAction(a, 1);
+        settle(s, canvas, app);
+        canvas.resetDirty();
+        s->draw(canvas, app);
+        if (dirty(canvas)) check("idle fit, details, zoom and pan leave the canvas clean", false);
+    }
+    check("details, zoom and pan return to the exact fit pixels without decoding",
+          media.requests == requests && pixels(canvas) == fit);
+    app.injectAction(ACT_NAV_LEFT, 1);
+    media.paused = true;
+    s->draw(canvas, app);
+    check("wrapping to an uncached page asks for a thumbnail first",
+          media.requested == 0 && media.lastThumb && s->wantsFrame());
+    media.paused = false;
+    settle(s, canvas, app);
+    check("the newly loaded thumbnail is followed by the sharp source", media.requested == 0 && !media.lastThumb);
+    app.injectAction(ACT_ZOOM_W, 1);
+    settle(s, canvas, app);
+    check("a different page clears the previous page and paints its selection", pixels(canvas) != page);
+    for (int i = 0; i < 14; ++i) app.injectAction(ACT_NAV_LEFT, 1);
+    settle(s, canvas, app);
+    check("rebuilding the first page restores the identical grid", pixels(canvas) == page);
+    app.injectAction(ACT_CONFIRM, 1);
+    requests = media.requests;
+    settle(s, canvas, app);
+    check("opening a prefetched still performs no new reads", pixels(canvas) == fit && media.requests == requests);
+    media.missing = true;
+    app.injectAction(ACT_NAV_LEFT, 1);
+    settle(s, canvas, app);
+    requests = media.requests;
+    canvas.resetDirty();
+    s->draw(canvas, app);
+    check("a missing file does not start a retry loop", !dirty(canvas) && !s->wantsFrame() && media.requests == requests);
+    app.injectAction(ACT_PLAYBACK, 1);
+    check("cached and prefetched images are released on exit", !media.held);
     return failures != 0;
 }

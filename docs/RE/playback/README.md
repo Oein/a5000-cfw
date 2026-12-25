@@ -1,6 +1,6 @@
 # docs/RE/playback
 
-The [gallery response measurements](<0011. gallery-response-measurements.md>) cover JPEG cost, output checks and the panel comparison.
+The [gallery response measurements](<0011. gallery-response-measurements.md>) cover JPEG cost, retained views, burst input and the panel comparison.
 
 The [gallery worker and incremental grid](<0010. gallery-worker-and-incremental-grid.md>) record preview cancellation, shared zoom source and the QEMU playback checks.
 

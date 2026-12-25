@@ -59,11 +59,14 @@ void Canvas::fillRect(int x, int y, int w, int h, Color c) {
         lut[2][v] = (u8)((c.b * a + v * ia) / 255);
         lut[3][v] = (u8)(a + v * ia / 255);
     }
+    const u8 colorBytes[4] = { c.r, c.g, c.b, 255 };
+    u32 opaque; memcpy(&opaque, colorBytes, 4);
     int sinceBeat = 0;
     for (int j = y0; j < y1; j++) {
         u8 *p = &px_[(j * PANEL_W + x0) * 4];
         if (a == 255) {
-            for (int i = x0; i < x1; i++, p += 4) { p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255; }
+            u32 *row = (u32 *)p;
+            for (int i = 0; i < x1 - x0; i++) row[i] = opaque;
         } else if (useLut) {
             for (int i = x0; i < x1; i++, p += 4) {
                 p[0] = lut[0][p[0]]; p[1] = lut[1][p[1]]; p[2] = lut[2][p[2]]; p[3] = lut[3][p[3]];
