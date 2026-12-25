@@ -5,7 +5,8 @@
     .section .rodata, "a", %progbits
     .arm
     .align 2
-    .global ho_stub, ho_stub_end, ho_stub_list, ho_stub_n, ho_stub_flush
+    .global ho_stub, ho_stub_end, ho_stub_list, ho_stub_n, ho_stub_flush, ho_stub_sus
+    .global ho_early, ho_early_end, ho_script, ho_script_end
 ho_stub:
     msr     cpsr_c, #0xd3
     ldr     r12, ho_stub_flush          /* v7_flush_kern_cache_all by PA, as the stock resume does */
@@ -20,6 +21,10 @@ ho_stub:
     mcr     p15, 0, r0, c8, c7, 0       /* TLBIALL */
     dsb
     isb
+    ldr     r1, ho_stub_sus             /* pm.sus_error = 1: a reset from here on boots stock */
+    mov     r0, #1
+    str     r0, [r1]
+    dsb
     ldr     r10, ho_stub_list
     ldr     r11, ho_stub_n
 1:  ldmia   r10!, {r8, r9}
@@ -41,8 +46,14 @@ ho_stub:
 ho_stub_list:  .word 0
 ho_stub_n:     .word 0
 ho_stub_flush: .word 0
+ho_stub_sus:   .word 0
     .ltorg
 ho_stub_end:
+    .data
+ho_early:      .incbin "a5k_early.ko"
+ho_early_end:
+ho_script:     .incbin SCRIPT
+ho_script_end:
 
     .section .modinfo, "a", %progbits
     .ascii "license=GPL\0"

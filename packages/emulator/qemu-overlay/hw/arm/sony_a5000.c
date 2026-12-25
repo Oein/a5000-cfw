@@ -2446,6 +2446,10 @@ static void a5k_boot_reset(void *opaque)
         a5k_backup_bootmode(A5K_LDR_BOOT_MODE_HOT, "HOT");
         s->off_info_valid = false;          /* micro: off data consumed */
         a5k_gic_restore(s);                 /* after the GIC's own reset */
+        /* only acts with -global cxd90014-nand.arm7-stopped-on-hot=on */
+        object_property_set_bool(object_resolve_path_type("", "cxd90014-nand",
+                                                          NULL),
+                                 "hot-power-on", true, &error_abort);
     } else {
         s->gic_kept = false;
         a5k_handoff_restore(s);             /* factory page for this boot */

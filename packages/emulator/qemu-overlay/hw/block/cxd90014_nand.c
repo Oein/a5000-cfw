@@ -30,6 +30,8 @@
 #include "qom/object.h"
 #include "system/address-spaces.h"
 #include "trace.h"
+#include "block/aio.h"
+#include "qemu/main-loop.h"
 #include <sys/mman.h>
 
 #define TYPE_CXD_NAND "cxd90014-nand"
@@ -84,6 +86,23 @@ struct CXDNandState {
      * delta still read 0 = a false PASS. Folded into the acceptance window. */
     uint64_t oracle_mark_ops;    /* mark_bad_pblk/_pblkgroup (cmd 3/2) blocks retired */
     uint64_t oracle_extra_ops;   /* write_extra_of_page (cmd 10) OOB-only programs */
+    /* Opt-in test knobs, all off by default (docs/RE/boot/0033 section 7). */
+    bool arm7_stopped_on_hot;    /* -global: a HOT power-on leaves the ARM7 stopped */
+    bool arm7_stopped;           /* now: no firmware runs until the ARM7 is reset */
+    uint32_t fault_mode;         /* CXD_FAULT_*, settable at run time (qom-set) */
+    uint32_t fault_skip;         /* commands of the affected class to let through first */
+    uint32_t fault_count;        /* then this many faults (0 = no limit) */
+    uint32_t fault_hits;         /* faults delivered */
+    uint32_t mut_cmds;           /* program/erase/mark commands received, any result */
+};
+
+enum {
+    CXD_FAULT_NONE,
+    CXD_FAULT_READ_FAIL,         /* reads: uncorrectable ECC (result 12) */
+    CXD_FAULT_READ_CORRECTED,    /* reads: good data, refresh wanted (result 11) */
+    CXD_FAULT_READ_TIMEOUT,      /* reads: the ARM7 never answers */
+    CXD_FAULT_MUT_FAIL,          /* program/erase: failure status, nothing changed */
+    CXD_FAULT_READ_BLANK,        /* reads: "blank page" (result 13) */
 };
 
 /* ---------------- backing store ---------------- */
@@ -382,12 +401,45 @@ static uint32_t do_ldec(CXDNandState *s, hwaddr api)
     return AR_OK;
 }
 
-static void arm7_command(CXDNandState *s)
+static bool cmd_mutates(uint32_t cmd)
+{
+    return cmd < 32 && (0x00021F0Eu >> cmd & 1);    /* 1 2 3 8 9 10 11 12 17 */
+}
+
+static bool fault_due(CXDNandState *s, uint32_t cmd)
+{
+    if (s->fault_mode == CXD_FAULT_NONE ||
+        cmd_mutates(cmd) != (s->fault_mode == CXD_FAULT_MUT_FAIL)) {
+        return false;
+    }
+    if (s->fault_skip) {
+        s->fault_skip--;
+        return false;
+    }
+    if (s->fault_count && s->fault_hits >= s->fault_count) {
+        return false;
+    }
+    s->fault_hits++;
+    return true;
+}
+
+/* false: the firmware hangs, no answer */
+static bool arm7_command(CXDNandState *s)
 {
     uint32_t cmd = g32(SRAM_CMD);
+    bool fault = fault_due(s, cmd);
     hwaddr a = g32(SRAM_API);
     uint32_t res = AR_OK, out1 = 0, out2 = 0, n, blk, page, np;
     hwaddr pp, x;
+
+    s->mut_cmds += cmd_mutates(cmd);
+    if (fault && s->fault_mode == CXD_FAULT_READ_TIMEOUT) {
+        return false;
+    }
+    if (fault && s->fault_mode == CXD_FAULT_MUT_FAIL) {
+        res = 32;                               /* program/erase status fail */
+        goto done;
+    }
 
     switch (cmd) {
     case 0:     /* ldec read */
@@ -524,10 +576,16 @@ static void arm7_command(CXDNandState *s)
                       cmd);
         res = AR_PARAM;
     }
+    if (fault) {
+        res = s->fault_mode == CXD_FAULT_READ_FAIL ? 12 :
+              s->fault_mode == CXD_FAULT_READ_BLANK ? AR_BLANK : 11;
+    }
+done:
     trace_cxd_nand_arm7_cmd(cmd, res, out1);
     p32(SRAM_POUT1, out1);
     p32(SRAM_POUT2, out2);
     p32(SRAM_RESULT, res);
+    return true;
 }
 
 static void arm7_update_irq(CXDNandState *s)
@@ -540,9 +598,14 @@ static void arm7_doorbell(CXDNandState *s)
     if (s->arm7_booting) {
         /* firmware start-up after reset release (mumin_devif_firm_reset) */
         s->arm7_booting = false;
+        s->arm7_stopped = false;
         p32(SRAM_FIRM_STATUS, 2);
+    } else if (s->arm7_stopped) {
+        return;     /* no firmware running after a HOT power-on (opt-in) */
     } else if ((s->clkrst[0xD0 / 4] & 1) == 0) {
-        arm7_command(s);
+        if (!arm7_command(s)) {
+            return;
+        }
     } else {
         return;     /* ARM7 held in reset: never answers */
     }
@@ -709,6 +772,31 @@ static void nand_reset(DeviceState *dev)
     s->reg[0x6E0 / 4] = 8;
     s->latch = 0;
     s->arm7_booting = false;
+    s->arm7_stopped = false;
+}
+
+/* The board's ROM blob puts "firmware running" back into the ARM7 SRAM on every reset. */
+static void arm7_stopped_bh(void *opaque)
+{
+    CXDNandState *s = opaque;
+    if (s->arm7_stopped) {
+        p32(SRAM_FIRM_STATUS, 0);
+    }
+}
+
+/* Board: this reset is a HOT power-on (after nand_reset). */
+static void nand_set_hot(Object *obj, bool v, Error **errp)
+{
+    CXDNandState *s = CXD_NAND(obj);
+    if (v && s->arm7_stopped_on_hot) {
+        s->arm7_stopped = true;
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), arm7_stopped_bh, s);
+    }
+}
+
+static bool nand_get_hot(Object *obj, Error **errp)
+{
+    return CXD_NAND(obj)->arm7_stopped;
 }
 
 static void nand_realize(DeviceState *dev, Error **errp)
@@ -762,10 +850,23 @@ static void nand_init(Object *obj)
     sysbus_init_mmio(sbd, &s->clkrst_mr);
     sysbus_init_irq(sbd, &s->nand_irq);
     sysbus_init_irq(sbd, &s->arm7_irq);
+    object_property_add_bool(obj, "hot-power-on", nand_get_hot, nand_set_hot);
+    object_property_add_uint32_ptr(obj, "fault-mode", &s->fault_mode,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "fault-skip", &s->fault_skip,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "fault-count", &s->fault_count,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "fault-hits", &s->fault_hits,
+                                   OBJ_PROP_FLAG_READWRITE);
+    object_property_add_uint32_ptr(obj, "mut-cmds", &s->mut_cmds,
+                                   OBJ_PROP_FLAG_READWRITE);
 }
 
 static const Property nand_props[] = {
     DEFINE_PROP_STRING("file", CXDNandState, file),
+    DEFINE_PROP_BOOL("arm7-stopped-on-hot", CXDNandState, arm7_stopped_on_hot,
+                     false),
 };
 
 static void nand_class_init(ObjectClass *klass, const void *data)

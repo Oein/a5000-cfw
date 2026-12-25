@@ -186,6 +186,7 @@ nothing more is written, the NAND is untouched, but the card's earlier contents 
 `LAUNCH.SH` never uses these files. `REPLACE.SH` starts the im.elf-free firmware from the card on
 a guest where `im.elf` is not running; it refuses otherwise. **QEMU only so far, never run on a
 camera.** Order, limits and tests: `packages/custom-firmware/docs/CARD_START.md`.
+`--handover FILE` also adds the module that enters that state from a stock boot (`docs/RE/boot/0033`).
 
 ## What the launcher does
 
