@@ -1,6 +1,6 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
-The [launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>) record the four startup steps and the first visible custom frame.
+The [launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>) record the four startup steps in serial logs and the visible ready, UI-loaded and UI-stopped screens on the Card CFW QEMU path.
 
 The [replacement lever OFF controls](<0033. im-elf-free-entry-without-flash-write.md#13-follow-up-lever-off-controls>) add clean FAT32 and HOT exFAT observations. The intermittent stop-response failure remains open.
 

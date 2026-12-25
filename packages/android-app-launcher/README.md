@@ -54,9 +54,14 @@ command line with `system()` as root in the native namespace.
    wrapper then runs `LAUNCH.SH` (emuNAND, settings reload, engine resync, custom UI). Do not
    press buttons until the custom UI is up (about 15 s on the camera, 70 s in the emulator); MENU then opens the
    custom menu.
-5. The result line goes to `A5K/LAUNCH.LOG` on the card. While the custom UI is up the
-   Application List is not reachable (the custom menu replaces the stock one), so the app's
-   own status screen is for the next boot, or for a session in which the UI was stopped.
+5. The custom shooting screen briefly shows a ready notice, and the result goes to
+   `A5K/LAUNCH.LOG` on the card. On the verified Card CFW QEMU build, use
+   **Applications → Application List → emuNAND** from the custom menu to see whether the
+   guard and custom UI are loaded and view the result for this boot. MENU returns to the
+   custom menu. After stopping the custom UI, open emuNAND through the stock menu.
+   The app shows that the UI has stopped and prompts for a power cycle. On the next stock
+   boot, the app labels the card log result as a previous run.
+   [Launcher progress verification](<../../docs/RE/boot/0035. launcher-stage-and-ready-notice.md>)
 
 **MENU** closes the app. While ARMED, **any key that reaches the app** cancels (nothing is
 started): MENU, centre, the wheel, and also **PLAY** and **MOVIE**, which the app declares to the
