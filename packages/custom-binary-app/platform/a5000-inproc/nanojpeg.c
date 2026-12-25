@@ -139,6 +139,19 @@ int njInit(void);
 //   size = The size of the JPEG file.
 // Return value: The error code in case of failure, or NJ_OK (zero) on success.
 nj_result_t njDecode(const void* jpeg, const int size);
+/* Decode full-size RGB rows from a bounded input window. Row -1 announces the
+ * dimensions, with a null pixel pointer. Return zero from either hook to stop. */
+typedef int (*nj_read_at_t)(void *, unsigned char *, int, int);
+typedef int (*nj_rgb_row_t)(void *, int, int, int, const unsigned char *);
+nj_result_t njDecodeStream(int size, nj_read_at_t read, nj_rgb_row_t row,
+                           void *opaque, unsigned maxPixels);
+/* Return half-size Y, Cb and Cr rows; pass row -1 before decoding any MCU. */
+typedef int (*nj_plane_row_t)(void *, int, int, int, int,
+                              const unsigned char *const *);
+nj_result_t njDecodePlaneStream(int size, nj_read_at_t read, nj_plane_row_t row,
+                                void *opaque, unsigned maxPixels);
+
+
 
 // njGetWidth: Return the width (in pixels) of the most recently decoded
 // image. If njDecode() failed, the result of njGetWidth() is undefined.
@@ -260,6 +273,7 @@ int main(int argc, char* argv[]) {
 
 #ifndef _NJ_INCLUDE_HEADER_ONLY
 
+#include <limits.h>
 #include <stdint.h>
 
 #ifdef _MSC_VER
@@ -349,6 +363,44 @@ typedef struct _nj_ctx {
 } nj_context_t;
 
 static nj_context_t nj;
+enum { NJ_WINDOW = 4096, NJ_STRIPES = 3 };
+typedef struct {
+    unsigned char window[NJ_WINDOW], symbols[4][256];
+    nj_read_at_t read;
+    nj_rgb_row_t row;
+    nj_plane_row_t planes;
+    void *opaque;
+    int size, remaining, stripes;
+    unsigned maxPixels;
+    int hlevels[3], vlevels[3];
+    unsigned char *chroma[3];
+    int rowKey[3][4];
+} nj_stream_t;
+static nj_stream_t *nj_stream;
+
+static int njAvailable(void) {
+    return nj.size + (nj_stream ? nj_stream->remaining : 0);
+}
+
+static int njEnsure(int need) {
+    if (nj.size >= need) return 1;
+    if (!nj_stream || need > njAvailable()) return 0;
+    const int available = njAvailable();
+    const int count = available < NJ_WINDOW ? available : NJ_WINDOW;
+    if (need > count ||
+        !nj_stream->read(nj_stream->opaque, nj_stream->window, count,
+                         nj_stream->size - available)) {
+        nj_stream->remaining = nj.size = 0;
+        nj.error = NJ_SYNTAX_ERROR;
+        return 0;
+    }
+    nj.pos = nj_stream->window;
+    nj.size = count;
+    nj_stream->remaining = available - count;
+    return 1;
+}
+
+
 
 // a5000: decode at 1/2 (shift 1) or 1/4 (shift 2) size. Each 8x8 block is averaged down as it is
 // decoded, so the planes of a 1920x1080 preview take a quarter of the memory at shift 1.
@@ -362,6 +414,7 @@ void njSetCancelHook(int (*fn)(void)) { nj_cancel_hook = fn; }
 #define NJ_STEP(every, n) do { if (nj_row_hook && !((n) & ((every) - 1))) nj_row_hook(); } while (0)
 static int nj_planes = 0;                // 1 = stop at the component planes: no upsampling, no RGB copy
 void njSetPlanes(int on) { nj_planes = on; }
+int njHasPairedChroma(void);
 const unsigned char *njGetPlane(int i, int *w, int *h, int *stride) {
     if (i < 0 || i >= nj.ncomp) return 0;
     *w = nj.comp[i].width; *h = nj.comp[i].height; *stride = nj.comp[i].stride;
@@ -486,7 +539,7 @@ NJ_INLINE void njColIDCT(const int* blk, unsigned char *out, int stride) {
 // The slow reader handles all marker and end-of-input cases.
 static void njRefillSlow(int bits) {
     while (nj.bufbits < bits) {
-        if (nj.size <= 0) {
+        if (nj.size <= 0 && !njEnsure(1)) {
             nj.buf |= UINT32_C(0xFF) << (24 - nj.bufbits);
             nj.bufbits += 8;
             continue;
@@ -495,11 +548,12 @@ static void njRefillSlow(int bits) {
         --nj.size;
         nj.buf |= (uint32_t)newbyte << (24 - nj.bufbits);
         nj.bufbits += 8;
-        if (newbyte == 0xFF && nj.size > 0) {
+        if (newbyte == 0xFF && (nj.size > 0 || njEnsure(1))) {
             unsigned marker = *nj.pos++;
             --nj.size;
             if (marker == 0xD9) {
                 nj.size = 0;
+                if (nj_stream) nj_stream->remaining = 0;
             } else if ((marker & 0xF8) == 0xD0) {
                 nj.buf |= (uint32_t)marker << (24 - nj.bufbits);
                 nj.bufbits += 8;
@@ -546,8 +600,14 @@ NJ_INLINE void njByteAlign(void) {
 }
 
 static void njSkip(int count) {
-    nj.pos += count;
-    nj.size -= count;
+    if (nj_stream && count > nj.size) {
+        nj_stream->remaining -= count - nj.size;
+        if (nj_stream->remaining < 0) nj.error = NJ_SYNTAX_ERROR;
+        nj.size = 0;
+    } else {
+        nj.pos += count;
+        nj.size -= count;
+    }
     nj.length -= count;
     if (nj.size < 0) nj.error = NJ_SYNTAX_ERROR;
 }
@@ -557,9 +617,9 @@ NJ_INLINE unsigned short njDecode16(const unsigned char *pos) {
 }
 
 static void njDecodeLength(void) {
-    if (nj.size < 2) njThrow(NJ_SYNTAX_ERROR);
+    if (!njEnsure(2)) njThrow(NJ_SYNTAX_ERROR);
     nj.length = njDecode16(nj.pos);
-    if (nj.length > nj.size) njThrow(NJ_SYNTAX_ERROR);
+    if (nj.length < 2 || nj.length > njAvailable()) njThrow(NJ_SYNTAX_ERROR);
     njSkip(2);
 }
 
@@ -573,7 +633,8 @@ NJ_INLINE void njDecodeSOF(void) {
     nj_component_t* c;
     njDecodeLength();
     njCheckError();
-    if (nj.length < 9) njThrow(NJ_SYNTAX_ERROR);
+    if (nj.length < 9 || nj.width || nj.height) njThrow(NJ_SYNTAX_ERROR);
+    if (!njEnsure(6)) njThrow(NJ_SYNTAX_ERROR);
     if (nj.pos[0] != 8) njThrow(NJ_UNSUPPORTED);
     nj.height = njDecode16(nj.pos+1);
     nj.width = njDecode16(nj.pos+3);
@@ -589,6 +650,7 @@ NJ_INLINE void njDecodeSOF(void) {
     }
     if (nj.length < (nj.ncomp * 3)) njThrow(NJ_SYNTAX_ERROR);
     for (i = 0, c = nj.comp;  i < nj.ncomp;  ++i, ++c) {
+        if (!njEnsure(3)) njThrow(NJ_SYNTAX_ERROR);
         c->cid = nj.pos[0];
         if (!(c->ssx = nj.pos[1] >> 4)) njThrow(NJ_SYNTAX_ERROR);
         if (c->ssx & (c->ssx - 1)) njThrow(NJ_UNSUPPORTED);  // non-power of two
@@ -604,6 +666,20 @@ NJ_INLINE void njDecodeSOF(void) {
         c = nj.comp;
         c->ssx = c->ssy = ssxmax = ssymax = 1;
     }
+    if (nj_stream) {
+        if ((unsigned)nj.height > nj_stream->maxPixels / (unsigned)nj.width)
+            njThrow(NJ_UNSUPPORTED);
+        nj_stream->stripes = NJ_STRIPES;
+        for (i = 0, c = nj.comp; i < nj.ncomp; ++i, ++c) {
+            int x = c->ssx, y = c->ssy;
+            while (x < ssxmax) { ++nj_stream->hlevels[i]; x <<= 1; }
+            while (y < ssymax) { ++nj_stream->vlevels[i]; y <<= 1; }
+        }
+        if (!nj_stream->planes && !nj_stream->vlevels[0] && !nj_stream->vlevels[1] && !nj_stream->vlevels[2])
+            nj_stream->stripes = 1;
+        if (nj_stream->row && !nj_stream->row(nj_stream->opaque, -1, nj.width, nj.height, 0))
+            njThrow(NJ_OUT_OF_MEM);
+    }
     nj.mbsizex = ssxmax << 3;
     nj.mbsizey = ssymax << 3;
     nj.mbwidth = (nj.width + nj.mbsizex - 1) / nj.mbsizex;
@@ -615,12 +691,36 @@ NJ_INLINE void njDecodeSOF(void) {
         c->height = (nj.height * c->ssy + ssymax - 1) / ssymax;
         c->stride = nj.mbwidth * c->ssx << (3 - nj_shift);
         if (((c->width < 3) && (c->ssx != ssxmax)) || ((c->height < 3) && (c->ssy != ssymax))) njThrow(NJ_UNSUPPORTED);
-        if (!(c->pixels = (unsigned char*) njAllocMem(c->stride * nj.mbheight * c->ssy << (3 - nj_shift)))) njThrow(NJ_OUT_OF_MEM);
+        const int stripes = nj_stream && nj.mbheight > nj_stream->stripes
+                         ? nj_stream->stripes : nj.mbheight;
+        const uint64_t planeBytes = (uint64_t)c->stride * stripes * c->ssy << (3 - nj_shift);
+        if (planeBytes > INT_MAX || !(c->pixels = (unsigned char*) njAllocMem((size_t)planeBytes)))
+            njThrow(NJ_OUT_OF_MEM);
     }
-    if (nj.ncomp == 3 && !nj_planes) {
-        nj.rgb = (unsigned char*) njAllocMem(nj.width * nj.height * nj.ncomp);
+    if (nj_stream && nj_stream->planes) {
+        if (!njHasPairedChroma()) njThrow(NJ_UNSUPPORTED);
+        if (!nj_stream->planes(nj_stream->opaque, -1, nj.comp[0].width, nj.comp[0].height,
+                              nj.ncomp == 3 ? nj.comp[2].width : 0, 0))
+            njThrow(NJ_OUT_OF_MEM);
+    } else if (nj_stream || (nj.ncomp == 3 && !nj_planes)) {
+        const int rows = nj_stream ? 1 : nj.height;
+        const uint64_t rgbBytes = (uint64_t)nj.width * rows * 3;
+        if (rgbBytes > INT_MAX) njThrow(NJ_OUT_OF_MEM);
+        nj.rgb = (unsigned char*) njAllocMem((size_t)rgbBytes);
         if (!nj.rgb) njThrow(NJ_OUT_OF_MEM);
     }
+#if NJ_CHROMA_FILTER
+    if (nj_stream && nj_stream->row) {
+        for (i = 0, c = nj.comp; i < nj.ncomp; ++i, ++c) {
+            const int hl = nj_stream->hlevels[i], vl = nj_stream->vlevels[i];
+            if ((hl || vl) && hl <= 1 && vl <= 1) {
+                const size_t bytes = (hl ? 8 * (size_t)c->width : 0) + (vl ? nj.width : 0);
+                nj_stream->chroma[i] = (unsigned char *)njAllocMem(bytes);
+                njFillMem(nj_stream->rowKey[i], 0xff, sizeof nj_stream->rowKey[i]);
+            }
+        }
+    }
+#endif
     njSkip(nj.length);
 }
 
@@ -628,36 +728,47 @@ NJ_INLINE void njDecodeDHT(void) {
     njDecodeLength();
     njCheckError();
     while (nj.length >= 17) {
-        int id = nj.pos[0], code = 0, count = 0, bits;
-        const unsigned char *counts = nj.pos;
+        unsigned char counts[16];
+        int id, code = 0, count = 0, bits;
+        if (!njEnsure(17)) njThrow(NJ_SYNTAX_ERROR);
+        id = nj.pos[0];
+        njCopyMem(counts, nj.pos + 1, sizeof counts);
         if (id & 0xEC) njThrow(NJ_SYNTAX_ERROR);
         if (id & 0x02) njThrow(NJ_UNSUPPORTED);
-        nj_huffman_t *table = &nj.vlctab[(id | (id >> 3)) & 3];
+        const int index = (id | (id >> 3)) & 3;
+        nj_huffman_t *table = &nj.vlctab[index];
         njSkip(17);
+        for (bits = 1; bits <= 16; ++bits) count += counts[bits - 1];
+        if (count > 256 || count > nj.length || !njEnsure(count)) njThrow(NJ_SYNTAX_ERROR);
         table->symbols = nj.pos;
+        if (nj_stream) {
+            njCopyMem(nj_stream->symbols[index], nj.pos, count);
+            table->symbols = nj_stream->symbols[index];
+        }
+        count = 0;
         for (bits = 1; bits <= 16; ++bits) {
-            int n = counts[bits];
+            int n = counts[bits - 1];
             code <<= 1;
-            if (count + n > nj.length || code + n > (1 << bits)) njThrow(NJ_SYNTAX_ERROR);
+            if (code + n > (1 << bits)) njThrow(NJ_SYNTAX_ERROR);
             table->offset[bits] = count - code;
             table->end[bits] = code + n;
             if (bits <= NJ_FAST_BITS) {
                 int repeat = 1 << (NJ_FAST_BITS - bits);
                 nj_vlc_code_t *dst = table->fast + code * repeat;
                 for (int i = 0; i < n; ++i) {
-                    unsigned char symbol = nj.pos[count + i];
-                    for (int j = 0; j < repeat; ++j, ++dst) {
-                        dst->bits = (unsigned char) bits;
+                    const unsigned char symbol = table->symbols[count + i];
+                    for (int j = 0; j < repeat; ++j) {
+                        dst->bits = (unsigned char)bits;
                         dst->code = symbol;
+                        ++dst;
                     }
                 }
             }
-            code += n;
             count += n;
+            code += n;
         }
-        // Multiple definitions of a table may occur before the scan.
-        int filled = table->end[NJ_FAST_BITS];
-        njFillMem(table->fast + filled, 0, ((1 << NJ_FAST_BITS) - filled) * sizeof(nj_vlc_code_t));
+        const int assigned = table->end[NJ_FAST_BITS];
+        njFillMem(table->fast + assigned, 0, ((1 << NJ_FAST_BITS) - assigned) * sizeof(nj_vlc_code_t));
         njSkip(count);
         NJ_STEP(1, 0);
     }
@@ -670,6 +781,7 @@ NJ_INLINE void njDecodeDQT(void) {
     njDecodeLength();
     njCheckError();
     while (nj.length >= 65) {
+        if (!njEnsure(65)) njThrow(NJ_SYNTAX_ERROR);
         i = nj.pos[0];
         if (i & 0xFC) njThrow(NJ_SYNTAX_ERROR);
         nj.qtavail |= 1 << i;
@@ -685,6 +797,7 @@ NJ_INLINE void njDecodeDRI(void) {
     njDecodeLength();
     njCheckError();
     if (nj.length < 2) njThrow(NJ_SYNTAX_ERROR);
+    if (!njEnsure(2)) njThrow(NJ_SYNTAX_ERROR);
     nj.rstinterval = njDecode16(nj.pos);
     njSkip(nj.length);
 }
@@ -792,13 +905,17 @@ NJ_INLINE void njDecodeBlock(nj_component_t* c, unsigned char* out) {
     }
 }
 
-NJ_INLINE void njDecodeScan(void) {
+static int njDeliverRows(int until, int *row);
+static int njDeliverPlanes(int until, int *row);
+NJ_FORCE_INLINE void njDecodeScan(int streaming) {
     int i, mbx, mby, sbx, sby;
-    int rstcount = nj.rstinterval, nextrst = 0;
+    int rstcount = nj.rstinterval, nextrst = 0, delivered = 0, stripe = 0;
     nj_component_t* c;
+    if (!nj.ncomp || !nj.mbwidth || !nj.mbheight) njThrow(NJ_SYNTAX_ERROR);
     njDecodeLength();
     njCheckError();
     if (nj.length < (4 + 2 * nj.ncomp)) njThrow(NJ_SYNTAX_ERROR);
+    if (!njEnsure(1 + 2 * nj.ncomp + 3)) njThrow(NJ_SYNTAX_ERROR);
     if (nj.pos[0] != nj.ncomp) njThrow(NJ_UNSUPPORTED);
     njSkip(1);
     for (i = 0, c = nj.comp;  i < nj.ncomp;  ++i, ++c) {
@@ -814,14 +931,26 @@ NJ_INLINE void njDecodeScan(void) {
         for (i = 0, c = nj.comp;  i < nj.ncomp;  ++i, ++c)
             for (sby = 0;  sby < c->ssy;  ++sby)
                 for (sbx = 0;  sbx < c->ssx;  ++sbx) {
-                    njDecodeBlock(c, &c->pixels[((mby * c->ssy + sby) * c->stride + mbx * c->ssx + sbx) << (3 - nj_shift)]);
+                    njDecodeBlock(c, &c->pixels[(((streaming ? stripe : mby) * c->ssy + sby) * c->stride + mbx * c->ssx + sbx) << (3 - nj_shift)]);
                     njCheckError();
                 }
         if (++mbx >= nj.mbwidth) {
             mbx = 0;
             if (nj_cancel_hook && nj_cancel_hook()) njThrow(NJ_INTERNAL_ERR);
             if (nj_row_hook) nj_row_hook();
+            if (streaming) {
+                if (nj_stream->planes) {
+                    const int until = mby + 1 == nj.mbheight ? nj.comp[0].height :
+                                      mby * (nj.comp[0].ssy << (3 - nj_shift));
+                    if (!njDeliverPlanes(until, &delivered)) njThrow(NJ_INTERNAL_ERR);
+                } else {
+                    const int until = mby + 1 == nj.mbheight ? nj.height :
+                                      (mby + (nj_stream->stripes == 1)) * nj.mbsizey;
+                    if (!njDeliverRows(until, &delivered)) njThrow(NJ_INTERNAL_ERR);
+                }
+            }
             if (++mby >= nj.mbheight) break;
+            if (streaming) stripe = mby % nj_stream->stripes;
         }
         if (nj.rstinterval && !(--rstcount)) {
             njByteAlign();
@@ -935,6 +1064,163 @@ NJ_INLINE void njUpsample(nj_component_t* c) {
 
 #endif
 
+/* The rolling stripe decoder uses the same separable filter as njConvert. */
+#if NJ_CHROMA_FILTER
+typedef struct { int at, count; const int *coeff; } nj_taps_t;
+
+static nj_taps_t njTaps(int position, int sourceSize) {
+    static const int weights[5][4] = {
+        { CF2A, CF2B, 0, 0 }, { CF3X, CF3Y, CF3Z, 0 }, { CF3A, CF3B, CF3C, 0 },
+        { CF4A, CF4B, CF4C, CF4D }, { CF4D, CF4C, CF4B, CF4A }
+    };
+    if (position < 3) return (nj_taps_t){0, !position ? 2 : 3, weights[position]};
+    if (position >= 2 * sourceSize - 3) {
+        const int edge = 2 * sourceSize - 1 - position;
+        return (nj_taps_t){sourceSize - 1, !edge ? -2 : -3, weights[edge]};
+    }
+    return (nj_taps_t){(position - 3) >> 1, 4, weights[(position & 1) ? 3 : 4]};
+}
+
+static int njStreamSample(int index, int stage, int x, int y);
+
+static int njHorizontalSample(int index, int stage, int x, int y) {
+    if (stage > nj_stream->hlevels[index]) return njStreamSample(index, stage - 1, x, y);
+    const nj_taps_t taps = njTaps(x, nj.comp[index].width << (stage - 1));
+    int sum = 0;
+    if (taps.count < 0) {
+        // The first horizontal pass reads the right edge from the padded
+        // MCU row, just like the full-plane converter.
+        const int edge = stage == 1 ? nj.comp[index].stride - 1 : taps.at;
+        for (int i = 0; i < -taps.count; ++i)
+            sum += taps.coeff[i] * njStreamSample(index, stage - 1, edge - i, y);
+    } else
+        for (int i = 0; i < taps.count; ++i)
+            sum += taps.coeff[i] * njStreamSample(index, stage - 1, taps.at + i, y);
+    return CF(sum);
+}
+
+static int njStreamSample(int index, int stage, int x, int y) {
+    nj_component_t *c = &nj.comp[index];
+    if (!stage) return c->pixels[(y % (nj_stream->stripes * c->ssy * 8)) * c->stride + x];
+    if (stage > nj_stream->vlevels[index]) return njHorizontalSample(index, stage, x, y);
+    const nj_taps_t taps = njTaps(y, c->height << (stage - 1));
+    int sum = 0;
+    if (taps.count < 0)
+        for (int i = 0; i < -taps.count; ++i)
+            sum += taps.coeff[i] * njHorizontalSample(index, stage, x, taps.at - i);
+    else
+        for (int i = 0; i < taps.count; ++i)
+            sum += taps.coeff[i] * njHorizontalSample(index, stage, x, taps.at + i);
+    return CF(sum);
+}
+/* Adjacent chroma taps are consecutive. Four modulo-indexed rows retain
+ * all horizontal results needed by the separable vertical filter. */
+static const unsigned char *njRawRow(int index, int y) {
+    const nj_component_t *c = &nj.comp[index];
+    return c->pixels + (y % (nj_stream->stripes * c->ssy * 8)) * c->stride;
+}
+
+static const unsigned char *njFilteredHorizontalRow(int index, int y) {
+    const unsigned char *src = njRawRow(index, y);
+    if (!nj_stream->hlevels[index]) return src;
+    const int slot = y & 3;
+    const int stride = nj.comp[index].stride, width = nj.comp[index].width;
+    unsigned char *out = nj_stream->chroma[index] + (2 * width) * slot;
+    if (nj_stream->rowKey[index][slot] == y) return out;
+    nj_stream->rowKey[index][slot] = y;
+    out[0] = CF(CF2A * src[0] + CF2B * src[1]);
+    out[1] = CF(CF3X * src[0] + CF3Y * src[1] + CF3Z * src[2]);
+    out[2] = CF(CF3A * src[0] + CF3B * src[1] + CF3C * src[2]);
+    for (int x = 0; x < width - 3; ++x) {
+        out[2*x+3] = CF(CF4A * src[x] + CF4B * src[x+1] + CF4C * src[x+2] + CF4D * src[x+3]);
+        out[2*x+4] = CF(CF4D * src[x] + CF4C * src[x+1] + CF4B * src[x+2] + CF4A * src[x+3]);
+    }
+    const unsigned char *end = src + stride;
+    out[width*2-3] = CF(CF3A * end[-1] + CF3B * end[-2] + CF3C * end[-3]);
+    out[width*2-2] = CF(CF3X * end[-1] + CF3Y * end[-2] + CF3Z * end[-3]);
+    out[width*2-1] = CF(CF2A * end[-1] + CF2B * end[-2]);
+    return out;
+}
+
+static const unsigned char *njFilteredRow(int index, int level, int y) {
+    if (!level) return njRawRow(index, y);
+    if (level > 1 || !nj_stream->chroma[index]) return 0;
+    if (!nj_stream->vlevels[index]) return njFilteredHorizontalRow(index, y);
+
+    const nj_component_t *c = &nj.comp[index];
+    unsigned char *out = nj_stream->chroma[index] + (nj_stream->hlevels[index] ? 8 * c->width : 0);
+    const nj_taps_t taps = njTaps(y, c->height);
+    const int step = taps.count < 0 ? -1 : 1;
+    const int count = taps.count * step;
+    const unsigned char *a = njFilteredHorizontalRow(index, taps.at);
+    const unsigned char *b = njFilteredHorizontalRow(index, taps.at + step);
+    const unsigned char *d = count > 2 ? njFilteredHorizontalRow(index, taps.at + 2 * step) : a;
+    const unsigned char *e = count > 3 ? njFilteredHorizontalRow(index, taps.at + 3 * step) : a;
+    for (int x = 0; x < nj.width; ++x)
+        out[x] = CF(taps.coeff[0] * a[x] + taps.coeff[1] * b[x] +
+                    taps.coeff[2] * d[x] + taps.coeff[3] * e[x]);
+    return out;
+}
+
+#endif
+
+static int njDeliverPlanes(int until, int *row) {
+    const int w = nj.comp[0].width, h = nj.comp[0].height;
+    for (; *row < until; ++*row) {
+        if (nj_cancel_hook && nj_cancel_hook()) return 0;
+        const unsigned char *line[3] = {0, 0, 0};
+        for (int i = 0; i < nj.ncomp; ++i) {
+            const nj_component_t *c = &nj.comp[i];
+            const int y = *row * c->height / h;
+            const int rows = nj_stream->stripes * c->ssy << (3 - nj_shift);
+            line[i] = c->pixels + (y % rows) * c->stride;
+        }
+        if (!nj_stream->planes(nj_stream->opaque, *row, w, h,
+                               nj.ncomp == 3 ? nj.comp[2].width : 0, line))
+            return 0;
+    }
+    return 1;
+}
+
+static int njDeliverRows(int until, int *row) {
+    int levels[3];
+    for (int i = 0; i < nj.ncomp; ++i)
+        levels[i] = nj_stream->hlevels[i] > nj_stream->vlevels[i]
+                  ? nj_stream->hlevels[i] : nj_stream->vlevels[i];
+    for (; *row < until; ++*row) {
+        if (nj_cancel_hook && nj_cancel_hook()) return 0;
+        unsigned char *dst = nj.rgb;
+        const int yy = *row;
+#if NJ_CHROMA_FILTER
+        const unsigned char *lines[3];
+        for (int i = 0; i < nj.ncomp; ++i) lines[i] = njFilteredRow(i, levels[i], yy);
+#endif
+        for (int x = 0; x < nj.width; ++x) {
+            int component[3];
+            for (int i = 0; i < nj.ncomp; ++i) {
+#if NJ_CHROMA_FILTER
+                component[i] = lines[i] ? lines[i][x] : njStreamSample(i, levels[i], x, yy);
+#else
+                const nj_component_t *c = &nj.comp[i];
+                const int r = (yy >> nj_stream->vlevels[i]) % (nj_stream->stripes * c->ssy * 8);
+                component[i] = c->pixels[r * c->stride + (x >> nj_stream->hlevels[i])];
+#endif
+            }
+            if (nj.ncomp == 1) {
+                dst[0] = dst[1] = dst[2] = (unsigned char)component[0];
+            } else {
+                const int y = component[0] << 8, cb = component[1] - 128, cr = component[2] - 128;
+                dst[0] = njClip((y + 359 * cr + 128) >> 8);
+                dst[1] = njClip((y - 88 * cb - 183 * cr + 128) >> 8);
+                dst[2] = njClip((y + 454 * cb + 128) >> 8);
+            }
+            dst += 3;
+        }
+        if (!nj_stream->row(nj_stream->opaque, yy, nj.width, nj.height, nj.rgb)) return 0;
+    }
+    return 1;
+}
+
 NJ_INLINE void njConvert(void) {
     int i;
     nj_component_t* c;
@@ -1000,25 +1286,29 @@ void njDone(void) {
     njInit();
 }
 
-nj_result_t njDecode(const void* jpeg, const int size) {
+static nj_result_t njDecodeInput(const void* jpeg, int size) {
     njDone();
     nj.pos = (const unsigned char*) jpeg;
-    nj.size = size & 0x7FFFFFFF;
-    if (nj.size < 2) return NJ_NO_JPEG;
+    nj.size = nj_stream ? 0 : size & 0x7FFFFFFF;
+    if (!njEnsure(2)) return NJ_NO_JPEG;
     if ((nj.pos[0] ^ 0xFF) | (nj.pos[1] ^ 0xD8)) return NJ_NO_JPEG;
     njSkip(2);
     while (!nj.error) {
-        if ((nj.size < 2) || (nj.pos[0] != 0xFF)) return NJ_SYNTAX_ERROR;
+        if (!njEnsure(2) || nj.pos[0] != 0xFF) return NJ_SYNTAX_ERROR;
+        const unsigned char marker = nj.pos[1];
         njSkip(2);
-        switch (nj.pos[-1]) {
+        switch (marker) {
             case 0xC0: njDecodeSOF();  break;
             case 0xC4: njDecodeDHT();  break;
             case 0xDB: njDecodeDQT();  break;
             case 0xDD: njDecodeDRI();  break;
-            case 0xDA: njDecodeScan(); break;
+            case 0xDA:
+                if (nj_stream) njDecodeScan(1);
+                else njDecodeScan(0);
+                break;
             case 0xFE: njSkipMarker(); break;
             default:
-                if ((nj.pos[-1] & 0xF0) == 0xE0)
+                if ((marker & 0xF0) == 0xE0)
                     njSkipMarker();
                 else
                     return NJ_UNSUPPORTED;
@@ -1026,8 +1316,42 @@ nj_result_t njDecode(const void* jpeg, const int size) {
     }
     if (nj.error != __NJ_FINISHED) return nj.error;
     nj.error = NJ_OK;
-    if (!nj_planes) njConvert();
+    if (!nj_stream && !nj_planes) njConvert();
     return nj.error;
+}
+
+nj_result_t njDecode(const void *jpeg, const int size) {
+    return njDecodeInput(jpeg, size);
+}
+
+nj_result_t njDecodeStream(int size, nj_read_at_t read, nj_rgb_row_t row,
+                           void *opaque, unsigned maxPixels) {
+    nj_stream_t stream = { .read = read, .row = row, .opaque = opaque,
+                           .size = size, .remaining = size, .maxPixels = maxPixels };
+    njSetScale(0);
+    nj_stream = &stream;
+    const nj_result_t result = njDecodeInput(0, size);
+    for (int i = 0; i < 3; ++i)
+        if (stream.chroma[i]) njFreeMem(stream.chroma[i]);
+    nj_stream = 0;
+    return result;
+}
+
+nj_result_t njDecodePlaneStream(int size, nj_read_at_t read, nj_plane_row_t row,
+                                void *opaque, unsigned maxPixels) {
+    nj_stream_t stream = { .read = read, .planes = row, .opaque = opaque,
+                           .size = size, .remaining = size, .maxPixels = maxPixels };
+    njSetScale(1);
+    nj_stream = &stream;
+    const nj_result_t result = njDecodeInput(0, size);
+    nj_stream = 0;
+    return result;
+}
+
+int njHasPairedChroma(void) {
+    if (nj.ncomp == 1) return 1;
+    return nj.ncomp == 3 && nj.comp[1].width == nj.comp[2].width &&
+           nj.comp[1].height == nj.comp[2].height && nj.comp[1].stride == nj.comp[2].stride;
 }
 
 int njGetWidth(void)            { return nj.width; }

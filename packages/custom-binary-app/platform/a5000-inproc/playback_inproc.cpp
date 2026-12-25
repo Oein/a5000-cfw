@@ -61,6 +61,7 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <limits>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -86,11 +87,17 @@ void *keptGet(size_t n) {
     pthread_mutex_unlock(&g_keptMutex);
     return p ? p : malloc(n);
 }
-void *keptScratch(size_t n) {
+void *keptOnly(size_t n) {
+    pthread_mutex_lock(&g_keptMutex);
+    void *p = g_kept.get(n);
+    pthread_mutex_unlock(&g_keptMutex);
+    return p;
+}
+void *keptScratchOnly(size_t n) {
     pthread_mutex_lock(&g_keptMutex);
     void *p = g_kept.scratch(n);
     pthread_mutex_unlock(&g_keptMutex);
-    return p ? p : malloc(n);
+    return p;
 }
 void keptPut(void *p) {
     pthread_mutex_lock(&g_keptMutex);
@@ -114,21 +121,35 @@ struct PreviewReader {
         return previewCancelled() ? -1 : pread(fd, b, n, at);
     }
 };
-bool readImage(int fd, unsigned char *b, size_t n, off_t at) {
-    return readChunks(PreviewReader{fd}, b, n, at, decodeBeat);
+bool fileSlice(uint64_t at, size_t n) {
+    const uint64_t offLimit = std::numeric_limits<off_t>::max();
+    const uint64_t indexLimit = std::numeric_limits<unsigned>::max();
+    const uint64_t limit = offLimit < indexLimit ? offLimit : indexLimit;
+    return at <= limit && n <= limit - at;
+}
+bool readImage(int fd, unsigned char *b, size_t n, uint64_t at) {
+    return fileSlice(at, n) && readChunks(PreviewReader{fd}, b, n, (off_t)at, decodeBeat);
 }
 // Half-size Y, Cb and Cr plus a single shared input/output buffer.
 // Once the entropy scan finishes, conversion can overwrite the compressed
 // bytes. The common 1920x1080 camera preview needs 2,580,480 bytes in all.
 enum { kPreviewBytes = 800 * 480 * 4 };
+bool previewBlockReserved;
+
+void *previewResult(size_t bytes) {
+    if (bytes > kPreviewBytes) return 0;
+    // With an incomplete startup reserve, borrow only the missing preview
+    // block's allowance and size it to the requested output.
+    return previewBlockReserved ? keptOnly(kPreviewBytes) : malloc(bytes);
+}
 bool keepDecodeBuffers() {
     const bool y = g_kept.add(960 * 544);
     const bool cb = g_kept.add(480 * 544);
     const bool cr = g_kept.add(480 * 544);
-    const bool rgba = g_kept.add(kPreviewBytes);
+    previewBlockReserved = g_kept.add(kPreviewBytes);
     njSetAlloc(keptGet, keptPut);
     njInit();
-    return y && cb && cr && rgba;
+    return y && cb && cr && previewBlockReserved;
 }
 
 static long nowMs() {
@@ -178,7 +199,7 @@ public:
     explicit ImageHeader(int fd) : fd_(fd), next_(0) { windows_[0].len = windows_[1].len = 0; }
 
     const unsigned char *get(unsigned at, unsigned n) {
-        if (n > PAGE) return 0;
+        if (n > PAGE || !fileSlice(at, n)) return 0;
         for (int i = 0; i < 2; ++i) {
             const Window &w = windows_[i];
             if (w.len >= n && at >= w.at && at - w.at <= w.len - n)
@@ -339,8 +360,11 @@ static void parseMpf(const unsigned char *t, int n, off_t base, JpegMeta *m) {
         if (rd16(t + e, be) != 0xB002) continue;
         unsigned len = rd32(t + e + 4, be), at = rd32(t + e + 8, be);
         if (len < 32 || at > (unsigned)n || at + 32 > (unsigned)n) return;
-        m->pvL = rd32(t + at + 16 + 4, be);
-        m->pvO = (unsigned)base + rd32(t + at + 16 + 8, be);
+        const unsigned size = rd32(t + at + 16 + 4, be);
+        const uint64_t offset = uint64_t(base) + rd32(t + at + 16 + 8, be);
+        if (!fileSlice(offset, size)) return;
+        m->pvL = size;
+        m->pvO = (unsigned)offset;
         return;
     }
 }
@@ -434,10 +458,10 @@ static inline unsigned boxMean(unsigned sum, unsigned count) {
 // Decode the baseline JPEG in [jpg,len] and box-downscale into a fresh RGBA buffer
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
 static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
-                         MediaImage *out, unsigned orientation = 1) {
+                         MediaImage *out, unsigned orientation = 1, bool reserveOutput = false) {
     njSetRowHook(decodeBeat);
     njInit();
-    njSetAlloc(keptScratch, keptPut);
+    njSetAlloc(keptScratchOnly, keptPut);
     njSetScale(0); njSetPlanes(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
     int sw = njGetWidth(), sh = njGetHeight();
@@ -449,7 +473,8 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
     // A thumbnail can outlive the decoder. Never pin a reserved Y/Cb/Cr
     // plane as a small cached image while the full preview needs the pool.
-    uint32_t *px = (uint32_t *)malloc((size_t)dw * dh * 4);
+    const size_t bytes = (size_t)dw * dh * 4;
+    uint32_t *px = (uint32_t *)(reserveOutput ? previewResult(bytes) : malloc(bytes));
     if (!px) { njDone(); return false; }
     const bool unscaled = sw == dw && sh == dh;
     const bool mapColumns = !unscaled && dw <= kMaxSampleColumns;
@@ -493,6 +518,100 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
 
 // The 1920x1080 preview: decoded at half size, then averaged down to maxW x maxH straight from the
 // Y, Cb and Cr planes. The caller transfers the input allocation only on success.
+struct FileRgba {
+    struct Span {
+        unsigned short from, until;
+        unsigned sum[3];
+    } spans[kMaxSampleColumns];
+    int fd, maxW, maxH, destW, destH, destRow, sourceY0, sourceY1;
+    unsigned orientation;
+    uint64_t inputOffset;
+    bool thumb;
+    unsigned char *pixels;
+    RgbaOrientation layout;
+
+    static int read(void *state, unsigned char *data, int size, int offset) {
+        FileRgba &s = *static_cast<FileRgba *>(state);
+        return readImage(s.fd, data, size, s.inputOffset + offset);
+    }
+
+    int prepare(int w, int h) {
+        destW = w;
+        destH = h;
+        fitImage(&destW, &destH, maxW, maxH, orientation);
+        if (destW > int(sizeof spans / sizeof spans[0])) return 0;
+        const size_t bytes = size_t(destW) * destH * 4;
+        pixels = (unsigned char *)(thumb ? malloc(bytes) : previewResult(bytes));
+        if (!pixels) return 0;
+        layout = orientRgba(destW, destH, orientation);
+        for (int x = 0; x < destW; ++x) {
+            spans[x] = Span{(unsigned short)(x * w / destW),
+                            (unsigned short)((x + 1) * w / destW), {0, 0, 0}};
+        }
+        destRow = sourceY0 = 0;
+        sourceY1 = h / destH;
+        return 1;
+    }
+
+    static int accept(void *state, int y, int w, int h, const unsigned char *rgb) {
+        FileRgba &s = *static_cast<FileRgba *>(state);
+        if (previewCancelled()) return 0;
+        if (y < 0) return s.prepare(w, h);
+        for (int x = 0; x < s.destW; ++x) {
+            Span &span = s.spans[x];
+            for (int j = span.from; j < span.until; ++j) {
+                const unsigned char *p = rgb + 3 * j;
+                span.sum[0] += p[0];
+                span.sum[1] += p[1];
+                span.sum[2] += p[2];
+            }
+        }
+        if (y + 1 != s.sourceY1) return 1;
+        const int height = s.sourceY1 - s.sourceY0;
+        const ptrdiff_t row = s.layout.first + s.destRow * s.layout.yStep;
+        for (int x = 0; x < s.destW; ++x) {
+            Span &span = s.spans[x];
+            unsigned char *p = s.pixels + 4 * (row + x * s.layout.xStep);
+            const unsigned count = height * (span.until - span.from);
+            for (int i = 0; i < 3; ++i) {
+                p[i] = (unsigned char)(span.sum[i] / count);
+                span.sum[i] = 0;
+            }
+            p[3] = 255;
+        }
+        s.sourceY0 = s.sourceY1;
+        s.sourceY1 = (++s.destRow + 1) * h / s.destH;
+        return 1;
+    }
+};
+
+__attribute__((noinline))
+bool decodeFileRgba(int fd, uint64_t at, int size, int maxW, int maxH, unsigned orientation,
+                    bool thumb, unsigned maxPixels, MediaImage *out) {
+    if (size < 1 || !fileSlice(at, (size_t)size)) return false;
+    FileRgba state;
+    state.fd = fd;
+    state.maxW = maxW;
+    state.maxH = maxH;
+    state.orientation = orientation;
+    state.thumb = thumb;
+    state.inputOffset = at;
+    state.pixels = 0;
+    njSetAlloc(keptScratchOnly, keptPut);
+    njSetRowHook(decodeBeat);
+    const bool ok = njDecodeStream(size, FileRgba::read, FileRgba::accept, &state, maxPixels) == NJ_OK &&
+                    state.pixels && state.destRow == state.destH;
+    njDone();
+    if (!ok) {
+        keptPut(state.pixels);
+        return false;
+    }
+    out->w = state.layout.w;
+    out->h = state.layout.h;
+    out->px = state.pixels;
+    return true;
+}
+
 static inline unsigned previewChannel(int fixed) {
 #if defined(__ARM_ARCH_7A__)
     unsigned result;
@@ -516,11 +635,11 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
                           MediaImage *out, unsigned orientation) {
     njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
     njInit();
-    njSetAlloc(keptScratch, keptPut);
+    njSetAlloc(keptScratchOnly, keptPut);
     njSetScale(1); njSetPlanes(1);
     int w, h, st, cw = 0, ch = 0, cst = 0;
     const unsigned char *py = 0, *pb = 0, *pr = 0;
-    if (njDecode(jpg, len) == NJ_OK && (py = njGetPlane(0, &w, &h, &st)) != 0) {
+    if (njDecode(jpg, len) == NJ_OK && njHasPairedChroma() && (py = njGetPlane(0, &w, &h, &st)) != 0) {
         pb = njGetPlane(1, &cw, &ch, &cst); pr = njGetPlane(2, &cw, &ch, &cst);
     }
     if (!py || w < 1 || h < 1) { njDone(); return false; }
@@ -578,6 +697,122 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
     }
     njDone();
     out->w = layout.w; out->h = layout.h; out->px = jpg;
+    return true;
+}
+
+static unsigned embeddedFileOrientation(ImageHeader &head, unsigned at, unsigned size) {
+    const unsigned char *soi = head.get(at, 2);
+    if (!soi || soi[0] != 0xff || soi[1] != 0xd8) return 0;
+    for (unsigned pos = 2; pos + 4 <= size;) {
+        const unsigned char *h = head.get(at + pos, 4);
+        if (!h || h[0] != 0xff) break;
+        const unsigned marker = h[1];
+        if (marker == 0xff) { ++pos; continue; }
+        if (marker == 0xd9 || marker == 0xda) break;
+        pos += 2;
+        if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        const unsigned length = rd16(h + 2, true);
+        if (length < 2 || length > size - pos) break;
+        if (marker == 0xe1 && length >= 16) {
+            const unsigned char *magic = head.get(at + pos + 2, 6);
+            if (magic && !memcmp(magic, "Exif\0\0", 6)) {
+                const TiffSource t = {&head, 0, at + pos + 8, length - 8};
+                JpegMeta meta = {};
+                parseTiff(t, &meta);
+                if (meta.orientation) return meta.orientation;
+            }
+        }
+        pos += length;
+    }
+    return 0;
+}
+
+struct FilePreview {
+    struct Column {
+        unsigned short first, width, chroma;
+        short cb, cr;
+        uint64_t sum;
+    } columns[kMaxSampleColumns];
+    int fd, maxW, maxH, destW, destH, destRow, sourceY0, sourceY1;
+    unsigned inputOffset, orientation;
+    uint32_t *pixels;
+    RgbaOrientation layout;
+
+    static int read(void *state, unsigned char *data, int size, int offset) {
+        FilePreview &s = *static_cast<FilePreview *>(state);
+        return readImage(s.fd, data, size, uint64_t(s.inputOffset) + offset);
+    }
+
+    bool prepare(int w, int h, int cw) {
+        destW = w;
+        destH = h;
+        fitImage(&destW, &destH, maxW, maxH, orientation);
+        if (destW > int(sizeof columns / sizeof columns[0])) return false;
+        const size_t bytes = size_t(destW) * destH * 4;
+        pixels = reinterpret_cast<uint32_t *>(previewResult(bytes));
+        if (!pixels) return false;
+        layout = orientRgba(destW, destH, orientation);
+        for (int x = 0; x < destW; ++x) {
+            const int start = x * w / destW, stop = (x + 1) * w / destW;
+            columns[x] = Column{(unsigned short)start, (unsigned short)(stop - start),
+                                (unsigned short)(start * cw / w), 0, 0, 0};
+        }
+        destRow = sourceY0 = 0;
+        sourceY1 = h / destH;
+        return true;
+    }
+
+    static int accept(void *state, int row, int w, int h, int cw, const unsigned char *const *line) {
+        FilePreview &s = *static_cast<FilePreview *>(state);
+        if (previewCancelled()) return 0;
+        if (row < 0) return s.prepare(w, h, cw);
+        for (int x = 0; x < s.destW; ++x) {
+            Column &c = s.columns[x];
+            if (row == s.sourceY0 && cw) {
+                c.cb = line[1][c.chroma] - 128;
+                c.cr = line[2][c.chroma] - 128;
+            }
+            for (int j = 0; j < c.width; ++j) c.sum += line[0][c.first + j];
+        }
+        if (row + 1 != s.sourceY1) return 1;
+        const int height = s.sourceY1 - s.sourceY0;
+        ptrdiff_t pos = s.layout.first + s.destRow * s.layout.yStep;
+        for (int x = 0; x < s.destW; ++x, pos += s.layout.xStep) {
+            Column &c = s.columns[x];
+            const int count = height * c.width;
+            s.pixels[pos] = previewRgba((int)((c.sum << 8) / count) + 128, c.cb, c.cr);
+            c.sum = 0;
+        }
+        s.sourceY0 = s.sourceY1;
+        s.sourceY1 = (++s.destRow + 1) * h / s.destH;
+        return 1;
+    }
+};
+
+__attribute__((noinline))
+static bool decodeFilePreview(int fd, unsigned at, int size, int maxW, int maxH,
+                              unsigned orientation, MediaImage *out) {
+    if (size < 1 || !fileSlice(at, (size_t)size)) return false;
+    FilePreview state;
+    state.fd = fd;
+    state.inputOffset = at;
+    state.maxW = maxW;
+    state.maxH = maxH;
+    state.orientation = orientation;
+    state.pixels = 0;
+    njSetAlloc(keptScratchOnly, keptPut);
+    njSetRowHook(decodeBeat);
+    const bool ok = njDecodePlaneStream(size, FilePreview::read, FilePreview::accept,
+                                        &state, ~0u) == NJ_OK &&
+                    state.pixels && state.destRow == state.destH;
+    njDone();
+    if (!ok) {
+        keptPut(state.pixels);
+        return false;
+    }
+    out->w = state.layout.w;
+    out->h = state.layout.h;
+    out->px = reinterpret_cast<unsigned char *>(state.pixels);
     return true;
 }
 
@@ -802,7 +1037,7 @@ private:
         if (previewCancelled()) return false;
         long t0 = nowMs(), readMs = 0;
         if (en.movie) {
-            bool got = loadThm(en.path, maxW, maxH, out);
+            bool got = loadThm(en.path, maxW, maxH, thumb, out);
             long ms = nowMs() - t0;
             if (ms >= 1500) uicore::logf("media: slow load %s %ld ms", en.name, ms);
             return got;
@@ -824,11 +1059,11 @@ private:
 
         bool ok = false;
         // --- full-screen view: the embedded preview ---
-        if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
+        if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes && fileSlice(m.pvO, m.pvL)) {
             size_t capacity = (size_t)maxW * maxH * 4;
             if (capacity < kPreviewBytes) capacity = kPreviewBytes;
             if (capacity < m.pvL) capacity = m.pvL;
-            unsigned char *pv = (unsigned char *)keptGet(capacity);
+            unsigned char *pv = (unsigned char *)keptOnly(capacity);
             if (pv) {
                 if (readImage(fd, pv, m.pvL, m.pvO)) {
                     readMs = nowMs() - t0 - headMs;
@@ -839,26 +1074,38 @@ private:
                 }
                 if (!ok) keptPut(pv);
             }
+            if (!ok && !previewCancelled()) {
+                unsigned orientation = embeddedFileOrientation(head, m.pvO, m.pvL);
+                if (!orientation && m.a5000) orientation = m.orientation;
+                ok = decodeFilePreview(fd, m.pvO, m.pvL, maxW, maxH, orientation, out);
+            }
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
+        const uint64_t thumbOffset = uint64_t(m.tiffOffset) + m.thO;
         if (!ok && !previewCancelled() && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
-            m.thO <= m.tiffSize && m.thL <= m.tiffSize - m.thO) {
-            const unsigned at = m.tiffOffset + m.thO;
+            m.thO <= m.tiffSize && m.thL <= m.tiffSize - m.thO && fileSlice(thumbOffset, m.thL)) {
+            const unsigned at = (unsigned)thumbOffset;
             unsigned char *largeThumb = 0;
             const unsigned char *tj = 0;
             if (m.thL <= ImageHeader::PAGE) {
                 tj = head.get(at, m.thL);
             } else {
-                largeThumb = (unsigned char *)keptScratch(m.thL);
+                largeThumb = (unsigned char *)keptScratchOnly(m.thL);
                 if (largeThumb && readImage(fd, largeThumb, m.thL, at)) tj = largeThumb;
             }
             if (tj && tj[0] == 0xFF && tj[1] == 0xD8) {
                 unsigned orientation = embeddedOrientation(tj, (int)m.thL);
                 if (!orientation) orientation = m.thumbnailOrientation;
                 if (!orientation && m.a5000) orientation = m.orientation;
-                ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out, orientation);
+                ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out, orientation, !thumb);
             }
             keptPut(largeThumb);
+            if (!ok && !previewCancelled()) {
+                unsigned orientation = embeddedFileOrientation(head, at, m.thL);
+                if (!orientation) orientation = m.thumbnailOrientation;
+                if (!orientation && m.a5000) orientation = m.orientation;
+                ok = decodeFileRgba(fd, at, (int)m.thL, maxW, maxH, orientation, thumb, ~0u, out);
+            }
         }
         // --- fallback: decode the MAIN image, only when provably small ---
         if (!ok && !previewCancelled() && !en.raw) {
@@ -867,12 +1114,14 @@ private:
             struct stat st; bool haveSz = (fstat(fd, &st) == 0);
             if (fits &&
                 haveSz && st.st_size > 0 && st.st_size <= kMainMaxFile) {
-                unsigned char *full = (unsigned char *)malloc((size_t)st.st_size);
-                if (full) {
-                    int fn = (int)st.st_size;
-                    if (fn > 4 && readImage(fd, full, (size_t)fn, 0)) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
-                    free(full);
+                if (w * h <= 320 * 240 && st.st_size <= kThumbMaxBytes) {
+                    unsigned char *jpg = (unsigned char *)keptScratchOnly((size_t)st.st_size);
+                    if (jpg && readImage(fd, jpg, (size_t)st.st_size, 0))
+                        ok = decodeToRgba(jpg, (int)st.st_size, maxW, maxH, out, m.orientation, !thumb);
+                    keptPut(jpg);
                 }
+                if (!ok && !previewCancelled())
+                    ok = decodeFileRgba(fd, 0, (int)st.st_size, maxW, maxH, m.orientation, thumb, kMainMaxPix, out);
             }
         }
         close(fd);
@@ -883,12 +1132,12 @@ private:
     }
 
     // MAH0xxxx.MP4 -> MAH0xxxx.THM, a plain 160x120 JPEG the stock writes after the recording
-    static bool loadThm(const char *path, int maxW, int maxH, MediaImage *out) {
+    static bool loadThm(const char *path, int maxW, int maxH, bool thumb, MediaImage *out) {
         if (hasExt(path, ".MTS")) {
-            unsigned char *b = (unsigned char *)malloc(a5kinproc::AVCHD_THUMB_MAX);
+            unsigned char *b = (unsigned char *)keptScratchOnly(a5kinproc::AVCHD_THUMB_MAX);
             int n = b ? a5kinproc::avchdThumb(path, b) : 0;
-            bool ok = n > 0 && decodeToRgba(b, n, maxW, maxH, out);
-            free(b);
+            bool ok = n > 0 && decodeToRgba(b, n, maxW, maxH, out, 1, !thumb);
+            keptPut(b);
             return ok;
         }
         if (!hasExt(path, ".MP4")) return false;
@@ -901,9 +1150,11 @@ private:
         struct stat st;
         bool ok = false;
         if (fstat(fd, &st) == 0 && st.st_size > 4 && st.st_size <= kThumbMaxBytes) {
-            unsigned char *b = (unsigned char *)malloc((size_t)st.st_size);
-            ok = b && readImage(fd, b, (size_t)st.st_size, 0) && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
-            free(b);
+            unsigned char *b = (unsigned char *)keptScratchOnly((size_t)st.st_size);
+            ok = b && readImage(fd, b, (size_t)st.st_size, 0) && decodeToRgba(b, (int)st.st_size, maxW, maxH, out, 1, !thumb);
+            keptPut(b);
+            if (!ok && !previewCancelled())
+                ok = decodeFileRgba(fd, 0, (int)st.st_size, maxW, maxH, 1, thumb, ~0u, out);
         }
         close(fd);
         return ok;

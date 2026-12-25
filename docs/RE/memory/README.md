@@ -2,6 +2,8 @@
 
 The [three-configuration RAM measurement](<0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 
+The gallery measurements cover the retained image pool, thumbnail admission, streamed JPEG fallbacks and the scope of the 3.4 MB target. [Gallery decode memory and large JPEGs](<0007. gallery-decode-memory.md>)
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [RAM Usage and Safe Trim List](0001.%20ram-footprint-and-trim.md) | emulator observed (stock + route-b injection), not confirmed on device |
