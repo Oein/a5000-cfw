@@ -29,6 +29,7 @@
 #include "engine.h"
 #include "worker_watch.h"
 #include "zoom_keys.h"
+#include "menu_wake.h"
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -42,7 +43,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_active(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
@@ -84,11 +85,14 @@ volatile long     g_ringMs[512];   // when each ring entry was recorded (key->pa
 static volatile bool g_ringHalfPress[512];
 static volatile bool g_ringStock[512];      // a press meant for us that went to stock (worker hung): our UI must not act on it too
 static volatile unsigned char g_ringZoom[512];
+static volatile unsigned g_ringWakeMenu[512];
 static volatile bool g_ringKept[512];       // ours although stock still had the screen: outlives the hand-off
 static volatile unsigned g_lastPress;      // code of the last key pressed, whoever it went to
 static volatile long     g_moviePressMs;   // last MOVIE press, 0 = handled
 volatile unsigned g_head;        // producer cursor
 volatile unsigned g_tail;        // consumer cursor (poll thread only)
+static unsigned g_stockBefore;   // past observations from the stock owner
+static a5kinproc::MenuWake g_menuWake;
 
 // resolved addresses / patch state
 unsigned long g_evctor;          // (libObj + OFF_Event_ctor) | 1
@@ -180,7 +184,7 @@ static void ktRec(unsigned id, int dec) {
 // Press/release pairing (boot/0029 s5b): a key is wholly ours or wholly stock's. The decision is made
 // on the press and the release follows it, whatever the ownership state is by the time the release
 // arrives (the press itself often changes it: our MENU opens a screen, an action hands off to stock).
-enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS };
+enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS, WAKE_MENU_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
 static ZoomKeys g_zoomKeys;
@@ -209,16 +213,20 @@ static void *passEvent(unsigned int id, unsigned char type) {
     ((evctor_fn)g_evctor)(e, id, type, 1);    // Event::Event(e, id, type, 1)
     return e;
 }
-static void pushKey(unsigned id, long now, bool half, bool kept, bool stock, ZoomKeys::Route zoom) {
+static void pushKey(unsigned id, long now, bool half, bool kept, bool stock, ZoomKeys::Route zoom, unsigned wakeMenu = 0) {
     const unsigned i = g_head;
     const unsigned slot = i & 511;
-    if (i - g_tail >= 512) g_zoomKeys.cancelPlay();
+    if (i - g_tail >= 512) {
+        g_zoomKeys.cancelPlay();
+        g_menuWake.invalidate();
+    }
     g_ringMs[slot] = now;
     g_ring[slot] = id;
     g_ringHalfPress[slot] = half;
     g_ringKept[slot] = kept;
     g_ringStock[slot] = stock;
     g_ringZoom[slot] = zoom;
+    g_ringWakeMenu[slot] = wakeMenu;
     __sync_synchronize();
     g_head = i + 1;
 }
@@ -260,10 +268,25 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
     (void)self;
     if ((id & 0xFFFF0000u) == 0x15010000u) {        // key namespace
         unsigned code = (id >> 4) & 0xFFFu;
-        bool down = (id & 0xFu) != 1u;
+        const unsigned edge = id & 0xFu;
+        const bool down = edge != 1u;
         long now = mono_ms();
         const bool app = appInFront(g_target - OFF_createEvent);
         if (code == 0x22u || code == 0x23u) return zoomEvent(id, type, code, now, app);
+        if (code == 0x11u) {
+            const unsigned route = g_pressDec[code];
+            if (route == WAKE_MENU_PRESS || route == STOCK_PRESS || route == NO_PRESS) {
+                const a5kinproc::MenuEdge decision = a5kinproc::menuEdge(edge, route == WAKE_MENU_PRESS);
+                if (decision != a5kinproc::MENU_NEW_PRESS) {
+                    const bool consumed = decision == a5kinproc::MENU_OWNED_EDGE;
+                    if (!down) {
+                        g_pressDec[code] = NO_PRESS;
+                        KTRACE(id, consumed ? 4 : 5);
+                    }
+                    return consumed ? 0 : passEvent(id, type);
+                }
+            }
+        }
         const bool mapped = codeToIsv(code) >= 0;
         const bool own = g_own && !app;             // read once: workerAlive() can take the ownership away
         // A native custom gesture goes straight to stock, including its release.
@@ -290,6 +313,12 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         // Consume only the buttons we handle (the control-wheel rotation does not
         // come through createEvent).
         const bool ours = down && !kept && own && mapped && workerAlive(now);
+        // Record which native shooting context actually gave us this MENU
+        // press. A handoff racing the live check invalidates its generation.
+        const unsigned wakeEpoch = code == 0x11u && edge == 2u && !own && !kept && !app ? g_menuWake.stamp() : 0;
+        const bool canWake = wakeEpoch && a5kinproc::stockShooting_acceptMenu();
+        const bool wakeMenu = canWake && workerAlive(now);
+        if (canWake && !wakeMenu) g_menuWake.invalidate();
         bool shutterPressEdge = false;
         // Observe the primary S1 code and the full-press S2 code. The other
         // S1 codes fan out to stock views and can repeat while held.
@@ -305,7 +334,8 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             if (code == 0x02u) a5kinproc::g_shutterPress++;
         }
         if (!app) {
-            pushKey(id, now, shutterPressEdge && g_own, kept, down && own && mapped && !ours, ZoomKeys::NATIVE);
+            pushKey(id, now, shutterPressEdge && g_own, kept, down && own && mapped && !ours,
+                    ZoomKeys::NATIVE, wakeMenu ? wakeEpoch : 0);
             if ((id & 0xFu) == 2u && code == 0x0fu && ours) g_zoomKeys.play(now);
         }
         // Shutter (S1 fan-out 0x02/0x25/0x2b, S2 0x03): never consumed; noted for the
@@ -331,10 +361,8 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             g_pressDec[code] = CFW_PRESS;
             return 0;                               // CONSUME: caller null-checks -> stock drops it
         }
-        // Stock-shooting passthrough: input belongs to the stock camera (g_own=0), BUT we still
-        // peek the MENU button so our UI can open. Consume only MENU (so the stock menu does not
-        // also open); the id was recorded to the ring above, so poll() delivers it to our app.
-        if (!g_own && !app && code == 0x11u && a5kinproc::stockShooting_active()) { KTRACE(id, 2); g_pressDec[code] = CFW_PRESS; return 0; }
+        // The recorded wake press survives a capture hold ending in the same poll.
+        if (wakeMenu) { KTRACE(id, 2); g_pressDec[code] = WAKE_MENU_PRESS; return 0; }
         // DISP (display/0005 §3-§4①, 0008): a leaked DISP makes stock enter funcMode 23
         // (ViewShootingInfoDisp, path-B FbContainer submit) which our detour-swap cannot cover and
         // which then sticks. Swallow it while stock is in a native SHOOTING funcMode. On the a5000
@@ -503,7 +531,7 @@ public:
     bool init() {
         if (!eng_ || !eng_->ok()) { logf("input: engine not resolved -> keys inert"); return true; }
         bool ok = patchCreateEvent(eng_->libObj());
-        g_tail = g_head;                 // drop any pre-hook backlog
+        g_tail = g_stockBefore = g_head; // drop any pre-hook backlog
         g_worker.beatMs = 0; g_polled = false;   // gaps are logged from the first poll on (g_own is 0 before it)
         uicore::beat_set(hbBeat);        // long core passes keep the heartbeat fresh (input/0004)
         logf("input: createEvent hook @libObj+0x37F854 %s", ok ? "installed" : "FAILED");
@@ -600,6 +628,7 @@ public:
         if (max > 0 && access("/android/a5k/stop", F_OK) == 0) {
             g_own = 0;
             g_zoomKeys.cancelPlay();
+            g_menuWake.invalidate();
             out[0].kind = EV_QUIT; out[0].value = 0; out[0].arg[0] = 0;
             return 1;
         }
@@ -612,22 +641,21 @@ public:
         if (a5kinproc::handToStock_active()) {
             bool returnToShooting = a5kinproc::handToStock_poll();
             int n = 0;
-            // Stock-shooting passthrough: deliver the peeked MENU press (our wake key) to the app
-            // so it can open our custom menu; drop everything else (the stock camera owns it).
-            if (a5kinproc::stockShooting_active() && max > 0) {
-                unsigned h = g_head;
-                if (h - g_tail > 512) g_tail = h - 512;
-                while (g_tail != h) {
-                    unsigned id = g_ring[g_tail & 511]; g_tail++;
-                    if ((id & 0xFFFF0000u) != 0x15010000u) continue;
-                    unsigned code = (id >> 4) & 0xFFFu, edge = id & 0xFu;
-                    if (code == 0x11u && edge != 1u) {            // MENU press (edge 2); ignore release (1)
-                        out[n].kind = EV_KEY; out[n].raw = 514; out[n].value = 1; out[n].arg[0] = 0;
-                        if (++n >= max) break;
-                    }
+            // Only an accepted wake press belongs to the UI in passthrough.
+            if (a5kinproc::stockShooting_acceptMenu() && max > 0) {
+                const unsigned h = g_head;
+                __sync_synchronize();
+                discardOverrun(h);
+                while (g_tail != h && n < max) {
+                    const unsigned slot = g_tail++ & 511;
+                    if (!g_menuWake.valid(g_ringWakeMenu[slot])) continue;
+                    out[n].kind = EV_KEY; out[n].raw = 514; out[n].value = 1; out[n].arg[0] = 0;
+                    out[n].ageMs = (int)(mono_ms() - g_ringMs[slot]);
+                    ++n;
                 }
+            } else {
+                dropStockKeys();
             }
-            dropStockKeys();                       // drop remaining observed keys (stock owns them)
             g_dial_cw_seen = g_dial_cw;            // drop native-dial detents
             g_dial_ccw_seen = g_dial_ccw;
             if (ev0fd_ >= 0) { Ev0Rec ev; while (::read(ev0fd_, &ev, sizeof ev) == (ssize_t)sizeof ev) {} }  // flush dial
@@ -661,6 +689,7 @@ public:
         uicore::beat_set(0);
         g_own = 0;
         g_zoomKeys.cancelPlay();
+        g_menuWake.invalidate();
         unpatchCreateEvent();                     // release input back to stock
         unpatchDialHook();                        // restore the stock dial callback
         if (ev0fd_ >= 0) { ::close(ev0fd_); ev0fd_ = -1; }
@@ -680,13 +709,30 @@ private:
         return on;
     }
 
-    // Drop the queued keys that stock handled. What was pressed after its view closed stays queued for our
-    // UI, unless a stock view is up again.
+    void discardOverrun(unsigned head) {
+        if (head - g_tail <= 512) return;
+        g_tail = head - 512;
+        g_zoomKeys.cancelPlay();
+        g_menuWake.invalidate();
+    }
+
+    // Keep accepted wake presses and keys from the return window. Remaining
+    // observations from the stock-owned prefix must stay out of dispatch.
     void dropStockKeys() {
         const unsigned h = g_head;
-        if (a5kinproc::handToStock_viewUp()) { g_tail = h; return; }
-        if (h - g_tail > 512) g_tail = h - 512;
-        while (g_tail != h && !g_ringKept[g_tail & 511]) g_tail++;
+        __sync_synchronize();
+        g_stockBefore = h;
+        if (a5kinproc::handToStock_viewUp() || (g_target && appInFront(g_target - OFF_createEvent))) {
+            g_menuWake.invalidate();
+            g_tail = h;
+            return;
+        }
+        discardOverrun(h);
+        while (g_tail != h) {
+            const unsigned slot = g_tail & 511;
+            if (g_ringKept[slot] || g_menuWake.valid(g_ringWakeMenu[slot])) break;
+            ++g_tail;
+        }
     }
 
     // DEBUG key injection (self-test with NO physical input, e.g. operator away):
@@ -713,10 +759,16 @@ private:
 
     int drain(InputEvent *out, int max) {
         int n = 0;
-        unsigned h = g_head;
-        if (h - g_tail > 512) { g_tail = h - 512; g_zoomKeys.cancelPlay(); }
+        const unsigned h = g_head;
+        __sync_synchronize();
+        discardOverrun(h);
         while (g_tail != h && n < max) {
-            unsigned slot = g_tail++ & 511;
+            const unsigned sequence = g_tail++;
+            const unsigned slot = sequence & 511;
+            const unsigned wake = g_ringWakeMenu[slot];
+            const bool acceptedWake = g_menuWake.valid(wake);
+            if (wake && !acceptedWake) continue;
+            if (!a5kinproc::replayAfterStock(sequence, g_stockBefore, g_ringKept[slot], acceptedWake)) continue;
             unsigned id = g_ring[slot];
             long idMs = g_ringMs[slot];
             if (g_ringHalfPress[slot]) {
@@ -821,6 +873,7 @@ uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput
 // keys to the stock view NOW (called by handToStock_begin, before poll() next runs).
 // poll() keeps g_own at 0 while handToStock_active(); it re-owns on resume.
 void handToStock_forceReleaseInput() { g_own = 0; g_zoomKeys.cancelPlay(); }
+void invalidateMenuWake() { g_menuWake.invalidate(); }
 // Runs on the worker. Before the first poll() there is no heartbeat to rely on, so nothing is claimed then.
 void handToStock_reclaimInput() { if (g_patched && CreateEventInput::g_polled) g_own = 1; }
 }

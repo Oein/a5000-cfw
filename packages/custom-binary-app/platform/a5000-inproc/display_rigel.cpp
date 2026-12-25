@@ -52,6 +52,7 @@
 // remaining empirical questions can be probed in the emulator WITHOUT a rebuild,
 // all under the A5K_UI_RIGEL gate.
 #include "handoff_watch.h"
+#include "menu_wake.h"
 #include "capture_hold.h"
 #include "osd_transfer.h"
 #include "uicore/platform.h"
@@ -1505,6 +1506,7 @@ int vdfStatus(char *buf, int n) {
 // ---- HAND-TO-STOCK manager (see the HandToStock comment block above) ---------
 // Defined in input_createevent.cpp: force the input hooks to pass keys to stock.
 void handToStock_forceReleaseInput();
+void invalidateMenuWake();
 // The hand-off is over: keys are ours from now on, not from the next poll() (a slow render can come first).
 void handToStock_reclaimInput();
 
@@ -1527,6 +1529,7 @@ void handToStock_expectPosition(int group, int item) {
 
 void handToStock_begin(Engine *eng, HandoffExit exit) {
     if (!eng || !eng->ok()) { uicore::logf("hts: begin skipped (engine unresolved)"); return; }
+    invalidateMenuWake();
     g_htsGroup = g_htsItem = 0;
     g_htsPositionAfter = 0;
     g_hts.eng         = eng;
@@ -1554,6 +1557,7 @@ void handToStock_begin(Engine *eng, HandoffExit exit) {
 // so a worker that comes back resumes through the gate once stock is on a shooting screen.
 void handToStock_workerHung() {
     if (g_hts.active) return;
+    invalidateMenuWake();
     g_gatePd = g_pdSet || g_pdPending;
     g_hts.autoStock = 1;
     __sync_synchronize();
@@ -1695,6 +1699,11 @@ void handToStock_end() {
 // opens. Brick-0: RAM-only, fully reversible; if our worker dies here the panel + input simply
 // stay with the stock camera (the safe state).
 bool stockShooting_active() { return g_hts.passthrough != 0; }
+bool stockShooting_acceptMenu() {
+    Engine *e = g_hts.eng;
+    return g_hts.passthrough && e && e->ok() &&
+           menuWakeAllowed(true, e->viewIsNative(), e->currentFuncEventMode());
+}
 // Current stock funcMode (cached; live read as fallback). -1 = unknown. (camera/0001)
 int currentFuncMode() {
     int m = g_funcMode;
@@ -1793,7 +1802,8 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     }
     unsigned long lo = e->libObj();
     unsigned flag = *(volatile unsigned char *)(lo + OFF_g_osdAllocFlag);
-    if (stockView) {                     // PLAY / MENU / auto review opened a stock view during the hold
+    if (stockView) {                     // a stock view superseded the capture shooting screen
+        invalidateMenuWake();
         g_capHold = 0; g_capEndMs = now;
         g_hts.passthrough = 0;
         g_hts.autoStock = 1;             // the funcMode gate resumes on the return to shooting
@@ -1908,6 +1918,7 @@ void funcModeTick() {
         }
     }
     if (stockView && !g_hts.active) {
+        invalidateMenuWake();
         g_hts.autoStock = 1;
         __sync_synchronize();
         g_hts.active = 1;
@@ -1945,6 +1956,7 @@ void funcModeTick() {
 bool stockOwnsScreen() { return g_hts.active != 0; }
 
 void stockShooting_begin(Engine *eng) {
+    invalidateMenuWake();
     g_hts.eng = eng;
     g_hts.passthrough = 1;
     __sync_synchronize();

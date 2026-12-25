@@ -1,6 +1,6 @@
 # input — Key, Dial, and ABT Input RE
 
-The [capture-hold key replay](<0004. first-menu-leak-heartbeat-and-key-pairing.md#9-capture-hold-key-replay>) confirms three custom MENU dispatches. Visible return timing remains open.
+The [capture-hold MENU check](<0004. first-menu-leak-heartbeat-and-key-pairing.md#11-menu-at-capture-hold-release>) reproduced the lost press and verified its retained dispatch in QEMU. First-paint latency remains open.
 
 The [gallery zoom check](<0004. first-menu-leak-heartbeat-and-key-pairing.md#10-gallery-zoom-during-a-save>) traced paired Tele and Wide input while the SD card was writing.
 
