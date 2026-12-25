@@ -36,7 +36,7 @@ public:
     virtual bool init() = 0;
     // Block up to timeoutMs, fill out[] with up to max events, return count.
     virtual int  poll(InputEvent *out, int max, int timeoutMs) = 0;
-    virtual void setNativeShootingKeys(unsigned /*mask*/) {}
+    virtual void setNativeShootingKeys(unsigned /*mask*/, bool /*downOpensModeDial*/) {}
     virtual void setZoomKeys(bool /*ours*/, bool /*playOpensGallery*/, bool /*playHandled*/) {}
     virtual void shutdown() = 0;
 };

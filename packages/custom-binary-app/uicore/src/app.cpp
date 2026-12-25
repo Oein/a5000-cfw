@@ -268,11 +268,14 @@ int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
         if (plat_.input) {
             const CameraState &state = model_.state();
             unsigned nativeKeys = 0;
+            bool downOpensModeDial = false;
             if (nScreens_ && screens_[nScreens_ - 1]->acceptsNativeShootingKeys() &&
                 state.valid && !state.settingsSyncPending) {
-                nativeKeys = state.nativeShootingKeys & ~shootKeymap().overrideMask;
+                const unsigned overrides = shootKeymap().overrideMask;
+                nativeKeys = state.nativeShootingKeys & ~state.nativeModePickerKeys & ~overrides;
+                downOpensModeDial = (state.nativeModePickerKeys & ~overrides & (1u << SK_DOWN)) != 0;
             }
-            plat_.input->setNativeShootingKeys(nativeKeys);
+            plat_.input->setNativeShootingKeys(nativeKeys, downOpensModeDial);
             n = plat_.input->poll(evs, 32, timeout);
         }
         long tp1 = plat_.clock->nowMs(), tIn = 0, tR1 = 0, tTick = 0, tR2 = 0;

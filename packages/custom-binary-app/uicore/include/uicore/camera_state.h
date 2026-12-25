@@ -141,6 +141,7 @@ struct CameraState {
     bool dialGuide;
     bool liveViewEffectsOff;
     unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
+    unsigned nativeModePickerKeys;    // Native Shooting Mode assignments handled through the menu item.
     long stampMs;
 
     CameraState() { reset(); }
@@ -149,6 +150,7 @@ struct CameraState {
         monitorDisplayMask = 0;
         monitorGrid = GRID_OFF;
         nativeShootingKeys = 0;
+        nativeModePickerKeys = 0;
         superiorAuto = false;
         modeMark = MODE_MARK_NONE;
         aspectRaw = -1; spotArea = false;

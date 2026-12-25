@@ -907,8 +907,14 @@ public:
         };
         for (unsigned i = 0; i < sizeof nativeKeys / sizeof nativeKeys[0]; ++i) {
             unsigned char assignment[4];
-            if (storeRead(nativeKeys[i].property, assignment) && assignment[0] != nativeKeys[i].reset)
-                out->nativeShootingKeys |= 1u << nativeKeys[i].key;
+            if (!storeRead(nativeKeys[i].property, assignment)) continue;
+            const ShootKey key = nativeKeys[i].key;
+            if (assignment[0] != nativeKeys[i].reset) out->nativeShootingKeys |= 1u << key;
+            if (replacement_ && assignment[0] == 0x1F && (key == SK_C1 || key == SK_DOWN)) {
+                // Native S52 stores Shooting Mode as 0x1F. These two buttons reach the
+                // same stock mode dial through the Shooting Mode menu item in replacement mode.
+                out->nativeModePickerKeys |= 1u << key;
+            }
         }
 
         {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside

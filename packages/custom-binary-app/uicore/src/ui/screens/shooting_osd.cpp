@@ -420,7 +420,7 @@ public:
             }
             // The four-way keys and CENTER use the assignable shooting keymap.
             case ACT_NAV_UP:    dispatchKey(SK_UP, now, app, m); break;
-            case ACT_NAV_DOWN:  dispatchKey(SK_DOWN, now, app, m); break;
+            case ACT_NAV_DOWN:  dispatchKey(SK_DOWN, now, app, m, value); break;
             case ACT_NAV_LEFT:  dispatchKey(SK_LEFT, now, app, m); break;
             case ACT_NAV_RIGHT: dispatchKey(SK_RIGHT, now, app, m); break;
             case ACT_CONFIRM:   dispatchKey(SK_CENTER, now, app, m); break;
@@ -483,8 +483,17 @@ public:
             case SF_NONE: default: break;
         }
     }
-    void dispatchKey(ShootKey k, long now, App &app, CameraModel &m) {
-        dispatchFunc(shootKeymap().func(k), now, app, m);
+    void dispatchKey(ShootKey k, long now, App &app, CameraModel &m, int value = 1) {
+        const ShootKeymap &keymap = shootKeymap();
+        const CameraState &state = m.state();
+        const unsigned bit = 1u << k;
+        if (state.valid && !state.settingsSyncPending && (state.nativeModePickerKeys & bit) &&
+            !(keymap.overrideMask & bit)) {
+            if (value == 1 && m.itemAvail(menuItemIndex("shoot-mode"), -1) == AV_OK)
+                stockItem(m, "shoot-mode");
+            return;
+        }
+        dispatchFunc(keymap.func(k), now, app, m);
     }
 
     // ---- mode / drive picker modals ----

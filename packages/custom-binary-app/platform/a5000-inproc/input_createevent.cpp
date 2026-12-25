@@ -30,6 +30,7 @@
 #include "worker_watch.h"
 #include "zoom_keys.h"
 #include "menu_wake.h"
+#include "mode_dial_down.h"
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -177,7 +178,13 @@ static void ktRec(unsigned id, int dec) {
     g_kt[i].id = id; g_kt[i].ms = now; g_kt[i].own = (short)g_own; g_kt[i].dec = (short)dec; g_kt[i].hbAge = now - g_worker.beatMs;
     g_kt[i].mapped = codeToIsv((id >> 4) & 0xFFFu) >= 0;
 }
-#define KTRACE(id, dec) do { if (((id) >> 24) == 0x15u && (((id) >> 4) & 0xFFFu) != 0x25u && (((id) >> 4) & 0xFFFu) != 0x2bu && ((id) & 0xFu) != 4u) ktRec((id), (dec)); } while (0)
+static void traceKey(unsigned id, int dec) {
+    const unsigned code = (id >> 4) & 0xFFFu;
+    const bool down = code == ModeDialDown::PRIMARY || code == ModeDialDown::COMPANION;
+    if ((id >> 24) == 0x15u && code != 0x25u && code != 0x2bu && ((id & 0xFu) != 4u || down))
+        ktRec(id, dec);
+}
+#define KTRACE(id, dec) traceKey((id), (dec))
 #else
 #define KTRACE(id, dec) do { } while (0)
 #endif
@@ -187,6 +194,8 @@ static void ktRec(unsigned id, int dec) {
 enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS, WAKE_MENU_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
+static const unsigned DOWN_OPENS_MODE_DIAL = 1u << SK_COUNT;
+static ModeDialDown g_modeDialDown;
 static ZoomKeys g_zoomKeys;
 
 static unsigned nativeShootingKeyBit(unsigned code) {
@@ -289,6 +298,22 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         }
         const bool mapped = codeToIsv(code) >= 0;
         const bool own = g_own && !app;             // read once: workerAlive() can take the ownership away
+        const unsigned nativeKeys = __sync_fetch_and_or(&g_nativeShootingKeys, 0u);
+        if (code == ModeDialDown::PRIMARY || code == ModeDialDown::COMPANION) {
+            const bool unpaired = g_pressDec[code] == NO_PRESS;
+            const bool armed = own && edge == 2u && unpaired && (nativeKeys & DOWN_OPENS_MODE_DIAL) &&
+                               workerAlive(now);
+            const ModeDialDown::Route route = g_modeDialDown.event(code, edge, armed, unpaired);
+            if (route != ModeDialDown::PASS) {
+                if (route == ModeDialDown::OPEN) {
+                    __sync_lock_test_and_set(&g_nativeShootingKeys, 0u);
+                    g_lastPress = code;
+                    pushKey(id, now, false, false, false, ZoomKeys::NATIVE);
+                }
+                KTRACE(id, route == ModeDialDown::OPEN ? 9 : 10);
+                return 0;
+            }
+        }
         // A native custom gesture goes straight to stock, including its release.
         // Do not put either edge in the CFW event ring.
         if (g_pressDec[code] == NATIVE_CUSTOM_PRESS) {
@@ -296,7 +321,6 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             KTRACE(id, down ? 6 : 7);
             return passEvent(id, type);
         }
-        unsigned nativeKeys = __sync_fetch_and_or(&g_nativeShootingKeys, 0u);
         if (down && own && g_pressDec[code] == NO_PRESS &&
             (nativeKeys & nativeShootingKeyBit(code)) && workerAlive(now)) {
             g_pressDec[code] = NATIVE_CUSTOM_PRESS;
@@ -578,8 +602,8 @@ public:
 #endif
     static bool g_polled;
     static pthread_t g_workerThread;       // the UI worker (the thread that polls): the only one whose beats count
-    void setNativeShootingKeys(unsigned mask) {
-        __sync_lock_test_and_set(&g_nativeShootingKeys, mask);
+    void setNativeShootingKeys(unsigned mask, bool downOpensModeDial) {
+        __sync_lock_test_and_set(&g_nativeShootingKeys, mask | (downOpensModeDial ? DOWN_OPENS_MODE_DIAL : 0u));
     }
 
     void setZoomKeys(bool ours, bool playOpensGallery, bool playHandled) {
@@ -601,7 +625,8 @@ public:
                  k.dec == 1 ? "CONSUMED" : k.dec == 2 ? "CONSUMED(ss-menu)" : k.dec == 3 ? "CONSUMED(disp)" :
                  k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" :
                  k.dec == 6 ? "PASSED(native custom)" : k.dec == 7 ? "PASSED(native custom release)" :
-                 k.dec == 8 ? "CONSUMED(stock view closed)" : "PASSED",
+                 k.dec == 8 ? "CONSUMED(stock view closed)" : k.dec == 9 ? "CONSUMED(mode dial open)" :
+                 k.dec == 10 ? "CONSUMED(mode dial gesture)" : "PASSED",
                  (int)k.own, (int)k.mapped, k.hbAge, k.ms % 100000);
         }
 #endif
