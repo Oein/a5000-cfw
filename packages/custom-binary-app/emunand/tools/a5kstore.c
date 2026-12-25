@@ -714,6 +714,30 @@ static int usb_exfat_eoc(const struct usb_exfat *vol, uint32_t cluster)
                entry, sizeof entry) && le32(entry) == UINT32_MAX;
 }
 
+/* The bitmap of a card above 128 GiB (128 KiB clusters) needs more than one cluster. a5kboot
+ * accepts a contiguous run; a5kstore keeps its one-cluster limit. */
+#ifndef A5K_EXFAT_BITMAP_CLUSTERS
+#define A5K_EXFAT_BITMAP_CLUSTERS 1
+#endif
+#if A5K_EXFAT_BITMAP_CLUSTERS > 1
+static int usb_exfat_run(const struct usb_exfat *vol, uint32_t cluster, uint64_t length)
+{
+    uint32_t count = (uint32_t)((length + vol->spc * 512 - 1) / (vol->spc * 512));
+    uint8_t entry[4];
+    if (!count || (uint64_t)cluster + count > (uint64_t)vol->clusters + 2) return 0;
+    for (; count > 1; count--, cluster++)
+        if (rd(vol->base + (uint64_t)vol->fat * 512 + (uint64_t)cluster * 4, entry, sizeof entry) ||
+            le32(entry) != cluster + 1)
+            return 0;
+    return usb_exfat_eoc(vol, cluster);
+}
+#define USB_BITMAP_CHAIN(vol, cluster, length) usb_exfat_run(vol, cluster, length)
+#define USB_BITMAP_BYTES(length, cluster_bytes) (length)
+#else
+#define USB_BITMAP_CHAIN(vol, cluster, length) usb_exfat_eoc(vol, cluster)
+#define USB_BITMAP_BYTES(length, cluster_bytes) (cluster_bytes)
+#endif
+
 static int usb_exfat_set(const uint8_t *entry, const char *name, uint32_t *cluster,
                          uint64_t *length, int directory)
 {
@@ -799,9 +823,9 @@ static int usb_exfat_extents(struct usb_exfat *vol, uint32_t partition, const ui
         if (bit_length || e[1]) goto out;
         bit_cluster = le32(e + 20);
         bit_length = le64(e + 24);
-        if (bit_length != ((uint64_t)vol->clusters + 7) / 8 || bit_length > dir_size ||
+        if (bit_length != ((uint64_t)vol->clusters + 7) / 8 || bit_length > (uint64_t)dir_size * A5K_EXFAT_BITMAP_CLUSTERS ||
             bit_cluster < 2 || (uint64_t)bit_cluster >= (uint64_t)vol->clusters + 2 ||
-            bit_cluster == vol->root || !usb_exfat_eoc(vol, bit_cluster)) goto out;
+            bit_cluster == vol->root || !USB_BITMAP_CHAIN(vol, bit_cluster, bit_length)) goto out;
     }
     if (!bit_length || !upcase_length || upcase == vol->root || upcase == bit_cluster ||
         !usb_exfat_find(dir, dir_size, "A5K", 1, &a5k, &length) ||
@@ -813,7 +837,7 @@ static int usb_exfat_extents(struct usb_exfat *vol, uint32_t partition, const ui
     bitmap = malloc(bit_length);
     if (!bitmap || rd(vol->base + (uint64_t)usb_exfat_lba(vol, bit_cluster) * 512, bitmap, bit_length) ||
         !usb_exfat_allocated(vol, bitmap, vol->root, dir_size) ||
-        !usb_exfat_allocated(vol, bitmap, bit_cluster, dir_size) ||
+        !usb_exfat_allocated(vol, bitmap, bit_cluster, USB_BITMAP_BYTES(bit_length, dir_size)) ||
         !usb_exfat_allocated(vol, bitmap, upcase, dir_size) ||
         !usb_exfat_allocated(vol, bitmap, a5k, dir_size) ||
         rd(vol->base + (uint64_t)usb_exfat_lba(vol, a5k) * 512, dir, dir_size))
@@ -833,6 +857,9 @@ static int usb_exfat_extents(struct usb_exfat *vol, uint32_t partition, const ui
         occupied[2] = a5k;
         occupied[3] = upcase;
         for (j = 0; j < 4; j++) if (occupied[j] >= cluster && occupied[j] < end) goto out;
+#if A5K_EXFAT_BITMAP_CLUSTERS > 1
+        if (cluster >= bit_cluster && cluster < bit_cluster + (bit_length + dir_size - 1) / dir_size) goto out;
+#endif
     }
     ok = 1;
 out:

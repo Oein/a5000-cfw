@@ -145,6 +145,13 @@ build/a5k_emunand.ko: a5k_nandguard.c a5k_nohot.h a5k_nandguard_mod.S | build
 	@if arm-linux-gnueabi-nm $@ | grep -q cleanup_module; then echo "FATAL: emunand build has teardown code"; rm -f $@; exit 1; fi
 	@echo "emunand: non-removable OK"
 
+# a5kstore plus the card commands of launcher/REPLACE.SH. Dynamic: it loads the native media library.
+boottool: build/a5kboot
+build/a5kboot: tools/a5kboot.c tools/a5kstore.c | build
+	$(CC) -march=armv7-a -D_LARGEFILE64_SOURCE -U_FORTIFY_SOURCE -O2 -Wall -o $@ tools/a5kboot.c -ldl -lrt
+	@if arm-linux-gnueabi-readelf -V $@ | grep -o 'GLIBC_[0-9.]*' | grep -vx 'GLIBC_2\.4'; then echo "FATAL: needs more than GLIBC_2.4"; rm -f $@; exit 1; fi
+	@echo "a5kboot: GLIBC_2.4 only"
+
 # One-shot Backup RAM reload (docs/RE/boot/0020). init always fails -> never stays loaded.
 bkreload: build/a5k_bkreload.ko
 build/a5k_bkreload.ko: a5k_bkreload.c a5k_bkreload_mod.S | build
