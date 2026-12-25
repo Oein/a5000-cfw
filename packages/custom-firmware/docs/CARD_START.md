@@ -89,8 +89,8 @@ only printed, or is in tmpfs.
 - A card with a flush marker (cut during shutdown) is refused, not repaired.
 - The guard's cold path is used on every start. HOT resume is still open (SPEC §7.49).
 - Kernel module order, timing and card power were checked against the QEMU machine only.
-- After an entry through the handover, a lever OFF soon after the start hangs, and later ones sometimes do
-  (boot/0033, section 10). Not solved.
+- After an entry through the handover, lever OFF usually hangs (boot/0033,
+  section 10). Not solved; only removing the battery ends it.
 
 ## 5. Tests (QEMU, 2026-12-25)
 
