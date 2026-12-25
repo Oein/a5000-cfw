@@ -86,6 +86,12 @@ void *keptGet(size_t n) {
     pthread_mutex_unlock(&g_keptMutex);
     return p ? p : malloc(n);
 }
+void *keptScratch(size_t n) {
+    pthread_mutex_lock(&g_keptMutex);
+    void *p = g_kept.scratch(n);
+    pthread_mutex_unlock(&g_keptMutex);
+    return p ? p : malloc(n);
+}
 void keptPut(void *p) {
     pthread_mutex_lock(&g_keptMutex);
     const bool reused = g_kept.put(p);
@@ -115,11 +121,14 @@ bool readImage(int fd, unsigned char *b, size_t n, off_t at) {
 // Once the entropy scan finishes, conversion can overwrite the compressed
 // bytes. The common 1920x1080 camera preview needs 2,580,480 bytes in all.
 enum { kPreviewBytes = 800 * 480 * 4 };
-void keepDecodeBuffers() {
-    g_kept.add(960 * 544); g_kept.add(480 * 544); g_kept.add(480 * 544);
-    g_kept.add(kPreviewBytes);
+bool keepDecodeBuffers() {
+    const bool y = g_kept.add(960 * 544);
+    const bool cb = g_kept.add(480 * 544);
+    const bool cr = g_kept.add(480 * 544);
+    const bool rgba = g_kept.add(kPreviewBytes);
     njSetAlloc(keptGet, keptPut);
     njInit();
+    return y && cb && cr && rgba;
 }
 
 static long nowMs() {
@@ -428,6 +437,7 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
                          MediaImage *out, unsigned orientation = 1) {
     njSetRowHook(decodeBeat);
     njInit();
+    njSetAlloc(keptScratch, keptPut);
     njSetScale(0); njSetPlanes(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
     int sw = njGetWidth(), sh = njGetHeight();
@@ -506,6 +516,7 @@ static bool decodePreview(unsigned char *jpg, int len, size_t capacity, int maxW
                           MediaImage *out, unsigned orientation) {
     njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
     njInit();
+    njSetAlloc(keptScratch, keptPut);
     njSetScale(1); njSetPlanes(1);
     int w, h, st, cw = 0, ch = 0, cst = 0;
     const unsigned char *py = 0, *pb = 0, *pr = 0;
@@ -583,7 +594,7 @@ public:
         strncpy(root_, root, sizeof root_ - 1); root_[sizeof root_ - 1] = 0;
         a5kinproc::avchdStep = decodeBeat;
         a5kinproc::avchdCancel = previewCancelled;
-        keepDecodeBuffers();
+        prefetchReady_ = keepDecodeBuffers();
         scan(root_);
     }
     ~InprocMedia() {
@@ -605,7 +616,7 @@ public:
         return -1;
     }
 
-    bool canPrefetch() const { return true; }
+    bool canPrefetch() const { return prefetchReady_; }
 
     bool info(int i, MediaEntry *e) {
         if (i < 0 || i >= n_) return false;
@@ -838,7 +849,7 @@ private:
             if (m.thL <= ImageHeader::PAGE) {
                 tj = head.get(at, m.thL);
             } else {
-                largeThumb = (unsigned char *)malloc(m.thL);
+                largeThumb = (unsigned char *)keptScratch(m.thL);
                 if (largeThumb && readImage(fd, largeThumb, m.thL, at)) tj = largeThumb;
             }
             if (tj && tj[0] == 0xFF && tj[1] == 0xD8) {
@@ -847,14 +858,14 @@ private:
                 if (!orientation && m.a5000) orientation = m.orientation;
                 ok = decodeToRgba(tj, (int)m.thL, maxW, maxH, out, orientation);
             }
-            free(largeThumb);
+            keptPut(largeThumb);
         }
         // --- fallback: decode the MAIN image, only when provably small ---
         if (!ok && !previewCancelled() && !en.raw) {
-            int w = m.exW ? (int)m.exW : m.sofW, h = m.exH ? (int)m.exH : m.sofH;
-            long pix = (long)w * h;
+            const int w = m.sofW, h = m.sofH;
+            const bool fits = w > 0 && h > 0 && h <= kMainMaxPix / w;
             struct stat st; bool haveSz = (fstat(fd, &st) == 0);
-            if (w > 0 && pix > 0 && pix <= kMainMaxPix &&
+            if (fits &&
                 haveSz && st.st_size > 0 && st.st_size <= kMainMaxFile) {
                 unsigned char *full = (unsigned char *)malloc((size_t)st.st_size);
                 if (full) {
@@ -916,6 +927,7 @@ private:
     int previewCancel_;
     PreviewRequest previewRequest_;
     MediaImage previewImage_;
+    bool prefetchReady_;
     int   n_;
     char  root_[256];
     Entry ent_[kMaxEntries];

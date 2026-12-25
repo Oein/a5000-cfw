@@ -24,6 +24,8 @@ struct TestMedia : Media {
     bool still, paused;
     bool prefetch = false, missing = false, lastThumb = false;
     int imageWidth = 240, imageHeight = 180;
+    int thumbWidth = 160, thumbHeight = 120;
+    int bytesHeld = 0, peakBytes = 0;
     int peakHeld = 0, fullRequests = 0;
     int requested, requests, drains;
     TestMedia() : loads(0), held(0), refreshes(0), still(false), paused(false), requested(-1), requests(0), drains(0) { for (int i = 1; i <= 5; i++) card.push_back(i); list = card; }
@@ -41,8 +43,11 @@ struct TestMedia : Media {
         if (missing) return false;
         loads++; held++;
         if (peakHeld < held) peakHeld = held;
-        out->w = thumb ? 160 : imageWidth; out->h = thumb ? 120 : imageHeight;
-        out->px = (u8 *)malloc(out->w * out->h * 4);
+        out->w = thumb ? thumbWidth : imageWidth; out->h = thumb ? thumbHeight : imageHeight;
+        const int bytes = out->w * out->h * 4;
+        out->px = (u8 *)malloc(bytes);
+        bytesHeld += bytes;
+        if (peakBytes < bytesHeld) peakBytes = bytesHeld;
         for (int i = 0; i < out->w * out->h; ++i) {
             out->px[4 * i] = (u8)(index * 29 + (i % out->w));
             out->px[4 * i + 1] = (u8)(i / out->w);
@@ -60,7 +65,13 @@ struct TestMedia : Media {
         return Media::preview(i, w, h, thumb, out);
     }
     void cancelPreview(bool wait) { if (wait) drains++; }
-    void release(MediaImage *im) { if (im->px) { free(im->px); im->px = 0; held--; } }
+    void release(MediaImage *im) {
+        if (!im->px) return;
+        bytesHeld -= im->w * im->h * 4;
+        free(im->px);
+        im->px = 0;
+        held--;
+    }
     void refresh() { refreshes++; list = card; }
     bool stockPosition(int i, int, int *g, int *n) { *g = 1; *n = i + 1; return true; }
 };
@@ -238,9 +249,12 @@ int main(int argc, char **argv) {
     s = createPlaybackScreen();
     app.pushScreen(s);
     media.fullRequests = 0;
+    media.peakBytes = 0;
     settle(s, canvas, app);
     check("one page holds at most eight normal thumbnails and one selected source",
           media.held == 9 && media.peakHeld == 9 && media.fullRequests == 1 && media.requested == 14);
+    check("normal thumbnail admission never allocates a ninth thumbnail",
+          media.peakBytes == (8 * 160 * 120 + media.imageWidth * media.imageHeight) * 4);
     const std::vector<u8> page = pixels(canvas);
     canvas.resetDirty();
     requests = media.requests;
@@ -307,6 +321,17 @@ int main(int argc, char **argv) {
     check("a missing file does not start a retry loop", !dirty(canvas) && !s->wantsFrame() && media.requests == requests);
     app.injectAction(ACT_PLAYBACK, 1);
     check("cached and prefetched images are released on exit", !media.held);
+    media.missing = false;
+    media.thumbWidth = 192;
+    media.thumbHeight = 144;
+    media.peakBytes = 0;
+    s = createPlaybackScreen();
+    app.pushScreen(s);
+    settle(s, canvas, app);
+    check("an in-flight large thumbnail fits within the cache allowance",
+          media.held == 6 && media.peakBytes == (5 * 192 * 144 + media.imageWidth * media.imageHeight) * 4);
+    app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
+    check("returning from a large thumbnail page releases all pixel allocations", media.bytesHeld == 0);
     checkPans(270, 480, "portrait pans match full rendering after diagonal moves and edge clamps", options);
     checkPans(800, 450, "landscape pans match full rendering through every zoom level", options);
     checkPans(800, 120, "panorama-shaped still pans match full rendering with bars outside the image", options);

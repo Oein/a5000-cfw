@@ -2,7 +2,7 @@
 
 The replacement host now initializes the playback thumbnail cache. All six native View Mode and Image Index choices and lever-off passed on the populated emulator fixture. [Native playback thumbnail cache](<playback/0012. native-playback-thumbnail-cache.md>)
 
-Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and emulated panel timing are covered in the [gallery response measurements](<playback/0011. gallery-response-measurements.md>).
+Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer, emulated panel timing and image memory are covered in the [gallery response measurements](<playback/0011. gallery-response-measurements.md>).
 
 The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 

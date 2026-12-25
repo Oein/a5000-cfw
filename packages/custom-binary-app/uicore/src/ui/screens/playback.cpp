@@ -43,6 +43,9 @@ enum {
     TOP_H = 34, FOOT_Y = PANEL_H - 32, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H,
     CACHE = PER_PAGE, THUMB_W = 192, THUMB_H = 144,
     CACHE_BYTES = 600 * 1024,  // eight 160x120 RGBA thumbnails or more smaller ones
+    // Allow one above-normal result while retaining the usual eight
+    // thumbnails within CACHE_BYTES after it is admitted.
+    THUMB_LOADING_BYTES = CACHE_BYTES + (THUMB_W * THUMB_H - 160 * 120) * 4,
     LOADS_PER_FRAME = 3, FLASH_MS = 1800
 };
 
@@ -568,33 +571,50 @@ private:
         return 0;
     }
 
+    int oldestThumb(int selected) const {
+        int victim = -1;
+        for (int i = 0; i < CACHE; ++i) {
+            if (!cache_[i].img.px || cache_[i].key == selected + 1) continue;
+            if (victim < 0 || cache_[i].use < cache_[victim].use) victim = i;
+        }
+        return victim;
+    }
+
+    int evictThumb(int victim) {
+        MediaImage &image = cache_[victim].img;
+        const int bytes = image.w * image.h * 4;
+        mediaRef_->release(&image);
+        image.px = 0;
+        return bytes;
+    }
+
     const MediaImage *thumb(Media *m, int pi, int *budget, bool *pending) {
         mediaRef_ = m;
         const MediaImage *cached = cachedThumb(pi);
         if (cached || *budget <= 0) return cached;
         (*budget)--;
+        const int selected = pidx(m->count());
+        int residentBytes = 0;
+        for (int i = 0; i < CACHE; ++i)
+            if (cache_[i].img.px) residentBytes += cache_[i].img.w * cache_[i].img.h * 4;
+        // The worker may hold the next image while the cache is still full.
+        while (residentBytes + THUMB_W * THUMB_H * 4 > THUMB_LOADING_BYTES) {
+            const int victim = oldestThumb(selected);
+            if (victim < 0) break;
+            residentBytes -= evictThumb(victim);
+        }
         MediaImage im = {};
         Media::PreviewState state = m->preview(pi, THUMB_W, THUMB_H, true, &im);
         *pending = state == Media::PREVIEW_LOADING;
         if (state != Media::PREVIEW_READY) return 0;
-        // Already-painted grid cells live on the canvas. Keep the current
-        // selection available for instant fit, even on a full page.
-        const int selected = pidx(m->count());
-        int used = im.w * im.h * 4, slot = -1;
-        for (int i = 0; i < CACHE; i++) {
+        int used = im.w * im.h * 4 + residentBytes, slot = -1;
+        for (int i = 0; i < CACHE; ++i) {
             if (!cache_[i].img.px) slot = i;
-            else used += cache_[i].img.w * cache_[i].img.h * 4;
         }
         while (slot < 0 || used > CACHE_BYTES) {
-            int victim = -1;
-            for (int i = 0; i < CACHE; ++i) {
-                if (!cache_[i].img.px || cache_[i].key == selected + 1) continue;
-                if (victim < 0 || cache_[i].use < cache_[victim].use) victim = i;
-            }
+            const int victim = oldestThumb(selected);
             if (victim < 0) { m->release(&im); return 0; }
-            used -= cache_[victim].img.w * cache_[victim].img.h * 4;
-            m->release(&cache_[victim].img);
-            cache_[victim].img.px = 0;
+            used -= evictThumb(victim);
             slot = victim;
         }
         cache_[slot].img = im;
