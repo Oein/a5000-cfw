@@ -1,5 +1,7 @@
 # docs/RE/playback
 
+The replacement host now initializes the playback thumbnail cache. Native View Mode and Image Index, their return paths and lever-off passed on the populated emulator fixture. [Native playback thumbnail cache](<0012. native-playback-thumbnail-cache.md>)
+
 Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and emulated panel timing are covered in the [gallery response measurements](<0011. gallery-response-measurements.md>).
 
 The [gallery worker and incremental grid](<0010. gallery-worker-and-incremental-grid.md>) record preview cancellation, shared zoom source and the QEMU playback checks.

@@ -780,6 +780,17 @@ static int run_engine(int go) {
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && !defined(MEDIA_POWER_MANAGER_STARTUP)
         if (!wait_for_sd_guard()) return 1;
 #endif
+#if defined(MEDIA_STACK) && defined(MEDIA_SALVAGE_TEST) && defined(APPFW_INIT)
+        {   /* The native playback views need the thumbnail cache service. */
+            init_fn f = (init_fn)resolve_sym("/usr/lib/libInfraCacheMgr.so", "InfraCacheMgr_Init");
+            if (!f) {
+                fprintf(stderr, "  [media] InfraCacheMgr_Init unresolved\n");
+                return 1;
+            }
+            fprintf(stderr, "  [media] CALL InfraCacheMgr_Init\n");
+            f();
+        }
+#endif
 #ifdef SD_GUARD_ENROLL_TEST
         {   /* The preparer mounts the partition directly during initial enrollment. */
             init_fn f = (init_fn)resolve_sym("/usr/lib/libInfraFuFsys.so", "InfraFuFsys_Init");
