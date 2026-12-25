@@ -47,6 +47,7 @@ void                   rigelVdfProbe(Engine *eng);            // RE probe: dump 
 void                   handToStock_end();                     // force-resume our overlay if we quit mid hand-off
 void                   stockShooting_begin(Engine *eng);      // route-b: hand shooting (live-view/OSD+input) to stock
 void                   stockShooting_end();                   // route-b: re-engage our UI (menu)
+void                   setOurScreenOpen(bool open);           // display_rigel.cpp: read by the capture hold
 bool                   stockOwnsScreen();
 uicore::Input         *createCreateEventInput(Engine *eng);   // §21 engine-input hook
 uicore::CameraControl *createInprocCamera(Engine *eng);
@@ -179,6 +180,7 @@ static void setStockShootingHook(bool on) {
 // Hide the engine's face frames while a screen of ours covers the live view. The stock shooting view
 // turns them on whenever it comes back from a stock screen, so the state is set again shortly after that.
 static void coverLiveViewHook(bool shooting) {
+    a5kinproc::setOurScreenOpen(!shooting);                     // a menu of ours ends the capture hold
     static bool shown = true;
     static long backAt = 0;                                     // when the stock shooting view came back, 0 = not waiting
     if (!g_hookEng) return;

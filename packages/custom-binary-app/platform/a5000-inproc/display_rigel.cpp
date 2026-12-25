@@ -52,6 +52,7 @@
 // remaining empirical questions can be probed in the emulator WITHOUT a rebuild,
 // all under the A5K_UI_RIGEL gate.
 #include "handoff_watch.h"
+#include "capture_hold.h"
 #include "uicore/platform.h"
 #include "uicore/canvas.h"
 #include "uicore/types.h"
@@ -1708,6 +1709,8 @@ static volatile long g_fullShutPressMs = 0;
 static volatile int  g_shutArmed = 0;   // a release was seen
 static volatile unsigned g_shutEdges = 0;  // press/release edges and full presses (read by the camera model)
 static int  g_capHold = 0, g_capPd = 0;
+static bool g_ourScreenOpen = false;    // a screen of ours covers the shooting screen (UI thread only)
+void setOurScreenOpen(bool open) { g_ourScreenOpen = open; }
 static long g_capStart = 0, g_capEndMs = 0;
 static const long CAP_IDLE_MS = 8000;   // shutter idle before the screen comes back (JPG ~3-6 s after S2)
 static const long CAP_MAX_MS  = 60000;  // the stock never freed the buffer: take it back anyway
@@ -1726,10 +1729,13 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     if (off < 0) off = ::access("/android/a5k/nocaphold", F_OK) == 0 ? 1 : 0;
     if (off) return false;
     const int driveGroup = 7;
-    const int selfPortraitDrive = 6; // Native group 7 while the panel is flipped with the timer enabled.
-    int drive = -1;
-    const bool selfPortrait = m >= 0 && !stockView && (!g_hts.active || g_capHold) &&
-                              e->cvpdmGroupRead(driveGroup, &drive) && drive == selfPortraitDrive;
+    int drive = -1, timerKind = -1;
+    // The panel is flipped with Self-portrait/-timer on (capture_hold.h). Not while a screen of ours is open:
+    // the stock standby mark and countdown belong to the shooting screen.
+    const bool selfPortrait = m >= 0 && !stockView && !g_ourScreenOpen && (!g_hts.active || g_capHold) &&
+                              e->cvpdmGroupRead(driveGroup, &drive) && drive == DRIVE_SELF_TIMER_2S &&
+                              e->readModelParam("@M00F", TIMER_KIND_SEL, TIMER_KIND_PARAM, &timerKind) &&
+                              isSelfPortraitTimer(drive, timerKind);
     if (!g_capHold) {
         if (g_hts.active || stockView) { g_capEndMs = now; return false; }
         if (!selfPortrait) {
@@ -1771,14 +1777,15 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     if (selfPortrait) return true; // The panel is still in the native self-portrait drive.
     long held = now - g_capStart;
     bool idle = !g_shutDown && now - g_shutMs >= CAP_IDLE_MS;
-    if ((idle && flag == 0) || (idle && held >= CAP_MAX_MS)) {
+    const bool menu = menuEndsHold(g_ourScreenOpen, lastKeyPressed(), g_vdfOwnPlane, flag != 0);
+    if (menu || (idle && flag == 0) || (idle && held >= CAP_MAX_MS)) {
         g_capHold = 0; g_capEndMs = now;
         g_hts.passthrough = 0;
         __sync_synchronize();
         g_hts.active = 0;                // our present resumes: the backend binds the buffer again
         if (g_capPd) presentDisableWhenLatched("capture hold end");
-        uicore::logf("hts: CAPTURE HOLD end after %ld ms (shutter idle %ld ms, stock buffer flag %u, funcMode %d)",
-                     held, now - g_shutMs, flag, m);
+        uicore::logf("hts: CAPTURE HOLD end after %ld ms (%sshutter idle %ld ms, stock buffer flag %u, funcMode %d)",
+                     held, menu ? "our menu opened, " : "", now - g_shutMs, flag, m);
     }
     return true;
 }
