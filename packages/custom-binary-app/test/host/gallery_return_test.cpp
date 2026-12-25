@@ -21,12 +21,14 @@ struct TestClock : Clock { long t; TestClock() : t(1000) {} long nowMs() { retur
 struct TestMedia : Media {
     std::vector<int> card, list;         // file numbers on the card, and as last read; oldest first
     int loads, held, refreshes;
-    TestMedia() : loads(0), held(0), refreshes(0) { for (int i = 1; i <= 5; i++) card.push_back(i); list = card; }
+    bool still, paused;
+    int requested, requests, drains;
+    TestMedia() : loads(0), held(0), refreshes(0), still(false), paused(false), requested(-1), requests(0), drains(0) { for (int i = 1; i <= 5; i++) card.push_back(i); list = card; }
     int  count() { return (int)list.size(); }
     bool info(int i, MediaEntry *e) {
         if (i < 0 || i >= count()) return false;
         memset(e, 0, sizeof *e);
-        e->folderNo = 100; e->fileNo = list[i]; e->w = 1920; e->h = 1080; e->movie = true;
+        e->folderNo = 100; e->fileNo = list[i]; e->w = 1920; e->h = 1080; e->movie = !still;
         snprintf(e->name, sizeof e->name, "MAH%05d.MP4", list[i]);
         snprintf(e->folder, sizeof e->folder, "100ANV01");
         return true;
@@ -36,6 +38,13 @@ struct TestMedia : Media {
         out->w = out->h = 16; out->px = (u8 *)calloc(16 * 16, 4);
         return true;
     }
+    PreviewState preview(int i, int w, int h, bool thumb, MediaImage *out) {
+        requested = i;
+        requests++;
+        if (paused) return PREVIEW_LOADING;
+        return Media::preview(i, w, h, thumb, out);
+    }
+    void cancelPreview(bool wait) { if (wait) drains++; }
     void release(MediaImage *im) { if (im->px) { free(im->px); im->px = 0; held--; } }
     void refresh() { refreshes++; list = card; }
     bool stockPosition(int i, int, int *g, int *n) { *g = 1; *n = i + 1; return true; }
@@ -118,5 +127,27 @@ int main() {
     app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
     check("a return to shooting closes the gallery", root == app.topTitle());
     check("all images were given back", media.held == 0);
+    media.list = {1, 2, 3, 4, 5};
+    media.still = true;
+    media.paused = true;
+    s = createPlaybackScreen();
+    app.pushScreen(s);
+    app.injectAction(ACT_CONFIRM, 1);
+    s->draw(canvas, app);
+    check("a pending preview requests another frame", s->wantsFrame() && media.requested == 4);
+    app.injectAction(ACT_NAV_RIGHT, 1);
+    s->draw(canvas, app);
+    check("a new selection replaces the pending request", media.requested == 3);
+    media.paused = false;
+    s->draw(canvas, app);
+    int requests = media.requests;
+    app.injectAction(ACT_ZOOM_T, 1);
+    s->draw(canvas, app);
+    app.injectAction(ACT_ZOOM_W, 1);
+    s->draw(canvas, app);
+    check("fit and zoom reuse the same decoded still", media.requests == requests && media.held == 1);
+    int drains = media.drains;
+    app.injectAction(ACT_PLAYBACK, 1);
+    check("leaving gallery drains the loader and releases the preview", media.drains == drains + 1 && media.held == 0);
     return failures != 0;
 }

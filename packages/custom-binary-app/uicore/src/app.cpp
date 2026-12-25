@@ -246,7 +246,8 @@ int App::run(void (*panelTick)(App &)) {
             // fade / self-timer countdown). Idle no longer burns a full draw+blit every
             // frame, and input is handled without competing with a redundant render.
             bool realChange = inputHandled || (model_.refreshCount() != reads0) || warmFrames > 0;
-            bool changed = realChange || (now - lastRenderMs) >= 500;
+            const bool screenPending = nScreens_ && screens_[nScreens_ - 1]->wantsFrame();
+            bool changed = realChange || screenPending || (now - lastRenderMs) >= 500;
             if (changed) {
                 render(realChange);     // full-frame scan on a real change; heartbeat keeps per-row fast path
                 beat();

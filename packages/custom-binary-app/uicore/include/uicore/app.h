@@ -64,6 +64,7 @@ public:
     bool cameraDryrun()    const;
     unsigned frame()       const { return frame_; }
     const char *displayName() const;
+    int  panelShown() const { return plat_.display ? plat_.display->panelShown() : -1; }
 
 private:
     void handleRaw(int raw, int value);

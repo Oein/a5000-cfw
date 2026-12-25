@@ -54,6 +54,7 @@
 #include "kept_buffers.h"
 
 #include <dirent.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -79,8 +80,35 @@ enum {
 };
 
 KeptBuffers g_kept;
-void *keptGet(size_t n) { return g_kept.get(n); }
-void keptPut(void *p) { g_kept.put(p); }
+pthread_mutex_t g_keptMutex = PTHREAD_MUTEX_INITIALIZER;
+void *keptGet(size_t n) {
+    pthread_mutex_lock(&g_keptMutex);
+    void *p = g_kept.get(n);
+    pthread_mutex_unlock(&g_keptMutex);
+    return p;
+}
+void keptPut(void *p) {
+    pthread_mutex_lock(&g_keptMutex);
+    g_kept.put(p);
+    pthread_mutex_unlock(&g_keptMutex);
+}
+
+__thread int *previewCancel;
+int previewCancelled() {
+    return previewCancel && __sync_fetch_and_add(previewCancel, 0);
+}
+void decodeBeat() {
+    if (!previewCancel) uicore::beat();
+}
+struct PreviewReader {
+    int fd;
+    ssize_t operator()(unsigned char *b, size_t n, off_t at) const {
+        return previewCancelled() ? -1 : pread(fd, b, n, at);
+    }
+};
+bool readImage(int fd, unsigned char *b, size_t n, off_t at) {
+    return readChunks(PreviewReader{fd}, b, n, at, decodeBeat);
+}
 // One preview decode of a camera file: Y, Cb and Cr of 1920x1080 at half size, the 800x480 picture, the file.
 // About 3.4 MB, plus the decoder's tables. Called once while the UI starts.
 void keepDecodeBuffers() {
@@ -340,7 +368,7 @@ static RgbaOrientation orientRgba(int w, int h, unsigned orientation) {
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
 static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
                          MediaImage *out, unsigned orientation = 1) {
-    njSetRowHook(uicore::beat);
+    njSetRowHook(decodeBeat);
     njInit();
     njSetScale(0); njSetPlanes(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
@@ -357,7 +385,8 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
         int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1; if (sy1 > sh) sy1 = sh;
         ptrdiff_t row = layout.first + y * layout.yStep;
-        uicore::beat();                        // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
+        if (previewCancelled()) { keptPut(px); njDone(); return false; }
+        decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * sw / dw), sx1 = (int)((long)(x + 1) * sw / dw);
@@ -386,7 +415,7 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
 static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
 static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
                           MediaImage *out, unsigned orientation) {
-    njSetRowHook(uicore::beat);                // this takes long enough for the heartbeat (input/0004)
+    njSetRowHook(decodeBeat);                // this takes long enough for the heartbeat (input/0004)
     njInit();
     njSetScale(1); njSetPlanes(1);
     int w, h, st, cw = 0, ch = 0, cst = 0;
@@ -398,6 +427,19 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
     int dw = w, dh = h;
     fitImage(&dw, &dh, maxW, maxH, orientation);
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
+    // The preview is reused across fit and zoom. Scale and chroma offsets repeat on each row.
+    struct SampleColumn { unsigned short first, end, chroma; };
+    const int kMaxPreviewWidth = 1280;
+    if (dw > kMaxPreviewWidth) { njDone(); return false; }
+    SampleColumn columns[kMaxPreviewWidth];
+    for (int x = 0; x < dw; ++x) {
+        const int first = x * w / dw;
+        int end = (x + 1) * w / dw;
+        if (end <= first) end = first + 1;
+        columns[x].first = first;
+        columns[x].end = end;
+        columns[x].chroma = first * cw / w;
+    }
     unsigned char *px = (unsigned char *)keptGet((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
@@ -405,15 +447,19 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
         if (sy1 <= sy0) sy1 = sy0 + 1;
         const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
         ptrdiff_t row = layout.first + y * layout.yStep;
-        uicore::beat();                        // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
+        if (previewCancelled()) { keptPut(px); njDone(); return false; }
+        decodeBeat();                          // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
-            int sx0 = (int)((long)x * w / dw), sx1 = (int)((long)(x + 1) * w / dw), sum = 0, cnt = 0;
-            if (sx1 <= sx0) sx1 = sx0 + 1;
+            const SampleColumn &col = columns[x];
+            int sum = 0;
             for (int yy = sy0; yy < sy1; yy++)
-                for (int xx = sx0; xx < sx1; xx++, cnt++) sum += py[(size_t)yy * st + xx];
-            int Y = (sum << 8) / cnt + 128, u = 0, v = 0;
-            if (cb && cr) { int cx = sx0 * cw / w; u = cb[cx] - 128; v = cr[cx] - 128; }
+                for (int xx = col.first; xx < col.end; xx++) sum += py[(size_t)yy * st + xx];
+            const int count = (sy1 - sy0) * (col.end - col.first);
+            const int yScaled = count == 1 ? sum << 8 : count == 2 ? sum << 7 :
+                                count == 4 ? sum << 6 : (sum << 8) / count;
+            int Y = yScaled + 128, u = 0, v = 0;
+            if (cb && cr) { u = cb[col.chroma] - 128; v = cr[col.chroma] - 128; }
             o[0] = clip8((Y + 359 * v) >> 8);
             o[1] = clip8((Y - 88 * u - 183 * v) >> 8);
             o[2] = clip8((Y + 454 * u) >> 8);
@@ -428,16 +474,19 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
 // ======================= the Media provider ==================================
 class InprocMedia : public Media {
 public:
-    explicit InprocMedia(const char *root) : n_(0) {
+    explicit InprocMedia(const char *root)
+        : previewActive_(false), previewDone_(0), previewCancel_(0), previewIndex_(-1),
+          previewW_(0), previewH_(0), previewThumb_(false), n_(0) {
+        memset(&previewImage_, 0, sizeof previewImage_);
         strncpy(root_, root, sizeof root_ - 1); root_[sizeof root_ - 1] = 0;
-        a5kinproc::avchdStep = uicore::beat;
+        a5kinproc::avchdStep = decodeBeat;
         keepDecodeBuffers();
         scan(root_);
     }
-    ~InprocMedia() { g_kept.clear(); }                      // the gallery is closed: no image is in use
+    ~InprocMedia() { cancelPreview(true); g_kept.clear(); }                      // the gallery is closed: no image is in use
 
     // pictures taken in this session (stock capture) appear when the gallery opens again (boot/0029 s5)
-    void refresh() { n_ = 0; scan(root_); }
+    void refresh() { cancelPreview(true); n_ = 0; scan(root_); }
 
     int  count() { return n_; }
 
@@ -515,12 +564,68 @@ public:
         return true;
     }
 
-    // thumb = the 160x120 EXIF thumbnail; otherwise the 1920x1080 preview, or the thumbnail when the
-    // file has none. An MP4 has its picture in the .THM file beside it, an AVCHD clip in the AV index.
+    PreviewState preview(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
+        if (i < 0 || i >= n_) return PREVIEW_MISSING;
+        if (previewActive_) {
+            if (previewIndex_ != i || previewW_ != maxW || previewH_ != maxH || previewThumb_ != thumb ||
+                __sync_fetch_and_add(&previewCancel_, 0)) {
+                cancelPreview(false);
+                if (previewActive_) return PREVIEW_LOADING;
+            } else {
+                if (!__sync_fetch_and_add(&previewDone_, 0)) return PREVIEW_LOADING;
+                finishPreview();
+                *out = previewImage_;
+                previewImage_.px = 0;
+                return out->px ? PREVIEW_READY : PREVIEW_MISSING;
+            }
+        }
+        previewIndex_ = i;
+        previewW_ = maxW;
+        previewH_ = maxH;
+        previewThumb_ = thumb;
+        previewDone_ = previewCancel_ = 0;
+        if (pthread_create(&previewThread_, 0, loadPreview, this) != 0) return PREVIEW_MISSING;
+        previewActive_ = true;
+        return PREVIEW_LOADING;
+    }
+
+    void cancelPreview(bool wait) {
+        if (!previewActive_) return;
+        __sync_lock_test_and_set(&previewCancel_, 1);
+        if (!wait && !__sync_fetch_and_add(&previewDone_, 0)) return;
+        finishPreview();
+        release(&previewImage_);
+    }
+
     bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
-        if (i < 0 || i >= n_ || maxW < 4 || maxH < 4 || !out) return false;
+        if (i < 0 || i >= n_) return false;
+        cancelPreview(false);
+        if (previewActive_) return false;
+        return loadEntry(ent_[i], maxW, maxH, thumb, out);
+    }
+
+private:
+    static void *loadPreview(void *arg) {
+        InprocMedia *m = static_cast<InprocMedia *>(arg);
+        previewCancel = &m->previewCancel_;
+        njSetCancelHook(previewCancelled);
+        loadEntry(m->ent_[m->previewIndex_], m->previewW_, m->previewH_, m->previewThumb_, &m->previewImage_);
+        njSetCancelHook(0);
+        previewCancel = 0;
+        __sync_lock_test_and_set(&m->previewDone_, 1);
+        return 0;
+    }
+
+    void finishPreview() {
+        pthread_join(previewThread_, 0);
+        previewActive_ = false;
+    }
+
+    // Stills use the embedded preview or EXIF thumbnail. Movies use their sidecar or AV index.
+    static bool loadEntry(const Entry &en, int maxW, int maxH, bool thumb, MediaImage *out) {
+        if (maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
-        Entry &en = ent_[i];
+        if (previewCancelled()) return false;
         long t0 = nowMs(), readMs = 0;
         if (en.movie) {
             bool got = loadThm(en.path, maxW, maxH, out);
@@ -531,10 +636,10 @@ public:
 
         int fd = open(en.path, O_RDONLY);
         if (fd < 0) return false;
-        uicore::beat();
+        decodeBeat();
         long openMs = nowMs() - t0;
         JpegMeta m; streamJpeg(fd, &m);
-        uicore::beat();
+        decodeBeat();
         long headMs = nowMs() - t0;
 
         bool ok = false;
@@ -542,7 +647,7 @@ public:
         if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
             unsigned char *pv = (unsigned char *)keptGet(m.pvL);
             if (pv) {
-                if (readCard(fd, pv, m.pvL, m.pvO, uicore::beat)) {
+                if (readImage(fd, pv, m.pvL, m.pvO)) {
                     readMs = nowMs() - t0 - headMs;
                     unsigned orientation = embeddedOrientation(pv, (int)m.pvL);
                     // A5000 preview pixels stay on the file's original axes.
@@ -554,7 +659,7 @@ public:
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
         unsigned tiffSize = m.app1len >= 6 ? (unsigned)m.app1len - 6 : 0;
-        if (!ok && m.app1 && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
+        if (!ok && !previewCancelled() && m.app1 && m.thL >= 3 && m.thL <= kThumbMaxBytes &&
             m.thO <= tiffSize && m.thL <= tiffSize - m.thO) {
             const unsigned char *tj = m.app1 + 6 + m.thO;      // TIFF base = app1+6
             if (tj[0] == 0xFF && tj[1] == 0xD8) {
@@ -565,7 +670,7 @@ public:
             }
         }
         // --- fallback: decode the MAIN image, only when provably small ---
-        if (!ok && !en.raw) {
+        if (!ok && !previewCancelled() && !en.raw) {
             int w = m.exW ? (int)m.exW : m.sofW, h = m.exH ? (int)m.exH : m.sofH;
             long pix = (long)w * h;
             struct stat st; bool haveSz = (fstat(fd, &st) == 0);
@@ -574,7 +679,7 @@ public:
                 unsigned char *full = (unsigned char *)malloc((size_t)st.st_size);
                 if (full) {
                     int fn = (int)st.st_size;
-                    if (fn > 4 && readCard(fd, full, (size_t)fn, 0, uicore::beat)) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
+                    if (fn > 4 && readImage(fd, full, (size_t)fn, 0)) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
                     free(full);
                 }
             }
@@ -602,23 +707,30 @@ public:
         memcpy(p + strlen(p) - 3, "THM", 3);
         int fd = open(p, O_RDONLY);
         if (fd < 0) return false;
-        uicore::beat();
+        decodeBeat();
         struct stat st;
         bool ok = false;
         if (fstat(fd, &st) == 0 && st.st_size > 4 && st.st_size <= kThumbMaxBytes) {
             unsigned char *b = (unsigned char *)malloc((size_t)st.st_size);
-            ok = b && readCard(fd, b, (size_t)st.st_size, 0, uicore::beat) && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
+            ok = b && readImage(fd, b, (size_t)st.st_size, 0) && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
             free(b);
         }
         close(fd);
         return ok;
     }
 
+public:
     void release(MediaImage *img) { if (img && img->px) { keptPut(img->px); img->px = 0; img->w = img->h = 0; } }
 
     // remove() deliberately NOT overridden: READ-ONLY (brick-safe). The delete UI stays inert.
 
 private:
+    pthread_t previewThread_;
+    bool previewActive_;
+    int previewDone_, previewCancel_;
+    int previewIndex_, previewW_, previewH_;
+    bool previewThumb_;
+    MediaImage previewImage_;
     int   n_;
     char  root_[256];
     Entry ent_[kMaxEntries];

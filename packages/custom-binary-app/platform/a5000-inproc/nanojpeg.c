@@ -346,6 +346,8 @@ static nj_context_t nj;
 static int nj_shift = 0;
 static void (*nj_row_hook)(void) = 0;   // called after each row of blocks (the worker's heartbeat)
 void njSetRowHook(void (*fn)(void)) { nj_row_hook = fn; }
+static int (*nj_cancel_hook)(void);
+void njSetCancelHook(int (*fn)(void)) { nj_cancel_hook = fn; }
 // The same call from the other long loops. After a stock player closes, the worker gets a tenth of the CPU and new
 // memory is slow to get, so one step is about one page of output (docs/RE/input/0004 s5.4).
 #define NJ_STEP(every, n) do { if (nj_row_hook && !((n) & ((every) - 1))) nj_row_hook(); } while (0)
@@ -756,6 +758,7 @@ NJ_INLINE void njDecodeScan(void) {
                 }
         if (++mbx >= nj.mbwidth) {
             mbx = 0;
+            if (nj_cancel_hook && nj_cancel_hook()) njThrow(NJ_INTERNAL_ERR);
             if (nj_row_hook) nj_row_hook();
             if (++mby >= nj.mbheight) break;
         }

@@ -539,6 +539,22 @@ public:
 #endif
     int systemAction(int kind, const char *arg) { return a5kinproc::runSystemAction(eng_, kind, arg); }
 
+    bool firmwareVersion(int &major, int &minor) {
+        // The native version query reads the same two packed-BCD bytes (boot/0034).
+        int fd = open("/setting/updater/dat4", O_RDONLY);
+        if (fd < 0) return false;
+        unsigned char raw[3];
+        ssize_t size = read(fd, raw, sizeof raw);
+        close(fd);
+        if (size != 2) return false;
+        for (int i = 0; i < 2; ++i)
+            if ((raw[i] >> 4) > 9 || (raw[i] & 15) > 9) return false;
+        major = (raw[1] >> 4) * 10 + (raw[1] & 15);
+        minor = (raw[0] >> 4) * 10 + (raw[0] & 15);
+        return true;
+    }
+
+
     // A shutter edge makes the model read at once and then at the fast rate for a short while, so the
     // flash mark follows the half press and the charge state follows the capture (display/0017). A zoom
     // lever event does the same for the zoom bar (display/0016 s22). The shutter and the lever themselves
@@ -1330,11 +1346,20 @@ public:
     // written through the stock Element (whitelist-gated, read back). APPLY_OK only on a matching
     // read-back; a value the engine refuses in the current state is APPLY_REJECTED (the stock menu
     // greys the same value there). Hand-off rows are not values (systemAction runs them).
+    static bool directFnOption(const MenuItem &mi, int value) {
+        if (mi.route != MR_STOCK_ITEM || value < 0 || value >= mi.nOpts) return false;
+        const int raw = mi.opts[value].eng;
+        // These Fn controls use the same measured settings groups as the shooting OSD.
+        return mi.group == 7 ||
+               (mi.group == 23 && raw >= 0 && raw <= 10) ||
+               (mi.group == 187 && (raw == 0 || raw == 1 || raw == 6));
+    }
+
     int applySetting(int item, int value) {
         if (item < 0 || item >= MENU_ITEMS) return APPLY_UNMAPPED;
         const MenuItem &mi = kMenuItems[item];
         if (mi.type == MT_ENUM && mi.route == MR_MODEL) return applyModelPage(item, value);
-        if (mi.type != MT_ENUM || mi.route != MR_GROUP) return APPLY_LOCAL;
+        if ((mi.type != MT_ENUM || mi.route != MR_GROUP) && !directFnOption(mi, value)) return APPLY_LOCAL;
         if (value < 0 || value >= mi.nOpts || mi.group < 0) return APPLY_UNMAPPED;
         if (!eng_ || !eng_->ok()) return APPLY_NO_ROUTE;
         int raw = mi.opts[value].eng;
@@ -1479,7 +1504,7 @@ public:
             if (!ok1 && !ok2) return AV_UNKNOWN;
             return dis ? AV_HIDDEN : gr ? AV_GREYED : AV_OK;
         }
-        if (mi.type != MT_ENUM || opt >= mi.nOpts) return AV_UNKNOWN;
+        if (opt >= mi.nOpts || (mi.type != MT_ENUM && !directFnOption(mi, opt))) return AV_UNKNOWN;
         if (mi.route == MR_PB) return AV_OK;   // stock playback list: the stock menu offers every button
         int v = mi.opts[opt].eng;
         if (v == 34 && isKey(item, "iso")) {

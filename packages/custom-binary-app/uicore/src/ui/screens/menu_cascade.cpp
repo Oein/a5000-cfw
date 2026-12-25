@@ -456,6 +456,17 @@ public:
         const MenuItem &it = kMenuItems[idx];
         if (disabled(idx)) return;
         if (isShootMode(idx)) { app.openModeGrid(); return; }
+        if (it.group == 154 && app.camera()) {
+            int major, minor;
+            if (app.camera()->firmwareVersion(major, minor)) {
+                actDesc_ = MenuActionDesc();
+                actDesc_.title = it.label;
+                snprintf(toast_, sizeof toast_, "ILCE-5000   Ver. %d.%02d", major, minor);
+                actModal_ = AMK_TOAST;
+                dirty_ = true;
+                return;
+            }
+        }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
         if (!openable(idx)) return;
         folderScope_ = false;

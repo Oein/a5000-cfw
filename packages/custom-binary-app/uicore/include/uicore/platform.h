@@ -52,6 +52,9 @@ public:
     virtual void present(const Canvas &c, const Rect &dirty) = 0;
     virtual void shutdown() = 0;
     virtual const char *name() const = 0;
+    // 1 = the panel shows our picture, 0 = not yet / the stock camera has it, -1 = the platform cannot
+    // tell. The start notice of the shooting screen waits for the first 1 (-1: no notice).
+    virtual int  panelShown() const { return -1; }
 };
 
 // ---- CameraControl -------------------------------------------------------
@@ -95,6 +98,7 @@ public:
     virtual bool dryrun() const = 0;
     // M0 read-only device info: fill id/val pairs, return count.
     virtual int  readInfo(int *ids, int *vals, int max) = 0;
+    virtual bool firmwareVersion(int & /*major*/, int & /*minor*/) { return false; }
 
     // ---- M1 ----
     // Full snapshot (a5000: OpenCamera-once + 0x1002 + extras). Returns false on error.
@@ -187,6 +191,12 @@ public:
     // thumb = true: grid thumbnail (EXIF/micro thumb is fine); false: full-screen preview.
     virtual bool load(int i, int maxW, int maxH, bool thumb, MediaImage *out) = 0;
     virtual void release(MediaImage *img) = 0;
+    enum PreviewState { PREVIEW_LOADING, PREVIEW_READY, PREVIEW_MISSING };
+    virtual PreviewState preview(int i, int maxW, int maxH, bool thumb, MediaImage *out) {
+        return load(i, maxW, maxH, thumb, out) ? PREVIEW_READY : PREVIEW_MISSING;
+    }
+    // Wait at ownership boundaries so no card reads overlap stock playback or teardown.
+    virtual void cancelPreview(bool /*wait*/) {}
     // Write ops (gated by Options.allowWrite in the UI). Default: unsupported.
     virtual bool remove(int /*i*/) { return false; }
     // Re-read the card listing (pictures taken since the last scan). Called when the gallery opens.

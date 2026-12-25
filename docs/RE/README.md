@@ -1,5 +1,11 @@
 # RE Documentation Index (Sony a5000 / ILCE-5000 route-b)
 
+The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record progress in tmpfs and show when the custom UI is visible.
+
+The [custom Fn panel](<input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) covers the twelve factory entries and has a verified ISO apply and direct return to shooting.
+
+The [gallery worker and incremental grid](<playback/0010. gallery-worker-and-incremental-grid.md>) record the new decode lifecycle and the first QEMU results.
+
 The [replacement lever OFF controls](<boot/0033. im-elf-free-entry-without-flash-write.md#13-follow-up-lever-off-controls>) add clean FAT32 and HOT exFAT observations. The intermittent stop-response failure remains open.
 
 The [im.elf-free function acceptance](<boot/0034. im-elf-free-function-acceptance.md>) records physical setting changes, captures, playable MP4 and AVCHD output, HDMI, and open cases.

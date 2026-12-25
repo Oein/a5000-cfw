@@ -6,6 +6,11 @@ Last updated: 2026-12-20
 
 ## Current emulator verification
 
+- The custom Fn panel opens with UP, displays twelve factory entries and returns to the custom shooting HUD. ISO 250 → 320 verified in guarded QEMU. Advanced detail screens still use the native routes. [Fn verification](<../../docs/RE/input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>)
+- Gallery image reads and decode run off the UI thread. Fit and zoom reuse the same bounded preview. Guarded QEMU verified a portrait still and pixel-identical fit return. Hardware timing and peak RAM remain open. [Gallery verification](<../../docs/RE/playback/0010. gallery-worker-and-incremental-grid.md>)
+- The launcher records four stages in tmpfs and the app reports the active stage and custom UI state. The shell launcher reached `4/4 done` in QEMU. [Start verification](<../../docs/RE/boot/0035. launcher-stage-and-ready-notice.md>)
+
+
 - A shutter edge triggers an immediate camera-model read (then 250 ms reads for 1.5 s, and while the flash charges), so the flash mark follows half-press and the charging mark ends with the charge ([display/0017](../../docs/RE/display/0017.%20post-capture-panel-and-flash-mark-latency.md)). Verified in QEMU; device check pending.
 - The stock Fn grid and QuickNavi open from Track B with `viewManagerIf::openView` (`sysaction 0 view/FNMENU`); they take keys and the dial, commit values (ISO), and MENU returns to our UI after about 1 s of stock frame ([input/0003 §2.2.2](../../docs/RE/input/0003.%20exposure-dial-and-fn-menu.md)).
 - The quick bar's last cell "순정 Fn" opens the stock Fn grid. ISO 400 and Underwater WB set there showed in the first CFW frame after MENU and survived a guarded cold boot (card overlay, NAND unchanged). Any return from a stock view now re-reads the camera at once. Verified in QEMU; device check pending ([input/0003 §2.2.3](<../../docs/RE/input/0003. exposure-dial-and-fn-menu.md>)).

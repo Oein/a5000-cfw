@@ -33,6 +33,14 @@ public final class StatusViewTest {
         s = stock(); s.launcherBusy = true;
         is("busy", "로딩 중", v(s).headline); is("busy: ui row", "로딩 중", v(s).rows.get(3).value);
         is("busy: no start", "[MENU] 닫기", v(s).keys);
+        s.launchStage = "3/4 settings";
+        is("busy: settings stage", "3/4 설정 불러오는 중", v(s).next);
+        s.launchStage = "4/4 ui";
+        is("busy: UI stage", "4/4 커스텀 UI 로딩 중", v(s).next);
+        s.launchStage = "4/4 nonsense";
+        is("busy: unknown stage", "끝날 때까지 기다려 주세요", v(s).next);
+        s.launcherBusy = false;
+        is("idle ignores old stage", "가운데 버튼을 누르세요", v(s).next);
         s = up(); s.resyncDone = false; is("resync pending", "실행 중 (설정 적용 대기)", v(s).headline);
         s = up(); s.guardState = "AWAY"; is("card away", "카드가 빠졌습니다", v(s).headline);
         s = up(); s.guardState = "DETACHED"; s.guardOwnsCard = false; is("detached", "카드 연결 끊김", v(s).headline);

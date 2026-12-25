@@ -1181,6 +1181,7 @@ public:
         pthread_mutex_unlock(&g_bufMu);
     }
     const char *name() const { return "vdf-inproc"; }
+    int panelShown() const { return (patha_ || g_vh.nswap) && !g_hts.active; }
     // state bits for vdfStatus(): ok, released, own, suspended
     unsigned stateBits() const { return (ok_ ? 1u : 0u) | (released_ ? 2u : 0u) | (ownBuf_ ? 4u : 0u) | (suspended_ ? 8u : 0u); }
     static VdfDisplay *self() { return s_self; }

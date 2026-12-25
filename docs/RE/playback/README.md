@@ -1,5 +1,7 @@
 # docs/RE/playback
 
+The [gallery worker and incremental grid](<0010. gallery-worker-and-incremental-grid.md>) record preview cancellation, shared zoom source and the QEMU playback checks.
+
 Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 9 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.
 
 | No. | Title | One-line summary |

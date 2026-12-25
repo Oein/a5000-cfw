@@ -72,6 +72,8 @@
 #      space, and the UI's own log line "uicore UI running" in /android/a5k/ui.log.
 #   A UI failure never touches part 1: the guard and the overlay stay as they are.
 #
+# Progress is recorded in /android/a5k/launch.stage for status readers.
+#
 # Exit: 0 = everything requested is up (or already up), or the UI payload is absent
 #       1 = failed, camera stock (part 1 failed before the guard loaded; part 2 not tried)
 #       2 = failed after an irreversible step (guard loaded, or im.elf lost during the
@@ -123,12 +125,15 @@ RSWAIT=${A5K_RESYNC_WAIT:-15}
 RSYNC=n/a                     # engine resync outcome (part 1b), for the result line
 DLOPEN=c37cc                  # __libc_dlopen_mode in the firmware 1.10 libc-2.11.2 (Thumb)
 EMU=skipped                   # part 1 outcome, for the result line
+STEP=1                        # progress step (prog)
+WHY=card                      # what a failure is about, for status readers: card usb guard power
 
 log() {
     up=; read up _x < /proc/uptime
     echo "a5k-launch: $*"
     echo "$($B date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) up=$up $*" >> "$LOG" 2>/dev/null
 }
+prog() { [ -n "$2" ] && STEP=$1 && shift; echo "$STEP/4 $1" > "$RUN/launch.stage" 2>/dev/null; return 0; }   # [step] key
 UMOUNTED=0
 fail() {    # before the guard is loaded: restore stock and exit 1
     log "FAIL: $*"
@@ -140,6 +145,7 @@ fail() {    # before the guard is loaded: restore stock and exit 1
         fi
     fi
     log "result: STOCK (exit 1)"
+    prog "fail-$WHY"
     $B rm -rf "$RUN/launch.lock"
     exit 1
 }
@@ -151,6 +157,7 @@ loud() {    # after an irreversible step (guard loaded, or im.elf lost): no way 
         log "*** POWER-CYCLE returns the camera to stock ***"
     fi
     log "result: PARTIAL (exit 2)"
+    prog fail-power
     $B rm -rf "$RUN/launch.lock"
     exit 2
 }
@@ -221,6 +228,7 @@ EARLY=0
 gate() {
     o=$(stage A5KRSYNC.SO a5kresync.so) || fail "USB storage gate payload unusable: $o -- the guard is not loaded without its gate"
     o=$(stage A5KINJ a5kinject) || fail "USB storage gate payload unusable: $o -- the guard is not loaded without its gate"
+    WHY=guard
     if [ "$A5K_FAULT" = resync ]; then echo hold > "$RUN/resync.hold"; log "TEST FAULT: engine resync held (the gate is still installed)"
     else $B rm -f "$RUN/resync.hold"; fi
     if $B grep -q a5kresync "/proc/$PID/maps" 2>/dev/null; then
@@ -246,17 +254,19 @@ gate() {
 
 emunand_up() {
 # ---- 1. checks (camera untouched) ---------------------------------------------------------
-PID=$(imelf) || fail "im.elf is not running"
-$B grep -q '^/dev/nflasha2 /setting vfat ' /proc/mounts || fail "/setting is not the stock nflasha2 vfat mount"
+PID=$(imelf) || { WHY=power; fail "im.elf is not running"; }
+$B grep -q '^/dev/nflasha2 /setting vfat ' /proc/mounts || { WHY=power; fail "/setting is not the stock nflasha2 vfat mount"; }
 [ -d "$DIR" ] || fail "$DIR missing"
 set -- $($B ls -l "$DISK" 2>/dev/null)
 [ "${1#b}" != "$1" ] && [ "$5" = "250," ] && [ "$6" = 10 ] || fail "$DISK is not block device 250,10 (got: $*)"
+WHY=usb
 case "$(usbmode)" in       # docs/RE/usb/0002: Mass Storage / Auto hand the card to a computer under the guard
     03|04) ;;
     01) fail "USB Connection is set to Auto: it can export the card as a block device. Select MTP or PC Remote, then start again" ;;
     02) fail "USB Connection is set to Mass Storage: it exports the card as a block device. Select MTP or PC Remote, then start again" ;;
     *)  fail "USB Connection mode could not be verified. Select MTP or PC Remote, then start again" ;;
 esac
+WHY=card
 
 for f in A5KSTORE:a5kstore EMUNAND.KO:emunand.ko BKRELOAD.KO:bkreload.ko; do
     src=${f%%:*}; dst=$RUN/${f#*:}
@@ -317,6 +327,7 @@ fi
 PL=$E; [ "$A5K_FAULT" = insmod ] && PL=$((E + 1)) && log "TEST FAULT: patching a wrong store lba"
 o=$(tool patch "$RUN/emunand.ko" $PL $L $ST $NS) || fail "patch failed: $o$(terr)"
 case "$o" in *"base_lba=$PL lovl_lba=$L start=$ST nsect=$NS"*) ;; *) fail "patch output unexpected: $o" ;; esac
+prog 2 guard
 gate
 log "checks passed; im.elf pid $PID; touching the camera now"
 
@@ -350,9 +361,11 @@ fi
 # INERT (insmod rc 0, nothing patched, NAND path stock). Only "SHADOW active" means the guard is on.
 if ! $B dmesg | $B grep -q 'a5k_nandguard: SHADOW active'; then
     log "  dmesg: $($B dmesg | $B grep -E 'a5k_nandguard: .*(INERT|TIMED OUT|not loading|REFUSED|abort|failed)' | last)"
+    WHY=power
     fail "guard module resident but NOT engaged (load refused with a card I/O in flight): camera stays stock; power-cycle before the next launch"
 fi
 UMOUNTED=0
+prog 3 settings
 $B dmesg | $B grep -E 'a5k_nandguard: (SDSTORE ready|LOVL on|SHADOW active|NOHOT armed)' | while read l; do log "  $l"; done
 # boot/0025: the module refuses to load unless a power-off can be made to end the session (no HOT
 # resume of a guarded session); a module without that line is not this build -- say so loudly
@@ -438,6 +451,7 @@ resync_wait() {     # collect the outcome of the injected a5kresync.so ($PID = i
     while [ $i -lt $RSWAIT ]; do
         [ -f "$RUN/resync.res" ] && { read r < "$RUN/resync.res"; [ -n "$r" ] && break; }
         $B sleep 1; i=$((i + 1))
+        if [ $i = 4 ] && [ -f "$RUN/resync.state" ]; then st=; read st < "$RUN/resync.state"; case "$st" in WAIT*) prog 3 wait ;; esac; fi
     done
     [ -f "$RUN/resync.log" ] && while read x; do log "  resync.log: $x"; done < "$RUN/resync.log"
     n=; read n < "/proc/$PID/comm" 2>/dev/null
@@ -530,12 +544,13 @@ EOF
     log "WPA: card sync started (pid $!)"
 }
 
+prog 1 card
 if [ $DO_EMU = 1 ]; then
     if $B grep -q "^$MOD " /proc/modules 2>/dev/null; then
         # an engaged guard has its state node (or, if that failed, its "SHADOW active" line); an
         # INERT one (boot/0031) has neither: the camera is stock, so no UI on top of it
         [ -f /proc/a5k_emunand ] || $B dmesg | $B grep -q 'a5k_nandguard: SHADOW active' ||
-            fail "guard module resident but NOT engaged (an earlier load was refused with a card I/O in flight): camera is stock; power-cycle before the next launch"
+            { WHY=power; fail "guard module resident but NOT engaged (an earlier load was refused with a card I/O in flight): camera is stock; power-cycle before the next launch"; }
         case "$(usbmode)" in
             03|04) ;;
             *) loud "Resident guard USB mode is unsafe or unverified. Disconnect USB and power-cycle" ;;
@@ -595,17 +610,20 @@ done_ok() {
     # a resync the launcher could not do may still have been done by the UI (a5kinproc retries at start)
     if [ "$RSYNC" != ok ] && [ "$RSYNC" != n/a ] && [ -f "$RUN/resync.done" ]; then RSYNC="ok (by the UI)"; fi
     case "$RSYNC" in
-        ok*|n/a) log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
+        ok*|n/a) prog 4 done; log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 0)"; $B rm -rf "$RUN/launch.lock"; exit 0 ;;
         pending)
+            prog 4 pending
             log "engine re-sync pending: it runs by itself when a shooting screen opens; a stock menu change before that is repaired for image size / aspect / quality and logged for the rest"
             log "result: emuNAND $EMU, resync pending, usbx $USBX, UI $1 (exit 5)"; $B rm -rf "$RUN/launch.lock"; exit 5 ;;
     esac
+    prog 4 nosync
     log "*** engine NOT re-synced after the settings reload: the camera shows the internal-NAND values; do not change settings in the stock menu this session (or select a shooting mode first) ***"
     log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI $1 (exit 4)"
     $B rm -rf "$RUN/launch.lock"
     exit 4
 }
 uifail() {  # UI not up; im.elf alive; part 1 untouched
+    prog fail-ui
     log "UI FAIL: $*"
     log "result: emuNAND $EMU, resync $RSYNC, usbx $USBX, UI NOT UP (exit 3)"
     $B rm -rf "$RUN/launch.lock"
@@ -617,6 +635,7 @@ uilog() {   # copy the UI's own tmpfs log into the card log (it lives in RAM onl
     while read l; do n=$((n + 1)); [ $n -le 40 ] && log "  ui.log: $l"; done < "$RUN/ui.log"
 }
 
+if [ "$RSYNC" = pending ]; then prog 4 wait; else prog 4 ui; fi
 [ $DO_UI = 1 ] || done_ok "not requested (A5K_PARTS=$PARTS)"
 PID=$(imelf) || uifail "im.elf is not running"
 if $B grep -q a5kinproc "/proc/$PID/maps" 2>/dev/null; then

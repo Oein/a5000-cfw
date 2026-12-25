@@ -23,7 +23,7 @@ const FuncRow kFunc[SF_COUNT] = {
     { "menu",         "\xeb\xa9\x94\xeb\x89\xb4" },                          // 메뉴
     { "disp",         "\xed\x99\x94\xeb\xa9\xb4 \xed\x91\x9c\xec\x8b\x9c(DISP)" }, // 화면 표시(DISP)
     { "ae-lock",      "AE \xec\x9e\xa0\xea\xb8\x88" },                       // AE 잠금
-    { "stock-fn",     "\xec\x88\x9c\xec\xa0\x95 Fn" },                       // 순정 Fn (stock Sony Fn grid)
+    { "stock-fn",     "Fn" },                                             // Preserve saved bindings.
 };
 
 struct KeyRow { const char *token; const char *label; };
@@ -44,6 +44,7 @@ const char *shootFuncToken(ShootFunc fn) { return (fn >= 0 && fn < SF_COUNT) ? k
 const char *shootKeyToken (ShootKey k)   { return (k  >= 0 && k  < SK_COUNT) ? kKey[k].token   : "?"; }
 
 ShootFunc shootFuncFromToken(const char *s) {
+    if (s && !strcmp(s, "fn")) return SF_STOCK_FN;
     if (s) for (int i = 0; i < SF_COUNT; i++) if (!strcmp(s, kFunc[i].token)) return (ShootFunc)i;
     return SF_COUNT;
 }
@@ -56,10 +57,10 @@ ShootKey shootKeyFromToken(const char *s, bool *ok) {
 void defaultsInto(ShootKeymap *km) {
     if (!km) return;
     km->overrideMask = 0;
-    // The shipped scheme: UP = stock Sony Fn grid, DOWN = exposure target, LEFT = drive picker,
+    // The shipped scheme: UP = custom Fn panel, DOWN = exposure target, LEFT = drive picker,
     // RIGHT = ISO/EV, CENTER = mode picker, C1 = DISP. (Every exposure target stays reachable:
     // DOWN cycles shutter<->aperture, RIGHT toggles ISO<->EV; pickers/menu/playback unchanged.)
-    // UP opens the stock Fn menu directly (user choice); the quick bar stays available if rebound
+    // UP opens the Fn panel directly; the quick bar stays available if rebound
     // via the SD keymap.cfg (up=quick-bar).
     km->f[SK_UP]     = SF_STOCK_FN;
     km->f[SK_DOWN]   = SF_EXPO_TARGET;

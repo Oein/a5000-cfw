@@ -120,7 +120,8 @@ void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie b
 class PlaybackScreen : public Screen {
 public:
     PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
-                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0),
+                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0), previewPending_(false),
+                       gridCount_(-1), gridSelection_(-1), gridFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
                        zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false) {
         memset(&awayFile_, 0, sizeof awayFile_);
         memset(cache_, 0, sizeof cache_);
@@ -131,8 +132,9 @@ public:
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
     }
-    ~PlaybackScreen() { dropAll(); }
+    ~PlaybackScreen() { if (mediaRef_) mediaRef_->cancelPreview(true); dropAll(); }
 
+    bool wantsFrame() const { return previewPending_; }
     Context context() const { return CTX_PLAYBACK; }
     const char *title() const { return "playback"; }
 
@@ -141,8 +143,8 @@ public:
         if (value == 0 && a != ACT_NONE) return;                         // key-down / repeat only
         Media *m = app.media();
         if (stockHasScreen(app, m)) return;
-        int n = m ? m->count() : 0;
-        if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
+        int n = m && !cardUnavailable(app) ? m->count() : 0;
+        if (n > 0 && sel_ >= n) sel_ = n - 1;
 
         if (modal_) { modalAction(a, app, m, n); return; }
         if (n == 0) { if (a == ACT_BACK || a == ACT_PLAYBACK || a == ACT_MENU) app.popScreen(); return; }
@@ -198,22 +200,56 @@ public:
 
     // -------------------------------------------------------------- draw
     void draw(Canvas &c, App &app) {
+        previewPending_ = false;
         const Gfx &g = app.gfx();
         Media *m = app.media();
-        if (stockHasScreen(app, m)) { c.clear(kBlack); return; }   // not presented; load nothing next to the stock player
-        int n = m ? m->count() : 0;
-        if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
+        if (stockHasScreen(app, m)) {
+            gridCount_ = -1;
+            c.clear(kBlack);
+            return;
+        }
+        const bool cardGone = cardUnavailable(app);
+        if (m && cardGone != cardWasUnavailable_) {
+            cardWasUnavailable_ = cardGone;
+            if (cardGone) {
+                m->cancelPreview(false);
+                dropAll();
+            } else m->refresh();
+        }
+        int n = m && !cardGone ? m->count() : 0;
+        if (n > 0 && sel_ >= n) sel_ = n - 1;
         tick_++;
-        c.clear(kBlack);                                   // playback covers the live view
+        const bool flashing = flash_[0] && app.nowMs() < flashUntil_;
+        const bool consecutive = app.frame() == gridFrame_ || app.frame() == gridFrame_ + 1;
+        const bool redrawGrid = gridCount_ != n || gridSelection_ / PER_PAGE != page() ||
+                                !consecutive || modal_ || flashing;
+        if (!grid_ || !n || redrawGrid) c.clear(kBlack);
 
-        if (n == 0) { message(c, g, "사진이 없습니다"); return; }
+        if (n == 0) { gridCount_ = -1; message(c, g, "사진이 없습니다"); return; }
 
-        int loads = LOADS_PER_FRAME;
-        if (grid_) drawGrid(c, g, m, n, &loads); else drawSingle(c, g, m, n);
-        drawBars(c, g, m, n);
-        if (!grid_ && infoOn_) drawInfo(c, g, m, n);
+        if (grid_) {
+            releaseZoomSource();
+            if (redrawGrid) gridThumbs_ = 0;
+            int loads = LOADS_PER_FRAME;
+            drawGrid(c, g, m, n, &loads, redrawGrid);
+            if (!previewPending_) {
+                m->cancelPreview(false);
+                const int remaining = n - page() * PER_PAGE;
+                const int cells = remaining < PER_PAGE ? remaining : PER_PAGE;
+                previewPending_ = gridThumbs_ != ((1u << cells) - 1);
+            }
+            if (redrawGrid || gridSelection_ != sel_) drawBars(c, g, m, n);
+            gridCount_ = modal_ || flashing ? -1 : n;
+            gridSelection_ = sel_;
+            gridFrame_ = app.frame();
+        } else {
+            gridCount_ = -1;
+            drawSingle(c, g, m, n);
+            drawBars(c, g, m, n);
+            if (infoOn_) drawInfo(c, g, m, n);
+        }
         if (modal_) drawModal(c, g, m, n);
-        if (flash_[0] && app.nowMs() < flashUntil_) drawFlash(c, g);
+        if (flashing) drawFlash(c, g);
     }
 
 private:
@@ -230,10 +266,14 @@ private:
     int seenIdx_;                  // file whose thumbnail is on screen while its preview is still to load
     long tick_;
     Media *mediaRef_;              // provider-owned pixels go back through release()
+    bool previewPending_;
+    int gridCount_, gridSelection_;
+    unsigned gridFrame_, gridThumbs_;
+    bool cardWasUnavailable_;
 
     // ---- in-gallery zoom (own zoom+pan; a still never falls through to the stock viewer) ----
-    enum { ZMAX = 3, ZOOM_SRC = 1280 };   // zoom levels 1..3; hi-res source requested on zoom-in
-    MediaImage zoomImg_;          // decoded source for the zoomed still (released on zoom-out / exit)
+    enum { ZMAX = 3, PREVIEW_W = 800, PREVIEW_H = 480 };
+    MediaImage zoomImg_;          // shared source for fit and zoom within the preview buffer budget
     int   zoomLvl_;               // 0 = fit (not zoomed); 1..ZMAX = zoomed
     int   zoomPi_;                // provider index zoomImg_ belongs to (-1 = none)
     float zcx_, zcy_;             // zoom view centre, fraction 0..1 of the source
@@ -263,6 +303,12 @@ private:
         return false;
     }
 
+    bool cardUnavailable(App &app) const {
+        const CameraState &camera = app.model().state();
+        return camera.mediaMark == MEDIA_MARK_NO_CARD || camera.cardSession == CARD_DETACHED ||
+               camera.cardSession == CARD_AWAY;
+    }
+
     int pidx(int n) const { return n - 1 - sel_; }                       // screen index -> provider index
     int page() const { return sel_ / PER_PAGE; }
 
@@ -285,8 +331,8 @@ private:
         if (zoomLvl_ == 0) { zcx_ = 0.5f; zcy_ = 0.5f; }   // entering zoom: centre
         zoomLvl_ = v; clampPan();
     }
-    void zoomReset() {
-        zoomLvl_ = 0;
+    void zoomReset() { zoomLvl_ = 0; }
+    void releaseZoomSource() {
         if (zoomImg_.px && mediaRef_) mediaRef_->release(&zoomImg_);
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0; zoomPi_ = -1;
     }
@@ -315,6 +361,7 @@ private:
         d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = arg; d.title = "gallery"; d.group = group;
         char msg[sizeof flash_];
         if (!m->info(pidx(n), &awayFile_)) return;
+        m->cancelPreview(true);
         if (runMenuAction(app, d, msg, sizeof msg) != SA_DONE) { flash(app, msg); return; }
         away_ = true;
         infoOn_ = false;
@@ -346,25 +393,44 @@ private:
 
     // ---- caches ----
     void dropAll() {
+        gridCount_ = -1;
         for (int i = 0; i < CACHE; i++) {
             if (cache_[i].img.px && mediaRef_) mediaRef_->release(&cache_[i].img);
             cache_[i].img.px = 0; cache_[i].key = 0; cache_[i].use = 0;
         }
-        zoomReset();                                           // free the hi-res zoom source too
+        zoomReset();
+        releaseZoomSource();
         hasShown_ = false; curIdx_ = seenIdx_ = -1;
     }
 
-    const MediaImage *thumb(Media *m, int pi, int *budget) {
+    const MediaImage *cachedThumb(int pi) {
+        for (int i = 0; i < CACHE; i++) {
+            if (cache_[i].img.px && cache_[i].key == pi + 1) {
+                cache_[i].use = tick_;
+                return &cache_[i].img;
+            }
+        }
+        return 0;
+    }
+
+    const MediaImage *thumb(Media *m, int pi, int *budget, bool *pending) {
         mediaRef_ = m;
-        for (int i = 0; i < CACHE; i++) if (cache_[i].img.px && cache_[i].key == pi + 1) { cache_[i].use = tick_; return &cache_[i].img; }
-        if (*budget <= 0) return 0;
+        const MediaImage *cached = cachedThumb(pi);
+        if (cached || *budget <= 0) return cached;
         (*budget)--;
+        MediaImage im = {};
+        Media::PreviewState state = m->preview(pi, THUMB_W, THUMB_H, true, &im);
+        *pending = state == Media::PREVIEW_LOADING;
+        if (state != Media::PREVIEW_READY) return 0;
         int victim = 0;
-        for (int i = 0; i < CACHE; i++) { if (!cache_[i].img.px) { victim = i; break; } if (cache_[i].use < cache_[victim].use) victim = i; }
+        for (int i = 0; i < CACHE; i++) {
+            if (!cache_[i].img.px) { victim = i; break; }
+            if (cache_[i].use < cache_[victim].use) victim = i;
+        }
         if (cache_[victim].img.px) m->release(&cache_[victim].img);
-        cache_[victim].img.px = 0;
-        if (!m->load(pi, THUMB_W, THUMB_H, true, &cache_[victim].img)) { cache_[victim].key = 0; return 0; }
-        cache_[victim].key = pi + 1; cache_[victim].use = tick_;
+        cache_[victim].img = im;
+        cache_[victim].key = pi + 1;
+        cache_[victim].use = tick_;
         return &cache_[victim].img;
     }
 
@@ -374,7 +440,7 @@ private:
         g.text(c, GF_UI_26, (PANEL_W - w) / 2, 240 + g.fontAscent(GF_UI_26) / 2 - 2, s, kWhite, false);
     }
 
-    void drawGrid(Canvas &c, const Gfx &g, Media *m, int n, int *loads) {
+    void drawGrid(Canvas &c, const Gfx &g, Media *m, int n, int *loads, bool full) {
         int first = page() * PER_PAGE;
         // cursor first: load the selected thumb before the rest of the page
         for (int pass = 0; pass < 2; pass++) {
@@ -383,14 +449,27 @@ private:
                 if (si >= n) break;
                 bool isSel = (si == sel_);
                 if ((pass == 0) != isSel) continue;
+                const unsigned bit = 1u << k;
+                const bool ready = (gridThumbs_ & bit) != 0;
+                const bool focusChanged = gridSelection_ != sel_ && (isSel || si == gridSelection_);
+                if (ready && !focusChanged) continue;
+                const bool tryLoad = !ready && *loads > 0;
+                bool pending = false;
+                const MediaImage *im = ready ? cachedThumb(n - 1 - si) :
+                    thumb(m, n - 1 - si, loads, &pending);
+                if (pending) {
+                    *loads = 0;
+                    previewPending_ = true;
+                } else if (tryLoad) gridThumbs_ |= bit;
+                beat();
+                if (!full && !im && !focusChanged) continue;
                 int x = (k % COLS) * CELL_W + 2, y = GRID_Y + (k / COLS) * CELL_H + 2, w = CELL_W - 4, h = CELL_H - 4;
-                int pi = n - 1 - si;
+                c.fillRect(x - 2, y - 2, w + 4, h + 4, kBlack);
                 c.fillRect(x, y, w, h, kPlace);
-                const MediaImage *im = thumb(m, pi, loads);
-                beat();                                        // one file read and decoded
                 if (im) blitCover(c, x, y, w, h, *im);
+                int pi = n - 1 - si;
                 MediaEntry e;
-                bool known = m->info(pi, &e);
+                bool known = im && m->info(pi, &e);
                 beat();
                 if (known) {
                     if (e.movie) { playTriangle(c, x + 18, y + h - 20, 12, kWhite); }
@@ -401,13 +480,15 @@ private:
         }
     }
 
-    // Zoomed still: show a panned sub-rect of a hi-res source, scaled to the panel. Returns false
-    // (and resets to fit) if the source cannot be loaded, so the caller draws the normal fit view.
-    bool drawZoom(Canvas &c, Media *m, int pi) {
+    // Show a panned sub-rectangle of the decoded preview.
+    Media::PreviewState drawZoom(Canvas &c, Media *m, int pi) {
         if (zoomPi_ != pi || !zoomImg_.px) {
-            if (zoomImg_.px && mediaRef_) mediaRef_->release(&zoomImg_);
-            zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0; zoomPi_ = -1;
-            if (!m->load(pi, ZOOM_SRC, ZOOM_SRC, false, &zoomImg_) || !zoomImg_.px) { zoomReset(); return false; }
+            releaseZoomSource();
+            Media::PreviewState state = m->preview(pi, PREVIEW_W, PREVIEW_H, false, &zoomImg_);
+            if (state != Media::PREVIEW_READY) {
+                if (state == Media::PREVIEW_MISSING) zoomReset();
+                return state;
+            }
             zoomPi_ = pi;
         }
         float zf = kZoomFac[zoomLvl_];
@@ -420,47 +501,68 @@ private:
         if (sy < 0) sy = 0;
         else if (sy > zoomImg_.h - sh) sy = zoomImg_.h - sh;
         drawPreviewRect(c, zoomImg_, sx, sy, sw, sh);
-        return true;
+        return Media::PREVIEW_READY;
     }
 
     void drawSingle(Canvas &c, const Gfx &g, Media *m, int n) {
         int pi = pidx(n);
         mediaRef_ = m;
-        if (zoomLvl_ > 0 && drawZoom(c, m, pi)) return;        // own zoom+pan view
+        if (zoomLvl_ > 0) {
+            Media::PreviewState state = drawZoom(c, m, pi);
+            if (state == Media::PREVIEW_READY) return;
+            if (state == Media::PREVIEW_LOADING) {
+                previewPending_ = true;
+                if (curIdx_ == pi && hasShown_) {
+                    copyShown(c.pixels());
+                    c.markDirty(0, 0, PANEL_W, PANEL_H);
+                }
+                return;
+            }
+        }
         MediaEntry e;
         bool known = m->info(pi, &e), movie = known && e.movie;
         beat();
         const MediaImage *small = 0;
+        bool loading = false;
         if (curIdx_ != pi) {
-            hasShown_ = false; curIdx_ = -1;
-            // The preview takes a moment to decode: the first frame shows the thumbnail, the next one the preview.
-            int budget = 1;
-            if (seenIdx_ != pi) { small = thumb(m, pi, &budget); beat(); }
+            if (zoomPi_ != pi) releaseZoomSource();
+            hasShown_ = false;
+            curIdx_ = -1;
+            const bool firstFrame = seenIdx_ != pi;
+            small = cachedThumb(pi);
             seenIdx_ = pi;
-            if (!small) {
-                MediaImage im; im.px = 0;
-                bool loaded = m->load(pi, 800, 480, false, &im);   // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
-                beat();
-                if (loaded) {
+            if (!firstFrame || !small) {
+                MediaImage im = {};
+                const bool reused = zoomPi_ == pi && zoomImg_.px;
+                if (reused) im = zoomImg_;
+                Media::PreviewState state = reused ? Media::PREVIEW_READY :
+                    m->preview(pi, PREVIEW_W, PREVIEW_H, false, &im);
+                loading = state == Media::PREVIEW_LOADING;
+                if (state == Media::PREVIEW_READY) {
                     drawPreview(c, im, 0, im.h);
-                    m->release(&im);
+                    if (!reused && known && !movie && !e.panorama) {
+                        zoomImg_ = im;
+                        zoomPi_ = pi;
+                    } else if (!reused) m->release(&im);
                     keepShown(c.pixels());
+                    small = 0;
                     beat();
                 }
-                curIdx_ = pi;                                            // also after a failure: one try per visit
-            }
+                if (!loading) curIdx_ = pi;
+            } else loading = true;
         } else if (hasShown_) {
             copyShown(c.pixels());
             beat();
             c.markDirty(0, 0, PANEL_W, PANEL_H);
         }
+        previewPending_ = loading;
         if (small) {
             // the 4:3 thumbnail of a wider picture has black bars above and below
             int h = known && e.w > 0 && e.h > 0 ? (int)((long)small->w * e.h / e.w) : small->h;
             if (h > small->h || h <= 0 || !barred(*small)) h = small->h;
             drawPreview(c, *small, (small->h - h) / 2, h);
         }
-        else if (!hasShown_ && !movie) message(c, g, "미리보기 없음");
+        else if (!hasShown_ && !movie && !loading) message(c, g, "미리보기 없음");
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);

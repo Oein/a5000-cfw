@@ -72,9 +72,10 @@ $(OBJDIR)/uicore/%.o: $(UICORE)/%.cpp
 $(OBJDIR)/local/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
-$(OBJDIR)/local/%.o: %.c
+# Optimize the decoder hot loops independently from the rest of the UI.
+$(OBJDIR)/local/%.o: %.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(ARCH) -Os -Wall -fPIC -fno-stack-protector -U_FORTIFY_SOURCE -std=c99 -c -o $@ $<
+	$(CC) $(ARCH) -O2 -Wall -fPIC -fno-stack-protector -U_FORTIFY_SOURCE -std=c99 -c -o $@ $<
 $(OBJDIR)/reuse/keymap.o: $(NATIVE)/platform/a5000/keymap.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c -o $@ $<

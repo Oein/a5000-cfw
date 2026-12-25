@@ -1,10 +1,9 @@
 // cd uicore && make TARGET=host && g++ -std=c++11 -O1 -fno-rtti -fno-exceptions -Iinclude -I../platform/a5000-inproc \
 //   ../test/host/stock_fn_test.cpp build/host/libuicore.a -o /tmp/stock_fn && /tmp/stock_fn
-// The stock Fn grid fallback (docs/RE/input/0003 s2.2.3): the last quick-bar cell opens view/FNMENU through
-// systemAction(SYS_OPEN_VIEW) on OK and closes the bar; the wheel does not change any setting on that cell;
-// and when the platform reports that a stock screen closed (menuPrepGen changes), the model reads the
-// camera in the same tick, so ISO and WB changed in the stock grid show at once.
+// The Fn binding opens the custom panel. Its settings route through the camera model,
+// and returning from other native screens still refreshes the live HUD.
 #include "uicore/app.h"
+#include "uicore/apply.h"
 #include "uicore/canvas.h"
 #include "uicore/screen.h"
 #include "uicore/keymap_shoot.h"
@@ -21,9 +20,9 @@ struct TestClock : Clock { long t; TestClock() : t(1000) {} long nowMs() { retur
 
 struct TestCamera : CameraControl {
     CameraState state;
-    int reads, sets, actions, lastKind, gen;
+    int reads, sets, actions, lastKind, gen, item, option;
     char lastArg[64];
-    TestCamera() : reads(0), sets(0), actions(0), lastKind(-1), gen(0) { lastArg[0] = 0; }
+    TestCamera() : reads(0), sets(0), actions(0), lastKind(-1), gen(0), item(-1), option(-1) { lastArg[0] = 0; }
     bool connect() { return true; }
     void disconnect() {}
     bool connected() const { return true; }
@@ -37,6 +36,9 @@ struct TestCamera : CameraControl {
         return SA_DONE;
     }
     int  menuPrepGen() { return gen; }
+    int  readSettingOption(int) { return 1; }
+    int  itemAvail(int, int) { return AV_OK; }
+    int  applySetting(int row, int value) { item = row; option = value; return APPLY_OK; }
 };
 
 int main() {
@@ -58,46 +60,37 @@ int main() {
     Canvas canvas;
     s->draw(canvas, app);
 
-    // NEW default (user request): the UP key opens the stock Sony Fn grid directly, not our quick bar.
-    check("UP is bound to the stock Fn grid by default", shootKeymap().func(SK_UP) == SF_STOCK_FN);
+    check("UP is bound to Fn by default", shootKeymap().func(SK_UP) == SF_STOCK_FN);
+    check("old saved Fn binding is accepted", shootFuncFromToken("stock-fn") == SF_STOCK_FN);
     s->onAction(ACT_NAV_UP, 1, app);
-    check("UP opens the stock Fn grid once", cam.actions == 1 && cam.lastKind == SYS_OPEN_VIEW);
-    check("UP goes through view/FNMENU", strcmp(cam.lastArg, "view/FNMENU") == 0);
-    cam.actions = 0; cam.lastKind = -1; cam.lastArg[0] = 0;
-
-    // The quick bar still exists and its last cell opens the stock Fn grid as a fallback; it is just no
-    // longer on a default key. Bind it to UP here to exercise that path, then walk to the last cell.
-    shootKeymap().set(SK_UP, SF_QUICK_BAR);
-    s->onAction(ACT_NAV_UP, 1, app);                 // open the quick bar
-    // Walk RIGHT until the wheel changes no setting: only the stock Fn cell does that.
-    int cell = 0;
-    for (; cell < 12; cell++) {
-        int setsBefore = cam.sets;
-        s->onAction(ACT_DIAL_MAIN_CW, 1, app);
-        if (cam.sets == setsBefore) break;
-        s->onAction(ACT_DIAL_MAIN_CCW, 1, app);
-        s->onAction(ACT_NAV_RIGHT, 1, app);
-    }
-    s->draw(canvas, app);
-    check("the stock Fn cell is the 7th cell (6 setting cells before it)", cell == 6);
-    check("the wheel on the stock Fn cell opens nothing", cam.actions == 0);
-
+    check("Fn owns input without opening a stock view", !s->acceptsNativeShootingKeys() && cam.actions == 0);
+    s->onAction(ACT_NAV_DOWN, 1, app);
+    s->onAction(ACT_NAV_DOWN, 1, app);
+    s->onAction(ACT_NAV_RIGHT, 1, app);  // ISO
     s->onAction(ACT_CONFIRM, 1, app);
-    check("OK opens the stock Fn grid once", cam.actions == 1 && cam.lastKind == SYS_OPEN_VIEW);
-    check("through view/FNMENU", strcmp(cam.lastArg, "view/FNMENU") == 0);
-    // The bar is closed: a second OK goes to the CENTER function (default mode picker), not the grid again.
-    s->onAction(ACT_NAV_RIGHT, 1, app);
-    check("the bar closed (RIGHT no longer moves a quick-bar cell into the grid)", cam.actions == 1);
-    shootKeymap().set(SK_UP, SF_STOCK_FN);           // restore the shipped default
+    s->onAction(ACT_DIAL_MAIN_CW, 1, app);
+    s->onAction(ACT_CONFIRM, 1, app);
+    check("Fn applies the selected ISO through the shared menu route", cam.item == menuItemIndex("iso") && cam.option == 2);
+    s->onAction(ACT_MENU, 1, app);
+    check("MENU returns directly to shooting", s->acceptsNativeShootingKeys() && cam.actions == 0);
 
-    // While the stock grid is up the model reads on its idle period only; the user changes ISO and WB there.
+    shootKeymap().set(SK_UP, SF_QUICK_BAR);
+    s->onAction(ACT_NAV_UP, 1, app);
+    for (int i = 0; i < 6; ++i) s->onAction(ACT_NAV_RIGHT, 1, app);
+    s->onAction(ACT_CONFIRM, 1, app);
+    check("the quick-bar Fn cell opens the same custom panel", !s->acceptsNativeShootingKeys() && cam.actions == 0);
+    s->onAction(ACT_FN, 1, app);
+    check("Fn closes the panel", s->acceptsNativeShootingKeys());
+    shootKeymap().set(SK_UP, SF_STOCK_FN);
+
+    // A native details screen can still change settings while the model reads on its idle period.
     for (int i = 0; i < 3; i++) { clk.t += 66; m.tick(); }
     int readsBefore = cam.reads;
     put(cam.state, SET_ISO, 500);
     put(cam.state, SET_WB, 4);
     clk.t += 66; m.tick();
     check("no extra read while nothing reports a return", cam.reads == readsBefore);
-    // The grid closes: the platform bumps menuPrepGen; the next tick reads at once.
+    // The native screen closes: the platform bumps menuPrepGen; the next tick reads at once.
     cam.gen++;
     clk.t += 66; m.tick();
     int iso = 0, wb = 0;

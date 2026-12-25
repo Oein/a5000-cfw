@@ -7,6 +7,7 @@
 // focus frame (white busy / green ok / orange fail), shutter blackout flash, DISP toggle.
 // Consumes only abstract actions (platform keymap decides which button is which).
 #include "uicore/menu_gen.h"
+#include "uicore/apply.h"
 #include "uicore/screen.h"
 #include "uicore/app.h"
 #include "uicore/canvas.h"
@@ -119,10 +120,14 @@ void fmtEv(int ev, char *out, int n) {      // 1/3 EV steps
 // everyday dials the task calls out (drive / ISO / metering); EV is left out because the OSD already
 // adjusts it on the wheel via the RIGHT target. All six are catalog-backed and apply through the model
 // (CameraModel::setSetting -> SDCom), so RAM-only and brick-safe.
-// The last cell is not a setting: OK on it opens the stock Fn grid (all 12 stock Fn items, view/FNMENU)
-// as a fallback. The platform hands the panel and keys to it and takes them back when it closes; the
-// model re-reads then, so values changed there show at once (docs/RE/input/0003 s2.2.2, s2.2.3).
-const int QB_STOCK_FN = -1;
+// The last cell opens the full in-UI Fn panel.
+const int QB_FN = -1;
+const char *const kFnKeys[] = {
+    "shoot-mode", "drive", "flash-mode", "flash-comp", "focus-mode", "focus-area",
+    "exposure-comp", "iso", "metering", "white-balance", "dro-hdr", "creative-style"
+};
+enum { FN_COLS = 3, FN_COUNT = sizeof kFnKeys / sizeof kFnKeys[0] };
+
 struct QbSlot { int id; const char *name; };
 const QbSlot kQbSlots[] = {
     { SET_DRIVE,      "\xeb\x93\x9c\xeb\x9d\xbc\xec\x9d\xb4\xeb\xb8\x8c" },               // 드라이브
@@ -131,7 +136,7 @@ const QbSlot kQbSlots[] = {
     { SET_METERING,   "\xec\xb8\xa1\xea\xb4\x91" },                                       // 측광
     { SET_FOCUS_AREA, "\xec\xb4\x88\xec\xa0\x90\xec\x98\x81\xec\x97\xad" },               // 초점영역
     { SET_FOCUS_MODE, "\xec\xb4\x88\xec\xa0\x90\xeb\xaa\xa8\xeb\x93\x9c" },               // 초점모드
-    { QB_STOCK_FN,    "\xec\x88\x9c\xec\xa0\x95 Fn" },                                    // 순정 Fn
+    { QB_FN,    "\xec\x88\x9c\xec\xa0\x95 Fn" },                                    // 순정 Fn
 };
 const int kQbCount = (int)(sizeof kQbSlots / sizeof kQbSlots[0]);
 
@@ -186,7 +191,7 @@ int qbCycle(const SettingDef *d, int cur, int dir) {
 }
 
 void qbValueLabel(int id, int val, char *out, int n) {
-    if (id == QB_STOCK_FN) { snprintf(out, n, "\xec\x97\xb4\xea\xb8\xb0"); return; }   // 열기
+    if (id == QB_FN) { snprintf(out, n, "\xec\x97\xb4\xea\xb8\xb0"); return; }   // 열기
     const char *k = qbKoLabel(id, val);
     if (k) { snprintf(out, n, "%s", k); return; }
     const char *l = catalogLabel(id, val);
@@ -271,12 +276,13 @@ class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
-                       qbOpen_(false), qbSel_(0), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
+                       noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
+                       qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnOption_(-1), fnError_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
     Context context() const { return CTX_SHOOTING; }
     bool acceptsNativeShootingKeys() const {
-        return modal_ == MOD_NONE && !qbOpen_;
+        return modal_ == MOD_NONE && !qbOpen_ && !fnOpen_;
     }
 
     Axis mainAxis(const CameraState &s) const {
@@ -302,10 +308,15 @@ public:
         long now = app.nowMs();
         takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
-        if (a == ACT_SHUTTER_HALF)  { m.halfShutter(value != 0); return; }
+        if (a == ACT_SHUTTER_HALF) {
+            if (value && fnOpen_) { fnOpen_ = false; fnOption_ = -1; modal_ = MOD_NONE; }
+            m.halfShutter(value != 0);
+            return;
+        }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
         if (value == 0) return;                      // act on key down / repeat only
         if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
+        if (fnOpen_) { fnAction(a, m); return; }
         if (qbOpen_) { quickBarAction(a, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
             case ACT_MOVIE_REC: m.toggleMovie(); break;
@@ -340,6 +351,7 @@ public:
             case ACT_NAV_RIGHT: dispatchKey(SK_RIGHT, now, app, m); break;
             case ACT_CONFIRM:   dispatchKey(SK_CENTER, now, app, m); break;
             // Dedicated hardware buttons stay fixed (so MENU / PLAY are always reachable).
+            case ACT_FN:        openFn(); break;
             case ACT_PLAYBACK:  openGallery(app); break;                          // M3 gallery
             case ACT_MENU:      app.pushScreen(createMenuScreen()); break;        // M2 cascade main menu
             default: break;
@@ -384,11 +396,7 @@ public:
                 int cur = 0; m.state().get(SET_AE_LOCK, &cur);
                 m.setSetting(SET_AE_LOCK, cur ? 0 : 1); break;
             }
-            case SF_STOCK_FN: {                                          // open the stock Sony Fn grid directly
-                lastUse_ = now;
-                int r = m.systemAction(SYS_OPEN_VIEW, "view/FNMENU");
-                logf("osd: UP -> stock Fn grid -> %d", r); break;
-            }
+            case SF_STOCK_FN: openFn(); lastUse_ = now; break;
             case SF_NONE: default: break;
         }
     }
@@ -404,6 +412,7 @@ public:
     void takeModeGrid(App &app) {
         if (!app.takeModeGrid()) return;
         qbOpen_ = false;
+        fnOpen_ = false;
         openModal(MOD_MODE, app.model());
         gridFromMenu_ = true;
     }
@@ -457,7 +466,10 @@ public:
                 // or not now), the stock mode screen takes over.
                 int v = kModeOrder[modalSel_];
                 if (m.state().capturing) break;
-                if (!m.setSetting(SET_EXPOSURE_MODE, v)) stockItem(m, "shoot-mode");
+                if (!m.setSetting(SET_EXPOSURE_MODE, v)) {
+                    if (fnOpen_) fnError_ = true;
+                    else stockItem(m, "shoot-mode");
+                }
                 modal_ = MOD_NONE; break;
             }
             case ACT_MENU: case ACT_BACK:
@@ -511,12 +523,10 @@ public:
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
     // the wheel (rotation or UP/DOWN) changes the selected value inline, OK/MENU/Fn close.
-    // OK on the stock Fn cell closes the bar and opens the stock Fn grid instead.
+    // OK on the Fn cell opens the full panel.
     void quickBarAction(Action a, CameraModel &m) {
-        if (a == ACT_CONFIRM && kQbSlots[qbSel_].id == QB_STOCK_FN) {
-            qbOpen_ = false;
-            int r = m.systemAction(SYS_OPEN_VIEW, "view/FNMENU");
-            logf("osd: stock Fn grid -> %d", r);
+        if (a == ACT_CONFIRM && kQbSlots[qbSel_].id == QB_FN) {
+            openFn();
             return;
         }
         switch (a) {
@@ -527,6 +537,127 @@ public:
             case ACT_CONFIRM: case ACT_MENU: case ACT_FN: qbOpen_ = false; break;
             default: break;
         }
+    }
+
+    void openFn() {
+        qbOpen_ = false;
+        fnOpen_ = true;
+        fnOption_ = -1;
+        fnError_ = false;
+    }
+
+    static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
+
+    void fnAction(Action a, CameraModel &m) {
+        if (a == ACT_MENU || a == ACT_BACK || a == ACT_FN) {
+            if (fnOption_ >= 0 && a != ACT_FN) fnOption_ = -1;
+            else fnOpen_ = false;
+            fnError_ = false;
+            return;
+        }
+        int item = menuItemIndex(kFnKeys[fnSel_]);
+        const MenuItem &row = kMenuItems[item];
+        int step = 0;
+        switch (a) {
+            case ACT_NAV_RIGHT: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW: step = 1; break;
+            case ACT_NAV_LEFT: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: step = -1; break;
+            case ACT_NAV_DOWN: step = fnOption_ >= 0 ? 1 : FN_COLS; break;
+            case ACT_NAV_UP: step = fnOption_ >= 0 ? -1 : -FN_COLS; break;
+            default: break;
+        }
+        if (step) {
+            fnError_ = false;
+            if (fnOption_ < 0) fnSel_ = (fnSel_ + step + FN_COUNT) % FN_COUNT;
+            else {
+                const int count = fnOptionCount(row);
+                fnOption_ = (fnOption_ + step + count) % count;
+            }
+            return;
+        }
+        if (a != ACT_CONFIRM) return;
+        fnError_ = fnDisabled(m.itemAvail(item, -1));
+        if (fnError_) return;
+        if (fnOption_ < 0) {
+            if (fnSel_ == 0) { openModal(MOD_MODE, m); return; }
+            int live = m.readOption(item);
+            fnOption_ = live >= 0 && live < fnOptionCount(row) ? live : 0;
+            return;
+        }
+        if (row.group == 25 || fnOption_ == row.nOpts || (row.group == 23 && row.opts[fnOption_].eng >= 11) ||
+            (row.group == 187 && row.opts[fnOption_].eng >= 3 && row.opts[fnOption_].eng <= 5)) {
+            fnOption_ = -1;
+            fnOpen_ = false;
+            stockItem(m, row.key);
+            return;
+        }
+        fnError_ = m.applySetting(item, fnOption_) != APPLY_OK;
+        if (!fnError_) fnOption_ = -1;
+    }
+
+    static int fnOptionCount(const MenuItem &row) {
+        if (row.group == 25) return 1;   // Creative Style adjustments use the existing detail screen.
+        return row.nOpts + (row.group == 23 || row.group == 187 ? 1 : 0);
+    }
+
+    static const char *fnOptionLabel(const MenuItem &row, int index) {
+        if (row.group == 25 || index == row.nOpts) return "세부 설정 열기";
+        if (row.group == 7) {
+            switch (row.opts[index].eng) {
+                case 5: return "셀프타이머 10초";
+                case 6: return "셀프타이머 2초";
+                case 7: return "연속 셀프타이머 3장";
+                case 8: return "연속 셀프타이머 5장";
+                case 13: return "연속 브래킷 0.3 EV";
+                case 17: return "연속 브래킷 0.7 EV";
+                case 19: return "연속 브래킷 1.0 EV";
+                case 20: return "연속 브래킷 2.0 EV";
+                case 21: return "연속 브래킷 3.0 EV";
+                case 23: return "단일 브래킷 0.3 EV";
+                case 27: return "단일 브래킷 0.7 EV";
+                case 29: return "단일 브래킷 1.0 EV";
+                case 30: return "단일 브래킷 2.0 EV";
+                case 31: return "단일 브래킷 3.0 EV";
+                case 32: return "WB 브래킷 Lo";
+                case 33: return "WB 브래킷 Hi";
+                case 34: return "DRO 브래킷 Lo";
+                case 35: return "DRO 브래킷 Hi";
+                default: break;
+            }
+        }
+        return row.opts[index].label;
+    }
+
+    void drawFn(Canvas &c, const Gfx &g) {
+        const Color panel = rgb(22, 24, 28), cell = rgb(38, 41, 48);
+        const Color accent = rgb(255, 188, 74);
+        const int x = 16, width = PANEL_W - 2 * x, y = 130, height = 312;
+        c.fillRect(x, y, width, height, panel);
+        g.text(c, GF_UI_26, x + 14, y + 33, "Fn  빠른 설정", kWhite);
+        if (fnOption_ < 0) {
+            const int cw = (width - 32) / FN_COLS;
+            for (int i = 0; i < FN_COUNT; i++) {
+                int cx = x + 14 + (i % FN_COLS) * cw, cy = y + 48 + (i / FN_COLS) * 55;
+                c.fillRect(cx, cy, cw - 4, 49, cell);
+                if (i == fnSel_) c.rectOutline(cx, cy, cw - 4, 49, accent);
+                const MenuItem &entry = kMenuItems[menuItemIndex(kFnKeys[i])];
+                g.text(c, GF_UI_19, cx + 9, cy + 31, entry.label, i == fnSel_ ? accent : kWhite);
+            }
+        } else {
+            const MenuItem &row = kMenuItems[menuItemIndex(kFnKeys[fnSel_])];
+            g.text(c, GF_UI_20, x + 14, y + 65, row.label, accent);
+            int count = fnOptionCount(row);
+            int first = fnOption_ > 2 ? fnOption_ - 2 : 0;
+            if (count > 5 && first + 5 > count) first = count - 5;
+            for (int i = first; i < count && i < first + 5; i++) {
+                int cy = y + 78 + (i - first) * 37;
+                c.fillRect(x + 14, cy, width - 28, 34, cell);
+                if (i == fnOption_) c.rectOutline(x + 14, cy, width - 28, 34, accent);
+                g.text(c, GF_UI_19, x + 24, cy + 23, fnOptionLabel(row, i), i == fnOption_ ? accent : kWhite);
+            }
+        }
+        const char *hint = fnError_ ? "현재 설정에서는 변경할 수 없습니다" :
+                           fnOption_ >= 0 ? "휠 값 선택   OK 적용   MENU 뒤로" : "방향 이동   OK 선택   MENU 닫기";
+        g.text(c, GF_UI_19, x + 14, y + height - 13, hint, fnError_ ? accent : kWhite);
     }
 
     void qbAdjust(CameraModel &m, int dir) {
@@ -569,7 +700,7 @@ public:
         if (disp_ == DISP_GRAPHIC) {
             if (s.monitorDisplayMask && s.modeMark != MODE_MARK_PANORAMA) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
-            if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && modal_ == MOD_NONE &&
+            if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && !fnOpen_ && modal_ == MOD_NONE &&
                 shootKeymap().func(SK_CENTER) == SF_MODE_PICKER)
                 g.text(c, GF_UI_24, 345, 262, "촬영 모드 전환", kWhite);
         }
@@ -579,11 +710,13 @@ public:
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
         drawCautions(c, g, s, now);
-        if (s.dialGuide && !s.capturing && !qbOpen_ && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
+        if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
         drawCardSession(c, g, s);
+        drawStartNotice(c, g, s, app, now);
+        if (fnOpen_ && modal_ == MOD_NONE) drawFn(c, g);
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
         if (modal_ != MOD_NONE) drawModal(c, g, s); // mode / drive picker card
         drawOffRefused(c, g, s);
@@ -891,8 +1024,8 @@ private:
             g.text(c, lf, cx + (cw[i] - lw) / 2, cellTop + 22, nm,     sel ? kSelLabel : kLabel);
             g.text(c, vf, cx + (cw[i] - vw) / 2, cellTop + cellH - 12, val[i], sel ? kBlack : kWhite);
         }
-        // hint: "◀▶ 항목   WHEEL 값   ●/MENU 닫기"; on the stock Fn cell "◀▶ 항목   ● 열기   MENU 닫기"
-        const char *hint = kQbSlots[qbSel_].id == QB_STOCK_FN
+        // hint: "◀▶ 항목   WHEEL 값   ●/MENU 닫기"; on the Fn cell "◀▶ 항목   ● 열기   MENU 닫기"
+        const char *hint = kQbSlots[qbSel_].id == QB_FN
             ? "\xe2\x97\x80\xe2\x96\xb6 \xed\x95\xad\xeb\xaa\xa9    \xe2\x97\x8f \xec\x97\xb4\xea\xb8\xb0    MENU \xeb\x8b\xab\xea\xb8\xb0"
             : "\xe2\x97\x80\xe2\x96\xb6 \xed\x95\xad\xeb\xaa\xa9    WHEEL \xea\xb0\x92    \xe2\x97\x8f/MENU \xeb\x8b\xab\xea\xb8\xb0";
         int hw = g.textWidth(hf, hint);
@@ -1265,6 +1398,29 @@ private:
             default: if (s.cardSession == CARD_UP && s.settingsSyncPending) { t = "CARD SYNC..."; col = rgb(255, 196, 0); } break;
         }
         if (t) drawCardStatusTag(c, g, t, col, 70);
+    }
+
+    // Once per start, from the first frame the panel shows of us: is the card session up (boot/0035)?
+    // Settings still loading: says so, and says "ready" once they are. Drawing only: no key is read,
+    // taken or delayed.
+    enum { kNoticeUpMs = 2000, kNoticeDownMs = 5000 };
+    void drawStartNotice(Canvas &c, const Gfx &g, const CameraState &s, const App &app, long now) {
+        if (noticeOver_) return;
+        if (noticeFrom_ < 0) {
+            if (app.panelShown() != 1) return;
+            noticeFrom_ = now;
+        }
+        const bool up = s.cardSession == CARD_UP, sync = up && s.settingsSyncPending;
+        if (noticeSync_ && !sync) noticeFrom_ = now;
+        noticeSync_ = sync;
+        if (now - noticeFrom_ >= (up ? kNoticeUpMs : kNoticeDownMs)) { noticeOver_ = !sync; return; }
+        const char *t = up ? sync ? "화면 준비 완료, 설정 불러오는 중" : "emuNAND 준비 완료"
+                           : s.cardSession == CARD_NONE ? "emuNAND 꺼짐: 본체 설정 사용 중" : "emuNAND 중단됨: 카드 확인";
+        const Color col = up ? rgb(0x3e, 0xcf, 0x6e) : rgb(255, 48, 48);
+        const int w = g.textWidth(GF_UI_26, t) + 40, x = (PANEL_W - w) / 2, y = 364, h = 44;
+        c.fillRect(x, y, w, h, rgb(17, 17, 17));
+        c.fillRect(x, y, 6, h, col);
+        g.text(c, GF_UI_26, x + 23, y + 31, t, kWhite, false);
     }
 
     static void drawOffRefused(Canvas &c, const Gfx &g, const CameraState &s) {
@@ -1719,9 +1875,14 @@ private:
     const char *info_[DETAIL_PANELS][INFO_ROWS];
     bool   histogramVisible_;
     long   exposureGuideUntil_;
+    long   noticeFrom_;                 // start notice: first frame on the panel, -1 = not yet
+    bool   noticeSync_, noticeOver_;    // settings were still loading / shown, never again
     unsigned histogram_[LUMA_HISTOGRAM_BINS];
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot
+    bool fnOpen_;
+    int fnSel_, fnOption_;
+    bool fnError_;
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
     bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu
     int    modalSel_;   // mode grid: selected index into kModeOrder

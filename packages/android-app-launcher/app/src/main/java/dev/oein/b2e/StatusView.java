@@ -56,7 +56,7 @@ final class StatusView {
     private void idle(CamState s) {
         boolean canStart = s.canStart(), usb = s.canStartUsbOnly();
         if (s.launcherBusy) {
-            set(BUSY, "로딩 중", "끝날 때까지 기다려 주세요");
+            set(BUSY, "로딩 중", progressText(s.launchStage));
         } else if (s.guardLoaded && !s.guardActive) {
             set(BAD, "시작 실패", "카메라를 껐다 켠 뒤 다시 여세요");
         } else if (s.guardActive && !s.guardOwnsCard) {
@@ -85,6 +85,15 @@ final class StatusView {
         if (canStart) k.append(s.guardActive ? "[가운데] 다시 확인    " : "[가운데] 시작    ");
         if (usb) k.append("[아래] USB 채널만    ");
         keys = k.append("[MENU] 닫기").toString();
+    }
+
+    static String progressText(String stage) {
+        if ("1/4 card".equals(stage)) return "1/4 카드 확인 중";
+        if ("2/4 guard".equals(stage)) return "2/4 emuNAND 시작 중";
+        if ("3/4 settings".equals(stage)) return "3/4 설정 불러오는 중";
+        if ("3/4 wait".equals(stage) || "4/4 wait".equals(stage)) return "촬영 화면에서 설정을 불러옵니다";
+        if ("4/4 ui".equals(stage)) return "4/4 커스텀 UI 로딩 중";
+        return "끝날 때까지 기다려 주세요";
     }
 
     private void rows(CamState s) {

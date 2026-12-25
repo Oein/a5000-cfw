@@ -47,6 +47,7 @@ final class CamState {
     boolean uiRunning;
     boolean uiStopped;
     boolean launcherBusy;
+    String launchStage;         // optional progress from the current launch.lock owner
     String lastResult;          // launcher "result:" line
     String lastReason;          // the launcher's last FAIL / *** line before that result
     int lastExit = -1;
@@ -131,6 +132,10 @@ final class CamState {
         uiStopped = ui == UI_ENDED || new File(RUN, "stop").exists();
         uiRunning = ui == UI_RUNNING && !uiStopped;
         launcherBusy = new File(RUN, "launch.lock").isDirectory();
+        if (launcherBusy) {
+            List<String> stage = readLines(new File(RUN, "launch.stage"), 1);
+            if (stage != null && !stage.isEmpty()) launchStage = stage.get(0);
+        }
         readUsbMode();
 
         // Our own run in this boot: tmpfs b2e.out ("b2e <nonce>", launcher output, "exit=N")
