@@ -25,6 +25,7 @@ The [current release replay](<0026. emunand-nohot-probe-detach-timing-power-cut.
 
 The [8 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-an-8-gib-fat32-sdhc-fixture>) verified enrollment, still capture, cold reentry and rejection of a fragmented settings image.
 The [32 GiB FAT32 release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-32-gib-fat32-fixture>) verified 32 KiB clusters, three decoded JPEG/ARW pairs, guarded cold reentry and matching NAND across both NOHOT shutdowns.
+The [whole-chain NOHOT guard](<0032. first-device-guarded-cfw-nohot-refusal.md#review-of-the-fix-whole-chain-check-2026-12-25>) (module `3d076cc1…`) passed the [128 GiB exFAT acceptance](<0029. card-cfw-final-acceptance-emulator.md#acceptance-on-the-whole-chain-nohot-guard-2026-12-25>) and the [interruption and card-removal matrix](<0026. emunand-nohot-probe-detach-timing-power-cut.md#411-interruption-matrix-on-the-whole-chain-nohot-guard-2026-12-25>) with NAND unchanged in every guarded session.
 The [128 GiB exFAT release replay](<0029. card-cfw-final-acceptance-emulator.md#release-card-cfw-on-a-128-gib-exfat-fixture>) verified the packaged builder's maximum-size profile with native capture, cold overlay reuse, clean filesystem checks and matching guarded NAND.
 The [fresh-catalogue replay](<0029. card-cfw-final-acceptance-emulator.md#first-launch-with-no-native-image-catalogue>) confirmed native image DB creation, automatic settings resync and capture after a cold boot of the repaired 128 GiB card.
 
