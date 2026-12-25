@@ -311,14 +311,17 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             if (!eng || !eng->ok() || !(single || pbCodeKnown(g, code)) || (fields != 2 && !gallery))
                 return SA_UNSUPPORTED;
             if (gallery) {
-                int prep = browserPrepare(eng, logf, stockPlaybackViewMode(eng) == mode ? -1 : mode);
+                int prep = browserPrepare(eng, logf, stockPlaybackViewMode(eng) == mode ? -1 : mode, uicore::beat);
                 if (prep < 0) return SA_NOT_AVAILABLE;
                 bool emptyAvchd;
+                uicore::beat();
                 int focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
-                if (focus == 0xA && prep == 0 && browserPrepare(eng, logf, mode) == 1)
+                uicore::beat();
+                if (focus == 0xA && prep == 0 && browserPrepare(eng, logf, mode, uicore::beat) == 1)
                     focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
                 logf("action: gallery focus mode %d position %d/%d -> %d", mode, folder, item, focus);
-                if (focus != 0 || (emptyAvchd && browserPrepare(eng, logf, mode) != 1)) return SA_NOT_AVAILABLE;
+                if (focus != 0 || (emptyAvchd && browserPrepare(eng, logf, mode, uicore::beat) != 1)) return SA_NOT_AVAILABLE;
+                uicore::beat();
             }
             bool okg = false;
             int grey = single ? 0 : eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);

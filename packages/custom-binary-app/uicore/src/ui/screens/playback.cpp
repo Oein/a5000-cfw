@@ -8,9 +8,9 @@
 //   - Input = abstract actions only: NAV_* / DIAL_MAIN_* move, CONFIRM opens / info, BACK or PLAYBACK or MENU
 //     leave (single -> grid -> exit), ZOOM_T opens the single view from the grid, DELETE.
 // Media comes through the Platform Media interface (list + scaled load -> RGBA); no decoding/file code here.
-//   - Movie and panorama OK, ZOOM_T in the single view, and DELETE without write access open stock screens.
-// Not yet (follow-ups, see README): own zoom + pan, opening the stock screen at the selected file, EXIF
-// exposure data, async thumbnail decode on the device.
+//   - Movie and panorama OK, and DELETE without write access, open stock screens. The gallery stays open below
+//     them, loads nothing meanwhile, and shows the same file again when they close (docs/RE/playback/0003).
+// Not yet (follow-ups, see README): EXIF exposure data, async thumbnail decode on the device.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
 #include "uicore/screen.h"
 #include "uicore/app.h"
@@ -59,7 +59,7 @@ void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int s
     u8 *dst = c.pixels();
     for (int y = 0; y < dh; y++) {
         int Y = dy + y; if (Y < 0 || Y >= PANEL_H) continue;
-        if ((y & 63) == 63) beat();
+        if ((y & 15) == 15) beat();
         long fy = ((long)sy0 << 16) + stepY * y + (stepY >> 1) - 0x8000;
         if (fy < 0) fy = 0;
         int y0 = (int)(fy >> 16), wy = (int)((fy >> 8) & 0xff);
@@ -111,13 +111,17 @@ class PlaybackScreen : public Screen {
 public:
     PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
                        flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0),
-                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f) {
+                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false) {
+        memset(&awayFile_, 0, sizeof awayFile_);
         memset(cache_, 0, sizeof cache_);
-        shown_ = 0; hasShown_ = false;
+        // kept for the next time, and its pages are taken now: see input/0004 s5.4
+        static u8 shown[PANEL_W * PANEL_H * 2];
+        for (size_t i = 0; i < sizeof shown; i += 4096) { shown[i] = 1; if (i % 16384 == 0) beat(); }
+        shown_ = shown; hasShown_ = false;
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
     }
-    ~PlaybackScreen() { dropAll(); free(shown_); }
+    ~PlaybackScreen() { dropAll(); }
 
     Context context() const { return CTX_PLAYBACK; }
     const char *title() const { return "playback"; }
@@ -126,6 +130,7 @@ public:
     void onAction(Action a, int value, App &app) {
         if (value == 0 && a != ACT_NONE) return;                         // key-down / repeat only
         Media *m = app.media();
+        if (stockHasScreen(app, m)) return;
         int n = m ? m->count() : 0;
         if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
 
@@ -185,6 +190,7 @@ public:
     void draw(Canvas &c, App &app) {
         const Gfx &g = app.gfx();
         Media *m = app.media();
+        if (stockHasScreen(app, m)) { c.clear(kBlack); return; }   // not presented; load nothing next to the stock player
         int n = m ? m->count() : 0;
         if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
         tick_++;
@@ -221,6 +227,31 @@ private:
     int   zoomLvl_;               // 0 = fit (not zoomed); 1..ZMAX = zoomed
     int   zoomPi_;                // provider index zoomImg_ belongs to (-1 = none)
     float zcx_, zcy_;             // zoom view centre, fraction 0..1 of the source
+
+    // ---- hand-off to a stock screen: this screen stays open below it ----
+    bool       away_;             // a stock screen was opened and its return has not been handled yet
+    MediaEntry awayFile_;         // the file that was selected then
+
+    // True while the stock screen is open. On the first call after it closed, the card is read again,
+    // because the stock can have deleted files, and the same file is selected. If that file is gone, the
+    // selection keeps its place in the list. A return to shooting removes this screen instead (App).
+    bool stockHasScreen(App &app, Media *m) {
+        if (!away_) return false;
+        if (app.camera() && app.camera()->stockScreenOpen()) return true;
+        away_ = false;
+        if (!m) return false;
+        dropAll();
+        m->refresh();
+        int n = m->count(), i = m->find(awayFile_);
+        if (i >= 0) sel_ = n - 1 - i;
+        else {
+            if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
+            if (n == 0) grid_ = true;
+        }
+        logf("gallery: back from the stock screen, %s %s, item %d of %d", awayFile_.name,
+             i >= 0 ? "selected again" : "is gone", n ? sel_ + 1 : 0, n);
+        return false;
+    }
 
     int pidx(int n) const { return n - 1 - sel_; }                       // screen index -> provider index
     int page() const { return sel_ / PER_PAGE; }
@@ -273,8 +304,11 @@ private:
         MenuActionDesc d; memset(&d, 0, sizeof d);
         d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = arg; d.title = "gallery"; d.group = group;
         char msg[sizeof flash_];
-        if (runMenuAction(app, d, msg, sizeof msg) == SA_DONE) app.popScreen();
-        else flash(app, msg);
+        if (!m->info(pidx(n), &awayFile_)) return;
+        if (runMenuAction(app, d, msg, sizeof msg) != SA_DONE) { flash(app, msg); return; }
+        away_ = true;
+        infoOn_ = false;
+        dropAll();                                             // the stock player gets the memory of the images
     }
 
     void askDelete(App &app, Media *m, int n) {
@@ -343,9 +377,12 @@ private:
                 int pi = n - 1 - si;
                 c.fillRect(x, y, w, h, kPlace);
                 const MediaImage *im = thumb(m, pi, loads);
+                beat();                                        // one file read and decoded
                 if (im) blitCover(c, x, y, w, h, *im);
                 MediaEntry e;
-                if (m->info(pi, &e)) {
+                bool known = m->info(pi, &e);
+                beat();
+                if (known) {
                     if (e.movie) { playTriangle(c, x + 18, y + h - 20, 12, kWhite); }
                     if (e.prot)  g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, "잠김") - 4, y + h - 6, "잠김", kFrame, true);
                 }
@@ -382,25 +419,29 @@ private:
         if (zoomLvl_ > 0 && drawZoom(c, m, pi)) return;        // own zoom+pan view
         MediaEntry e;
         bool known = m->info(pi, &e), movie = known && e.movie;
+        beat();
         const MediaImage *small = 0;
         if (curIdx_ != pi) {
             hasShown_ = false; curIdx_ = -1;
             // The preview takes a moment to decode: the first frame shows the thumbnail, the next one the preview.
             int budget = 1;
-            if (seenIdx_ != pi) small = thumb(m, pi, &budget);
+            if (seenIdx_ != pi) { small = thumb(m, pi, &budget); beat(); }
             seenIdx_ = pi;
             if (!small) {
                 MediaImage im; im.px = 0;
-                if (!shown_) shown_ = (u8 *)malloc((size_t)PANEL_W * PANEL_H * 2);
-                if (shown_ && m->load(pi, 800, 480, false, &im)) {       // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
+                bool loaded = m->load(pi, 800, 480, false, &im);   // 800x480 fit: 720x480 for 3:2 (logical 1:1 vertically)
+                beat();
+                if (loaded) {
                     drawPreview(c, im, 0, im.h);
                     m->release(&im);
                     keepShown(c.pixels());
+                    beat();
                 }
                 curIdx_ = pi;                                            // also after a failure: one try per visit
             }
         } else if (hasShown_) {
             copyShown(c.pixels());
+            beat();
             c.markDirty(0, 0, PANEL_W, PANEL_H);
         }
         if (small) {
@@ -418,11 +459,15 @@ private:
 
     // dither4() only makes multiples of 17, so 4 bits per colour keep the drawn picture exactly
     void keepShown(const u8 *p) {
-        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) { shown_[i * 2] = (u8)(p[0] & 0xf0) | (p[1] >> 4); shown_[i * 2 + 1] = p[2] >> 4; }
+        for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) {
+            if (i % (PANEL_W * 4) == 0) beat();
+            shown_[i * 2] = (u8)(p[0] & 0xf0) | (p[1] >> 4); shown_[i * 2 + 1] = p[2] >> 4;
+        }
         hasShown_ = true;
     }
     void copyShown(u8 *p) const {
         for (long i = 0; i < (long)PANEL_W * PANEL_H; i++, p += 4) {
+            if (i % (PANEL_W * 4) == 0) beat();
             p[0] = (u8)((shown_[i * 2] >> 4) * 17); p[1] = (u8)((shown_[i * 2] & 15) * 17); p[2] = (u8)(shown_[i * 2 + 1] * 17); p[3] = 255;
         }
     }

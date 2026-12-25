@@ -271,8 +271,11 @@ int main(int argc, char* argv[]) {
 #if NJ_USE_LIBC
     #include <stdlib.h>
     #include <string.h>
-    #define njAllocMem malloc
-    #define njFreeMem  free
+    static void *(*nj_alloc)(size_t) = malloc;
+    static void (*nj_free)(void *) = free;
+    void njSetAlloc(void *(*a)(size_t), void (*f)(void *)) { nj_alloc = a; nj_free = f; }
+    #define njAllocMem nj_alloc
+    #define njFreeMem  nj_free
     #define njFillMem  memset
     #define njCopyMem  memcpy
 #elif NJ_USE_WIN32
@@ -343,6 +346,9 @@ static nj_context_t nj;
 static int nj_shift = 0;
 static void (*nj_row_hook)(void) = 0;   // called after each row of blocks (the worker's heartbeat)
 void njSetRowHook(void (*fn)(void)) { nj_row_hook = fn; }
+// The same call from the other long loops. After a stock player closes, the worker gets a tenth of the CPU and new
+// memory is slow to get, so one step is about one page of output (docs/RE/input/0004 s5.4).
+#define NJ_STEP(every, n) do { if (nj_row_hook && !((n) & ((every) - 1))) nj_row_hook(); } while (0)
 static int nj_planes = 0;                // 1 = stop at the component planes: no upsampling, no RGB copy
 void njSetPlanes(int on) { nj_planes = on; }
 const unsigned char *njGetPlane(int i, int *w, int *h, int *stride) {
@@ -636,6 +642,7 @@ NJ_INLINE void njDecodeDHT(void) {
             vlc->bits = 0;
             ++vlc;
         }
+        NJ_STEP(1, 0);
     }
     if (nj.length) njThrow(NJ_SYNTAX_ERROR);
 }
@@ -802,6 +809,7 @@ NJ_INLINE void njUpsampleH(nj_component_t* c) {
         lout[-3] = CF(CF3A * lin[-1] + CF3B * lin[-2] + CF3C * lin[-3]);
         lout[-2] = CF(CF3X * lin[-1] + CF3Y * lin[-2] + CF3Z * lin[-3]);
         lout[-1] = CF(CF2A * lin[-1] + CF2B * lin[-2]);
+        NJ_STEP(8, y);
     }
     c->width <<= 1;
     c->stride = c->width;
@@ -831,6 +839,7 @@ NJ_INLINE void njUpsampleV(nj_component_t* c) {
         *cout = CF(CF3A * cin[0] + CF3B * cin[-s1] + CF3C * cin[-s2]);  cout += w;
         *cout = CF(CF3X * cin[0] + CF3Y * cin[-s1] + CF3Z * cin[-s2]);  cout += w;
         *cout = CF(CF2A * cin[0] + CF2B * cin[-s1]);
+        NJ_STEP(64, x);
     }
     c->height <<= 1;
     c->stride = c->width;
@@ -898,6 +907,7 @@ NJ_INLINE void njConvert(void) {
             py += nj.comp[0].stride;
             pcb += nj.comp[1].stride;
             pcr += nj.comp[2].stride;
+            NJ_STEP(8, yy);
         }
     } else if (nj.comp[0].width != nj.comp[0].stride) {
         // grayscale -> only remove stride
@@ -927,7 +937,12 @@ int njInit(void) {
         }
         if (nj_vlctab[i]) {
             nj.vlctab[i] = nj_vlctab[i];
-            njFillMem(nj.vlctab[i], 0, sizeof (nj_vlc_code_t) * 65536);
+            const int size = sizeof (nj_vlc_code_t) * 65536, part = 4096;
+            int at;
+            for (at = 0;  at < size;  at += part) {
+                njFillMem((char*) nj.vlctab[i] + at, 0, part);
+                NJ_STEP(1, at);
+            }
         }
         else {
             retval = 0;

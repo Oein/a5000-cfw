@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <set>
 
+void (*a5kinproc::avchdStep)() = 0;
+
 namespace {
 
 typedef unsigned char u8;
@@ -169,6 +171,7 @@ bool clipPosition(const File &inp, const Entry &clip, int *group, int *item) {
             if (dates.list(24, 0x101, 0x12, j, &unit) != clips) return false;
             Entry other(inp, unit);
             if (!other.ok || (other.type() & 0xff) != 0x12) return false;
+            if (a5kinproc::avchdStep) a5kinproc::avchdStep();
             if (unit == clip.first) { found = true; continue; }
             u32 otherTime = be32(other.u0 + HEAD + 16), otherDay = otherTime / 86400;
             if (!otherTime || otherTime == time) return false;
@@ -213,7 +216,9 @@ static int resolveClip(const char *mts, unsigned char *buf, int *group, int *ite
         if (playlistName(bdm, p, name) != 1) return 0;
         u32 mark = 0, marks = 0, ms = 0, listUnit, clipUnit, back;
         File mpl(card, "PRIVATE/AVCHD/BDMV/PLAYLIST", name);
-        if (!findClip(mpl, clip, &mark, &marks, &ms)) continue;
+        bool here = findClip(mpl, clip, &mark, &marks, &ms);
+        if (a5kinproc::avchdStep) a5kinproc::avchdStep();
+        if (!here) continue;
 
         Entry fold(inp, folder);
         if (fold.list(24, 0x101, 0x11, p, &listUnit) <= (int)p) return 0;

@@ -50,6 +50,8 @@
 #include "uicore/log.h"
 #include "nanojpeg.h"
 #include "avchd_thumb.h"
+#include "card_read.h"
+#include "kept_buffers.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -60,6 +62,7 @@
 #include <ctype.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <time.h>
 
 namespace {
 
@@ -74,6 +77,26 @@ enum {
     kMainMaxFile  = 2 * 1024 * 1024, // only full-decode a MAIN image when the file is this small
     kMainMaxPix   = 1200000          // ...and its dims are <= this (~1.2 MP -> <=3.6 MB RGB)
 };
+
+KeptBuffers g_kept;
+void *keptGet(size_t n) { return g_kept.get(n); }
+void keptPut(void *p) { g_kept.put(p); }
+// One preview decode of a camera file: Y, Cb and Cr of 1920x1080 at half size, the 800x480 picture, the file.
+// About 3.4 MB, plus the decoder's tables. Called once while the UI starts.
+void keepDecodeBuffers() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    g_kept.add(960 * 544); g_kept.add(480 * 544); g_kept.add(480 * 544);
+    g_kept.add(800 * 480 * 4); g_kept.add(768 * 1024);
+    njSetAlloc(keptGet, keptPut);
+    njInit();
+}
+
+static long nowMs() {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 struct Entry {
     char path[256];
@@ -317,8 +340,9 @@ static RgbaOrientation orientRgba(int w, int h, unsigned orientation) {
 // no larger than maxW x maxH (aspect preserved). Returns false on any failure.
 static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
                          MediaImage *out, unsigned orientation = 1) {
+    njSetRowHook(uicore::beat);
     njInit();
-    njSetScale(0); njSetPlanes(0); njSetRowHook(0);
+    njSetScale(0); njSetPlanes(0);
     if (njDecode(jpg, len) != NJ_OK) { njDone(); return false; }
     int sw = njGetWidth(), sh = njGetHeight();
     const unsigned char *src = njGetImage();
@@ -327,12 +351,13 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
     int dw = sw, dh = sh;
     fitImage(&dw, &dh, maxW, maxH, orientation);
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
-    unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
+    unsigned char *px = (unsigned char *)keptGet((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * sh / dh), sy1 = (int)((long)(y + 1) * sh / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1; if (sy1 > sh) sy1 = sh;
         ptrdiff_t row = layout.first + y * layout.yStep;
+        uicore::beat();                        // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * sw / dw), sx1 = (int)((long)(x + 1) * sw / dw);
@@ -361,9 +386,9 @@ static bool decodeToRgba(const unsigned char *jpg, int len, int maxW, int maxH,
 static inline unsigned char clip8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (unsigned char)v; }
 static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
                           MediaImage *out, unsigned orientation) {
+    njSetRowHook(uicore::beat);                // this takes long enough for the heartbeat (input/0004)
     njInit();
     njSetScale(1); njSetPlanes(1);
-    njSetRowHook(uicore::beat);                // this takes long enough for the heartbeat (input/0004)
     int w, h, st, cw = 0, ch = 0, cst = 0;
     const unsigned char *py = 0, *pb = 0, *pr = 0;
     if (njDecode(jpg, len) == NJ_OK && (py = njGetPlane(0, &w, &h, &st)) != 0) {
@@ -373,14 +398,14 @@ static bool decodePreview(const unsigned char *jpg, int len, int maxW, int maxH,
     int dw = w, dh = h;
     fitImage(&dw, &dh, maxW, maxH, orientation);
     RgbaOrientation layout = orientRgba(dw, dh, orientation);
-    unsigned char *px = (unsigned char *)malloc((size_t)dw * dh * 4);
+    unsigned char *px = (unsigned char *)keptGet((size_t)dw * dh * 4);
     if (!px) { njDone(); return false; }
     for (int y = 0; y < dh; y++) {
         int sy0 = (int)((long)y * h / dh), sy1 = (int)((long)(y + 1) * h / dh);
         if (sy1 <= sy0) sy1 = sy0 + 1;
         const unsigned char *cb = pb ? pb + (size_t)(sy0 * ch / h) * cst : 0, *cr = pr ? pr + (size_t)(sy0 * ch / h) * cst : 0;
         ptrdiff_t row = layout.first + y * layout.yStep;
-        if ((y & 63) == 63) uicore::beat();
+        uicore::beat();                        // 8 rows of a new buffer once took 12 s (input/0004 s5.4)
         for (int x = 0; x < dw; x++) {
             unsigned char *o = px + 4 * (row + x * layout.xStep);
             int sx0 = (int)((long)x * w / dw), sx1 = (int)((long)(x + 1) * w / dw), sum = 0, cnt = 0;
@@ -405,14 +430,23 @@ class InprocMedia : public Media {
 public:
     explicit InprocMedia(const char *root) : n_(0) {
         strncpy(root_, root, sizeof root_ - 1); root_[sizeof root_ - 1] = 0;
+        a5kinproc::avchdStep = uicore::beat;
+        keepDecodeBuffers();
         scan(root_);
     }
-    ~InprocMedia() {}
+    ~InprocMedia() { g_kept.clear(); }                      // the gallery is closed: no image is in use
 
     // pictures taken in this session (stock capture) appear when the gallery opens again (boot/0029 s5)
     void refresh() { n_ = 0; scan(root_); }
 
     int  count() { return n_; }
+
+    int  find(const MediaEntry &w) {                       // from the listing, no file is opened
+        for (int i = 0; i < n_; i++)
+            if (ent_[i].movie == w.movie && ent_[i].folderNo == w.folderNo && ent_[i].fileNo == w.fileNo &&
+                !strncmp(ent_[i].name, w.name, sizeof w.name - 1) && !strncmp(ent_[i].folder, w.folder, sizeof w.folder - 1)) return i;
+        return -1;
+    }
 
     bool info(int i, MediaEntry *e) {
         if (i < 0 || i >= n_) return false;
@@ -475,6 +509,7 @@ public:
             if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
             seen[no] = true;
             ++*item;
+            if ((*item & 15) == 0) uicore::beat();
         }
         closedir(d);
         return true;
@@ -486,24 +521,35 @@ public:
         if (i < 0 || i >= n_ || maxW < 4 || maxH < 4 || !out) return false;
         out->px = 0; out->w = out->h = 0;
         Entry &en = ent_[i];
-        if (en.movie) return loadThm(en.path, maxW, maxH, out);
+        long t0 = nowMs(), readMs = 0;
+        if (en.movie) {
+            bool got = loadThm(en.path, maxW, maxH, out);
+            long ms = nowMs() - t0;
+            if (ms >= 1500) uicore::logf("media: slow load %s %ld ms", en.name, ms);
+            return got;
+        }
 
         int fd = open(en.path, O_RDONLY);
         if (fd < 0) return false;
+        uicore::beat();
+        long openMs = nowMs() - t0;
         JpegMeta m; streamJpeg(fd, &m);
+        uicore::beat();
+        long headMs = nowMs() - t0;
 
         bool ok = false;
         // --- full-screen view: the embedded preview ---
         if (!thumb && m.pvL > 4 && m.pvL <= kPrevMaxBytes) {
-            unsigned char *pv = (unsigned char *)malloc(m.pvL);
+            unsigned char *pv = (unsigned char *)keptGet(m.pvL);
             if (pv) {
-                if (pread(fd, pv, m.pvL, m.pvO) == (ssize_t)m.pvL) {
+                if (readCard(fd, pv, m.pvL, m.pvO, uicore::beat)) {
+                    readMs = nowMs() - t0 - headMs;
                     unsigned orientation = embeddedOrientation(pv, (int)m.pvL);
                     // A5000 preview pixels stay on the file's original axes.
                     if (!orientation && m.a5000) orientation = m.orientation;
                     ok = decodePreview(pv, (int)m.pvL, maxW, maxH, out, orientation);
                 }
-                free(pv);
+                keptPut(pv);
             }
         }
         // --- grid, or no preview: the EXIF embedded thumbnail ---
@@ -527,14 +573,17 @@ public:
                 haveSz && st.st_size > 0 && st.st_size <= kMainMaxFile) {
                 unsigned char *full = (unsigned char *)malloc((size_t)st.st_size);
                 if (full) {
-                    int fn = (int)pread(fd, full, (size_t)st.st_size, 0);
-                    if (fn > 4) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
+                    int fn = (int)st.st_size;
+                    if (fn > 4 && readCard(fd, full, (size_t)fn, 0, uicore::beat)) ok = decodeToRgba(full, fn, maxW, maxH, out, m.orientation);
                     free(full);
                 }
             }
         }
         freeMeta(&m);
         close(fd);
+        long all = nowMs() - t0;
+        if (all >= 1500) uicore::logf("media: slow load %s %ld ms (open %ld | head %ld | preview read %ld | decode %ld)",
+                                      en.name, all, openMs, headMs - openMs, readMs, all - headMs - readMs);
         return ok;
     }
 
@@ -553,18 +602,19 @@ public:
         memcpy(p + strlen(p) - 3, "THM", 3);
         int fd = open(p, O_RDONLY);
         if (fd < 0) return false;
+        uicore::beat();
         struct stat st;
         bool ok = false;
         if (fstat(fd, &st) == 0 && st.st_size > 4 && st.st_size <= kThumbMaxBytes) {
             unsigned char *b = (unsigned char *)malloc((size_t)st.st_size);
-            ok = b && read(fd, b, (size_t)st.st_size) == (ssize_t)st.st_size && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
+            ok = b && readCard(fd, b, (size_t)st.st_size, 0, uicore::beat) && decodeToRgba(b, (int)st.st_size, maxW, maxH, out);
             free(b);
         }
         close(fd);
         return ok;
     }
 
-    void release(MediaImage *img) { if (img && img->px) { free(img->px); img->px = 0; img->w = img->h = 0; } }
+    void release(MediaImage *img) { if (img && img->px) { keptPut(img->px); img->px = 0; img->w = img->h = 0; } }
 
     // remove() deliberately NOT overridden: READ-ONLY (brick-safe). The delete UI stays inert.
 
@@ -624,8 +674,10 @@ private:
         while ((de = readdir(d)) && n_ < kMaxEntries) {
             if (de->d_name[0] == '.') continue;
             addFile(folderPath, folderNo, de->d_name);
+            if ((n_ & 63) == 63) uicore::beat();
         }
         closedir(d);
+        uicore::beat();
     }
 
     void scan(const char *root) {
@@ -679,6 +731,7 @@ private:
             while (lo < hi) { int mid = (lo + hi) / 2; if (mtimeOf(ent_[mid]) <= t) lo = mid + 1; else hi = mid; }
             memmove(&ent_[lo + 1], &ent_[lo], (size_t)(i - lo) * sizeof ent_[0]);
             ent_[lo] = tmp;
+            uicore::beat();
         }
     }
 
@@ -687,6 +740,7 @@ private:
         int hidden = 0;
         for (int i = 0; i < n_; i++) {
             if (!ent_[i].raw || ent_[i].dead) continue;
+            if ((i & 63) == 63) uicore::beat();
             char si[64]; stemOf(ent_[i].name, si, sizeof si);
             for (int j = 0; j < n_; j++) {
                 if (j == i || ent_[j].raw || ent_[j].movie) continue;
@@ -706,6 +760,7 @@ private:
     static long dcfKey(const Entry &e) { return (e.movie ? 1000000000L : 0) + (long)e.folderNo * 100000 + e.fileNo; }   // stills first
     void sortByDcf() {
         for (int i = 1; i < n_; i++) {
+            if ((i & 63) == 63) uicore::beat();
             Entry tmp = ent_[i]; int j = i - 1;
             long ki = dcfKey(tmp);
             while (j >= 0 && dcfKey(ent_[j]) > ki) { ent_[j + 1] = ent_[j]; j--; }

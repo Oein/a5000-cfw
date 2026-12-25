@@ -5,6 +5,7 @@
 // uicore has ZERO platform includes (no libsdcom, rgl*/ws_hal, evdev, Android, osal).
 // All of that lives behind these pure-virtual interfaces in the platform adapters.
 #pragma once
+#include <string.h>
 #include "uicore/types.h"
 #include "uicore/action.h"
 #include "uicore/camera_state.h"
@@ -144,6 +145,9 @@ public:
     // Run a non-setting menu action (SysAction). Brick-0: RAM/mount only, never flash/Backup/NAND.
     // Default = no route (device-seal). arg may be 0.
     virtual int  systemAction(int /*kind*/, const char * /*arg*/) { return SA_UNSUPPORTED; }
+    // True while a stock screen opened by systemAction has the panel and the keys. A screen of ours that
+    // stays open below it must not load anything meanwhile, and re-reads its content when this ends.
+    virtual bool stockScreenOpen() { return false; }
 };
 
 // ---- Storage -------------------------------------------------------------
@@ -187,6 +191,17 @@ public:
     virtual bool remove(int /*i*/) { return false; }
     // Re-read the card listing (pictures taken since the last scan). Called when the gallery opens.
     virtual void refresh() {}
+    // Index of the file with this name in this folder, or -1. A provider can override it to avoid
+    // reading the metadata of every file.
+    virtual int  find(const MediaEntry &want) {
+        MediaEntry e;
+        for (int i = 0; i < count(); i++) if (info(i, &e) && sameFile(e, want)) return i;
+        return -1;
+    }
+    static bool sameFile(const MediaEntry &a, const MediaEntry &b) {
+        return a.movie == b.movie && a.folderNo == b.folderNo && a.fileNo == b.fileNo &&
+               !strcmp(a.name, b.name) && !strcmp(a.folder, b.folder);
+    }
     // One-based indexes in the camera’s native playback database.
     virtual bool stockPosition(int, int, int *, int *) { return false; }
 };

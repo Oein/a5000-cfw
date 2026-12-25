@@ -23,6 +23,7 @@
 // acceptable is argued in settings/0006 §7 (what the call touches) and stress-tested there.
 #include "resync.h"
 #include "engine.h"
+#include "browser_settle.h"
 
 #include <pthread.h>
 #include <stdarg.h>
@@ -180,13 +181,14 @@ void touch(const char *path, const char *text) {
 // Process-wide (cross-library) exclusion: a5kresync.so and a5kinproc.so are separate objects with
 // separate statics, so a pthread mutex would not exclude the other one. flock on a tmpfs file does
 // (the lock belongs to the open file description; each call opens its own). Waits up to ~6 s.
-int lockAcquire() {
+int lockAcquire(void (*waiting)() = 0) {
     int fd = open(RESYNC_LOCK, O_RDWR | O_CREAT, 0644);
     if (fd < 0) return -1;
     for (int i = 0; i < 60; i++) {
         if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
         if (errno != EWOULDBLOCK && errno != EINTR) break;
         msleep(100);
+        if (waiting) waiting();
     }
     close(fd);
     return -1;
@@ -532,13 +534,14 @@ bool stillCapturing(Engine *eng) {
 
 volatile unsigned g_shutterPress, g_moviePress;   // press counters (input_createevent.cpp)
 
-int browserPrepare(Engine *eng, ResyncLog log, int mode) {
+int browserPrepare(Engine *eng, ResyncLog log, int mode, void (*waiting)()) {
     if (!log) log = nolog;
     if (!eng || !eng->ok() || !eng->cvpdmConstructed()) return -1;
     if (mode < 0 && browserReady(eng)) return 0;
-    int lk = lockAcquire();                                      // never next to a resync
+    int lk = lockAcquire(waiting);                               // never next to a resync
     if (lk < 0) { log("menu-prep: resync lock busy"); return -2; }
     BpCall c = { eng, 0, mode, 0, 0, 0 };
+    BrowserSettle settle(!browserReady(eng));
     int r = -9, vr = callOnViewThread(eng, bpOnView, &c, sizeof c, &r);
     if (mode == 2 && vr == VT_NOT_RUN) {
         // A cold AVCHD handoff may need another prep after assigning the
@@ -552,26 +555,42 @@ int browserPrepare(Engine *eng, ResyncLog log, int mode) {
         lockRelease(lk);
         return (vr == VT_RAN && r == -1) || vr != VT_RAN ? -2 : -1;   // -2: not a shooting screen now / view thread busy
     }
-    int ms = mode < 0 ? 0 : 300;                                  // a changed mode first answers for the old one
-    msleep(ms);
+    if (waiting) waiting();                                       // the view thread answered
     // Between the two calls the stock is initialised for playback. A shutter or MOVIE press ends the wait at
     // once. When MOVIE has moved the stock to its movie screen, that screen made its own rec init, and a second
     // one during the start left the engine in Movie standby after the recording (menu/0013 s1.4).
     const int fm0 = c.fm;
     const unsigned shutter = g_shutterPress, movie = g_moviePress;
-    for (; ms < 4000 && !browserReady(eng) && g_shutterPress == shutter && g_moviePress == movie; ms += 100) msleep(100);
-    for (int w = 0; w < 1500 && g_moviePress != movie && eng->currentFuncEventMode() == fm0; w += 100) msleep(100);
+    // Each round is one engine answer. `waiting` tells the caller's heartbeat that the thread is alive.
+    int ms = 0;
+    bool pressed = false, up = false;
+    while (!(up = settle.step(browserAnswer(eng))) && ms < 4000 &&
+           !(pressed = g_shutterPress != shutter || g_moviePress != movie)) {
+        msleep(SETTLE_STEP_MS); ms += SETTLE_STEP_MS;
+        if (waiting) waiting();
+    }
+    for (int w = 0; w < 1500 && g_moviePress != movie && eng->currentFuncEventMode() == fm0; w += 100) {
+        msleep(100);
+        if (waiting) waiting();
+    }
     int r2 = 1, vr2 = VT_RAN;
     const bool moved = g_moviePress != movie && eng->currentFuncEventMode() != fm0;
     c.step = 1;
     if (!moved) { r2 = -9; vr2 = callOnViewThread(eng, bpOnView, &c, sizeof c, &r2); }
     else log("menu-prep: funcMode %d -> %d on a key, no rec init from us", fm0, eng->currentFuncEventMode());
+    if (waiting) waiting();
     int st = bkRead1(eng, BK_INIT_STATE);
     lockRelease(lk);
-    int ans = browserAnswer(eng);
+    // The model can go down once more for the rec init. Wait for its answer, but not over a key.
+    int ans = browserAnswer(eng), after = 0;
+    for (; up && !moved && ans != 0 && after < 3000 && g_shutterPress == shutter && g_moviePress == movie; after += 100) {
+        msleep(100);
+        if (waiting) waiting();
+        ans = browserAnswer(eng);
+    }
     bool ok = ans == 0;
-    log("menu-prep: setInitForPlay(mode %d) -> @M010 %s (%d) after %d ms; setInitForRec vt %d ret %d, 0x10708B9 = %d",
-        c.mode, ok ? "up" : "still down", ans, ms, vr2, r2, st);
+    log("menu-prep: setInitForPlay(mode %d) -> @M010 %s (%d) after %d ms%s + %d ms; setInitForRec vt %d ret %d, 0x10708B9 = %d",
+        c.mode, ok ? "up" : "still down", ans, ms, pressed ? " (key)" : settle.sawDown ? "" : " (never down)", after, vr2, r2, st);
     return ok && vr2 == VT_RAN && r2 == 1 ? 1 : -1;
 }
 

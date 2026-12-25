@@ -39,6 +39,7 @@ using namespace uicore;
 namespace a5kinproc { int runSystemAction(Engine *eng, int kind, const char *arg); }
 // Shutter press/release edges observed by the createEvent hook (display_rigel.cpp).
 namespace a5kinproc { unsigned shutterEdgeCount(); unsigned zoomLeverCount(); }
+namespace a5kinproc { bool handToStock_active(); }   // display_rigel.cpp
 
 // SdcomClient (engine.h) crash-guard statics -- defined exactly once (this is the
 // only TU that instantiates the client). Brick-0: disconnect on fatal signal.
@@ -1460,6 +1461,7 @@ public:
         if (pthread_create(&t, 0, prepThread, eng_) == 0) pthread_detach(t);
         else s_prepRunning = 0;
     }
+    bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
     int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
 

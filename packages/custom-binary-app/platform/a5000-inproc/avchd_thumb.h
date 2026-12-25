@@ -8,6 +8,7 @@ enum { AVCHD_THUMB_MAX = 0x3000 };      // one slot of AVIN0001.INT
 // mts = <card>/PRIVATE/AVCHD/BDMV/STREAM/nnnnn.MTS. Copies the clip's 160x120 JPEG to buf (AVCHD_THUMB_MAX
 // bytes) and returns its length, or 0 when the index does not give a picture for this clip beyond doubt.
 // Opens the files read-only and reads a few hundred bytes of the index.
+extern void (*avchdStep)();   // if set: called after each playlist and each index entry that was read
 int avchdThumb(const char *mts, unsigned char *buf);
 
 // One-based playback day and clip indexes for a stream file.

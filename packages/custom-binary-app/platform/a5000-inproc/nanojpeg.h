@@ -4,6 +4,7 @@
 // caller, and playback_inproc.cpp serialises every decode (njInit .. njDone).
 #pragma once
 #ifdef __cplusplus
+#include <stddef.h>
 extern "C" {
 #endif
 
@@ -20,6 +21,7 @@ typedef enum _nj_result {
 int            njInit(void);
 void           njSetScale(int shift);      // 0, 1 (half size) or 2 (quarter size), for the next njDecode()
 void           njSetRowHook(void (*fn)(void));
+void           njSetAlloc(void *(*a)(size_t), void (*f)(void *));   // before the first njInit()
 // With njSetPlanes(1) njDecode() leaves the Y, Cb and Cr planes as they are, and njGetImage() is not valid.
 void           njSetPlanes(int on);
 const unsigned char *njGetPlane(int i, int *w, int *h, int *stride);
