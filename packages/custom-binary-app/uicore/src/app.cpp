@@ -107,11 +107,20 @@ void App::refreshInfo() {
 
 const char *App::topTitle() const { return nScreens_ > 0 ? screens_[nScreens_ - 1]->title() : ""; }
 
-void App::render() {
+void App::render(bool contentChanged) {
     if (stockShooting_) return;         // passthrough: the STOCK OSD owns the panel, we draw nothing
     canvas_->resetDirty();              // track what this draw touches -> present scans only dirty rows
     long t0 = plat_.clock->nowMs();
     if (nScreens_ > 0) screens_[nScreens_ - 1]->draw(*canvas_, *this);
+    // Promptness (docs/RE/display/0005 §8.10): a content change (key / dial / fresh camera read) must
+    // reach the panel THIS present. Screens that draw incrementally and early-return when the item/
+    // layout is unchanged (menu_cascade on a value change), or that write c.pixels() without a covering
+    // markDirty, otherwise leave the changed rows "clean" -> present() only flushes them on the every-
+    // 16th-present safety sweep = the "한참 뒤 몰아서" lag. Force a full-frame scan on a content change;
+    // present() still shadow-compares and writes only the pixels that truly changed, so the only added
+    // cost is the compare the shooting OSD (full clear each frame) already pays. Idle heartbeat frames
+    // keep the per-row fast path.
+    if (contentChanged) canvas_->markDirty(0, 0, PANEL_W, PANEL_H);
     beat();
     long t1 = plat_.clock->nowMs();
     if (plat_.display) { Rect full = { 0, 0, PANEL_W, PANEL_H }; plat_.display->present(*canvas_, full); }
@@ -236,10 +245,10 @@ int App::run(void (*panelTick)(App &)) {
             // read (live OSD values), the warm-up frames, or a slow heartbeat (focus
             // fade / self-timer countdown). Idle no longer burns a full draw+blit every
             // frame, and input is handled without competing with a redundant render.
-            bool changed = inputHandled || (model_.refreshCount() != reads0)
-                         || warmFrames > 0 || (now - lastRenderMs) >= 500;
+            bool realChange = inputHandled || (model_.refreshCount() != reads0) || warmFrames > 0;
+            bool changed = realChange || (now - lastRenderMs) >= 500;
             if (changed) {
-                render();
+                render(realChange);     // full-frame scan on a real change; heartbeat keeps per-row fast path
                 beat();
                 lastRenderMs = now; if (warmFrames > 0) warmFrames--;
             }

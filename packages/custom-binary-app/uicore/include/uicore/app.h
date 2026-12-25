@@ -69,7 +69,7 @@ private:
     void handleRaw(int raw, int value);
     void dispatch(Action a, int value, int raw);
     void refreshInfo();
-    void render();
+    void render(bool contentChanged = true);
     Context activeContext() const;
 
     enum { kLog = 10, kInfo = 12, kScreens = 8 };
