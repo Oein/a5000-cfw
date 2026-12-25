@@ -2,6 +2,10 @@
  * The stock AppFw and kernel UPM retain their normal lifecycle ownership.
  * See RUNG2_IMPLEMENTATION_SPEC.md §7.49.134 and §7.49.142.
  */
+/* Keeps sscanf at GLIBC_2.4: without it C99 mode selects __isoc99_sscanf (GLIBC_2.7). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "native_shutdown.h"
 
 #include <dlfcn.h>

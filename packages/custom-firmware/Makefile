@@ -7,6 +7,10 @@ REPLACEMENT_FLAGS = -DLAUNCHER_TRACE -DOSAL_ENGINE_THREAD -DSELF_GATE \
 	-DROOT_POWER_VIEW_TEST -DMEDIA_POWER_MANAGER_STARTUP \
 	-DREPLACEMENT_UI_TEST -DSTLREC_TEST='"view/STLREC"'
 
+# The camera's C library ends at GLIBC_2.4 symbol versions for these programs.
+CHECK_GLIBC = @if arm-linux-gnueabi-readelf -V $@ | grep -o 'GLIBC_[0-9.]*' | grep -vx 'GLIBC_2\.4'; then \
+	echo "FATAL: $@ needs more than GLIBC_2.4"; rm -f $@; exit 1; fi
+
 .PHONY: replacement replacement-enroll replacement-shutdown replacement-enroll-shutdown
 replacement: build/engine_host-replacement
 replacement-enroll: build/engine_host-replacement-enroll
@@ -17,6 +21,7 @@ build/engine_host-replacement-enroll: REPLACEMENT_FLAGS += -DSD_GUARD_ENROLL_TES
 build/engine_host-replacement build/engine_host-replacement-enroll: src/engine_host.c Makefile
 	mkdir -p $(@D)
 	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt
+	$(CHECK_GLIBC)
 
 # Opt-in NOHOT lever and idle-timer shutdown for SD-guarded emulator fixtures.
 # A wake starts the stock cold loader. Guarded HOT resume is still open.
@@ -24,3 +29,4 @@ build/engine_host-replacement-enroll-shutdown: SHUTDOWN_FLAGS = -DSD_GUARD_ENROL
 build/engine_host-replacement-shutdown build/engine_host-replacement-enroll-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h src/native_shutdown.exports Makefile
 	mkdir -p $(@D)
 	$(ARM_CC) -std=gnu99 -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) -DNATIVE_MECHANICAL_SHUTDOWN $(SHUTDOWN_FLAGS) $(filter %.c,$^) -Wl,--dynamic-list=src/native_shutdown.exports -o $@ -ldl -lrt
+	$(CHECK_GLIBC)
