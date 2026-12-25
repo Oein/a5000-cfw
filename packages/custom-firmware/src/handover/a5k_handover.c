@@ -4,8 +4,9 @@
  * bootin.elf nor im.elf. A stock switch-off is a suspend with DDR in self-refresh, and the
  * switch-on jumps to the resume code in DDR. This module
  *   1. reads /system/vmlinux.bin, /system/initrd.img and /proc/cmdline into lowmem pages,
- *   2. edits the initrd copy (same-length edits only): init looks for its "dmode" file in the
- *      ramdisk instead of /setting, and mounts every vfat partition read-only,
+ *   2. edits the copies (same size): init looks for its "dmode" file in the ramdisk instead of
+ *      /setting and mounts every vfat partition read-only; the program/erase/mark leaves of lld.ko
+ *      return an error; a5k_early.ko is loaded before nand.ko; a start script runs last,
  *   3. at the next suspend (syscore hook) replaces the first two words of cxd90014_cpu_resume
  *      in RAM by a jump to a stub that copies the pages into place and enters the new kernel.
  * Nothing is written to a file, NAND, /setting, env or Backup by this module. A switch-off that
@@ -35,21 +36,74 @@ extern void free_pages(ulong a, u32 order);
 #define NPG(n)     (((n) + PG - 1) / PG)
 #define NPAGES     (NPG(KERN_LEN) + NPG(INRD_LEN) + 1)
 
-extern const char ho_stub[], ho_stub_end[], ho_stub_list[], ho_stub_n[], ho_stub_flush[];
+extern const char ho_stub[], ho_stub_end[], ho_stub_list[], ho_stub_n[], ho_stub_flush[], ho_stub_sus[];
 
 struct ent { u32 src, dst; };
 struct ops { void *next, *prev; int (*suspend)(void); void (*resume)(void); void (*shutdown)(void); };
 
-#ifdef HO_AUTORUN
-/* /sbin/dosfsck in initrd.img: ext2 blocks 3697.. of 1 KiB, the first 12 contiguous. No row is
- * mounted read-write any more, so init never runs it; its bytes carry the start script. */
-#define DOSFSCK 0x39c400u
-static const char autorun[] =
-    "mount -t tmpfs -o size=16m tmpfs /tmp\n"
-    "mount -t tmpfs -o size=16m tmpfs /android\n"
-    "echo handover autorun > /tmp/handover.log\n"
-    "exit 0\n";
-#endif
+/* Files added to the ramdisk copy: free inodes, free blocks 3763..3979 (1 KiB). */
+#define TOOL_PATH  "/android/a5k/a5kboot"      /* card tool, put there by the caller */
+#define TOOL_MAX   (160u * 1024)
+extern const char ho_early[], ho_early_end[], ho_script[], ho_script_end[];
+#define FS_BMAP    (18u * 1024)
+#define FS_IMAP    (19u * 1024)
+#define FS_INODE(n) ((20u + ((n) - 1) / 8) * 1024 + ((n) - 1) % 8 * 128)
+#define FS_SBIN    (3669u * 1024)      /* directory block of /sbin */
+#define FS_FREE    3763u
+
+/* Word edits, each applied only if the stock word is there. Offsets are image offsets of
+ * /kmod/lld.ko (ext2 blocks 570..581, 583..) and /kmod/nand.ko (631..642, 644..). */
+struct word { u32 off, old, new; };
+#define LLD(t)  ((t) + 0x34 + ((t) + 0x34 < 0x3000 ? 570u : 571u) * 1024)
+#define NAND(t) ((t) + 0x34 + ((t) + 0x34 < 0x3000 ? 631u : 632u) * 1024)
+/* A program/erase/mark leaf: keep "mov ip, sp; push {..}" (the emuNAND guard identifies the leaf
+ * by them), then return -0x20001, the code Sony's own unsupported leaves return: MUMIN treats it
+ * as fatal, with no retry, no block retirement and no erase. Nothing reaches the hardware. */
+#define SINK(t, push, w3) \
+    { LLD(t), 0xe1a0c00du, 0xe1a0c00du }, { LLD((t) + 4), push, push }, \
+    { LLD((t) + 8), 0xe24cb004u, 0xe3e00802u },          /* mvn r0, #0x20000 */ \
+    { LLD((t) + 12), w3, 0xe89da000u | ((push) & 0xfffu) } /* ldm sp, {.., sp, pc} */
+static const struct word EDIT[] = {
+    SINK(0x5260, 0xe92dddf0u, 0xe24dd008u),    /* mumin_devif_write_pages_in_pblk */
+    SINK(0x5320, 0xe92ddff0u, 0xe24dd02cu),    /* mumin_devif_write_pages_in_pblkgroup */
+    SINK(0x09e8, 0xe92dd818u, 0xe2504000u),    /* mumin_devif_erase_pblk */
+    SINK(0x0a40, 0xe92dd9f0u, 0xe24dd014u),    /* mumin_devif_erase_pblkgroup */
+    SINK(0x4aa4, 0xe92dd9f8u, 0xe3500000u),    /* mumin_devif_write_extra_of_page */
+    SINK(0x2424, 0xe92dd9f8u, 0xe3500000u),    /* mumin_devif_dbg_write_raw_page */
+    SINK(0x4d40, 0xe92dd878u, 0xe3500000u),    /* mumin_devif_mark_bad_pblk */
+    SINK(0x4dd0, 0xe92dddf0u, 0xe24dd010u),    /* mumin_devif_mark_bad_pblkgroup */
+    SINK(0x18b8, 0xe92ddff0u, 0xe24dd02cu),    /* mumin_devif_ldec_write */
+    SINK(0x3918, 0xe92dd9f8u, 0xe59b6004u),    /* PNAND_WritePage */
+    SINK(0x38c8, 0xe92dd830u, 0xe1a04000u),    /* PNAND_ErasePBlock */
+    SINK(0x8220, 0xe92ddff0u, 0xe24dd01cu),    /* boss_hw_nandc_WritePage (controller, no ARM7) */
+    SINK(0x8568, 0xe92dd878u, 0xe1a06000u),    /* boss_hw_nandc_ErasePBlock */
+    /* boss_hw_arm7_comm_set_firmware_api_param: the one place that writes the ARM7 command word.
+     * The two NULL checks give way to "stop on a mutating command" (1 2 3 8 9 10 11 12 17). */
+    { LLD(0x5ef0), 0xe1a05000u, 0xe1a05000u }, /* mov  r5, r0          command */
+    { LLD(0x5efc), 0x1a000007u, 0xe3011f0eu }, /* movw r1, #0x1f0e */
+    { LLD(0x5f00), 0xe59f10dcu, 0xe3401002u }, /* movt r1, #2 */
+    { LLD(0x5f04), 0xe3002326u, 0xe1a01531u }, /* lsr  r1, r1, r5 */
+    { LLD(0x5f08), 0xe59f00d8u, 0xe3110001u }, /* tst  r1, #1 */
+    { LLD(0x5f0c), 0xe1a03004u, 0xea000000u }, /* b    5f14            over a relocated word */
+    { LLD(0x5f14), 0xe59f00c8u, 0x0a00000au }, /* beq  5f44            allowed: go on */
+    { LLD(0x5f18), 0xe3001326u, 0xe59f00c8u }, /* ldr  r0, =format */
+    { LLD(0x5f1c), 0xea000007u, 0xe59f10c0u }, /* ldr  r1, =file */
+    { LLD(0x5f20), 0xe3530000u, 0xe3002326u }, /* movw r2, #806 */
+    { LLD(0x5f24), 0x1a000006u, 0xe1a03005u }, /* mov  r3, r5 */
+    { LLD(0x5f28), 0xe59f10b4u, 0xe1a00000u },
+    { LLD(0x5f2c), 0xe3002327u, 0xe1a00000u },
+    { LLD(0x5f30), 0xe59f00b0u, 0xe1a00000u }, /* then the stock printk and __bug */
+    /* mumin_refresh with a read-only FTL: "nothing to do" instead of an error, so a compressed
+     * read whose ECC was corrected still delivers its (good) data */
+    { NAND(0x3e7c), 0xe59f8088u, 0xe3a08000u }, /* mov r8, #0 */
+    /* init: a sixth early driver, /sbin/a5k.ko, between lld.ko and nand.ko. The row it pushes
+     * nand.ko into belongs to the /usr/kmod table, which the kernel-only path never uses. */
+    { 0x396f24u, 0x2105489bu, 0x2106489bu },   /* movs r1, #6 */
+    { 0x398e0cu, 0x0000a7fbu, 0x00009edcu },
+    { 0x398e10u, 0x00009dd1u, 0x00009dd1u },
+    { 0x398e14u, 0x0000a809u, 0x0000a7fbu },
+    { 0x398e18u, 0x00009dd1u, 0x00009dd1u },
+};
 
 static struct ent *list;               /* order-2 block: up to 2048 entries */
 static u32 nlist, stub_pa;
@@ -127,6 +181,94 @@ static u32 patch(u32 first, u32 len, const char *old, const char *new, u32 n)
     return hits;
 }
 
+static void put32(u32 first, u32 o, u32 v) { *(u32 *)at(first, o) = v; }
+static u32 get32(u32 first, u32 o) { return *(u32 *)at(first, o); }
+
+/* 0 = every stock word was there and every edit is in; all are checked before any is made */
+static int edit_words(u32 first)
+{
+    u32 i, bad = 0;
+    for (i = 0; i < sizeof(EDIT) / sizeof(EDIT[0]); i++)
+        if (get32(first, EDIT[i].off) != EDIT[i].old) {
+            printk("a5k_handover: word %06x is %08x\n", EDIT[i].off, get32(first, EDIT[i].off)); bad++;
+        }
+    for (i = 0; !bad && i < sizeof(EDIT) / sizeof(EDIT[0]); i++) put32(first, EDIT[i].off, EDIT[i].new);
+    return bad;
+}
+
+static int take_block(u32 first, u32 b)                /* mark a free block used */
+{
+    unsigned char *m = at(first, FS_BMAP + (b - 1) / 8), bit = 1u << (b - 1) % 8;
+    u32 i;
+    if (b >= 3980 || (*m & bit)) return 0;
+    *m |= bit;
+    for (i = 0; i < 1024; i += 4) put32(first, b * 1024 + i, 0);
+    return 1;
+}
+
+/* regular file `ino` (mode 0555, root) in blocks blk.., from memory or from the open file f;
+ * returns the next free block, 0 = refused */
+static u32 add_file(u32 first, u32 ino, u32 blk, const char *data, void *f, u32 len)
+{
+    u32 n = (len + 1023) / 1024, i, j, k, t = FS_INODE(ino), ind = 0;
+    unsigned char *dst;
+    if (!len || n > 12 + 256 || get32(first, t) || (*at(first, FS_IMAP + (ino - 1) / 8) >> (ino - 1) % 8 & 1)) return 0;
+    *at(first, FS_IMAP + (ino - 1) / 8) |= 1u << (ino - 1) % 8;
+    put32(first, t, 0x816du);                          /* S_IFREG | 0555, uid 0 */
+    put32(first, t + 4, len);
+    put32(first, t + 24, 1u << 16);                    /* gid 0, one link */
+    put32(first, t + 28, (n + (n > 12)) * 2);          /* 512-byte sectors */
+    for (i = 0; i < n; i++) {
+        if (i == 12) {
+            if (!take_block(first, ind = blk++)) return 0;
+            put32(first, t + 40 + 48, ind);
+        }
+        if (!take_block(first, blk)) return 0;
+        put32(first, i < 12 ? t + 40 + 4 * i : ind * 1024 + 4 * (i - 12), blk);
+        /* a block never crosses a page */
+        dst = at(first, blk++ * 1024);
+        k = len - i * 1024 < 1024 ? len - i * 1024 : 1024;
+        if (f) { if (kernel_read(f, i * 1024, (char *)dst, k) != (int)k) return 0; }
+        else for (j = 0; j < k; j++) dst[j] = data[i * 1024 + j];
+    }
+    return blk;
+}
+
+static u32 add_tool(u32 first, u32 blk)                /* TOOL_PATH as /sbin/a5kboot */
+{
+    static char b[1024];
+    void *f = filp_open(TOOL_PATH, 0, 0);
+    u32 n = 0; int k = -2;
+    if ((ulong)f < (ulong)-4095) {
+        while (n < TOOL_MAX && (k = kernel_read(f, n, b, sizeof b)) > 0) {
+            if (!n && *(u32 *)b != 0x464c457fu) break;     /* not an ELF file */
+            n += k;
+        }
+        blk = !k ? add_file(first, 556, blk, 0, f, n) : 0;
+        filp_close(f, 0);
+    } else blk = 0;
+    if (!blk) printk("a5k_handover: " TOOL_PATH " missing or unusable (%u, %d)\n", n, k);
+    return blk;
+}
+
+static int add_files(u32 first)
+{
+    u32 b, d = FS_SBIN + 36;                           /* last entry: "dosfsck", to the block end */
+    if (get32(first, d) != 552 || get32(first, d + 4) != (1u << 24 | 7u << 16 | 988)) return -1;
+    b = add_file(first, 554, FS_FREE, ho_early, 0, ho_early_end - ho_early);
+    if (b) b = add_file(first, 555, b, ho_script, 0, ho_script_end - ho_script);
+    if (b) b = add_tool(first, b);
+    if (!b) return -1;
+    put32(first, d + 4, 1u << 24 | 7u << 16 | 16);
+    put32(first, d + 16, 554); put32(first, d + 20, 1u << 24 | 6u << 16 | 16);
+    put32(first, d + 24, 0x2e6b3561u); put32(first, d + 28, 0x6f6bu);            /* "a5k.ko" */
+    put32(first, d + 32, 555); put32(first, d + 36, 1u << 24 | 3u << 16 | 12);
+    put32(first, d + 40, 0x6b3561u);                                             /* "a5k" */
+    put32(first, d + 44, 556); put32(first, d + 48, 1u << 24 | 7u << 16 | (988 - 44));
+    put32(first, d + 52, 0x626b3561u); put32(first, d + 56, 0x746f6fu);          /* "a5kboot" */
+    return 0;
+}
+
 static int ho_suspend(void)
 {
     if (*pmstate == 4 || *ssboot == 2) {   /* a snapshot would be written to NAND: stay out */
@@ -151,7 +293,7 @@ static struct ops ho_ops = { 0, 0, ho_suspend, ho_resume, 0 };
 int init_module(void)
 {
     struct nohot_id id;
-    u32 kfirst, ifirst, i, n1, n2, n3, w;
+    u32 kfirst, ifirst, i, n1, n2, n3, n4, w;
     ulong flush = kallsyms_lookup_name("v7_flush_kern_cache_all"), a;
     u32 *image = (u32 *)kallsyms_lookup_name("cxd_create_warmbootimage");
     char *cmd; void *f; int rc = -22, bad = nohot_identify(&id);
@@ -178,20 +320,21 @@ int init_module(void)
     rc = -22;
     w = V2P(id.resume) - KERN_PA;
     if (*(u32 *)at(kfirst, w) != 0xe321f0d3u) goto fail;    /* file is the running kernel */
+    /* cxd90014_pm_setup stores 1, not 0, in pm.sus_error: no HOT resume from the first boot on */
+    w = V2P(id.setup) - KERN_PA + 0x78;
+    if (get32(kfirst, w) != 0xe3a01000u) goto fail;
+    put32(kfirst, w, 0xe3a01001u);
     n1 = patch(ifirst, INRD_LEN, "/setting/mode/dmode", "/initrd/version.txt", 20);
     /* mount table rows {.., "vfat", flags}; the bare flags literal in the dosfsck test stays, so
      * a read-only row also skips dosfsck -Y */
     n2 = patch(ifirst, INRD_LEN, "\x83\x9e\x00\x00\x90\x04\xed\xc0", "\x83\x9e\x00\x00\x91\x04\xed\xc0", 8);
-#ifdef HO_AUTORUN
-    /* init's last command: run the script that replaced dosfsck, then the stock shell loop */
-    n3 = patch(ifirst, INRD_LEN, "umount /initrd;freeramdisk /dev/ram0;while true;do ",
-                                 "/bin/ash /initrd/sbin/dosfsck;          while :;do ", 51) == 1
-         && *(u32 *)at(ifirst, DOSFSCK) == 0x464c457fu;          /* "\x7fELF" */
-    if (n3) for (i = 0; i < sizeof(autorun) - 1; i++) *at(ifirst, DOSFSCK + i) = autorun[i];
-#else
-    n3 = 1;
-#endif
-    if (n1 != 1 || n2 != 12 || !n3) { printk("a5k_handover: REFUSED initrd edits %u %u %u\n", n1, n2, n3); goto fail; }
+    /* init's last command: the start script; if it fails, restart (to stock) */
+    n3 = patch(ifirst, INRD_LEN, "sleep 1; umount /initrd;freeramdisk /dev/ram0;while true;do ",
+                                 "/bin/ash /initrd/sbin/a5k||busybox reboot -f;while true;do   ", 60);
+    n4 = patch(ifirst, INRD_LEN, "/sbin/dosfsck -Y %s", "/sbin/a5k.ko\0-Y %s", 19);
+    if (n1 != 1 || n2 != 12 || n3 != 1 || n4 != 1 || edit_words(ifirst) || add_files(ifirst)) {
+        printk("a5k_handover: REFUSED initrd edits %u %u %u %u\n", n1, n2, n3, n4); goto fail;
+    }
 
     if (!(a = get(0))) { rc = -12; goto fail; }
     cmd = (char *)a;
@@ -210,6 +353,7 @@ int init_module(void)
     *(u32 *)(a + (ho_stub_list - ho_stub)) = V2P(list);
     *(u32 *)(a + (ho_stub_n - ho_stub)) = nlist;
     *(u32 *)(a + (ho_stub_flush - ho_stub)) = V2P(flush);
+    *(u32 *)(a + (ho_stub_sus - ho_stub)) = id.pa;
     __asm__ __volatile__("dsb" ::: "memory");
     ((void (*)(struct ops *))id.syscore)(&ho_ops);
     printk("a5k_handover: ARMED %u pages, list %08x stub %08x, entry %08x, pmstate %u ssboot %u\n",
