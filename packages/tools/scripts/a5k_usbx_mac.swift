@@ -24,7 +24,9 @@ let EXT_CMD: UInt32 = 0xA5
 let MAGIC:   UInt32 = 0x584B3541          // 'A5KX'
 let OP_PING: UInt16 = 1, OP_READ: UInt16 = 2, OP_EXEC: UInt16 = 3, OP_INFO: UInt16 = 4
 let OP_CHALLENGE: UInt16 = 5, OP_AUTH: UInt16 = 6, OP_STATUS: UInt16 = 7
-let OP_LAUNCH: UInt16 = 8, OP_RESULT: UInt16 = 9
+let OP_LAUNCH: UInt16 = 8, OP_RESULT: UInt16 = 9, OP_PANEL: UInt16 = 10
+let PANEL_ACTIONS = ["show", "menu", "up", "down", "left", "right", "center", "back"]
+let PANEL_FRAME = "/android/a5k/remote-panel.ppm".data(using: .ascii)! + Data([0])
 let ST_PENDING: Int16 = -115, ST_BUSY: Int16 = -16, ST_SLOWDOWN: Int16 = -11
 let AUTH_TAG = "a5kusbx-auth-v2".data(using: .ascii)!
 let PTP_RC_OK: UInt16 = 0x2001, PTP_RC_BUSY: UInt16 = 0x2019
@@ -141,6 +143,27 @@ final class Runner: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
         if r2.0 != 0 { die("authentication failed") }
     }
 
+    // OP_PANEL action, then stream the PPM frame back over OP_READ.
+    func downloadPanel(_ action: String) -> Data {
+        guard let idx = PANEL_ACTIONS.firstIndex(of: action) else { die("unknown panel action: \(action)") }
+        let r = a5kx(OP_PANEL, Data([UInt8(idx)]))
+        if r.0 != 0 { die("PANEL \(action) refused (status \(r.0)): \(String(decoding: r.1, as: UTF8.self))") }
+        var frame = Data()
+        let limit: UInt32 = 0xFFF0
+        while frame.count < 2 * 1024 * 1024 {
+            var body = Data(); body.append(le(UInt32(frame.count))); body.append(le(limit)); body.append(PANEL_FRAME)
+            let rr = a5kx(OP_READ, body)
+            if rr.0 != 0 { die("PANEL frame read failed (status \(rr.0)): \(String(decoding: rr.1, as: UTF8.self))") }
+            frame.append(rr.1)
+            if rr.1.count < Int(limit) { break }
+        }
+        let b = [UInt8](frame.prefix(32))
+        if b.count < 2 || b[0] != 0x50 || b[1] != 0x36 {   // "P6"
+            FileHandle.standardError.write("warning: frame is not a P6 PPM\n".data(using: .utf8)!)
+        }
+        return frame
+    }
+
     // ------------------------------------------------------------ command dispatch
     func run(_ cam: ICCameraDevice) {
         let args = Array(CommandLine.arguments.dropFirst()).filter { $0 != "-v" }
@@ -179,6 +202,28 @@ final class Runner: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
             let r = a5kx(OP_STATUS)
             print("STATUS status \(r.0):")
             FileHandle.standardOutput.write(r.1)
+        case "launch":
+            var parts = "emunand,ui"
+            if let i = args.firstIndex(of: "--parts"), i + 1 < args.count { parts = args[i + 1] }
+            let r = a5kx(OP_LAUNCH, parts.data(using: .utf8)!)
+            print("LAUNCH status \(r.0): \(String(decoding: r.1, as: UTF8.self))")
+        case "panel":
+            authenticate(loadKey())
+            guard positional.count >= 3 else { die("usage: panel ACTION OUTFILE") }
+            let frame = downloadPanel(positional[1])
+            try? frame.write(to: URL(fileURLWithPath: positional[2]))
+            print("PANEL \(positional[1]) -> \(positional[2]) (\(frame.count) bytes)")
+        case "panel-walk":
+            authenticate(loadKey())
+            guard positional.count >= 3 else { die("usage: panel-walk DIR ACTION...") }
+            let dir = positional[1]
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            for (i, act) in positional[2...].enumerated() {
+                let frame = downloadPanel(act)
+                let p = "\(dir)/\(String(format: "%02d", i))-\(act).ppm"
+                try? frame.write(to: URL(fileURLWithPath: p))
+                print("  \(p) (\(frame.count) bytes)")
+            }
         default:
             die("unknown command: \(cmd)")
         }
