@@ -46,6 +46,7 @@ bool check(bool ok, const Route &route, const char *step) {
 struct MockCamera : CameraControl {
     int disabledItem = -1, generation = 0, preparations = 0, writes = 0;
     int action = -1, calls = 0, result = SA_NOT_AVAILABLE;
+    CardSession cardSession = CARD_NONE;
     std::string argument;
     bool handedOff = false;
 
@@ -54,7 +55,11 @@ struct MockCamera : CameraControl {
     bool connected() const override { return true; }
     bool dryrun() const override { return false; }
     int readInfo(int *, int *, int) override { return 0; }
-    bool readState(CameraState *out) override { *out = CameraState(); return true; }
+    bool readState(CameraState *out) override {
+        *out = CameraState();
+        out->cardSession = cardSession;
+        return true;
+    }
     int applySetting(int, int) override { ++writes; return 0; }
     int itemAvail(int item, int) override { return item == disabledItem ? AV_GREYED : AV_OK; }
     int menuPrepGen() override { return generation; }
@@ -76,6 +81,13 @@ struct MockCamera : CameraControl {
     bool matches(const Route &route, int count) const {
         return action == SYS_STOCK_ITEM && argument == std::to_string(route.group) &&
                calls == count && writes == 0;
+    }
+};
+
+struct FormatLog : Log {
+    bool refused = false;
+    void line(const char *text) override {
+        if (std::strstr(text, "menu-action: 145 refused: card session")) refused = true;
     }
 };
 
@@ -165,12 +177,75 @@ void run(const Route &route, const char *assets) {
           route, "Menu did not return to shooting");
 }
 
+bool showsEndCardSession(App &app, const std::vector<u8> &frame) {
+    if (frame.empty()) return false;
+    // Match the visible confirmation line independently of the cursor state.
+    const int x = LX(141 + 31);
+    const int baseline = (PANEL_H - 236) / 2 + 80;
+    const int top = baseline - app.gfx().fontAscent(GF_UI_24);
+    const int right = LX(711 - 20);
+    Canvas expected;
+    expected.clear(rgba(0x20, 0x22, 0x26, 255));
+    app.gfx().text(expected, GF_UI_24, x, baseline, "카드 세션을 종료합니다.",
+                   rgba(0xb9, 0xbc, 0xc0, 255), false);
+    for (int y = top; y < baseline + 3; ++y) {
+        const int offset = (y * PANEL_W + x) * 4;
+        if (std::memcmp(frame.data() + offset, expected.pixels() + offset, (right - x) * 4))
+            return false;
+    }
+    return true;
+}
+
+void runFormatCardSession(CardSession state, const char *assets) {
+    const Route route = {"format", 93, 145};
+    const int item = menuItemIndex(route.key);
+    if (!check(item >= 0 && kMenuItems[item].stock == route.stock &&
+               kMenuItems[item].group == route.group, route, "Format route")) return;
+
+    FormatLog log;
+    MockCamera camera;
+    camera.cardSession = state;
+    Platform platform = {};
+    platform.camera = &camera;
+    platform.log = &log;
+    Options opts = {};
+    opts.assetsDir = assets;
+    App app;
+    if (!check(app.init(opts, platform) && app.model().refresh(), route, "mock setup")) return;
+
+    Screen *menu = createMenuScreen();
+    app.pushScreen(menu);
+    if (!check(selectItem(app, camera, item), route, "Format row is not in the menu")) return;
+    const auto selected = render(menu, app);
+    tap(app, camera, ACT_CONFIRM);
+    const auto modal = render(menu, app);
+    check(!selected.empty() && !modal.empty() && modal != selected &&
+          camera.calls == 0 && camera.writes == 0, route, "Format guard did not open locally");
+    if (state == CARD_UP) {
+        check(showsEndCardSession(app, modal) && !log.refused,
+              route, "UP did not show the End Card Session confirmation");
+    } else {
+        check(log.refused, route, state == CARD_AWAY ? "AWAY did not refuse Format" :
+                                                     "LATCHED did not refuse Format");
+    }
+
+    tap(app, camera, ACT_CONFIRM);
+    check(render(menu, app) == selected && camera.calls == 0 && camera.writes == 0,
+          route, "Cancel or refusal acknowledgement did not restore the same row without a request");
+    tap(app, camera, ACT_MENU);
+    check(!std::strcmp(app.topTitle(), "SHOOTING") && camera.calls == 0 && camera.writes == 0,
+          route, "Menu did not return to shooting after the Format guard");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     const char *assets = argc > 1 ? argv[1] : nullptr;
     for (const Route &route : routes) run(route, assets);
+    for (CardSession state : {CARD_UP, CARD_AWAY, CARD_LATCHED})
+        runFormatCardSession(state, assets);
     if (!failures)
-        std::printf("PASS 12 menu routes (%s)\n", assets ? "with font atlases" : "fallback font");
+        std::printf("PASS 12 menu routes and 3 S93 card-session cases (%s)\n",
+                    assets ? "with font atlases" : "fallback font");
     return failures ? 1 : 0;
 }
