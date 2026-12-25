@@ -96,6 +96,10 @@ void frame(Canvas &c, int x, int y, int w, int h, int t, Color col) {
     for (int i = 0; i < t; i++) c.rectOutline(x + i, y + i, w - 2 * i, h - 2 * i, col);
 }
 
+// In-gallery zoom factors (relative to fit). Index 0 = fit (not zoomed); 1..ZMAX zoom in.
+// Our own zoom+pan so a still never kicks out to the stock Sony viewer.
+static const float kZoomFac[] = { 1.0f, 2.0f, 3.5f, 6.0f };
+
 void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie badge
     for (int y = -r; y <= r; y++) {
         int ay = y < 0 ? -y : y, len = (r - ay) * 3 / 2;
@@ -106,9 +110,11 @@ void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie b
 class PlaybackScreen : public Screen {
 public:
     PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
-                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0) {
+                       flashUntil_(0), curIdx_(-1), seenIdx_(-1), tick_(0), mediaRef_(0),
+                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f) {
         memset(cache_, 0, sizeof cache_);
         shown_ = 0; hasShown_ = false;
+        zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
     }
     ~PlaybackScreen() { dropAll(); free(shown_); }
@@ -137,6 +143,20 @@ public:
                 case ACT_BACK: case ACT_PLAYBACK: case ACT_MENU: app.popScreen(); break;
                 default: break;
             }
+        } else if (zoomLvl_ > 0) {
+            // --- zoomed still: pan / zoom in / out, all inside our own viewer ---
+            switch (a) {
+                case ACT_ZOOM_T:    zoomStep(+1); break;
+                case ACT_ZOOM_W:    zoomStep(-1); break;
+                case ACT_NAV_LEFT:  case ACT_DIAL_MAIN_CCW: pan(-1, 0); break;
+                case ACT_NAV_RIGHT: case ACT_DIAL_MAIN_CW:  pan(+1, 0); break;
+                case ACT_NAV_UP:    pan(0, -1); break;
+                case ACT_NAV_DOWN:  pan(0, +1); break;
+                case ACT_CONFIRM: case ACT_BACK: zoomReset(); break;             // back to the fit view
+                case ACT_DELETE:    askDelete(app, m, n); break;
+                case ACT_PLAYBACK: case ACT_MENU: zoomReset(); app.popScreen(); break;
+                default: break;
+            }
         } else {
             switch (a) {
                 case ACT_NAV_LEFT:  case ACT_DIAL_MAIN_CCW: wrapSel(-1, n); break;
@@ -145,11 +165,15 @@ public:
                 case ACT_CONFIRM: {
                     MediaEntry e;
                     if (m && m->info(pidx(n), &e) && (e.movie || e.panorama))
-                        toStock(app, m, n, 0, 0, stockView(m, n));   // stock single playback
+                        toStock(app, m, n, 0, 0, stockView(m, n));   // movie / panorama still open the stock player
                     else infoOn_ = !infoOn_;
                     break;
                 }
-                case ACT_ZOOM_T:    if (!stockView(m, n)) toStock(app, m, n, 115, 101, 0); break;       // stills only, as in stock
+                case ACT_ZOOM_T: {                                   // stills: our own zoom, never the stock viewer
+                    MediaEntry e;
+                    if (m && m->info(pidx(n), &e) && !e.movie && !e.panorama) { infoOn_ = false; zoomStep(+1); }
+                    break;
+                }
                 case ACT_DELETE:    askDelete(app, m, n); break;
                 case ACT_PLAYBACK: case ACT_MENU: app.popScreen(); break;
                 default: break;
@@ -191,12 +215,44 @@ private:
     long tick_;
     Media *mediaRef_;              // provider-owned pixels go back through release()
 
+    // ---- in-gallery zoom (own zoom+pan; a still never falls through to the stock viewer) ----
+    enum { ZMAX = 3, ZOOM_SRC = 1280 };   // zoom levels 1..3; hi-res source requested on zoom-in
+    MediaImage zoomImg_;          // decoded source for the zoomed still (released on zoom-out / exit)
+    int   zoomLvl_;               // 0 = fit (not zoomed); 1..ZMAX = zoomed
+    int   zoomPi_;                // provider index zoomImg_ belongs to (-1 = none)
+    float zcx_, zcy_;             // zoom view centre, fraction 0..1 of the source
+
     int pidx(int n) const { return n - 1 - sel_; }                       // screen index -> provider index
     int page() const { return sel_ / PER_PAGE; }
 
     void moveSel(int d, int n) { int v = sel_ + d; if (v < 0) v = 0; if (v >= n) v = n - 1; sel_ = v; }
     void wrapSel(int d, int n) { sel_ = ((sel_ + d) % n + n) % n; }
     void flash(App &app, const char *s) { strncpy(flash_, s, sizeof flash_ - 1); flash_[sizeof flash_ - 1] = 0; flashUntil_ = app.nowMs() + FLASH_MS; }
+
+    // ---- zoom controls (single still view) ----
+    void clampPan() {
+        float half = 0.5f / kZoomFac[zoomLvl_];
+        if (zcx_ < half) zcx_ = half;
+        if (zcx_ > 1 - half) zcx_ = 1 - half;
+        if (zcy_ < half) zcy_ = half;
+        if (zcy_ > 1 - half) zcy_ = 1 - half;
+    }
+    void zoomStep(int d) {
+        int v = zoomLvl_ + d;
+        if (v <= 0) { zoomReset(); return; }
+        if (v > ZMAX) v = ZMAX;
+        if (zoomLvl_ == 0) { zcx_ = 0.5f; zcy_ = 0.5f; }   // entering zoom: centre
+        zoomLvl_ = v; clampPan();
+    }
+    void zoomReset() {
+        zoomLvl_ = 0;
+        if (zoomImg_.px && mediaRef_) mediaRef_->release(&zoomImg_);
+        zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0; zoomPi_ = -1;
+    }
+    void pan(int dx, int dy) {
+        float step = 0.16f / kZoomFac[zoomLvl_];
+        zcx_ += dx * step; zcy_ += dy * step; clampPan();
+    }
 
     // The stock view mode that lists the selected file: 0 still, 1 MP4, 2 AVCHD.
     int stockView(Media *m, int n) const {
@@ -250,6 +306,7 @@ private:
             if (cache_[i].img.px && mediaRef_) mediaRef_->release(&cache_[i].img);
             cache_[i].img.px = 0; cache_[i].key = 0; cache_[i].use = 0;
         }
+        zoomReset();                                           // free the hi-res zoom source too
         hasShown_ = false; curIdx_ = seenIdx_ = -1;
     }
 
@@ -297,9 +354,32 @@ private:
         }
     }
 
+    // Zoomed still: show a panned sub-rect of a hi-res source, scaled to the panel. Returns false
+    // (and resets to fit) if the source cannot be loaded, so the caller draws the normal fit view.
+    bool drawZoom(Canvas &c, Media *m, int pi) {
+        if (zoomPi_ != pi || !zoomImg_.px) {
+            if (zoomImg_.px && mediaRef_) mediaRef_->release(&zoomImg_);
+            zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0; zoomPi_ = -1;
+            if (!m->load(pi, ZOOM_SRC, ZOOM_SRC, false, &zoomImg_) || !zoomImg_.px) { zoomReset(); return false; }
+            zoomPi_ = pi;
+        }
+        float zf = kZoomFac[zoomLvl_];
+        int sw = (int)(zoomImg_.w / zf), sh = (int)(zoomImg_.h / zf);
+        if (sw < 1) sw = 1;
+        if (sh < 1) sh = 1;
+        int sx = (int)(zcx_ * zoomImg_.w) - sw / 2, sy = (int)(zcy_ * zoomImg_.h) - sh / 2;
+        if (sx < 0) sx = 0;
+        else if (sx > zoomImg_.w - sw) sx = zoomImg_.w - sw;
+        if (sy < 0) sy = 0;
+        else if (sy > zoomImg_.h - sh) sy = zoomImg_.h - sh;
+        drawPreviewRect(c, zoomImg_, sx, sy, sw, sh);
+        return true;
+    }
+
     void drawSingle(Canvas &c, const Gfx &g, Media *m, int n) {
         int pi = pidx(n);
         mediaRef_ = m;
+        if (zoomLvl_ > 0 && drawZoom(c, m, pi)) return;        // own zoom+pan view
         MediaEntry e;
         bool known = m->info(pi, &e), movie = known && e.movie;
         const MediaImage *small = 0;
@@ -355,14 +435,16 @@ private:
         return true;
     }
 
-    void drawPreview(Canvas &c, const MediaImage &im, int sy, int sh) {
-        // fit into logical 853x480 keeping aspect there, then squeeze x*0.75 to the panel
-        long a = (long)im.w * 1000 / sh;                            // aspect in logical space
+    // Blit a source sub-rect (sx,sy,sw,sh) fitted into logical 853x480 (aspect of the sub-rect),
+    // then squeezed x*0.75 to the panel. The zoom view passes a window; the fit view the full width.
+    void drawPreviewRect(Canvas &c, const MediaImage &im, int sx, int sy, int sw, int sh) {
+        long a = (long)sw * 1000 / sh;                              // aspect in logical space
         int lw, lh;
         if (a >= 853L * 1000 / 480) { lw = 853; lh = (int)(853L * 1000 / a); } else { lh = 480; lw = (int)(480L * a / 1000); }
         int dw = LX(lw), dx = (PANEL_W - dw) / 2, dy = (PANEL_H - lh) / 2;
-        blit(c, dx, dy, dw, lh, im, 0, sy, im.w, sh);
+        blit(c, dx, dy, dw, lh, im, sx, sy, sw, sh);
     }
+    void drawPreview(Canvas &c, const MediaImage &im, int sy, int sh) { drawPreviewRect(c, im, 0, sy, im.w, sh); }
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {
         char extra[24] = ""; if (e.raw) snprintf(extra, sizeof extra, "   RAW"); 
@@ -382,7 +464,8 @@ private:
             g.text(c, GF_UI_20, 10, 25, line, kWhite, true);
         }
         const char *h = "좌우 이동   위 인덱스   OK 정보   T 확대   삭제   재생 나가기";
-        if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
+        if (zoomLvl_ > 0) h = "방향 이동   T 확대   W 축소   OK 원래대로   재생 나가기";
+        else if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
         else if (ok && e.movie) h = "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기";
         else if (ok && e.panorama) h = "OK 스크롤   좌우 이동   위 인덱스   삭제   재생 나가기";
         g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, true);
