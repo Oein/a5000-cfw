@@ -2493,7 +2493,7 @@ static void sdgate_commit(void)
  * Load-time checks (all must pass, or the module refuses to load and the camera stays stock):
  * cxd90014_pm_prepare and cxd90014_pm_setup are the expected code, both address the same
  * parameter block, its pm.sus_error and pm.resume PAs are set and lie in one page of lowmem,
- * and the pm.resume word holds the PA of cxd90014_cpu_resume (what pm_setup wrote at init).
+ * and the pm.resume word holds an entry of the stock cpu_resume stub chain.
  * The checks live in a5k_nohot.h, shared with the one-shot device check module a5k_nohotprobe.c
  * (docs/RE/boot/0026), so the probe and the guard arm the word under identical conditions. */
 struct a5k_syscore_ops {                       /* include/linux/syscore_ops.h (3.0): list_head + 3 hooks */
@@ -2504,7 +2504,7 @@ struct a5k_syscore_ops {                       /* include/linux/syscore_ops.h (3
 };
 static struct a5k_syscore_ops g_nohot_ops;
 static volatile u32 *g_nohot_word;             /* lowmem VA of pm.sus_error (VA = PA - 0x40000000, as the kernel) */
-static u32 g_nohot_pa, g_nohot_set;
+static u32 g_nohot_pa, g_nohot_set, g_nohot_vec, g_nohot_kind;   /* vec / kind: logged at arming (docs/RE/boot/0032) */
 static void (*ks_register_syscore_ops)(struct a5k_syscore_ops *ops);
 int nohot_suspend(void);
 int nohot_suspend(void)
@@ -2538,6 +2538,8 @@ static int nohot_prepare(void)
         return -22;
     }
     g_nohot_word = id.word;
+    g_nohot_vec = id.res_word;
+    g_nohot_kind = *(volatile u32 *)(id.resume - 0x2c);   /* cxd90014_ssboot_stat: the word before the checked chain */
     g_nohot_ops.suspend = nohot_suspend;
     g_nohot_ops.resume = nohot_resume;
     g_nohot_ops.shutdown = nohot_shutdown;
@@ -2549,8 +2551,9 @@ static void nohot_commit(void)
     ks_register_syscore_ops(&g_nohot_ops);
     printk("a5k_nandguard: NOHOT armed: pm.sus_error @PA %08x (now %u) := 1 at the end of every power-off "
            "(syscore, after the UDIF suspend: settings save + SDGATE). The power-off ENDS this session: the "
-           "next power-on is stock (no HOT resume); run the launcher again (docs/RE/boot/0025)\n",
-           g_nohot_pa, *g_nohot_word);
+           "next power-on is stock (no HOT resume); run the launcher again (docs/RE/boot/0025); "
+           "res_vec %08x ssboot_stat %u\n",
+           g_nohot_pa, *g_nohot_word, g_nohot_vec, g_nohot_kind);
 }
 #endif /* A5K_GUARD_SDSTORE */
 

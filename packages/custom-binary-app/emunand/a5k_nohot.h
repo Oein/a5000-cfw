@@ -17,9 +17,8 @@
  *     names the same block;
  *   - the block's pm.sus_error and pm.resume PAs are set, word aligned, in one 4 KiB page of
  *     lowmem (0x80000000..0x8c800000);
- *   - the pm.resume word holds a cpu_resume stub-chain vector (cpu_resume-0x28 .. cpu_resume; the
- *     live resume vector set by cxd_create_warmbootimage, all of which reach cxd90014_cpu_resume),
- *     so the page really is the live hand-off page (see nohot_resume_vec_ok; docs/RE/boot/0032).
+ *   - the pm.resume word holds an entry of the stock cpu_resume stub chain, and that chain is stock
+ *     word for word, so the page really is the live hand-off page (nohot_resume_vec_ok; boot/0032).
  * Result mask bits: 1 resolve, 2 pm_prepare code, 4 pm_setup code, 8 block address,
  * 16 PA values, 32 pm.resume content (id->res_word carries the value read). */
 
@@ -40,34 +39,31 @@ static int nohot_bl_to(const u32 *at, ulong to)  /* ARM "bl" at *at branches to 
     return (ulong)at + 8 + off == to;
 }
 
-/* The pm.resume word holds the LIVE resume vector, which cxd90014 sets (cxd_create_warmbootimage,
- * driven by cxd90014_ssboot_stat) to one of the cpu_resume stub-chain entries, not always plain
- * cxd90014_cpu_resume: profile(ssboot_stat 0)/optimize(1)/ssboot_pre(2)/ssboot(4) each
- * "mov r1,#k; b cpu_resume_common", and common "sub r0,pc,#0x2c; str r1" then falls through to
- * cxd90014_cpu_resume. All six converge on cxd90014_cpu_resume. pm_setup writes plain cpu_resume
- * at init, but the first warm-boot image (power save) rewrites it to the mode's variant -- so on a
- * running camera this word is typically the profile entry (cpu_resume - 0x28), NOT cpu_resume.
- * Accept any entry of the chain [cpu_resume-0x28 .. cpu_resume], 8-byte stride, and byte-verify the
- * stub instruction so the word still anchors the hand-off page identity (docs/RE/boot/0032). */
+/* The pm.resume word holds the live resume vector: PA(cxd90014_cpu_resume) after a COLD boot (written by
+ * cxd90014_pm_setup, the only kernel code that stores to the word), or another entry of the kernel's
+ * resume stub chain. On the first camera it was not plain cpu_resume (docs/RE/boot/0032). The factory
+ * snapshot header names cpu_resume_ssboot (0x800523bc), so the bootloader most likely stores that on an
+ * SS boot [inferred: the bootloader is not dumped, and the value was not logged].
+ *
+ * Accepted: the five entries that name a resume kind, and only if the WHOLE chain is the stock one, each
+ * stub's branch included. An entry whose first instruction looks right but which branches somewhere else
+ * is a foreign kernel and is refused. cpu_resume_common is refused too: it is the inside of the chain
+ * (it stores whatever r1 holds) and no firmware code or header uses it as a vector. */
 static int nohot_resume_vec_ok(u32 rv, ulong cpu_resume_va)
 {
-    ulong cr = (ulong)cpu_resume_va + 0x40000000u;   /* PA of cxd90014_cpu_resume */
-    ulong d, va; u32 insn, want;
-    if ((ulong)rv < 0x40000000u || (rv & 3) || (ulong)rv > cr) return 0;
-    d = cr - (ulong)rv;
-    if ((d & 7) || d > 40) return 0;                 /* chain: cpu_resume-0x28 .. cpu_resume */
-    va = (ulong)rv - 0x40000000u;                    /* kernel VA of the stub */
-    insn = *(volatile u32 *)va;
-    switch (d) {
-    case 0:  want = 0xe321f0d3u; break;              /* cxd90014_cpu_resume:    msr cpsr_c,#0xd3 */
-    case 8:  want = 0xe24f002cu; break;              /* cpu_resume_common:      sub r0,pc,#0x2c */
-    case 16: want = 0xe3a01004u; break;              /* cpu_resume_ssboot:      mov r1,#4 */
-    case 24: want = 0xe3a01003u; break;              /* cpu_resume_ssboot_pre:  mov r1,#3 */
-    case 32: want = 0xe3a01002u; break;              /* cpu_resume_optimize:    mov r1,#2 */
-    case 40: want = 0xe3a01001u; break;              /* cpu_resume_profile:     mov r1,#1 */
-    default: return 0;
-    }
-    return insn == want;
+    static const u32 CHAIN[11] = {
+        0xe3a01001u, 0xea000005u,                    /* -0x28 cpu_resume_profile:    mov r1,#1; b common */
+        0xe3a01002u, 0xea000003u,                    /* -0x20 cpu_resume_optimize:   mov r1,#2; b common */
+        0xe3a01003u, 0xea000001u,                    /* -0x18 cpu_resume_ssboot_pre: mov r1,#3; b common */
+        0xe3a01004u, 0xeaffffffu,                    /* -0x10 cpu_resume_ssboot:     mov r1,#4; b common */
+        0xe24f002cu, 0xe5801000u,                    /* -0x08 cpu_resume_common:     sub r0,pc,#0x2c; str r1,[r0] */
+        0xe321f0d3u };                               /*  0    cxd90014_cpu_resume:   msr cpsr_c,#0xd3 */
+    u32 cr = (u32)cpu_resume_va + 0x40000000u;       /* PA of cxd90014_cpu_resume */
+    const u32 *at = (const u32 *)(cpu_resume_va - 0x28);
+    u32 d = cr - rv, i;                              /* rv above cr wraps to a large d */
+    if (d > 0x28 || (d & 7) || d == 8) return 0;
+    for (i = 0; i < 11; i++) if (*(const volatile u32 *)&at[i] != CHAIN[i]) return 0;
+    return 1;
 }
 
 /* 0 = every check passed (id->word valid); else the mask above (id->word = 0) */

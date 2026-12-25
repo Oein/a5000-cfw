@@ -63,7 +63,8 @@ int init_module(void)
     }
     old = *id.word;
 #if defined(A5K_NOHOT_PEEK)
-    printk("a5k_nohotprobe: RESULT PEEK: pm.sus_error @PA %08x = %u (read only, nothing written)\n", id.pa, old);
+    printk("a5k_nohotprobe: RESULT PEEK: pm.sus_error @PA %08x = %u, pm.resume = %08x (read only, nothing written)\n",
+           id.pa, old, id.res_word);
 #else
     if (old > 1u) {
         printk("a5k_nohotprobe: RESULT REFUSED (%s): pm.sus_error @PA %08x holds %#x, not 0/1 -- nothing written, "
