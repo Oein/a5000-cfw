@@ -26,6 +26,10 @@ fi
 mount_setting() {
     busybox mount -t vfat -o rw,sync,dirsync,noatime /dev/nflasha2 /setting
 }
+# Used only while no guard is proven: physical NAND /setting comes back read-only.
+restore_setting_ro() {
+    busybox mount -t vfat -o ro,noatime /dev/nflasha2 /setting
+}
 guard_state() {
     opn= base= nonce= watch=
     line=$(busybox cat /proc/a5k_emunand)
@@ -134,7 +138,7 @@ if [ -n "$ui_digest" ]; then
     test "$1" = "$ui_digest"
     busybox sync
     busybox umount /setting
-    trap 'busybox umount /android/enrollment-card; mount_setting' EXIT
+    trap 'busybox umount /android/enrollment-card; restore_setting_ro' EXIT
     ./a5kstore fput "$overlay" 4096 /dev/nflasha2 13631488
     busybox sync
     echo 3 > /proc/sys/vm/drop_caches
@@ -149,7 +153,7 @@ else
     busybox umount /setting
 fi
 if ! busybox insmod /android/a5k/emunand.ko; then
-    mount_setting
+    restore_setting_ro
     exit 1
 fi
 for marker in 'SDSTORE ready' 'LOVL on' 'NOHOT armed' 'SHADOW active, 18 leaves hooked'; do
