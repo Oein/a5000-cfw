@@ -24,6 +24,8 @@ const FuncRow kFunc[SF_COUNT] = {
     { "disp",         "\xed\x99\x94\xeb\xa9\xb4 \xed\x91\x9c\xec\x8b\x9c(DISP)" }, // 화면 표시(DISP)
     { "ae-lock",      "AE \xec\x9e\xa0\xea\xb8\x88" },                       // AE 잠금
     { "stock-fn",     "Fn" },                                             // Preserve saved bindings.
+    { "iso-picker",   "ISO 선택" },
+    { "exposure-control", "노출 보정 / 수동 노출 축" },
 };
 
 struct KeyRow { const char *token; const char *label; };
@@ -57,15 +59,10 @@ ShootKey shootKeyFromToken(const char *s, bool *ok) {
 void defaultsInto(ShootKeymap *km) {
     if (!km) return;
     km->overrideMask = 0;
-    // The shipped scheme: UP = custom Fn panel, DOWN = exposure target, LEFT = drive picker,
-    // RIGHT = ISO/EV, CENTER = mode picker, C1 = DISP. (Every exposure target stays reachable:
-    // DOWN cycles shutter<->aperture, RIGHT toggles ISO<->EV; pickers/menu/playback unchanged.)
-    // UP opens the Fn panel directly; the quick bar stays available if rebound
-    // via the SD keymap.cfg (up=quick-bar).
     km->f[SK_UP]     = SF_STOCK_FN;
-    km->f[SK_DOWN]   = SF_EXPO_TARGET;
+    km->f[SK_DOWN]   = SF_EXPOSURE_CONTROL;
     km->f[SK_LEFT]   = SF_DRIVE_PICKER;
-    km->f[SK_RIGHT]  = SF_ISO_EV;
+    km->f[SK_RIGHT]  = SF_ISO_PICKER;
     km->f[SK_CENTER] = SF_MODE_PICKER;
     km->f[SK_C1]     = SF_DISP;
 }

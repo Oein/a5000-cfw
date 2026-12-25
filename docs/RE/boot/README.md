@@ -4,7 +4,7 @@ The [launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>
 
 The [replacement lever OFF controls](<0033. im-elf-free-entry-without-flash-write.md#13-follow-up-lever-off-controls>) add clean FAT32 and HOT exFAT observations. The intermittent stop-response failure remains open.
 
-The [im.elf-free function acceptance](<0034. im-elf-free-function-acceptance.md>) records the current 122-row QEMU matrix, including verified recording and open power cases.
+The [im.elf-free function acceptance](<0034. im-elf-free-function-acceptance.md>) records the 122-row QEMU snapshot, including verified recording and open power cases. The [quick-key follow-up](<0034. im-elf-free-function-acceptance.md#2026-12-25--quick-keys-and-custom-fn-n04>) covers the direct pickers, all twelve Fn entries, and the sampled exit to shooting.
 
 The [stock HOT physical-row trace](<0025. emunand-no-hot-resume-after-guarded-session.md#92-physical-read-rows-before-the-final-sd-disk>)
 maps the ordinary and compressed NAND reads before final SD disk registration.

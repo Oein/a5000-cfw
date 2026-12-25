@@ -1,8 +1,8 @@
 // M1 shooting OSD: mode / drive / focus icons, shots-remaining + battery, and the
 // SS / F / EV / ISO row, laid out like Track A's ShootingOsd (853-wide logical layout
 // squeezed X0.75 -> 640 physical; icons and the baked fonts are already physical).
-// The control wheel changes the "active" value (yellow) exactly like Track A's
-// ShootingControls: UP swaps shutter/aperture, RIGHT cycles ISO/EV, 6 s timeout.
+// The wheel changes the highlighted value. The four-way keys open custom pickers,
+// with DOWN selecting shutter/aperture in manual exposure.
 // Also: REC / movie time, self-timer countdown, zoom + MF-distance bars, AE-lock tag,
 // focus frame (white busy / green ok / orange fail), shutter blackout flash, DISP toggle.
 // Consumes only abstract actions (platform keymap decides which button is which).
@@ -123,11 +123,21 @@ void fmtEv(int ev, char *out, int n) {      // 1/3 EV steps
 // (CameraModel::setSetting -> SDCom), so RAM-only and brick-safe.
 // The last cell opens the full in-UI Fn panel.
 const int QB_FN = -1;
-const char *const kFnKeys[] = {
-    "shoot-mode", "drive", "flash-mode", "flash-comp", "focus-mode", "focus-area",
-    "exposure-comp", "iso", "metering", "white-balance", "dro-hdr", "creative-style"
+const struct FnCell { const char *key, *label, *fallback; } kFnCells[] = {
+    { "shoot-mode",    "촬영 모드", "Mode" },
+    { "drive",         "드라이브", "Drive" },
+    { "flash-mode",    "플래시",   "Flash" },
+    { "flash-comp",    "플래시 EV", "Flash EV" },
+    { "focus-mode",    "초점 모드", "Focus" },
+    { "focus-area",    "초점 영역", "AF Area" },
+    { "exposure-comp", "노출 보정", "EV" },
+    { "iso",           "ISO",      "ISO" },
+    { "metering",      "측광",     "Metering" },
+    { "white-balance", "WB",       "WB" },
+    { "dro-hdr",       "DRO/HDR",  "DRO/HDR" },
+    { "creative-style","스타일",   "Style" },
 };
-enum { FN_COLS = 3, FN_COUNT = sizeof kFnKeys / sizeof kFnKeys[0] };
+enum { FN_COLS = 6, FN_COUNT = sizeof kFnCells / sizeof kFnCells[0] };
 
 struct QbSlot { int id; const char *name; };
 const QbSlot kQbSlots[] = {
@@ -278,12 +288,13 @@ public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
-                       qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnOption_(-1), fnError_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
+                       qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1),
+                       fnError_(false), fnStamp_(-1), fnValues_(), fnAvail_(), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0) {}
     const char *title() const { return "SHOOTING"; }
     Context context() const { return CTX_SHOOTING; }
     bool acceptsNativeShootingKeys() const {
-        return modal_ == MOD_NONE && !qbOpen_ && !fnOpen_;
+        return modal_ == MOD_NONE && !qbOpen_ && !fnOpen_ && fnItem_ < 0;
     }
 
     Axis mainAxis(const CameraState &s) const {
@@ -307,7 +318,7 @@ public:
     void onAction(Action a, int value, App &app) {
         if (a == ACT_RETURN_TO_SHOOTING) {
             fnOpen_ = qbOpen_ = false;
-            fnOption_ = -1;
+            closeFnPicker();
             modal_ = MOD_NONE;
             gridFromMenu_ = false;
             return;
@@ -317,13 +328,18 @@ public:
         takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         if (a == ACT_SHUTTER_HALF) {
-            if (value && fnOpen_) { fnOpen_ = false; fnOption_ = -1; modal_ = MOD_NONE; }
+            if (value && (fnOpen_ || fnItem_ >= 0)) {
+                fnOpen_ = false;
+                closeFnPicker();
+                modal_ = MOD_NONE;
+            }
             m.halfShutter(value != 0);
             return;
         }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
         if (value == 0) return;                      // act on key down / repeat only
         if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
+        if (fnItem_ >= 0) { fnPickerAction(a, m); return; }
         if (fnOpen_) { fnAction(a, m); return; }
         if (qbOpen_) { quickBarAction(a, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
@@ -350,9 +366,7 @@ public:
                 m.step(ax, a == ACT_DIAL_SUB_CW ? +1 : -1);
                 break;
             }
-            // 4-way + CENTER route THROUGH the user-assignable Custom Key table (keymap_shoot):
-            // key -> ShootFunc -> action. Defaults reproduce the scheme (UP = quick bar,
-            // DOWN = exposure target, LEFT = drive picker, RIGHT = ISO/EV, CENTER = mode picker).
+            // The four-way keys and CENTER use the assignable shooting keymap.
             case ACT_NAV_UP:    dispatchKey(SK_UP, now, app, m); break;
             case ACT_NAV_DOWN:  dispatchKey(SK_DOWN, now, app, m); break;
             case ACT_NAV_LEFT:  dispatchKey(SK_LEFT, now, app, m); break;
@@ -394,6 +408,15 @@ public:
             case SF_EXPO_TARGET:  lastUse_ = now; target_ = (target_ == T_MAIN) ? T_ALT : T_MAIN; break;
             case SF_ISO_EV:       lastUse_ = now; target_ = (target_ == T_ISO)  ? T_EV  : T_ISO;  break;
             case SF_ISO:          lastUse_ = now; target_ = T_ISO;  break;
+            case SF_ISO_PICKER:   openFnPicker(m, menuItemIndex("iso")); break;
+            case SF_EXPOSURE_CONTROL: {
+                const int mode = currentPick(m.state());
+                if (mode == 19 || mode == MODE_PICK_MOVIE_M) {
+                    lastUse_ = now;
+                    target_ = target_ == T_ALT ? T_MAIN : T_ALT;
+                } else openFnPicker(m, menuItemIndex("exposure-comp"));
+                break;
+            }
             case SF_SHUTTER:      lastUse_ = now; target_ = T_MAIN; break;
             case SF_MODE_PICKER:  openModal(MOD_MODE, m);  break;
             case SF_DRIVE_PICKER: openModal(MOD_DRIVE, m); break;
@@ -421,6 +444,7 @@ public:
         if (!app.takeModeGrid()) return;
         qbOpen_ = false;
         fnOpen_ = false;
+        closeFnPicker();
         openModal(MOD_MODE, app.model());
         gridFromMenu_ = true;
     }
@@ -478,8 +502,12 @@ public:
                     if (fnOpen_) fnError_ = true;
                     else stockItem(m, "shoot-mode");
                 }
+                fnStamp_ = -1;
                 modal_ = MOD_NONE; break;
             }
+            case ACT_FN:
+                if (fnOpen_) { fnOpen_ = false; modal_ = MOD_NONE; }
+                break;
             case ACT_MENU: case ACT_BACK:
                 modal_ = MOD_NONE;
                 if (gridFromMenu_) app.pushScreen(createMenuScreen(true));
@@ -490,11 +518,11 @@ public:
 
     // Run the stock menu item behind one of our menu rows (its own screen; the platform hands the panel
     // and keys to the stock camera and takes them back when that screen closes).
-    static void stockItem(CameraModel &m, const char *key) {
+    static bool stockItem(CameraModel &m, const char *key) {
         int mi = menuItemIndex(key);
-        if (mi < 0 || kMenuItems[mi].group < 0) return;
+        if (mi < 0 || kMenuItems[mi].group < 0) return false;
         char g[8]; snprintf(g, sizeof g, "%d", kMenuItems[mi].group);
-        m.systemAction(SYS_STOCK_ITEM, g);
+        return m.systemAction(SYS_STOCK_ITEM, g) == SA_DONE;
     }
 
     // DrivePicker: LEFT/RIGHT switch column (right blocked while bracket), UP/DOWN/dial move in the active
@@ -549,62 +577,135 @@ public:
 
     void openFn() {
         qbOpen_ = false;
+        closeFnPicker();
         fnOpen_ = true;
-        fnOption_ = -1;
+        fnStamp_ = -1;
+    }
+
+    void closeFnPicker() {
+        fnItem_ = fnOption_ = -1;
         fnError_ = false;
     }
 
     static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
 
-    void fnAction(Action a, CameraModel &m) {
+    static int fnOptionCount(const MenuItem &row) {
+        if (row.group == 25) return 1; // Style and its per-style axes share the native editor.
+        return row.nOpts + (row.group == 23 || row.group == 187 ? 1 : 0);
+    }
+
+    static bool fnNeedsDetails(const MenuItem &row, int option) {
+        if (row.group == 25 || option == row.nOpts) return true;
+        const int value = row.opts[option].eng;
+        return (row.group == 23 && value >= 11) || (row.group == 187 && value >= 3 && value <= 5);
+    }
+
+    static int fnOptionAvail(CameraModel &m, int item, int option) {
+        const MenuItem &row = kMenuItems[item];
+        if (row.group == 25 || option == row.nOpts) return AV_OK;
+        return m.itemAvail(item, option);
+    }
+
+    static int nextFnOption(CameraModel &m, int item, int previous, int step, bool inlineChange) {
+        const MenuItem &row = kMenuItems[item];
+        const int count = fnOptionCount(row);
+        int option = previous;
+        for (int i = 0; i < count; ++i) {
+            option = (option + step + count) % count;
+            const int avail = fnOptionAvail(m, item, option);
+            if (avail == AV_HIDDEN || (inlineChange && (fnDisabled(avail) || fnNeedsDetails(row, option)))) continue;
+            return option;
+        }
+        return -1;
+    }
+
+    void openFnPicker(CameraModel &m, int item) {
+        if (item < 0) return;
+        fnItem_ = item;
+        fnError_ = fnDisabled(m.itemAvail(item, -1));
+        fnOption_ = -1;
+        if (fnError_) return;
+        const MenuItem &row = kMenuItems[item];
+        const int current = row.group == 25 ? 0 : m.readOption(item);
+        if (current >= 0 && current < fnOptionCount(row) && fnOptionAvail(m, item, current) != AV_HIDDEN)
+            fnOption_ = current;
+        else fnOption_ = nextFnOption(m, item, -1, 1, false);
+        fnError_ = fnOption_ < 0;
+    }
+
+    void fnPickerAction(Action a, CameraModel &m) {
         if (a == ACT_MENU || a == ACT_BACK || a == ACT_FN) {
-            if (fnOption_ >= 0 && a != ACT_FN) fnOption_ = -1;
-            else fnOpen_ = false;
-            fnError_ = false;
+            closeFnPicker();
+            if (a == ACT_FN) fnOpen_ = false;
             return;
         }
-        int item = menuItemIndex(kFnKeys[fnSel_]);
-        const MenuItem &row = kMenuItems[item];
-        int step = 0;
-        switch (a) {
-            case ACT_NAV_RIGHT: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW: step = 1; break;
-            case ACT_NAV_LEFT: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: step = -1; break;
-            case ACT_NAV_DOWN: step = fnOption_ >= 0 ? 1 : FN_COLS; break;
-            case ACT_NAV_UP: step = fnOption_ >= 0 ? -1 : -FN_COLS; break;
-            default: break;
-        }
-        if (step) {
-            fnError_ = false;
-            if (fnOption_ < 0) fnSel_ = (fnSel_ + step + FN_COUNT) % FN_COUNT;
-            else {
-                const int count = fnOptionCount(row);
-                fnOption_ = (fnOption_ + step + count) % count;
+        if (fnOption_ < 0) return;
+        const MenuItem &row = kMenuItems[fnItem_];
+        if (a == ACT_CONFIRM) {
+            fnError_ = fnDisabled(m.itemAvail(fnItem_, -1)) || fnDisabled(fnOptionAvail(m, fnItem_, fnOption_));
+            if (fnError_) return;
+            if (fnNeedsDetails(row, fnOption_)) {
+                if (stockItem(m, row.key)) {
+                    fnOpen_ = false;
+                    closeFnPicker();
+                } else fnError_ = true;
+                return;
+            }
+            fnError_ = m.applySetting(fnItem_, fnOption_) != APPLY_OK;
+            if (!fnError_) {
+                fnStamp_ = -1;
+                closeFnPicker();
             }
             return;
         }
-        if (a != ACT_CONFIRM) return;
-        fnError_ = fnDisabled(m.itemAvail(item, -1));
-        if (fnError_) return;
-        if (fnOption_ < 0) {
-            if (fnSel_ == 0) { openModal(MOD_MODE, m); return; }
-            int live = m.readOption(item);
-            fnOption_ = live >= 0 && live < fnOptionCount(row) ? live : 0;
-            return;
+        int step = 0;
+        switch (a) {
+            case ACT_NAV_DOWN: case ACT_NAV_RIGHT: case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW: step = 1; break;
+            case ACT_NAV_UP: case ACT_NAV_LEFT: case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: step = -1; break;
+            default: return;
         }
-        if (row.group == 25 || fnOption_ == row.nOpts || (row.group == 23 && row.opts[fnOption_].eng >= 11) ||
-            (row.group == 187 && row.opts[fnOption_].eng >= 3 && row.opts[fnOption_].eng <= 5)) {
-            fnOption_ = -1;
-            fnOpen_ = false;
-            stockItem(m, row.key);
-            return;
-        }
-        fnError_ = m.applySetting(item, fnOption_) != APPLY_OK;
-        if (!fnError_) fnOption_ = -1;
+        int option = nextFnOption(m, fnItem_, fnOption_, step, false);
+        if (option >= 0) fnOption_ = option;
+        fnError_ = false;
     }
 
-    static int fnOptionCount(const MenuItem &row) {
-        if (row.group == 25) return 1;   // Creative Style adjustments use the existing detail screen.
-        return row.nOpts + (row.group == 23 || row.group == 187 ? 1 : 0);
+    void fnAdjust(CameraModel &m, int item, int step) {
+        fnError_ = item < 0 || fnDisabled(m.itemAvail(item, -1));
+        if (fnError_) return;
+        if (fnSel_ == 0) {
+            const int selection = indexOf(kModeOrder, kModeOrderN, currentPick(m.state()));
+            if (!m.state().capturing)
+                fnError_ = !m.setSetting(SET_EXPOSURE_MODE, kModeOrder[(selection + step + kModeOrderN) % kModeOrderN]);
+        } else if (kMenuItems[item].group == 25) {
+            openFnPicker(m, item);
+        } else {
+            const int current = m.readOption(item);
+            // Start at the end when stepping backwards from an unknown value.
+            const int next = nextFnOption(m, item, current < 0 && step < 0 ? 0 : current, step, true);
+            if (next >= 0 && next != current) fnError_ = m.applySetting(item, next) != APPLY_OK;
+        }
+        fnStamp_ = -1;
+    }
+
+    void fnAction(Action a, CameraModel &m) {
+        const int item = menuItemIndex(kFnCells[fnSel_].key);
+        fnError_ = false;
+        switch (a) {
+            case ACT_MENU: case ACT_BACK: case ACT_FN: fnOpen_ = false; break;
+            case ACT_NAV_RIGHT: fnSel_ = (fnSel_ + 1) % FN_COUNT; break;
+            case ACT_NAV_LEFT: fnSel_ = (fnSel_ + FN_COUNT - 1) % FN_COUNT; break;
+            case ACT_NAV_DOWN: case ACT_NAV_UP: fnSel_ = (fnSel_ + FN_COLS) % FN_COUNT; break;
+            case ACT_DIAL_MAIN_CW: case ACT_DIAL_SUB_CW: fnAdjust(m, item, 1); break;
+            case ACT_DIAL_MAIN_CCW: case ACT_DIAL_SUB_CCW: fnAdjust(m, item, -1); break;
+            case ACT_CONFIRM:
+                if (item < 0) fnError_ = true;
+                else if (fnSel_ == 0) {
+                    fnError_ = fnDisabled(m.itemAvail(item, -1));
+                    if (!fnError_) openModal(MOD_MODE, m);
+                } else openFnPicker(m, item);
+                break;
+            default: break;
+        }
     }
 
     static const char *fnOptionLabel(const MenuItem &row, int index) {
@@ -635,37 +736,270 @@ public:
         return row.opts[index].label;
     }
 
-    void drawFn(Canvas &c, const Gfx &g) {
-        const Color panel = rgb(22, 24, 28), cell = rgb(38, 41, 48);
-        const Color accent = rgb(255, 188, 74);
-        const int x = 16, width = PANEL_W - 2 * x, y = 130, height = 312;
-        c.fillRect(x, y, width, height, panel);
-        g.text(c, GF_UI_26, x + 14, y + 33, "Fn  빠른 설정", kWhite);
-        if (fnOption_ < 0) {
-            const int cw = (width - 32) / FN_COLS;
-            for (int i = 0; i < FN_COUNT; i++) {
-                int cx = x + 14 + (i % FN_COLS) * cw, cy = y + 48 + (i / FN_COLS) * 55;
-                c.fillRect(cx, cy, cw - 4, 49, cell);
-                if (i == fnSel_) c.rectOutline(cx, cy, cw - 4, 49, accent);
-                const MenuItem &entry = kMenuItems[menuItemIndex(kFnKeys[i])];
-                g.text(c, GF_UI_19, cx + 9, cy + 31, entry.label, i == fnSel_ ? accent : kWhite);
+    template <size_t N>
+    static const char *fnFallbackAt(const char *const (&labels)[N], int option) {
+        return option >= 0 && static_cast<size_t>(option) < N ? labels[option] : "-";
+    }
+
+    static const char *fnEnglishValue(const MenuItem &row, int option) {
+        const int raw = row.opts[option].eng;
+        switch (row.group) {
+            case 7: {
+                static const char *const values[] = {
+                    "Single", "Continuous", "Speed priority", "Self-timer 10 s", "Self-timer 2 s",
+                    "Timer 3 shots", "Timer 5 shots", "Cont. bracket 0.3 EV", "Cont. bracket 0.7 EV",
+                    "Cont. bracket 1 EV", "Cont. bracket 2 EV", "Cont. bracket 3 EV",
+                    "Single bracket 0.3 EV", "Single bracket 0.7 EV", "Single bracket 1 EV",
+                    "Single bracket 2 EV", "Single bracket 3 EV", "WB bracket Lo", "WB bracket Hi",
+                    "DRO bracket Lo", "DRO bracket Hi"
+                };
+                return fnFallbackAt(values, option);
             }
+            case 8: {
+                static const char *const values[] = { "Off", "Auto", "Fill", "Slow sync", "Rear sync" };
+                return fnFallbackAt(values, option);
+            }
+            case 13: {
+                static const char *const values[] = { "AF-S", "AF-C", "DMF", "MF" };
+                return fnFallbackAt(values, option);
+            }
+            case 21: return raw == 34 ? "Multi Frame NR" : row.opts[option].label;
+            case 22: {
+                static const char *const values[] = { "Multi", "Center", "Spot" };
+                return fnFallbackAt(values, option);
+            }
+            case 23: {
+                static const char *const values[] = {
+                    "Auto", "Daylight", "Shade", "Cloudy", "Incandescent", "Warm white",
+                    "Cool white", "Day white", "Fluor. daylight", "Flash", "Underwater",
+                    "Color temp/filter", "Custom"
+                };
+                return fnFallbackAt(values, option);
+            }
+            case 25: {
+                static const char *const values[] = { "Standard", "Vivid", "Portrait", "Landscape", "Sunset", "B/W", "Sepia" };
+                return fnFallbackAt(values, option);
+            }
+            case 187: {
+                static const char *const values[] = { "Wide", "Zone", "Center", "Flexible S", "Flexible M", "Flexible L" };
+                return fnFallbackAt(values, option);
+            }
+            default: return row.opts[option].label;
+        }
+    }
+
+    static void fnValueText(const MenuItem &row, int option, bool fonts, bool compact, char *value, int size) {
+        if (option < 0 || option >= row.nOpts) {
+            snprintf(value, size, "-");
+            return;
+        }
+        const int raw = row.opts[option].eng;
+        if (row.group == 24 && (compact || !fonts)) {
+            if (raw == 0) snprintf(value, size, "%s", fonts ? "끔" : "Off");
+            else if (raw == 1 || raw == 7) snprintf(value, size, "%s Auto", raw == 1 ? "DRO" : "HDR");
+            else if (raw < 7) snprintf(value, size, "DRO Lv%d", raw - 1);
+            else snprintf(value, size, "HDR %d EV", raw - 7);
+        } else if (row.group == 8 && compact && fonts) {
+            static const char *const values[] = { "끔", "자동", "필", "저속", "후막" };
+            snprintf(value, size, "%s", fnFallbackAt(values, option));
+        } else if (row.group == 13 && compact) {
+            snprintf(value, size, "%s", fnEnglishValue(row, option));
+        } else if (row.group == 25) {
+            snprintf(value, size, "%s", fonts ? row.opts[option].label : fnEnglishValue(row, option));
+        } else if (row.group == 7 && compact && raw >= 0 && raw <= 4) {
+            const char *label = raw == 0 ? (fonts ? "단일" : "Single") :
+                                raw == 1 ? (fonts ? "연속" : "Cont.") : (fonts ? "속도우선" : "Speed");
+            snprintf(value, size, "%s", label);
         } else {
-            const MenuItem &row = kMenuItems[menuItemIndex(kFnKeys[fnSel_])];
-            g.text(c, GF_UI_20, x + 14, y + 65, row.label, accent);
-            int count = fnOptionCount(row);
-            int first = fnOption_ > 2 ? fnOption_ - 2 : 0;
-            if (count > 5 && first + 5 > count) first = count - 5;
-            for (int i = first; i < count && i < first + 5; i++) {
-                int cy = y + 78 + (i - first) * 37;
-                c.fillRect(x + 14, cy, width - 28, 34, cell);
-                if (i == fnOption_) c.rectOutline(x + 14, cy, width - 28, 34, accent);
-                g.text(c, GF_UI_19, x + 24, cy + 23, fnOptionLabel(row, i), i == fnOption_ ? accent : kWhite);
+            snprintf(value, size, "%s", fonts ? fnOptionLabel(row, option) : fnEnglishValue(row, option));
+        }
+    }
+
+    static const char *fnModeText(const CameraState &state, bool fonts) {
+        const int mode = currentPick(state);
+        if (const char *letter = modeLetter(mode)) return letter;
+        if (fonts) {
+            if (const char *label = modeLabelKo(mode)) return label;
+        }
+        switch (mode) {
+            case MODE_PICK_MOVIE_P: return "Movie P";
+            case MODE_PICK_MOVIE_A: return "Movie A";
+            case MODE_PICK_MOVIE_S: return "Movie S";
+            case MODE_PICK_MOVIE_M: return "Movie M";
+            case MODE_PICK_PANORAMA: return "Panorama";
+            case 0: return "Auto";
+            case 24: return "Anti blur";
+            case 23: return "Twilight";
+            case 2: return "Portrait";
+            case 3: return "Landscape";
+            case 12: return "Sports";
+            case 31: return "Macro";
+            case 5: return "Night port.";
+            case 4: return "Night";
+            case 9: return "Sunset";
+            default: return "-";
+        }
+    }
+
+    static void fnLiveText(const CameraState &s, const MenuItem &row, int option,
+                           bool fonts, bool compact, char *value, int size) {
+        if (row.group == 193) snprintf(value, size, "%s", fnModeText(s, fonts));
+        else if (row.group == 23 && option >= 0 && option < row.nOpts &&
+                 row.opts[option].eng == 11 && s.whiteBalanceKelvin > 0)
+            snprintf(value, size, "%d K", s.whiteBalanceKelvin);
+        else fnValueText(row, option, fonts, compact, value, size);
+    }
+
+    void readFnValues(CameraModel &m) {
+        if (fnStamp_ == m.state().stampMs) return;
+        fnStamp_ = m.state().stampMs;
+        for (int i = 0; i < FN_COUNT; ++i) {
+            const int item = menuItemIndex(kFnCells[i].key);
+            fnAvail_[i] = item < 0 ? AV_HIDDEN : m.itemAvail(item, -1);
+            fnValues_[i] = i == 0 || item < 0 ? -1 : m.readOption(item);
+        }
+    }
+
+    static int fnIcon(const MenuItem &row, int option, const CameraState &s) {
+        if (row.group == 193) return modeIcon(currentPick(s));
+        if (option < 0 || option >= row.nOpts) return -1;
+        const int raw = row.opts[option].eng;
+        switch (row.group) {
+            case 7:
+                switch (raw) {
+                    case 0: return driveIcon(0, 0);
+                    case 1: return driveIcon(1, 0);
+                    case 4: return driveIcon(3, 0);
+                    case 5: return driveIcon(0, 10);
+                    case 6: return driveIcon(0, 2);
+                    case 13: return driveIcon(2, 0);
+                    default: return -1;
+                }
+            case 13: return raw == 0 ? focusIcon(0, 1) : raw == 2 ? focusIcon(0, 2) : focusIcon(raw == 4 ? 10 : 6, 0);
+            case 20: return ICON_S_16_DD_PARTS_OSD_ICON_EV;
+            case 21: return ICON_S_16_DD_PARTS_OSD_ICON_ISO;
+            default: return -1;
+        }
+    }
+
+    void drawFnGrid(Canvas &c, const Gfx &g, CameraModel &m) {
+        readFnValues(m);
+        const CameraState &s = m.state();
+        const Color panel = rgb(19, 25, 31), tile = rgb(35, 43, 52), selected = rgb(61, 51, 36);
+        const Color accent = rgb(255, 188, 74), dim = rgb(140, 147, 155);
+        const int x = 12, y = 281, width = PANEL_W - 2 * x;
+        const int pad = 8, gap = 3, rowHeight = 56;
+        const int cellWidth = (width - 2 * pad - (FN_COLS - 1) * gap) / FN_COLS;
+        const bool fonts = g.hasFonts();
+        const int captionFont = fonts ? GF_UI_12 : GF_OSD_15;
+        c.fillRect(x, y, width, 188, panel);
+        c.rectOutline(x, y, width, 188, rgb(74, 87, 98));
+        const FnCell &cell = kFnCells[fnSel_];
+        const int entryIndex = menuItemIndex(cell.key);
+        const MenuItem *entry = entryIndex >= 0 ? &kMenuItems[entryIndex] : 0;
+        const char *name = fonts ? (entry ? entry->label : cell.label) : cell.fallback;
+        g.text(c, GF_UI_24, x + pad + 5, y + 29, name, accent, false);
+        char value[80], fitted[80];
+        if (entry) fnLiveText(s, *entry, fnValues_[fnSel_], fonts, false, value, sizeof value);
+        else snprintf(value, sizeof value, "-");
+        if (entry && entry->group == 25 && s.styleContrast >= -3 && s.styleContrast <= 3 &&
+            s.styleSharpness >= -3 && s.styleSharpness <= 3) {
+            const size_t length = strlen(value);
+            const bool saturation = s.styleRaw >= 0 && s.styleRaw <= 12 && s.styleRaw != 6;
+            if (saturation && s.styleSaturation >= -3 && s.styleSaturation <= 3)
+                snprintf(value + length, sizeof value - length, "   %+d / %+d / %+d",
+                         s.styleContrast, s.styleSaturation, s.styleSharpness);
+            else snprintf(value + length, sizeof value - length, "   %+d / - / %+d", s.styleContrast, s.styleSharpness);
+        }
+        const int valueX = x + pad + 20 + g.textWidth(GF_UI_24, name);
+        fitPx(g, GF_UI_19, value, x + width - pad - valueX, fitted, sizeof fitted);
+        g.text(c, GF_UI_19, valueX, y + 28, fitted, fnDisabled(fnAvail_[fnSel_]) ? dim : kWhite, false);
+
+        for (int i = 0; i < FN_COUNT; ++i) {
+            const int cx = x + pad + (i % FN_COLS) * (cellWidth + gap);
+            const int cy = y + 40 + (i / FN_COLS) * (rowHeight + gap);
+            const bool active = i == fnSel_;
+            const bool disabled = fnDisabled(fnAvail_[i]);
+            const int rowIndex = menuItemIndex(kFnCells[i].key);
+            const MenuItem *row = rowIndex >= 0 ? &kMenuItems[rowIndex] : 0;
+            c.fillRect(cx, cy, cellWidth, rowHeight, active ? selected : tile);
+            if (active) c.rectOutline(cx, cy, cellWidth, rowHeight, accent);
+            const char *label = fonts ? kFnCells[i].label : kFnCells[i].fallback;
+            fitPx(g, captionFont, label, cellWidth - 10, fitted, sizeof fitted);
+            g.text(c, captionFont, cx + 5, cy + 17, fitted, disabled ? dim : active ? accent : kWhite, false);
+            if (row) fnLiveText(s, *row, fnValues_[i], fonts, true, value, sizeof value);
+            else snprintf(value, sizeof value, "-");
+
+            int valueOffset = 5;
+            const int icon = row ? fnIcon(*row, fnValues_[i], s) : -1;
+            int iw = 0, ih = 0;
+            if (g.iconSize(icon, &iw, &ih)) {
+                const int iconHeight = 22;
+                const int iconWidth = iw * iconHeight / ih;
+                g.iconScaled(c, icon, cx + valueOffset, cy + 24, iconHeight, ih, 0, 0, disabled ? 112 : 255);
+                if (row->group == 193 || row->group == 13) continue;
+                valueOffset += iconWidth + 4;
+            }
+            fitPx(g, GF_UI_19, value, cellWidth - valueOffset - 5, fitted, sizeof fitted);
+            g.text(c, GF_UI_19, cx + valueOffset, cy + 45, fitted, disabled ? dim : kWhite, false);
+        }
+        const char *hint = fonts ? "방향 이동   휠 변경   OK 설정   MENU 닫기" : "Arrows Move   Wheel Adjust   OK Options   MENU Close";
+        if (fnError_ || fnDisabled(fnAvail_[fnSel_]))
+            hint = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in the current mode";
+        else if (entry && entry->group == 25)
+            hint = fonts ? "방향 이동   OK 세부 설정   MENU 닫기" : "Arrows Move   OK Style Details   MENU Close";
+        g.text(c, GF_UI_19, x + pad + 5, y + 175, hint, fnError_ ? accent : dim, false);
+    }
+
+    void drawFnPicker(Canvas &c, const Gfx &g, CameraModel &m) {
+        const MenuItem &row = kMenuItems[fnItem_];
+        const Color panel = rgb(19, 25, 31), tile = rgb(35, 43, 52), accent = rgb(255, 188, 74);
+        const Color dim = rgb(140, 147, 155);
+        const int visible = 5;
+        const int rows = fnOption_ < 0 ? 0 : std::min(visible, fnOptionCount(row));
+        const int height = 87 + rows * 37;
+        const int x = 107, y = 440 - height, width = PANEL_W - 2 * x;
+        const bool fonts = g.hasFonts();
+        const char *title = row.label;
+        if (!fonts) {
+            for (int i = 0; i < FN_COUNT; ++i)
+                if (!strcmp(kFnCells[i].key, row.key)) { title = kFnCells[i].fallback; break; }
+            if (row.group == 20) title = "Exposure Compensation";
+            if (row.group == 25) title = "Creative Style";
+        }
+        c.fillRect(x, y, width, height, panel);
+        c.rectOutline(x, y, width, height, rgb(74, 87, 98));
+        g.text(c, GF_UI_24, x + 15, y + 34, title, accent, false);
+        if (fnOption_ >= 0) {
+            const int count = fnOptionCount(row);
+            int start = fnOption_;
+            int earlier = 0, later = 0;
+            for (int i = fnOption_ + 1; i < count && later < visible / 2; ++i)
+                if (fnOptionAvail(m, fnItem_, i) != AV_HIDDEN) ++later;
+            for (int i = fnOption_ - 1; i >= 0 && earlier < visible - 1 - later; --i) {
+                if (fnOptionAvail(m, fnItem_, i) == AV_HIDDEN) continue;
+                ++earlier;
+                start = i;
+            }
+            for (int i = start, line = 0; i < count && line < visible; ++i) {
+                const int avail = fnOptionAvail(m, fnItem_, i);
+                if (avail == AV_HIDDEN) continue;
+                const int cy = y + 48 + line++ * 37;
+                const bool active = i == fnOption_;
+                const Color color = fnDisabled(avail) ? dim : active ? accent : kWhite;
+                c.fillRect(x + 15, cy, width - 30, 34, tile);
+                if (active) c.rectOutline(x + 15, cy, width - 30, 34, accent);
+                char value[96];
+                if (row.group == 25 || i == row.nOpts)
+                    snprintf(value, sizeof value, "%s", fonts ? fnOptionLabel(row, i) : "Open details");
+                else fnValueText(row, i, fonts, false, value, sizeof value);
+                g.text(c, GF_UI_19, x + 27, cy + 24, value, color, false);
             }
         }
-        const char *hint = fnError_ ? "현재 설정에서는 변경할 수 없습니다" :
-                           fnOption_ >= 0 ? "휠 값 선택   OK 적용   MENU 뒤로" : "방향 이동   OK 선택   MENU 닫기";
-        g.text(c, GF_UI_19, x + 14, y + height - 13, hint, fnError_ ? accent : kWhite);
+        const char *hint = fonts ? "휠 값 선택   OK 적용   MENU 뒤로" : "Wheel Select   OK Apply   MENU Back";
+        if (fnError_)
+            hint = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in the current mode";
+        g.text(c, GF_UI_19, x + 15, y + height - 13, hint, fnError_ ? accent : dim, false);
     }
 
     void qbAdjust(CameraModel &m, int dir) {
@@ -708,7 +1042,7 @@ public:
         if (disp_ == DISP_GRAPHIC) {
             if (s.monitorDisplayMask && s.modeMark != MODE_MARK_PANORAMA) drawExposureScales(c, g, s);
             drawBars(c, g, s, now);
-            if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && !fnOpen_ && modal_ == MOD_NONE &&
+            if (s.exposureGuide && now < exposureGuideUntil_ && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE &&
                 shootKeymap().func(SK_CENTER) == SF_MODE_PICKER)
                 g.text(c, GF_UI_24, 345, 262, "촬영 모드 전환", kWhite);
         }
@@ -718,13 +1052,14 @@ public:
         else histogramVisible_ = false;
         if (s.smile.sensitivity >= 0) drawSmile(c, s.smile);
         drawCautions(c, g, s, now);
-        if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
+        if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
         drawCardSession(c, g, s);
         drawStartNotice(c, g, s, app, now);
-        if (fnOpen_ && modal_ == MOD_NONE) drawFn(c, g);
+        if (fnItem_ >= 0) drawFnPicker(c, g, app.model());
+        else if (fnOpen_ && modal_ == MOD_NONE) drawFnGrid(c, g, app.model());
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
         if (modal_ != MOD_NONE) drawModal(c, g, s); // mode / drive picker card
         drawOffRefused(c, g, s);
@@ -1912,8 +2247,10 @@ private:
     bool   qbOpen_;     // quick bar (DOWN) is showing
     int    qbSel_;      // selected quick-bar slot
     bool fnOpen_;
-    int fnSel_, fnOption_;
+    int fnSel_, fnItem_, fnOption_;
     bool fnError_;
+    long fnStamp_;
+    int fnValues_[FN_COUNT], fnAvail_[FN_COUNT];
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
     bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu
     int    modalSel_;   // mode grid: selected index into kModeOrder

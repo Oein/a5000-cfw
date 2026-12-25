@@ -28,6 +28,8 @@ enum ShootFunc {
     SF_DISP,          // toggle the on-screen info rows (DISP)
     SF_AE_LOCK,       // toggle AE lock
     SF_STOCK_FN,      // open the custom Fn panel (legacy stock-fn binding)
+    SF_ISO_PICKER,    // open the ISO value picker
+    SF_EXPOSURE_CONTROL, // pick EV, or swap the wheel axis in manual exposure
     SF_COUNT
 };
 

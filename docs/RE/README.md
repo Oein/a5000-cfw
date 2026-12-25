@@ -8,7 +8,7 @@ The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-el
 
 The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages in serial logs and verify the ready HUD and the app's loaded and stopped states on the QEMU panel.
 
-The [custom Fn panel](<input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) covers the twelve factory entries and has a verified ISO apply and direct return to shooting.
+The custom Fn panel opens with UP and shows twelve live settings in two rows of six. The default RIGHT and DOWN keys open ISO and EV where available. The first full custom shooting HUD after Fn MENU was captured at 149 ms in QEMU. [Fn panel and keymap](<input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>) · [Quick-key follow-up](<boot/0034. im-elf-free-function-acceptance.md#2026-12-25--quick-keys-and-custom-fn-n04>)
 
 The [gallery worker and incremental grid](<playback/0010. gallery-worker-and-incremental-grid.md>) record the new decode lifecycle and the first QEMU results.
 
