@@ -36,10 +36,11 @@ const Color kDim    = { 0xb9, 0xbc, 0xc0, 255 };
 const Color kCard   = { 0x20, 0x22, 0x26, 255 };
 const Color kCardLn = { 0x44, 0x47, 0x4c, 255 };
 const Color kBtn    = { 0x3a, 0x3d, 0x42, 255 };
+const int kBarOpacity = 120;
 
 enum {
     COLS = 4, ROWS = 3, PER_PAGE = COLS * ROWS,
-    TOP_H = 34, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H,
+    TOP_H = 34, FOOT_Y = PANEL_H - 32, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H,
     CACHE = PER_PAGE, THUMB_W = 192, THUMB_H = 144,
     CACHE_BYTES = 600 * 1024,  // eight 160x120 RGBA thumbnails or more smaller ones
     LOADS_PER_FRAME = 3, FLASH_MS = 1800
@@ -48,70 +49,160 @@ enum {
 // The panel plane holds 4 bits per colour. Spread the rounding error over a 4x4 pattern, so that smooth
 // areas of a photo do not show steps. The result is one of the 16 values that the plane can show.
 struct Dither {
-    u8 values[16][256];
+    u8 values[2][16][256];
     Dither() {
         static const u8 bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-        for (int i = 0; i < 16; ++i)
-            for (int v = 0; v < 256; ++v)
-                values[i][v] = (u8)((v * 15 + bayer[i] * 16 + 8) / 255 * 17);
+        for (int i = 0; i < 16; ++i) {
+            for (int v = 0; v < 256; ++v) {
+                const int quantized = (v * 15 + bayer[i] * 16 + 8) / 255 * 17;
+                values[0][i][v] = (u8)quantized;
+                values[1][i][v] = (u8)(quantized * (255 - kBarOpacity) / 255);
+            }
+        }
     }
 };
 const Dither dither;
 
-inline int filtered(const u8 *a, const u8 *b, int left, int right, int wx, int wy) {
-    const int top = (a[left] << 8) + (a[right] - a[left]) * wx;
-    const int bottom = (b[left] << 8) + (b[right] - b[left]) * wx;
-    return ((top << 8) + (bottom - top) * wy) >> 16;
+// The weighted sum retains eight extra fractional bits. On the first axis,
+// two 8-bit colour values fit in separate 16-bit lanes without carry.
+inline u32 weightedSum(u32 left, u32 right, unsigned weight) {
+    return (left << 8) + (right - left) * weight;
 }
 
-// ---- bilinear scaled blit of src sub-rect (16.16 fixed) into a canvas rect (clipped) ----
-void blit(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im, int sx0, int sy0, int sw, int sh, bool temporary = false) {
-    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || !im.px) return;
-    c.markDirty(dx, dy, dw, dh);   // writes c.pixels() directly below -> report dirty bbox
-    long stepX = ((long)sw << 16) / dw, stepY = ((long)sh << 16) / dh;
-    const int firstX = dx < 0 ? -dx : 0;
-    const int endX = dw < PANEL_W - dx ? dw : PANEL_W - dx;
-    if (firstX >= endX) return;
-    struct Column { int left, right, weight; };
+inline u32 rgbaOrder(u32 pixel) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    return __builtin_bswap32(pixel);
+#else
+    return pixel;
+#endif
+}
+
+struct Raster {
+    Rect area;
+    long x, y, stepX, stepY; // source pixel coordinates in 16.16 fixed point
+};
+
+Raster raster(Rect rect, int sx, int sy, int sw, int sh) {
+    return Raster{rect, (long)sx << 16, (long)sy << 16,
+                  rect.w > 0 ? ((long)sw << 16) / rect.w : 0,
+                  rect.h > 0 ? ((long)sh << 16) / rect.h : 0};
+}
+
+long snapOrigin(long requested, long center, long step, long limit) {
+    if (!step) return requested;
+    // The dither pattern repeats every four panel pixels. Anchor the sampling
+    // grid at the centre and allow exact clamping for the edges of the photo.
+    const long period = 4 * step;
+    const long offset = requested - center;
+    const long snapped = center + (offset + (offset < 0 ? -period / 2 : period / 2)) / period * period;
+    if (requested == 0 || snapped < 0) return 0;
+    if (requested == limit || snapped > limit) return limit;
+    return snapped;
+}
+
+bool matchingRaster(const Raster &a, const Raster &b) {
+    return a.area.x == b.area.x && a.area.y == b.area.y &&
+           a.area.w == b.area.w && a.area.h == b.area.h &&
+           a.stepX == b.stepX && a.stepY == b.stepY;
+}
+
+Rect intersect(Rect a, Rect b) {
+    const int x = a.x > b.x ? a.x : b.x, y = a.y > b.y ? a.y : b.y;
+    const int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    const int y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return Rect{x, y, x1 - x, y1 - y};
+}
+
+struct Column { int left, right, weight; };
+struct FilteredPixel { u32 redBlue, green; };
+
+void filterRow(FilteredPixel *output, const u8 *input, const Column *columns, int x0, int x1) {
+    const u32 rb = 0x00ff00ff;
+    for (int x = x0; x < x1; ++x) {
+        const Column &col = columns[x];
+        u32 left, right;
+        memcpy(&left, input + col.left, 4);
+        memcpy(&right, input + col.right, 4);
+        left = rgbaOrder(left);
+        right = rgbaOrder(right);
+        output[x].redBlue = weightedSum(left & rb, right & rb, col.weight);
+        output[x].green = weightedSum((left >> 8) & 255, (right >> 8) & 255, col.weight);
+    }
+}
+
+// Render a region of the raster, keeping its absolute sampling and dither phases.
+void blit(Canvas &c, const MediaImage &im, const Raster &r, Rect region,
+          bool temporary = false, bool dimBars = false) {
+    if (region.w <= 0 || region.h <= 0 || !im.px) return;
+    c.markDirty(region.x, region.y, region.w, region.h);
     Column columns[PANEL_W];
-    for (int x = firstX; x < endX; x++) {
-        long fx = ((long)sx0 << 16) + stepX * x + (stepX >> 1) - 0x8000;
+    const int endX = region.x + region.w;
+    for (int x = region.x; x < endX; x++) {
+        long fx = r.x + r.stepX * (x - r.area.x) + (r.stepX >> 1) - 0x8000;
         if (fx < 0) fx = 0;
         int left = (int)(fx >> 16);
         int right = left + 1;
         if (left >= im.w) left = im.w - 1;
         if (right >= im.w) right = im.w - 1;
-        columns[dx + x] = Column{left * 4, right * 4, (int)((fx >> 8) & 0xff)};
+        columns[x] = Column{left * 4, right * 4, (int)((fx >> 8) & 0xff)};
     }
     u8 *dst = c.pixels();
-    for (int y = 0; y < dh; y++) {
-        int Y = dy + y; if (Y < 0 || Y >= PANEL_H) continue;
+    // Consecutive panel rows share the same horizontal interpolation at zoom.
+    FilteredPixel rows[2][PANEL_W];
+    FilteredPixel *top = rows[0], *bottom = rows[1];
+    int topKey = -1, bottomKey = -1;
+    for (int y = region.y; y < region.y + region.h; y++) {
         if ((y & 15) == 15) beat();
-        long fy = ((long)sy0 << 16) + stepY * y + (stepY >> 1) - 0x8000;
+        long fy = r.y + r.stepY * (y - r.area.y) + (r.stepY >> 1) - 0x8000;
         if (fy < 0) fy = 0;
         int y0 = (int)(fy >> 16), wy = (int)((fy >> 8) & 0xff);
         int y1 = y0 + 1; if (y0 >= im.h) y0 = im.h - 1; if (y1 >= im.h) y1 = im.h - 1;
         const u8 *r0 = im.px + (size_t)y0 * im.w * 4, *r1 = im.px + (size_t)y1 * im.w * 4;
-        u8 *o = dst + ((size_t)Y * PANEL_W + dx + firstX) * 4;
+        u8 *o = dst + ((size_t)y * PANEL_W + region.x) * 4;
         if (temporary) {
             // A cached thumbnail shown only until the full preview arrives.
             const u8 *row = wy < 128 ? r0 : r1;
-            for (int X = dx + firstX; X < dx + endX; ++X, o += 4) {
-                const Column &col = columns[X];
+            for (int x = region.x; x < endX; ++x, o += 4) {
+                const Column &col = columns[x];
                 memcpy(o, row + (col.weight < 128 ? col.left : col.right), 4);
             }
             continue;
         }
-        const u8 (*tones)[256] = &dither.values[(Y & 3) * 4];
-        for (int X = dx + firstX; X < dx + endX; ++X, o += 4) {
-            const Column &col = columns[X];
-            const u8 *lut = tones[X & 3];
-            o[0] = lut[filtered(r0, r1, col.left, col.right, col.weight, wy)];
-            o[1] = lut[filtered(r0 + 1, r1 + 1, col.left, col.right, col.weight, wy)];
-            o[2] = lut[filtered(r0 + 2, r1 + 2, col.left, col.right, col.weight, wy)];
-            o[3] = 255;
+        if (y0 != topKey) {
+            if (y0 == bottomKey) {
+                FilteredPixel *saved = top;
+                top = bottom;
+                bottom = saved;
+                bottomKey = -1;
+            } else filterRow(top, r0, columns, region.x, endX);
+            topKey = y0;
+        }
+        if (y1 != y0 && y1 != bottomKey) {
+            filterRow(bottom, r1, columns, region.x, endX);
+            bottomKey = y1;
+        }
+        const FilteredPixel *other = y0 == y1 ? top : bottom;
+        const bool dim = dimBars && (y < TOP_H || y >= FOOT_Y);
+        const u8 (*tones)[256] = &dither.values[dim][(y & 3) * 4];
+        for (int x = region.x; x < endX; ++x, o += 4) {
+            const u8 *lut = tones[x & 3];
+            const u32 a = top[x].redBlue, b = other[x].redBlue;
+            const u32 red = weightedSum(a & 0xffff, b & 0xffff, wy) >> 16;
+            const u32 green = weightedSum(top[x].green, other[x].green, wy) >> 16;
+            const u32 blue = weightedSum(a >> 16, b >> 16, wy) >> 16;
+            const u32 pixel = rgbaOrder(0xff000000 | (u32)lut[blue] << 16 | (u32)lut[green] << 8 | lut[red]);
+            memcpy(o, &pixel, 4);
         }
     }
+}
+
+void blitOutside(Canvas &c, const MediaImage &im, const Raster &r, Rect kept) {
+    const Rect &a = r.area;
+    const int lower = kept.y + kept.h, right = kept.x + kept.w;
+    blit(c, im, r, Rect{a.x, a.y, a.w, kept.y - a.y}, false, true);
+    blit(c, im, r, Rect{a.x, lower, a.w, a.y + a.h - lower}, false, true);
+    blit(c, im, r, Rect{a.x, kept.y, kept.x - a.x, kept.h}, false, true);
+    blit(c, im, r, Rect{right, kept.y, a.x + a.w - right, kept.h}, false, true);
 }
 
 // Cover-crop an image into a physical cell (Track A CENTER_CROP, aspect judged in logical space).
@@ -121,7 +212,10 @@ void blitCover(Canvas &c, int dx, int dy, int dw, int dh, const MediaImage &im) 
     int sx = 0, sy = 0, sw = im.w, sh = im.h;
     if (imA > cellA) { sw = (int)((long)im.h * cellA / 1000); sx = (im.w - sw) / 2; }
     else             { sh = (int)((long)im.w * 1000 / cellA); sy = (im.h - sh) / 2; }
-    blit(c, dx, dy, dw, dh, im, sx, sy, sw, sh);
+    if (sw > 0 && sh > 0) {
+        const Rect area = {dx, dy, dw, dh};
+        blit(c, im, raster(area, sx, sy, sw, sh), area);
+    }
 }
 
 void frame(Canvas &c, int x, int y, int w, int h, int t, Color col) {
@@ -145,7 +239,7 @@ public:
                        flashUntil_(0), tick_(0), mediaRef_(0), previewPending_(false),
                        gridCount_(-1), gridSelection_(-1), lastFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
                        drawnPi_(-1), drawnLevel_(0), drawnX_(0), drawnY_(0), drawnInfo_(false),
-                       drawnSource_(0), failedPi_(-1), triedThumb_(-1),
+                       drawnSource_(Missing), drawnRaster_(), failedPi_(-1), triedThumb_(-1),
                        zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false) {
         memset(&awayFile_, 0, sizeof awayFile_);
         memset(cache_, 0, sizeof cache_);
@@ -290,14 +384,16 @@ public:
                     }
                 }
             }
-            if (redrawGrid || gridSelection_ != sel_) drawBars(c, g, m, n, redrawGrid);
+            if (redrawGrid || gridSelection_ != sel_) {
+                c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
+                drawBarText(c, g, m, n, true, redrawGrid);
+            }
             gridCount_ = modal_ || flashing ? -1 : n;
             gridSelection_ = sel_;
         } else {
             gridCount_ = -1;
             if (!consecutive || modal_ || flashing) drawnPi_ = -1;
             if (!drawSingle(c, g, m, n)) return;
-            drawBars(c, g, m, n, true);
             if (infoOn_) drawInfo(c, g, m, n);
             if (modal_ || flashing) drawnPi_ = -1;
         }
@@ -325,7 +421,10 @@ private:
     int drawnPi_, drawnLevel_;
     float drawnX_, drawnY_;
     bool drawnInfo_;
-    int drawnSource_, failedPi_, triedThumb_;
+    enum Source { Missing, Loading, TemporaryThumb, FullPreview, FinalThumb };
+    Source drawnSource_;
+    Raster drawnRaster_;
+    int failedPi_, triedThumb_;
 
     // ---- in-gallery zoom (own zoom+pan; a still never falls through to the stock viewer) ----
     enum { ZMAX = 3, PREVIEW_W = 800, PREVIEW_H = 480 };
@@ -524,7 +623,12 @@ private:
             if (save) { memcpy(v, row, 4); memcpy(v + 1, row + (w - 1) * 4, 4); }
             else { memcpy(row, v, 4); memcpy(row + (w - 1) * 4, v + 1, 4); }
         }
-        if (!save) c.markDirty(x, y, w, h);
+        if (!save) {
+            c.markDirty(x, y, w, 1);
+            c.markDirty(x, y + h - 1, w, 1);
+            c.markDirty(x, y + 1, 1, h - 2);
+            c.markDirty(x + w - 1, y + 1, 1, h - 2);
+        }
     }
 
     void drawGrid(Canvas &c, const Gfx &g, Media *m, int n, int *loads, bool full) {
@@ -612,13 +716,14 @@ private:
             else m->cancelPreview(false);
         }
         const MediaImage *im = zoomImg_.px ? &zoomImg_ : small;
-        const int source = zoomImg_.px ? 2 : small ? 1 : previewPending_ ? 0 : -1;
+        const bool temporary = im && im == small && previewPending_;
+        Source source = previewPending_ ? Loading : Missing;
+        if (small) source = temporary ? TemporaryThumb : FinalThumb;
+        if (zoomImg_.px) source = FullPreview;
         if (!im && !previewPending_) zoomReset();
         if (drawnPi_ == pi && drawnLevel_ == zoomLvl_ && drawnSource_ == source &&
             drawnX_ == zcx_ && drawnY_ == zcy_ && drawnInfo_ == infoOn_) return false;
-        drawnPi_ = pi; drawnLevel_ = zoomLvl_; drawnSource_ = source;
-        drawnX_ = zcx_; drawnY_ = zcy_; drawnInfo_ = infoOn_;
-        c.clear(kBlack);
+        Raster view = {};
         if (im) {
             int width = im->w, height = im->h;
             // Embedded thumbnails can contain padding on the panel axis.
@@ -640,14 +745,64 @@ private:
             else if (sx > width - sw) sx = width - sw;
             if (sy < 0) sy = 0;
             else if (sy > height - sh) sy = height - sh;
-            drawPreviewRect(c, *im, sx + (im->w - width) / 2, sy + (im->h - height) / 2,
-                            sw, sh, im == small && previewPending_);
-        } else if (!movie && !previewPending_) message(c, g, "미리보기 없음");
+            const int cropX = (im->w - width) / 2, cropY = (im->h - height) / 2;
+            view = previewRaster(sx + cropX, sy + cropY, sw, sh);
+            if (zoomLvl_ > 0 && source == FullPreview) {
+                view.x = ((long)cropX << 16) +
+                         snapOrigin((long)sx << 16, (long)(width / 2 - sw / 2) << 16,
+                                    view.stepX, (long)(width - sw) << 16);
+                view.y = ((long)cropY << 16) +
+                         snapOrigin((long)sy << 16, (long)(height / 2 - sh / 2) << 16,
+                                    view.stepY, (long)(height - sh) << 16);
+            }
+        }
+        const bool sameLayout = zoomLvl_ > 0 && drawnPi_ == pi && drawnLevel_ == zoomLvl_ &&
+                                source == FullPreview && drawnSource_ == source && !movie && !infoOn_ &&
+                                !drawnInfo_ && matchingRaster(view, drawnRaster_);
+        if (sameLayout && view.x == drawnRaster_.x && view.y == drawnRaster_.y) {
+            drawnX_ = zcx_; drawnY_ = zcy_;
+            return false;
+        }
+        bool header = true, footer = true;
+        if (sameLayout) {
+            header = view.area.y < TOP_H;
+            footer = view.area.y + view.area.h > FOOT_Y;
+            drawPan(c, *im, view, header, footer);
+        } else {
+            c.clear(kBlack);
+            if (im) blit(c, *im, view, view.area, temporary);
+            else if (!movie && !previewPending_) message(c, g, "미리보기 없음");
+        }
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
         }
+        if (!sameLayout) {
+            const Color shade = rgba(0, 0, 0, kBarOpacity);
+            c.fillRect(0, 0, PANEL_W, TOP_H, shade);
+            c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, shade);
+        }
+        drawBarText(c, g, m, n, header, footer);
+        drawnPi_ = pi; drawnLevel_ = zoomLvl_; drawnSource_ = source;
+        drawnX_ = zcx_; drawnY_ = zcy_; drawnInfo_ = infoOn_; drawnRaster_ = view;
         return true;
+    }
+
+    void drawPan(Canvas &c, const MediaImage &im, const Raster &view, bool header, bool footer) {
+        const long shiftX = drawnRaster_.x - view.x, shiftY = drawnRaster_.y - view.y;
+        Rect overlap = {};
+        if (view.stepX && view.stepY &&
+            shiftX % (4 * view.stepX) == 0 && shiftY % (4 * view.stepY) == 0) {
+            const int dx = (int)(shiftX / view.stepX), dy = (int)(shiftY / view.stepY);
+            // The bars contain alpha-blended text and cannot supply photo pixels.
+            const Rect body = intersect(view.area, Rect{0, TOP_H, PANEL_W, FOOT_Y - TOP_H});
+            overlap = intersect(body, Rect{body.x + dx, body.y + dy, body.w, body.h});
+            if (overlap.w > 0 && overlap.h > 0) c.scrollRect(body, dx, dy);
+        }
+        if (header) c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
+        if (footer) c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, kBlack);
+        if (overlap.w > 0 && overlap.h > 0) blitOutside(c, im, view, overlap);
+        else blit(c, im, view, view.area, false, true);
     }
 
     static bool barred(const MediaImage &im, bool sides) {
@@ -662,12 +817,12 @@ private:
 
     // Blit a source sub-rect (sx,sy,sw,sh) fitted into logical 853x480 (aspect of the sub-rect),
     // then squeezed x*0.75 to the panel. The zoom view passes a window; the fit view the full width.
-    void drawPreviewRect(Canvas &c, const MediaImage &im, int sx, int sy, int sw, int sh, bool temporary) {
+    Raster previewRaster(int sx, int sy, int sw, int sh) {
         long a = (long)sw * 1000 / sh;                              // aspect in logical space
         int lw, lh;
         if (a >= 853L * 1000 / 480) { lw = 853; lh = (int)(853L * 1000 / a); } else { lh = 480; lw = (int)(480L * a / 1000); }
         int dw = LX(lw), dx = (PANEL_W - dw) / 2, dy = (PANEL_H - lh) / 2;
-        blit(c, dx, dy, dw, lh, im, sx, sy, sw, sh, temporary);
+        return raster(Rect{dx, dy, dw, lh}, sx, sy, sw, sh);
     }
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {
@@ -675,12 +830,11 @@ private:
         snprintf(out, outN, "%d-%04d    %d / %d%s%s", e.folderNo, e.fileNo % 10000, sel_ + 1, n, extra, e.prot ? "   [잠김]" : "");
     }
 
-    void drawBars(Canvas &c, const Gfx &g, Media *m, int n, bool footer) {
+    void drawBarText(Canvas &c, const Gfx &g, Media *m, int n, bool header, bool footer) {
+        if (!header && !footer) return;
         MediaEntry e;
         bool ok = m->describe(pidx(n), &e);
-        if (grid_) c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
-        else       { c.fillRect(0, 0, PANEL_W, TOP_H, rgba(0, 0, 0, 120)); c.fillRect(0, PANEL_H - 32, PANEL_W, 32, rgba(0, 0, 0, 120)); }
-        if (ok) {
+        if (header && ok) {
             char line[64];
             if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
             else if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);

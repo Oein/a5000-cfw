@@ -66,8 +66,8 @@ REUSE_OBJS  := $(OBJDIR)/reuse/keymap.o $(OBJDIR)/reuse/sys_a5000.o
 all: $(TARGETSO) $(RESYNCSO)
 	@echo "built $(TARGETSO) $(RESYNCSO)"
 
-# Inline the per-pixel interpolation and sampling loops on ARMv7.
-$(OBJDIR)/uicore/src/ui/screens/playback.o $(OBJDIR)/local/playback_inproc.o \
+# Inline the per-pixel interpolation, sampling and scanout conversion loops on ARMv7.
+$(OBJDIR)/uicore/src/ui/screens/playback.o $(OBJDIR)/local/playback_inproc.o $(OBJDIR)/local/display_rigel.o \
 $(OBJDIR)/uicore/src/canvas.o $(OBJDIR)/uicore/src/gfx/assets_loader.o: CXXFLAGS += -O2
 $(OBJDIR)/uicore/%.o: $(UICORE)/%.cpp
 	@mkdir -p $(dir $@)

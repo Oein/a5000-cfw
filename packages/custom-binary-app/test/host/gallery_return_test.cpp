@@ -23,6 +23,7 @@ struct TestMedia : Media {
     int loads, held, refreshes;
     bool still, paused;
     bool prefetch = false, missing = false, lastThumb = false;
+    int imageWidth = 240, imageHeight = 180;
     int peakHeld = 0, fullRequests = 0;
     int requested, requests, drains;
     TestMedia() : loads(0), held(0), refreshes(0), still(false), paused(false), requested(-1), requests(0), drains(0) { for (int i = 1; i <= 5; i++) card.push_back(i); list = card; }
@@ -40,7 +41,7 @@ struct TestMedia : Media {
         if (missing) return false;
         loads++; held++;
         if (peakHeld < held) peakHeld = held;
-        out->w = thumb ? 160 : 240; out->h = thumb ? 120 : 180;
+        out->w = thumb ? 160 : imageWidth; out->h = thumb ? 120 : imageHeight;
         out->px = (u8 *)malloc(out->w * out->h * 4);
         for (int i = 0; i < out->w * out->h; ++i) {
             out->px[4 * i] = (u8)(index * 29 + (i % out->w));
@@ -96,12 +97,62 @@ static void settle(Screen *s, Canvas &canvas, App &app) {
     if (!frames) check("finite gallery refresh", false);
 }
 
-int main() {
+static void checkPans(int width, int height, const char *name, const Options &options) {
+    TestMedia media;
+    media.still = true;
+    media.imageWidth = width;
+    media.imageHeight = height;
+    Platform plat = Platform();
+    plat.media = &media;
+    App app;
+    app.init(options, plat);
+    Screen *s = createPlaybackScreen();
+    Canvas moved, rebuilt;
+    std::vector<Action> history = { ACT_CONFIRM, ACT_ZOOM_T };
+    for (Action a : history) s->onAction(a, 1, app);
+    s->draw(moved, app);
+    const Action gestures[][2] = {
+        {ACT_NAV_RIGHT, ACT_NONE}, {ACT_NAV_DOWN, ACT_NAV_LEFT},
+        {ACT_NAV_UP, ACT_NONE}, {ACT_ZOOM_T, ACT_ZOOM_T},
+        {ACT_NAV_RIGHT, ACT_NAV_DOWN}, {ACT_NAV_RIGHT, ACT_NAV_RIGHT},
+        {ACT_NAV_RIGHT, ACT_NAV_RIGHT}, {ACT_NAV_RIGHT, ACT_NAV_RIGHT},
+        {ACT_NAV_LEFT, ACT_NAV_LEFT}, {ACT_ZOOM_W, ACT_NAV_UP},
+        {ACT_ZOOM_W, ACT_NAV_UP}, {ACT_CONFIRM, ACT_CONFIRM}
+    };
+    bool exact = true, firstPan = true;
+    for (const auto &gesture : gestures) {
+        for (Action a : gesture) {
+            if (a == ACT_NONE) continue;
+            s->onAction(a, 1, app);
+            history.push_back(a);
+        }
+        moved.markPresented();
+        moved.resetDirty();
+        s->draw(moved, app);
+        if (firstPan) {
+            Rect shifted;
+            int dx, dy;
+            exact = moved.scrollHint(shifted, dx, dy) && dx < 0 && dx % 4 == 0 && dy == 0;
+            firstPan = false;
+        }
+        Screen *fresh = createPlaybackScreen();
+        for (Action a : history) fresh->onAction(a, 1, app);
+        fresh->draw(rebuilt, app);
+        exact = exact && pixels(moved) == pixels(rebuilt);
+        delete fresh;
+    }
+    check(name, exact);
+    delete s;
+}
+
+int main(int argc, char **argv) {
+    Options options = Options();
+    if (argc > 1) options.assetsDir = argv[1];
     TestCamera cam; TestClock clk; TestMedia media;
     Platform plat = Platform();
     plat.camera = &cam; plat.clock = &clk; plat.media = &media;
     App app;
-    if (!app.init(Options(), plat)) { printf("FAIL init\n"); return 1; }
+    if (!app.init(options, plat)) { printf("FAIL init\n"); return 1; }
     Canvas canvas;
     Screen *s = createPlaybackScreen();                     // above the shooting screen that init() made
     const std::string root = app.topTitle();
@@ -256,5 +307,8 @@ int main() {
     check("a missing file does not start a retry loop", !dirty(canvas) && !s->wantsFrame() && media.requests == requests);
     app.injectAction(ACT_PLAYBACK, 1);
     check("cached and prefetched images are released on exit", !media.held);
+    checkPans(270, 480, "portrait pans match full rendering after diagonal moves and edge clamps", options);
+    checkPans(800, 450, "landscape pans match full rendering through every zoom level", options);
+    checkPans(800, 120, "panorama-shaped still pans match full rendering with bars outside the image", options);
     return failures != 0;
 }

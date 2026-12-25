@@ -53,6 +53,7 @@
 // all under the A5K_UI_RIGEL gate.
 #include "handoff_watch.h"
 #include "capture_hold.h"
+#include "osd_transfer.h"
 #include "uicore/platform.h"
 #include "uicore/canvas.h"
 #include "uicore/types.h"
@@ -71,6 +72,7 @@
 #include <pthread.h>
 
 using namespace uicore;
+namespace osd = a5kinproc::osd;
 
 namespace {
 
@@ -618,7 +620,7 @@ class VdfDisplay : public Display {
 public:
     explicit VdfDisplay(a5kinproc::Engine *eng)
         : eng_(eng), lo_(0), osdPhys_(0), mapLen_(0), mfd_(-1),
-          nbuf_(1), back_(0), shadow_(0), line_(0), firstFrame_(true), ok_(false),
+          nbuf_(1), back_(0), shadow_(0), firstFrame_(true), ok_(false),
           loggedErr_(false), loggedOk_(false),
           patha_(false), mgrDisabled_(false), mgr_(0), mgrSaveWord_(0),
           pathaBmps_(0), rtFrames_(0), rtSubmit0_(0), suspended_(false),
@@ -964,14 +966,6 @@ public:
         return true;
     }
 
-    // Convert one RGBA8888 canvas row to the 16bpp RGBA4444 OSD plane (same packing
-    // display_osd.cpp uses: R<<12|G<<8|B<<4|A). alpha nibble 0 where uicore did not
-    // draw -> live-view shows through.
-    static inline void convRow(volatile u16 *d, const u8 *p, int W) {
-        for (int x = 0; x < W; x++, p += 4)
-            d[x] = (u16)(((p[0] >> 4) << 12) | ((p[1] >> 4) << 8) | ((p[2] >> 4) << 4) | (p[3] >> 4));
-    }
-
     void present(const Canvas &c, const Rect &dr) {
         pthread_mutex_lock(&g_bufMu);
         presentLocked(c, dr);
@@ -1043,6 +1037,7 @@ public:
         const int W = c.width(), H = c.height();
         const u8 *src = c.pixels();
         const size_t rowBytes = (size_t)W * 4;
+        u16 packed[PANEL_W] __attribute__((aligned(8)));
 
         if (nbuf_ >= 2) {
             // DOUBLE BUFFER: draw the COMPLETE frame into the BACK buffer (never the
@@ -1053,7 +1048,8 @@ public:
             if (!dst) return;
             int just = back_;                  // the buffer we just rendered
             for (int y = 0; y < H; y++) {
-                convRow((volatile u16 *)(dst + (size_t)y * (W * 2)), src + (size_t)y * rowBytes, W);
+                osd::packSpan(packed, src + (size_t)y * rowBytes, 0, W);
+                osd::copySpan((u16 *)dst + (size_t)y * W, 0, packed, 0, W);
                 if ((y & 63) == 63) uicore::beat();   // worker liveness inside a long present (input/0004)
             }
             stampFC(dst, W, H);                // diagnostic bar into the back buffer
@@ -1074,58 +1070,45 @@ public:
         // SINGLE-BUFFER IN-PLACE -- the DEFAULT full-rate present (RE + emulator proof
         // 2026-11-19). The buffer phys stays latched in ch53 (continuous scanout), so these
         // in-place writes appear at render rate, not at the sparse stock-submit rate. The
-        // dirty-row skip writes ONLY changed rows, which both cuts the uncached-write cost
-        // and bounds tearing to the few rows that actually changed (negligible for menu nav).
+        // Dirty blocks keep separated updates from overwriting the pixels between them.
         volatile u8 *dst = bufMap_[0];
         if (!dst) return;
-        if (!shadow_) { shadow_ = (u8 *)malloc((size_t)W * H * 4); firstFrame_ = true; }
-        if (!line_)   line_   = (u16 *)malloc((size_t)W * 2);   // cached 16bpp scratch row
-        const unsigned dstRowB = (unsigned)W * 2;               // 16bpp bytes per dst row
+        if (!shadow_) { shadow_ = (u16 *)malloc((size_t)W * H * sizeof(u16)); firstFrame_ = true; }
 
-        // PER-ROW dirty scan: the full-frame compare (reading the WHOLE canvas, DRAM-bound under
-        // im.elf contention) was the fixed ~20ms/present cost -- even a 3-row menu move cost ~20ms
-        // because a single bbox spans the menu header (top) + the selected item (lower) and every
-        // row between was scanned (device 2026-11-19). render() now records, PER ROW, the column
-        // span the UI actually drew; we scan ONLY those rows and skip the clean rows in between.
-        // A full safety sweep every 16th present re-scans everything to heal any under-report.
+        // The periodic sweep repacks from the canvas to recover any unreported writes.
         static unsigned presentN = 0; presentN++;
-        bool sweep = firstFrame_ || (presentN & 15) == 0;   // full safety sweep every 16th present
+        const bool sweep = firstFrame_ || (presentN & 15) == 0;
+        Rect moved = {};
+        int dx = 0, dy = 0;
+        const bool scroll = !sweep && c.scrollHint(moved, dx, dy);
         (void)dr;
         struct timeval pt0; gettimeofday(&pt0, 0);
         int dirtyRows = 0; long dirtyPix = 0;
-        for (int y = 0; y < H; y++) {
-            if ((y & 63) == 63) uicore::beat();                    // worker liveness inside a long present (input/0004)
-            int cx0 = 0, cx1 = W - 1;
-            if (!sweep && !c.rowDirty(y, &cx0, &cx1)) continue;    // UI says this row is clean
+        for (int row = 0; row < H; row++) {
+            if ((row & 63) == 63) uicore::beat();   // worker liveness inside a long present (input/0004)
+            const int y = dy > 0 ? H - 1 - row : row;
+            const u32 blocks = sweep ? Canvas::allDirtyBlocks() : c.rowDirtyBlocks(y);
+            if (!blocks) continue;
             const u8 *sp = src + (size_t)y * rowBytes;
-            u8 *shr = shadow_ ? shadow_ + (size_t)y * rowBytes : 0;
-            // Narrow the UI-dirty span [cx0,cx1] to the pixels that ACTUALLY changed vs shadow,
-            // so we push the minimum to the uncached OSD scanout (convRow into a cached line, then
-            // one memcpy burst of just the span).
-            int x0 = cx0, x1 = cx1;
-            if (shr && !firstFrame_) {
-                const unsigned *s32 = (const unsigned *)sp;
-                const unsigned *h32 = (const unsigned *)shr;
-                while (x0 <= x1 && s32[x0] == h32[x0]) x0++;
-                if (x0 > x1) continue;                             // marked dirty but pixels unchanged
-                while (x1 > x0 && s32[x1] == h32[x1]) x1--;
-            }
-            int span = x1 - x0 + 1;
-            if (span <= 0) continue;
-            if (shr) memcpy(shr + (size_t)x0 * 4, sp + (size_t)x0 * 4, (size_t)span * 4);
-            if (line_) {
-                convRow(line_, sp + (size_t)x0 * 4, span);
-                memcpy((void *)(dst + (size_t)y * dstRowB + (size_t)x0 * 2), line_, (size_t)span * 2);
+            u16 *dstRow = (u16 *)dst + (size_t)y * W;
+            u16 *shr = shadow_ ? shadow_ + (size_t)y * W : 0;
+            int written;
+            if (firstFrame_) {
+                osd::packSpan(packed, sp, 0, W);
+                written = osd::copySpan(dstRow, shr, packed, 0, W);
             } else {
-                convRow((volatile u16 *)(dst + (size_t)y * dstRowB + (size_t)x0 * 2), sp + (size_t)x0 * 4, span);
+                const u16 *oldPixels = scroll && y >= moved.y && y < moved.y + moved.h
+                    ? shadow_ + (size_t)(y - dy) * W + (moved.x - dx) : 0;
+                written = osd::updateRow(dstRow, shr, packed, sp, blocks, oldPixels, moved.x, moved.x + moved.w);
             }
-            dirtyRows++; dirtyPix += span;
+            if (written) { dirtyRows++; dirtyPix += written; }
         }
         firstFrame_ = false;
         stampFC(dst, W, H);     // diagnostic bar in-place (top-left), every present
         // Drain the write-combining buffer so the continuous ch53 scanout observes the new pixels
         // (required for /dev/stream write-buffered mapping; harmless for /dev/mem). RE: docs/RE/display/0006.
         if (dirtyRows > 0) __sync_synchronize();
+        if (shadow_) c.markPresented();
         // Slow-present instrument (issue 1/4): cost = uncached OSD writes; log presents over 8ms
         // (rate-limited ~2/s) with the written pixel count so the stutter is measurable on device.
         if (dirtyRows > 0) {
@@ -1160,7 +1143,6 @@ public:
         }
         if (mfd_ >= 0) { ::close(mfd_); mfd_ = -1; }
         if (shadow_) { free(shadow_); shadow_ = 0; }
-        if (line_)   { free(line_);   line_   = 0; }
         // our own OSD plane and its space go back to DMM
         if (ownPlane_ && maSpace_ && maHandle_) {
             typedef int (*fn_fr)(int, int);
@@ -1196,8 +1178,7 @@ private:
     int mfd_;
     int nbuf_;                   // 2 = double buffered, 1 = single-buffer fallback
     int back_;                   // render-target index (the buffer NOT published)
-    u8 *shadow_;
-    u16 *line_;                  // cached 16bpp scratch row (convert here, burst-copy to uncached dst)
+    u16 *shadow_;                // previous RGBA4444 canvas, in cached memory
     bool firstFrame_;
     bool ok_;
     bool loggedErr_;

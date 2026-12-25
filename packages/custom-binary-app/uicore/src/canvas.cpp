@@ -7,13 +7,47 @@
 
 namespace uicore {
 
-Canvas::Canvas() {
+Canvas::Canvas() : presented_(false) {
     px_ = (u8 *)malloc((size_t)PANEL_W * PANEL_H * 4);
     resetDirty();
     Color black = { 0, 0, 0, 255 };
     clear(black);
 }
 Canvas::~Canvas() { free(px_); }
+
+void Canvas::resetDirty() {
+    memset(dirty_, 0, sizeof dirty_);
+    scroll_.w = 0;
+}
+
+void Canvas::scrollRect(Rect region, int dx, int dy) {
+    if (region.w <= 0 || region.h <= 0 || (!dx && !dy)) return;
+    const int right = region.x > PANEL_W - region.w ? PANEL_W : region.x + region.w;
+    const int bottom = region.y > PANEL_H - region.h ? PANEL_H : region.y + region.h;
+    const int left = region.x < 0 ? 0 : region.x;
+    const int top = region.y < 0 ? 0 : region.y;
+    if (right <= left || bottom <= top) return;
+    const int w = right - left, h = bottom - top;
+    if (dx <= -w || dx >= w || dy <= -h || dy >= h) return;
+    Rect moved = { dx > 0 ? left + dx : left, dy > 0 ? top + dy : top,
+                   w - (dx < 0 ? -dx : dx), h - (dy < 0 ? -dy : dy) };
+    const bool canReuse = presented_;
+    markDirty(moved.x, moved.y, moved.w, moved.h);
+    if (canReuse) {
+        scroll_ = moved;
+        scrollDx_ = dx;
+        scrollDy_ = dy;
+    }
+    const int end = dy > 0 ? -1 : moved.h;
+    const int step = dy > 0 ? -1 : 1;
+    int rows = 0;
+    for (int row = dy > 0 ? moved.h - 1 : 0; row != end; row += step) {
+        u8 *destination = px_ + ((moved.y + row) * PANEL_W + moved.x) * 4;
+        u8 *source = destination - (dy * PANEL_W + dx) * 4;
+        memmove(destination, source, moved.w * 4);
+        if ((++rows & 63) == 0) beat();
+    }
+}
 
 void Canvas::clear(Color c) {
     // one 32-bit store per pixel (the byte loop was 4 stores + index math per pixel: a full-panel clear
