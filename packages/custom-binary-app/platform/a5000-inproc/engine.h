@@ -616,7 +616,8 @@ public:
     }
     // Returns the write method's ret (nonzero = accepted; 0 = engine refused, e.g.
     // the setting is inhibited in the current shooting mode -- stock parity).
-    int cvpdmGroupWrite(int group, int val) {
+    int cvpdmGroupWrite(int group, int val, bool *invoked = 0) {
+        if (invoked) *invoked = false;
         if (!ok_ || !cvpdmConstructed()) return 0;
         if (group == 123) {
             // Volume: the Element does not apply a write. The stock view uses @M008 command 2
@@ -629,6 +630,7 @@ public:
         unsigned long m = *(unsigned long *)(vt + CVPDM_WR_VOFF);
         if (!inVu(m & ~1UL)) return 0;
         typedef int (*wr)(void *, int, int);
+        if (invoked) *invoked = true;
         return ((wr)m)(obj, group, val);
     }
     // Other CmnViewProcessDataMgr virtuals (menu/0012 s2, slots resolved from the vtable relocations

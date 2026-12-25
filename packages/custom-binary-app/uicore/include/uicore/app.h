@@ -38,9 +38,11 @@ public:
     void injectAction(Action a, int value);
     // Picker input may span a screen push/pop. Every screen still receives its original events.
     bool pickerActionAllowed() const { return pickerActionAllowed_; }
+    void ignoreOpeningButtonRepeats();
+    bool stockScreenOpen() const;
     bool saveScreenshot(const char *path);
     void pushScreen(Screen *s);
-    void popScreen() { popPending_ = true; }     // deferred: applied after the current dispatch
+    void popScreen() { popPending_ = true; }     // deferred until the current action or paint returns
     // The menu row "Shoot Mode": the menu closes and the shooting screen opens its mode grid.
     void openModeGrid() { modeGrid_ = true; popPending_ = true; }
     bool takeModeGrid() { bool r = modeGrid_; modeGrid_ = false; return r; }
@@ -72,7 +74,8 @@ public:
 private:
     void handleRaw(int raw, int value, bool oneShot = false);
     void dispatch(Action a, int value, int raw, bool oneShot = false);
-    void resetPickerKeys() { pickerKeys_ = 0; pickerStockOpen_ = false; }
+    void resetPickerKeys() { pickerKeys_ = 0; pickerStockOpen_ = false; pickerOpenerRaw_ = 0; }
+    bool applyPendingPop();
     void refreshInfo();
     void render(bool contentChanged = true);
     Context activeContext() const;
@@ -102,6 +105,7 @@ private:
     bool      pickerActionAllowed_;
     unsigned  pickerKeys_;
     bool      pickerStockOpen_;
+    int       pickerDispatchRaw_, pickerOpenerRaw_;
     unsigned  frame_;
     long      lastDrawMs_, lastPresentMs_;   // split of the last render (slow-iteration log, input/0004)
     long      lastInfoMs_;

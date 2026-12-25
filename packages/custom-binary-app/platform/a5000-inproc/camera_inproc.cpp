@@ -1378,10 +1378,13 @@ public:
             logf("cam: apply S%02d %s opt%d -> greyed in stock (item %d opt %d), refused", mi.stock, mi.key, value, av, avo);
             return APPLY_REJECTED;
         }
-        int rb = groupSetChecked(mi.group, raw);
+        bool invoked = false;
+        int rb = groupSetChecked(mi.group, raw, -1, mi.group == EV_FOCUSAREA ? &invoked : 0);
         logf("cam: apply S%02d %s opt%d (%s) -> group %d raw %d read-back %d", mi.stock, mi.key, value,
              mi.opts[value].label, mi.group, raw, rb);
-        return rb == raw ? APPLY_OK : APPLY_REJECTED;
+        if (rb == raw) return APPLY_OK;
+        // Focus Area can post a change before the synchronous check sees it.
+        return invoked ? APPLY_PENDING : APPLY_REJECTED;
     }
 
     // MR_MODEL row (menu/0012 s3.4, Lens Comp.): the stock menu page's own call,
@@ -1574,7 +1577,7 @@ public:
     // read-back the stored copy is checked (storeCheckArm/Poll) -- logged only.
     // readVal: the value the group's getValue reports after the write, for an Element whose write and
     // read domains differ; -1 = same as internalVal.
-    int groupSetChecked(int group, int internalVal, int readVal = -1) {
+    int groupSetChecked(int group, int internalVal, int readVal = -1, bool *invoked = 0) {
         if (readVal < 0) readVal = internalVal;
         if (!eng_ || !eng_->ok()) return -1;
         if (!storeWhitelisted(group)) {
@@ -1592,7 +1595,7 @@ public:
         }
         bool usbBlocked = false;
         int r = group == 138 ? a5kinproc::writeUsbConnectionSetting(eng_, internalVal, usbBlocked)
-                             : eng_->cvpdmGroupWrite(group, internalVal);
+                             : eng_->cvpdmGroupWrite(group, internalVal, invoked);
         if (usbBlocked) {
             logf("cam: USB Connection value %d refused by the card guard policy", internalVal);
             return -1;
@@ -1777,6 +1780,7 @@ const char *rn(int r) {
     switch (r) {
         case APPLY_OK: return "OK"; case APPLY_REJECTED: return "REJECTED"; case APPLY_NO_ROUTE: return "NO_ROUTE";
         case APPLY_UNMAPPED: return "UNMAPPED"; case APPLY_LOCAL: return "LOCAL"; case APPLY_RECORDED: return "RECORDED";
+        case APPLY_PENDING: return "PENDING_READBACK";
     }
     return "?";
 }

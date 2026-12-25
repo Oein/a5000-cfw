@@ -32,7 +32,7 @@ bool acceptPickerAction(Action a, int value, bool edgeBearing, unsigned &held) {
 
 App::App()
     : canvas_(0), nScreens_(0), count_(0), infoN_(0),
-      popPending_(false), modeGrid_(false), stop_(false), pickerActionAllowed_(true), pickerKeys_(0), pickerStockOpen_(false), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
+      popPending_(false), modeGrid_(false), stop_(false), pickerActionAllowed_(true), pickerKeys_(0), pickerStockOpen_(false), pickerDispatchRaw_(0), pickerOpenerRaw_(0), frame_(0), lastDrawMs_(0), lastPresentMs_(0), lastInfoMs_(0), stockShooting_(false) {}
 
 App::~App() {
     for (int i = 0; i < nScreens_; i++) delete screens_[i];
@@ -96,17 +96,40 @@ void App::handleRaw(int raw, int value, bool oneShot) {
 
 void App::injectAction(Action a, int value) { dispatch(a, value, 0); }
 
+void App::ignoreOpeningButtonRepeats() {
+    if (pickerDispatchRaw_) pickerOpenerRaw_ = pickerDispatchRaw_;
+}
+
+bool App::stockScreenOpen() const {
+    return plat_.camera && plat_.camera->stockScreenOpen();
+}
+
+bool App::applyPendingPop() {
+    if (!popPending_) return false;
+    popPending_ = false;
+    if (nScreens_ <= 1) return false;
+    Screen *closing = screens_[--nScreens_];
+    updateZoomKeys();
+    delete closing;
+    return true;
+}
+
 void App::dispatch(Action a, int value, int raw, bool oneShot) {
     int idx = count_ % kLog;
     log_[idx].action = a; log_[idx].raw = raw; log_[idx].value = value;
     count_++;
     logf("action: %s raw=%d value=%d", action_name(a), raw, value);
     // The native item may have received the edge that released an earlier UI key.
-    if (pickerStockOpen_ && !plat_.camera->stockScreenOpen()) resetPickerKeys();
+    if (pickerStockOpen_ && !stockScreenOpen()) resetPickerKeys();
     const bool startedInCfw = !stockShooting_;
     const bool previousPickerAction = pickerActionAllowed_;
     const unsigned previousPickerKeys = pickerKeys_;
-    pickerActionAllowed_ = acceptPickerAction(a, value, raw != 0 && !oneShot, pickerKeys_);
+    const int previousDispatchRaw = pickerDispatchRaw_;
+    pickerDispatchRaw_ = oneShot ? 0 : raw;
+    const bool openingButton = pickerDispatchRaw_ && pickerDispatchRaw_ == pickerOpenerRaw_;
+    const bool openerRepeat = openingButton && value > 0;
+    if (openingButton && value == 0) pickerOpenerRaw_ = 0;
+    pickerActionAllowed_ = acceptPickerAction(a, value, pickerDispatchRaw_ != 0, pickerKeys_);
     const bool newPickerKey = pickerActionAllowed_ && previousPickerKeys != pickerKeys_;
     int sc0 = nScreens_;
     if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
@@ -118,24 +141,18 @@ void App::dispatch(Action a, int value, int raw, bool oneShot) {
         modeGrid_ = false;
         resetPickerKeys();
         if (nScreens_) screens_[0]->onAction(a, value, *this);
-    } else if (a != ACT_NONE && nScreens_ > 0) {
+    } else if (a != ACT_NONE && nScreens_ > 0 && !openerRepeat) {
         screens_[nScreens_ - 1]->onAction(a, value, *this);
     }
+    pickerDispatchRaw_ = previousDispatchRaw;
     pickerActionAllowed_ = previousPickerAction;
-    if (popPending_) {                                  // screen asked to be closed (never the last one)
-        popPending_ = false;
-        if (nScreens_ > 1) {
-            Screen *closing = screens_[--nScreens_];
-            updateZoomKeys();
-            delete closing;
-        }
-    }
+    applyPendingPop();
     updateZoomKeys(a == ACT_PLAYBACK && value == 1);
     if (nScreens_ != sc0) logf("dispatch: %s v=%d -> screens %d->%d stock=%d", action_name(a), value, sc0, nScreens_, stockShooting_ ? 1 : 0);
     updateStockShooting();      // a push/pop may have crossed the shooting-root boundary
     // Observe ownership after actions capable of starting a stock item or app.
     if (newPickerKey && startedInCfw && !stockShooting_ && !pickerStockOpen_ &&
-        plat_.camera && plat_.camera->stockScreenOpen())
+        stockScreenOpen())
         pickerStockOpen_ = true;
     if (plat_.coverLiveView && (sc0 <= 1) != (nScreens_ <= 1))
         plat_.coverLiveView(nScreens_ <= 1);
@@ -169,6 +186,13 @@ void App::render(bool contentChanged) {
     if (stockShooting_) return;         // passthrough: the STOCK OSD owns the panel, we draw nothing
     canvas_->resetDirty();              // track what this draw touches -> present scans only dirty rows
     long t0 = plat_.clock->nowMs();
+    const int screensBefore = nScreens_;
+    if (nScreens_ > 0) screens_[nScreens_ - 1]->update(*this);
+    if (applyPendingPop()) {
+        updateStockShooting();
+        if (plat_.coverLiveView && screensBefore > 1 && nScreens_ <= 1) plat_.coverLiveView(true);
+        if (stockShooting_) return;
+    }
     if (nScreens_ > 0) screens_[nScreens_ - 1]->draw(*canvas_, *this);
     // Promptness (docs/RE/display/0005 §8.10): a content change (key / dial / fresh camera read) must
     // reach the panel THIS present. Screens that draw incrementally and early-return when the item/

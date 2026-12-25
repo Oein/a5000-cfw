@@ -34,7 +34,8 @@ enum ApplyResult {
     APPLY_NO_ROUTE,     // mapped, but this platform has no executor for the route
     APPLY_UNMAPPED,     // no RE data for this item / this value
     APPLY_LOCAL,        // app-local item: nothing for the engine to do
-    APPLY_RECORDED      // Backup propId known but deliberately not written
+    APPLY_RECORDED,     // Backup propId known but deliberately not written
+    APPLY_PENDING       // dispatched, but the initial read did not verify the requested option
 };
 
 struct ApplyEntry {

@@ -320,7 +320,7 @@ public:
                        histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
                        qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1), fnColumn_(0),
-                       fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
+                       fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), fnPending_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
                        dSel_(0), tSel_(0), dCol_(0), driveError_(false) {}
     void openMenuPicker(App &app, int item) {
         pickerFromMenu_ = true;
@@ -388,12 +388,12 @@ public:
         }
         if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
         if (fnItem_ >= 0) {
-            fnPickerAction(a, m);
+            fnPickerAction(a, app, m);
             if (pickerFromMenu_ && fnItem_ < 0) app.popScreen();
             return;
         }
         if (fnOpen_) { fnAction(a, m); return; }
-        if (qbOpen_) { quickBarAction(a, m); return; }   // quick bar grabs all discrete keys while open
+        if (qbOpen_) { quickBarAction(a, app, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
             case ACT_MOVIE_REC: m.toggleMovie(); break;
             case ACT_ZOOM_T: case ACT_ZOOM_W:
@@ -425,7 +425,7 @@ public:
             case ACT_NAV_RIGHT: dispatchKey(SK_RIGHT, now, app, m); break;
             case ACT_CONFIRM:   dispatchKey(SK_CENTER, now, app, m); break;
             // Dedicated hardware buttons stay fixed (so MENU / PLAY are always reachable).
-            case ACT_FN:        openFn(); break;
+            case ACT_FN:        openFn(app); break;
             case ACT_PLAYBACK:  openGallery(app); break;                          // M3 gallery
             case ACT_MENU:      app.pushScreen(createMenuScreen()); break;        // M2 cascade main menu
             default: break;
@@ -479,7 +479,7 @@ public:
                 int cur = 0; m.state().get(SET_AE_LOCK, &cur);
                 m.setSetting(SET_AE_LOCK, cur ? 0 : 1); break;
             }
-            case SF_STOCK_FN: openFn(); lastUse_ = now; break;
+            case SF_STOCK_FN: openFn(app); lastUse_ = now; break;
             case SF_NONE: default: break;
         }
     }
@@ -608,10 +608,10 @@ public:
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
     // the wheel (rotation or UP/DOWN) changes the selected value inline, OK/MENU/Fn close.
     // OK on the Fn cell opens the full panel.
-    void quickBarAction(Action a, CameraModel &m) {
+    void quickBarAction(Action a, App &app, CameraModel &m) {
         if (a == ACT_CONFIRM) {
             const int setting = kQbSlots[qbSel_].id;
-            if (setting == QB_FN) { openFn(); return; }
+            if (setting == QB_FN) { openFn(app); return; }
             if (setting == SET_FOCUS_AREA) {
                 qbOpen_ = false;
                 openFnPicker(m, menuItemIndex("focus-area"));
@@ -628,7 +628,8 @@ public:
         }
     }
 
-    void openFn() {
+    void openFn(App &app) {
+        app.ignoreOpeningButtonRepeats();
         qbOpen_ = false;
         closeFnPicker();
         fnOpen_ = true;
@@ -637,7 +638,8 @@ public:
 
     void closeFnPicker() {
         fnItem_ = fnOption_ = -1;
-        fnError_ = false;
+        fnPending_.option = -1;
+        fnError_ = fnApplyUnconfirmed_ = false;
     }
 
     static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
@@ -750,24 +752,21 @@ public:
         fnError_ = fnOption_ < 0;
     }
 
-    void fnPickerAction(Action a, CameraModel &m) {
-        if (a == ACT_FN) {
+    void fnPickerAction(Action a, App &app, CameraModel &m) {
+        if (a == ACT_FN || a == ACT_MENU || a == ACT_BACK) {
             closeFnPicker();
-            fnOpen_ = false;
+            if (a == ACT_FN) fnOpen_ = false;
             return;
         }
+        if (fnPending_.option >= 0) return;
         if (a == ACT_CONFIRM) {
-            commitFnOption(m);
+            commitFnOption(app, m);
             return;
         }
         FnRailContext context = { this, &m, 0, {}, 0 };
         LeftRail rail = makeFnRail(context);
         const MenuItem &row = kMenuItems[fnItem_];
         const LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_STEP_HORIZONTAL);
-        if (result == LEFT_RAIL_CANCEL) {
-            closeFnPicker();
-            return;
-        }
         if (result == LEFT_RAIL_MOVED) {
             if (row.group == 7) {
                 const int family = rail.columns[0].selected;
@@ -786,7 +785,7 @@ public:
         }
     }
 
-    void commitFnOption(CameraModel &m) {
+    void commitFnOption(App &app, CameraModel &m) {
         fnApplyUnconfirmed_ = false;
         fnRailState_.item = -1;
         if (fnOption_ < 0) { fnError_ = true; return; }
@@ -802,12 +801,44 @@ public:
             return;
         }
         const int applied = m.applySetting(fnItem_, fnOption_);
+        if (applied == APPLY_PENDING) {
+            const long now = app.nowMs();
+            fnPending_.option = fnOption_;
+            fnPending_.generation = m.menuPrepGen();
+            fnPending_.nextRead = now + 200;
+            fnPending_.deadline = now + 2500;
+            return;
+        }
         fnError_ = applied != APPLY_OK;
-        fnApplyUnconfirmed_ = applied == APPLY_REJECTED;
+        fnApplyUnconfirmed_ = row.group != 187 && applied == APPLY_REJECTED;
         if (!fnError_) {
             fnStamp_ = -1;
             closeFnPicker();
         }
+    }
+
+    struct FnPendingReadback {
+        FnPendingReadback() : option(-1), generation(0), nextRead(0), deadline(0) {}
+        int option, generation;
+        long nextRead, deadline;
+    };
+
+    void update(App &app) {
+        if (fnPending_.option < 0) return;
+        CameraModel &m = app.model();
+        const long now = app.nowMs();
+        if (!m.online() || app.stockScreenOpen() || m.menuPrepGen() != fnPending_.generation ||
+            now >= fnPending_.deadline) {
+            fnPending_.option = -1;
+            fnError_ = fnApplyUnconfirmed_ = true;
+            return;
+        }
+        if (now < fnPending_.nextRead) return;
+        fnPending_.nextRead = now + 250;
+        if (m.readOption(fnItem_) != fnPending_.option) return;
+        fnStamp_ = -1;
+        closeFnPicker();
+        if (pickerFromMenu_) app.popScreen();
     }
 
     void fnAdjust(CameraModel &m, int item, int step) {
@@ -821,7 +852,10 @@ public:
             const int current = m.readOption(item);
             // Start at the end when stepping backwards from an unknown value.
             const int next = nextFnOption(m, item, current < 0 && step < 0 ? 0 : current, step, true);
-            if (next >= 0 && next != current) fnError_ = m.applySetting(item, next) != APPLY_OK;
+            if (next >= 0 && next != current) {
+                const int applied = m.applySetting(item, next);
+                fnError_ = applied != APPLY_OK && applied != APPLY_PENDING;
+            }
         }
         fnStamp_ = -1;
     }
@@ -1181,7 +1215,9 @@ public:
         const bool details = fnOption_ >= 0 && fnNeedsDetails(row, fnOption_);
         rail.footer = details ? (fonts ? "OK 세부 설정   MENU 뒤로" : "OK Details   MENU Back")
                               : (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
-        if (fnApplyUnconfirmed_)
+        if (fnPending_.option >= 0)
+            rail.status = fonts ? "설정 확인 중" : "Checking setting";
+        else if (fnApplyUnconfirmed_)
             rail.status = fonts ? "설정 결과 확인 실패" : "Setting could not be confirmed";
         else if (fnError_)
             rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
@@ -1226,6 +1262,7 @@ public:
         const Gfx &g = app.gfx();
         const CameraState &s = app.model().state();
         long now = app.nowMs();
+        if (fnItem_ >= 0 && app.stockScreenOpen()) return;
         takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         c.clear(rgba(0, 0, 0, 0));                  // live view shows through
@@ -2456,6 +2493,7 @@ private:
     long fnStamp_;
     int fnValues_[FN_COUNT], fnAvail_[FN_COUNT];
     FnRailState fnRailState_;
+    FnPendingReadback fnPending_;
     bool pickerFromMenu_;
     int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
     bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu

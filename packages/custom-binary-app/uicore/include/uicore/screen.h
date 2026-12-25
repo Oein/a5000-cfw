@@ -13,6 +13,7 @@ public:
     virtual ~Screen() {}
     virtual void onAction(Action a, int value, App &app) = 0;
     virtual void draw(Canvas &c, App &app)               = 0;
+    virtual void update(App &) {}     // normal render cycle; snapshots only draw
     virtual bool wantsFrame() const { return false; }
     virtual Context context() const { return CTX_MENU; }
     virtual bool allowsRemoteAction(Action) const { return false; }

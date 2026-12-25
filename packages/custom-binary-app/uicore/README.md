@@ -102,3 +102,21 @@ Creative Style (S21) opens the stock editor from both Menu and Fn.
 Its style choice and separate contrast, saturation, and sharpness
 controls need a multi-axis editor. Fixed two-button confirmations
 use their existing dialogs.
+
+### Fn presses and delayed setting confirmation
+
+When a physical key opens Fn, call `App::ignoreOpeningButtonRepeats()`
+during that key's action. The App tracks the opening raw button until
+its matching release. Other controls and a fresh direction press keep
+their usual repeats. Synthetic one-shot actions keep their usual
+behavior.
+
+A setting backend can return `APPLY_PENDING` after dispatch when its
+initial readback fails to verify the requested option. Focus Area
+checks the live value through `Screen::update(App&)` in the normal
+render cycle for up to 2.5 seconds. While it checks, the picker shows
+its pending status and accepts cancel. The path uses readback only.
+A matching value closes the picker and returns to its parent. A
+timeout keeps the choice visible and reports that confirmation failed.
+An ownership change ends the check. Snapshot draws do not advance
+the pending state.

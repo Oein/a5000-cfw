@@ -18,18 +18,27 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using namespace uicore;
 
 namespace {
 
 const Rect kLiveView = {480, 142, 160, 240};
-enum { RAW_CONFIRM = 1000, RAW_BACK, RAW_RIGHT, RAW_FN };
+enum {
+    RAW_CONFIRM = 1000, RAW_BACK, RAW_RIGHT, RAW_FN, RAW_UP, RAW_UP_ALTERNATE,
+    RAW_DOWN, RAW_LEFT, RAW_MENU,
+};
 const Binding kRawPickerKeys[] = {
     {RAW_CONFIRM, CTX_GLOBAL, ACT_CONFIRM},
     {RAW_BACK, CTX_GLOBAL, ACT_BACK},
     {RAW_RIGHT, CTX_GLOBAL, ACT_NAV_RIGHT},
     {RAW_FN, CTX_GLOBAL, ACT_FN},
+    {RAW_UP, CTX_GLOBAL, ACT_NAV_UP},
+    {RAW_UP_ALTERNATE, CTX_GLOBAL, ACT_NAV_UP},
+    {RAW_DOWN, CTX_GLOBAL, ACT_NAV_DOWN},
+    {RAW_LEFT, CTX_GLOBAL, ACT_NAV_LEFT},
+    {RAW_MENU, CTX_GLOBAL, ACT_MENU},
 };
 
 struct Frame {
@@ -116,6 +125,10 @@ struct Camera : CameraControl {
     int lastAction = -1;
     bool stockOpen = false;
     int systemResult = SA_NOT_AVAILABLE;
+    TestClock *applyClock = nullptr;
+    int delayedItem = -1, delayedResult = APPLY_OK;
+    long revealDelay = -1, issuedAt = -1;
+    std::vector<long> readsAfterIssue;
     std::string lastGroup;
 
     Camera() {
@@ -141,6 +154,11 @@ struct Camera : CameraControl {
     bool readState(CameraState *out) override { *out = state; return true; }
     int readSettingOption(int item) override {
         if (item == watchedItem) ++watchedCurrentReads;
+        if (item == delayedItem && issuedAt >= 0) {
+            const long elapsed = applyClock->time - issuedAt;
+            readsAfterIssue.push_back(elapsed);
+            if (revealDelay >= 0 && elapsed >= revealDelay) options[item] = lastOption;
+        }
         return options[item];
     }
     int menuPrepGen() override { return generation; }
@@ -159,6 +177,10 @@ struct Camera : CameraControl {
         ++calls;
         lastItem = item;
         lastOption = option;
+        if (item == delayedItem) {
+            issuedAt = applyClock->time;
+            return delayedResult;
+        }
         if (item == rejectedItem) return APPLY_REJECTED;
         options[item] = option;
         return APPLY_OK;
@@ -988,6 +1010,66 @@ void heldFnGrid() {
             "Fn opens once and continues across all physical horizontal repeats");
 }
 
+void fnOpenerEdges() {
+    Fixture expected(nullptr, nullptr);
+    const Frame shooting = expected.frame();
+    expected.fn(0);
+    const Frame first = expected.frame();
+    expected.tap(ACT_NAV_UP);
+    const Frame lowerRow = expected.frame();
+    require(first.rgb != lowerRow.rgb, "test distinguishes Fn rows");
+
+    const auto check = [](const RawKey *keys, int count, ShootKey remap,
+                          const Frame &frame, const char *description) {
+        RawPickerInput input(keys, count);
+        Fixture f(nullptr, nullptr, nullptr, &input);
+        input.clock = &f.clock;
+        if (remap != SK_COUNT) shootKeymap().set(remap, SF_STOCK_FN);
+        f.app.run();
+        require(f.display.last.rgb == frame.rgb && f.camera.calls == 0 && f.camera.handoffs == 0,
+                description);
+    };
+
+    const struct { int raw; ShootKey remap; } openers[] = {
+        {RAW_UP, SK_COUNT}, {RAW_FN, SK_COUNT}, {RAW_DOWN, SK_DOWN},
+        {RAW_LEFT, SK_LEFT}, {RAW_RIGHT, SK_RIGHT}, {RAW_CONFIRM, SK_CENTER},
+    };
+    for (const auto &opener : openers) {
+        const RawKey held[] = {{opener.raw, 1}, {opener.raw, 1}, {opener.raw, 2}, {opener.raw, 0}};
+        check(held, 2, opener.remap, first, "held Fn opener cannot move or activate on a repeated press");
+        check(held, 4, opener.remap, first, "held Fn opener keeps the initial cell through release");
+    }
+
+    const RawKey distinct[] = {{RAW_UP, 1}, {RAW_UP_ALTERNATE, 1}, {RAW_UP_ALTERNATE, 0}, {RAW_UP, 1}};
+    check(distinct, sizeof distinct / sizeof distinct[0], SK_COUNT, lowerRow,
+          "a distinct physical key mapped to the same action navigates while the opener is held");
+
+    const RawKey freshHold[] = {{RAW_UP, 1}, {RAW_UP, 0}, {RAW_UP, 1}, {RAW_UP, 1}, {RAW_UP, 2}, {RAW_UP, 0}};
+    check(freshHold, sizeof freshHold / sizeof freshHold[0], SK_COUNT, lowerRow,
+          "holding the same physical key after release navigates normally");
+
+    const RawKey closeHeld[] = {
+        {RAW_UP, 1}, {RAW_MENU, 1}, {RAW_MENU, 0}, {RAW_UP, 1}, {RAW_UP, 2},
+        {RAW_UP, 0}, {RAW_UP, 1}, {RAW_UP, 0},
+    };
+    check(closeHeld, 5, SK_COUNT, shooting, "opener repeats cannot reopen Fn after Menu closes it");
+    check(closeHeld, sizeof closeHeld / sizeof closeHeld[0], SK_COUNT, first,
+          "fresh opener can reopen Fn after closing and releasing");
+
+    const RawKey oneShot[] = {{RAW_UP, 1, EV_KEY_ONESHOT}, {RAW_UP, 1, EV_KEY_ONESHOT}};
+    check(oneShot, sizeof oneShot / sizeof oneShot[0], SK_COUNT, lowerRow,
+          "separate console Fn actions do not need a physical release");
+
+    const RawKey mixed[] = {{RAW_UP, 1}, {RAW_UP, 1, EV_KEY_ONESHOT}, {RAW_UP, 1}, {RAW_UP, 0}};
+    check(mixed, sizeof mixed / sizeof mixed[0], SK_COUNT, lowerRow,
+          "console navigation does not consume the physical opener latch");
+
+    Fixture injected(nullptr, nullptr);
+    injected.app.injectAction(ACT_NAV_UP, 1);
+    injected.app.injectAction(ACT_NAV_UP, 1);
+    require(injected.frame().rgb == lowerRow.rgb, "injected Fn actions do not need a physical release");
+}
+
 void nativeFocusCase(const RawKey *keys, int count, int nativeResult,
                      int handoffs, bool child, const char *description) {
     RawPickerInput input(keys, count);
@@ -1025,6 +1107,105 @@ void nativeFocusInput() {
                     "refused native placement keeps the chooser and ignores held Confirm");
     nativeFocusCase(refused, sizeof refused / sizeof refused[0], SA_NOT_AVAILABLE, 2, true,
                     "a new Confirm after release may retry refused native placement once");
+}
+
+void pendingFocus() {
+    const int focus = menuItemIndex("focus-area");
+    const int zone = optionForRaw("focus-area", 6);
+    enum Result { APPLIED, REMAINS_OPEN, CANCELLED };
+    const struct {
+        bool menu;
+        int result;
+        long reveal;
+        Result disposition;
+    } cases[] = {
+        {false, APPLY_PENDING, 430, APPLIED},
+        {true, APPLY_PENDING, 430, APPLIED},
+        {false, APPLY_PENDING, -1, REMAINS_OPEN},
+        {false, APPLY_REJECTED, 430, REMAINS_OPEN},
+        {false, APPLY_PENDING, 430, CANCELLED},
+    };
+
+    for (const auto &test : cases) {
+        std::vector<RawKey> keys = {{RAW_CONFIRM, 1}, {RAW_CONFIRM, 0}};
+        if (test.disposition == CANCELLED)
+            keys.emplace_back(RAW_FN, 1);
+        else if (test.result == APPLY_PENDING && test.reveal >= 0) {
+            // A second fresh press while read-back is pending cannot write again.
+            keys.emplace_back(RAW_CONFIRM, 1);
+            keys.emplace_back(RAW_CONFIRM, 0);
+        }
+        keys.insert(keys.end(), test.reveal >= 0 ? 13 : 34, RawKey(0, 0, EV_NONE));
+        // Exercise read-back after the App has used its startup render budget.
+        keys.insert(keys.begin(), 12, RawKey(0, 0, EV_NONE));
+
+        RawPickerInput input(keys.data(), static_cast<int>(keys.size()));
+        Fixture f(nullptr, nullptr, nullptr, &input);
+        input.clock = &f.clock;
+        f.camera.applyClock = &f.clock;
+        f.camera.delayedItem = focus;
+        f.camera.delayedResult = test.result;
+        f.camera.revealDelay = test.reveal;
+
+        if (test.menu) f.menu(focus);
+        else f.fn(5);
+        f.frame();
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_DOWN);
+        const Frame picker = f.frame();
+        f.app.run();
+        require(f.camera.calls == 1 && f.camera.lastItem == focus &&
+                f.camera.lastOption == zone && f.camera.handoffs == 0,
+                "delayed Zone confirmation issues one exact local apply");
+
+        Fixture expected(nullptr, nullptr);
+        if (test.disposition == APPLIED) {
+            expected.camera.options[focus] = zone;
+            if (test.menu) expected.menu(focus);
+            else expected.fn(5);
+            require(f.capture("").rgb == expected.frame().rgb,
+                    "read-back returns directly to the updated Fn cell or parent Menu frame");
+        } else if (test.disposition == CANCELLED) {
+            require(f.capture("").rgb == expected.frame().rgb,
+                    "cancelling pending Focus Area restores shooting");
+            for (long elapsed : f.camera.readsAfterIssue)
+                require(elapsed < 200, "cancelled apply does not keep polling for Zone");
+        } else {
+            const Frame current = f.capture("");
+            require(current.rgb != picker.rgb, "unsuccessful Zone keeps the existing chooser and shows status");
+            leftPicker(expected.frame(), current, "unsuccessful Focus Area", true);
+        }
+    }
+}
+
+void pendingFocusSnapshots() {
+    Fixture f(nullptr, nullptr);
+    const int focus = menuItemIndex("focus-area");
+    f.camera.applyClock = &f.clock;
+    f.camera.delayedItem = focus;
+    f.camera.delayedResult = APPLY_PENDING;
+    f.camera.revealDelay = 430;
+    f.menu(focus);
+    f.frame();
+    f.tap(ACT_CONFIRM);
+    f.tap(ACT_NAV_DOWN);
+    f.tap(ACT_CONFIRM);
+    f.frame();
+    const size_t reads = f.camera.readsAfterIssue.size();
+    f.clock.time += 500;
+
+    char file[] = "/tmp/left-picker-frame.XXXXXX";
+    const int fd = mkstemp(file);
+    require(fd >= 0, "allocate a private screenshot path");
+    close(fd);
+    const bool shot = f.app.saveScreenshot(file);
+    std::remove(file);
+    std::remove((std::string(file) + ".pam").c_str());
+    require(shot && f.app.remotePanel(ACT_NONE, "/dev/null", false), "capture both snapshot paths");
+    require(f.camera.readsAfterIssue.size() == reads, "snapshots do not consume pending read-back");
+    f.frame();
+    require(!std::strcmp(f.app.topTitle(), "MENU") && f.camera.calls == 1,
+            "the next presented frame completes the pending Menu selection");
 }
 
 void asciiMenuLabels() {
@@ -1166,7 +1347,10 @@ int main(int argc, char **argv) {
     if (argc > 1) run(argv[1], path);
     rawMenuPickers();
     heldFnGrid();
+    fnOpenerEdges();
     nativeFocusInput();
+    pendingFocus();
+    pendingFocusSnapshots();
     asciiMenuLabels();
     std::puts("PASS left picker composition and dispatch");
 }

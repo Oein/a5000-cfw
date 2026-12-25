@@ -156,6 +156,7 @@ static const char *applyResultName(int r) {
     switch (r) {
         case APPLY_OK: return "applied"; case APPLY_REJECTED: return "rejected"; case APPLY_NO_ROUTE: return "no-route";
         case APPLY_UNMAPPED: return "unmapped"; case APPLY_LOCAL: return "local"; case APPLY_RECORDED: return "recorded-only";
+        case APPLY_PENDING: return "pending readback";
     }
     return "?";
 }
