@@ -58,12 +58,17 @@ int main() {
     Canvas canvas;
     s->draw(canvas, app);
 
-    // Open the quick bar with the key bound to it and walk RIGHT to the last cell (the stock Fn cell).
-    ShootKey qbKey = SK_COUNT;
-    for (int k = 0; k < SK_COUNT; k++) if (shootKeymap().func((ShootKey)k) == SF_QUICK_BAR) { qbKey = (ShootKey)k; break; }
-    check("a key opens the quick bar by default", qbKey != SK_COUNT);
-    const Action keyAct[SK_COUNT] = { ACT_NAV_UP, ACT_NAV_DOWN, ACT_NAV_LEFT, ACT_NAV_RIGHT, ACT_CONFIRM, ACT_CUSTOM_1 };
-    s->onAction(keyAct[qbKey], 1, app);
+    // NEW default (user request): the UP key opens the stock Sony Fn grid directly, not our quick bar.
+    check("UP is bound to the stock Fn grid by default", shootKeymap().func(SK_UP) == SF_STOCK_FN);
+    s->onAction(ACT_NAV_UP, 1, app);
+    check("UP opens the stock Fn grid once", cam.actions == 1 && cam.lastKind == SYS_OPEN_VIEW);
+    check("UP goes through view/FNMENU", strcmp(cam.lastArg, "view/FNMENU") == 0);
+    cam.actions = 0; cam.lastKind = -1; cam.lastArg[0] = 0;
+
+    // The quick bar still exists and its last cell opens the stock Fn grid as a fallback; it is just no
+    // longer on a default key. Bind it to UP here to exercise that path, then walk to the last cell.
+    shootKeymap().set(SK_UP, SF_QUICK_BAR);
+    s->onAction(ACT_NAV_UP, 1, app);                 // open the quick bar
     // Walk RIGHT until the wheel changes no setting: only the stock Fn cell does that.
     int cell = 0;
     for (; cell < 12; cell++) {
@@ -83,6 +88,7 @@ int main() {
     // The bar is closed: a second OK goes to the CENTER function (default mode picker), not the grid again.
     s->onAction(ACT_NAV_RIGHT, 1, app);
     check("the bar closed (RIGHT no longer moves a quick-bar cell into the grid)", cam.actions == 1);
+    shootKeymap().set(SK_UP, SF_STOCK_FN);           // restore the shipped default
 
     // While the stock grid is up the model reads on its idle period only; the user changes ISO and WB there.
     for (int i = 0; i < 3; i++) { clk.t += 66; m.tick(); }

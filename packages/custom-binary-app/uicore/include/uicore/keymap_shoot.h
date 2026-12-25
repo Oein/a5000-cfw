@@ -27,6 +27,7 @@ enum ShootFunc {
     SF_MENU,          // open the main menu
     SF_DISP,          // toggle the on-screen info rows (DISP)
     SF_AE_LOCK,       // toggle AE lock
+    SF_STOCK_FN,      // open the stock Sony Fn grid directly (view/FNMENU)
     SF_COUNT
 };
 

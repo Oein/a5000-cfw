@@ -384,6 +384,11 @@ public:
                 int cur = 0; m.state().get(SET_AE_LOCK, &cur);
                 m.setSetting(SET_AE_LOCK, cur ? 0 : 1); break;
             }
+            case SF_STOCK_FN: {                                          // open the stock Sony Fn grid directly
+                lastUse_ = now;
+                int r = m.systemAction(SYS_OPEN_VIEW, "view/FNMENU");
+                logf("osd: UP -> stock Fn grid -> %d", r); break;
+            }
             case SF_NONE: default: break;
         }
     }
