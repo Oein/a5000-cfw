@@ -185,6 +185,28 @@ inline unsigned long find_base(const char *name, unsigned long *endOut = 0) {
 
 // ---- Engine: resolved handles + typed trampolines -------------------------
 class Engine {
+    // A synchronous output list owns native allocations even when the read fails.
+    class ModelOutputList {
+    public:
+        explicit ModelOutputList(unsigned long libObj) : libObj_(libObj) {
+            ((Lifetime)((libObj_ + OFF_ParamList_ctor) | 1))(storage_);
+        }
+
+        ~ModelOutputList() {
+            ((Lifetime)((libObj_ + OFF_ParamList_dtor) | 1))(storage_);
+        }
+
+        void *data() { return storage_; }
+
+    private:
+        typedef void (*Lifetime)(void *);
+        unsigned long libObj_;
+        uint32_t storage_[2];
+
+        ModelOutputList(const ModelOutputList &);
+        ModelOutputList &operator=(const ModelOutputList &);
+    };
+
     // The native lists own their parameters for the duration of a synchronous query.
     class NumberModelQuery {
     public:
@@ -255,22 +277,15 @@ public:
     int readModelParams(const char *model, unsigned long selector,
                         const unsigned int *paramIds, int *values, int count) {
         if (!ok_) return 0;
-        typedef void *(*pl_ctor)(void *);
-        typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
-        typedef void *(*pl_get)(void *, unsigned int);
-        pl_ctor ctor = (pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1);
-        gmi     g    = (gmi)    ((libObj_ + OFF_getModelInfo)   | 1);
-        pl_get  get  = (pl_get) ((vu_     + OFF_ParamList_get)  | 1);
-        unsigned char storage[0x20];
-        memset(storage, 0, sizeof storage);
-        ctor(storage);
-        int ret = g(model, selector, storage, 0, 0);
-        if (ret == 0) return 0;
+        typedef int (*ReadModel)(const char *, unsigned long, void *, void *, void *);
+        ReadModel read = (ReadModel)((libObj_ + OFF_getModelInfo) | 1);
+        ModelOutputList list(libObj_);
+        if (read(model, selector, list.data(), 0, 0) == 0) return 0;
         int found = 0;
         for (int i = 0; i < count; ++i) {
-            void *p = get(storage, paramIds[i]);
+            const char *p = modelParam(list.data(), OFF_ParamList_get, paramIds[i]);
             if (!p) continue;
-            values[i] = *(int *)((char *)p + 12);
+            values[i] = *reinterpret_cast<const int *>(p + 12);
             ++found;
         }
         return found;
@@ -283,47 +298,18 @@ public:
     //   * battery %  : model/POWER sel 1, in {0x107 = (model/POWER sel 0, 0x105)},
     //                  out 0x10C (ACT_IconBattery sub_27D934 @0x27D934).
     //   * WB coltemp : @M00B sel 21, in {0x14D = mode}, out 0x150/0x14F.
-    // getModelInfo is SYNCHRONOUS for a read (unlike requestModelExecute), so the
-    // engine consumes the input during the call and the IntParam is freed right
-    // after (malloc/free matched; no ParamList::~ so the out list -- which only
-    // holds references into engine-owned storage -- is handled exactly as the
-    // single-step readModelParam does). Returns false if unresolved. RAM-only.
+    // Both lists and the input parameter are released after the synchronous query.
     bool readModelParamIn(const char *model, unsigned long selector,
                           unsigned int inParamId, int inValue,
                           unsigned int outParamId, int *valOut, bool boolean = false) {
         if (!ok_ || !model) return false;
-        typedef void *(*pl_ctor)(void *);
-        typedef void *(*ip_ctor)(void *, int);
-        typedef void  (*pl_add)(void *, unsigned long, void *);
-        typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
-        typedef void *(*pl_get)(void *, unsigned int);
-        pl_ctor ctor = (pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1);
-        pl_add  add  = (pl_add) ((libObj_ + OFF_ParamList_add)  | 1);
-        ip_ctor ipc  = (ip_ctor)((vu_     + OFF_IntParam_ctor)  | 1);
-        gmi     g    = (gmi)    ((libObj_ + OFF_getModelInfo)   | 1);
-        pl_get  get  = (pl_get)((vu_ + (boolean ? OFF_BoolParam_get : OFF_ParamList_get)) | 1);
-        unsigned char outStore[0x20], inStore[0x20];
-        memset(outStore, 0, sizeof outStore);
-        memset(inStore, 0, sizeof inStore);
-        ctor(outStore);
-        ctor(inStore);
-        void *ip = malloc(0x10);           // IntParam(inValue); freed after the sync call
-        if (!ip) return false;
-        ipc(ip, inValue);
-        add(inStore, inParamId, ip);
-        int ret = g(model, selector, outStore, inStore, 0);
-        bool ok = false;
-        if (ret != 0) {
-            void *p = get(outStore, outParamId);
-            if (p) {
-                const char *value = static_cast<const char *>(p) + 12;
-                if (valOut) *valOut = boolean ? *reinterpret_cast<const unsigned char *>(value)
-                                              : *reinterpret_cast<const int *>(value);
-                ok = true;
-            }
-        }
-        free(ip);
-        return ok;
+        NumberModelQuery query(libObj_, vu_, model, selector, inParamId, inValue);
+        const void *out = query.output();
+        if (!out) return false;
+        const char *p = modelParam(out, boolean ? OFF_BoolParam_get : OFF_ParamList_get, outParamId);
+        if (!p) return false;
+        if (valOut) *valOut = boolean ? p[12] != 0 : *reinterpret_cast<const int *>(p + 12);
+        return true;
     }
 
     bool readModelBoolIn(const char *model, unsigned long selector,
@@ -338,15 +324,11 @@ public:
     // A typed Boolean output of a query without an input list (the stock PrmBool getter).
     bool readModelBool(const char *model, unsigned long selector, unsigned int paramId, bool *valOut) {
         if (!ok_ || !model) return false;
-        typedef void *(*pl_ctor)(void *);
-        typedef int   (*gmi)(const char *, unsigned long, void *, void *, void *);
-        pl_ctor ctor = (pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1);
-        gmi     g    = (gmi)    ((libObj_ + OFF_getModelInfo)   | 1);
-        unsigned char storage[0x20];
-        memset(storage, 0, sizeof storage);
-        ctor(storage);
-        if (g(model, selector, storage, 0, 0) == 0) return false;
-        const char *p = modelParam(storage, OFF_BoolParam_get, paramId);
+        typedef int (*ReadModel)(const char *, unsigned long, void *, void *, void *);
+        ReadModel read = (ReadModel)((libObj_ + OFF_getModelInfo) | 1);
+        ModelOutputList list(libObj_);
+        if (read(model, selector, list.data(), 0, 0) == 0) return false;
+        const char *p = modelParam(list.data(), OFF_BoolParam_get, paramId);
         if (!p) return false;
         if (valOut) *valOut = p[12] != 0;
         return true;

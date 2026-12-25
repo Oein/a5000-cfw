@@ -6,6 +6,8 @@ Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and id
 
 The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 
+Paired N20 runs measure live idle growth and mixed gallery and Fn use after closing native model-query lists. [Synchronous native model-list lifetime](<memory/0006. synchronous-native-model-list-lifetime.md>)
+
 Gallery measurements cover the image memory budget, bounded JPEG streaming and large-input fallbacks. [Gallery decode memory and large JPEGs](<memory/0007. gallery-decode-memory.md>)
 
 The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages in serial logs and verify the ready HUD and the app's loaded and stopped states on the QEMU panel.

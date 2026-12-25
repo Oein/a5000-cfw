@@ -2,6 +2,8 @@
 
 The [three-configuration RAM measurement](<0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 
+Repeated UI checks and paired N20 runs cover released gallery allocations and native model-query ownership. [Synchronous native model-list lifetime](<0006. synchronous-native-model-list-lifetime.md>)
+
 The gallery measurements cover the retained image pool, thumbnail admission, streamed JPEG fallbacks and the scope of the 3.4 MB target. [Gallery decode memory and large JPEGs](<0007. gallery-decode-memory.md>)
 
 | No. | Report | Status |
