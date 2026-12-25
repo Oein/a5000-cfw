@@ -574,7 +574,7 @@ struct FileRgba {
             unsigned char *p = s.pixels + 4 * (row + x * s.layout.xStep);
             const unsigned count = height * (span.until - span.from);
             for (int i = 0; i < 3; ++i) {
-                p[i] = (unsigned char)(span.sum[i] / count);
+                p[i] = (unsigned char)boxMean(span.sum[i], count);
                 span.sum[i] = 0;
             }
             p[3] = 255;

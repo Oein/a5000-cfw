@@ -1195,6 +1195,15 @@ static int njDeliverPlanes(int until, int *row) {
     return 1;
 }
 
+NJ_INLINE void njStoreRgb(unsigned char *out, int y, int cb, int cr) {
+    const int base = (y << 8) + 128;
+    cb -= 128;
+    cr -= 128;
+    out[0] = njClipShift(base + 359 * cr, 8);
+    out[1] = njClipShift(base - 88 * cb - 183 * cr, 8);
+    out[2] = njClipShift(base + 454 * cb, 8);
+}
+
 static int njDeliverRows(int until, int *row) {
     int levels[3];
     for (int i = 0; i < nj.ncomp; ++i)
@@ -1207,6 +1216,13 @@ static int njDeliverRows(int until, int *row) {
 #if NJ_CHROMA_FILTER
         const unsigned char *lines[3];
         for (int i = 0; i < nj.ncomp; ++i) lines[i] = njFilteredRow(i, levels[i], yy);
+        if (nj.ncomp == 3 && lines[0] && lines[1] && lines[2]) {
+            const unsigned char *y = lines[0], *cb = lines[1], *cr = lines[2];
+            for (int x = 0; x < nj.width; ++x, dst += 3)
+                njStoreRgb(dst, y[x], cb[x], cr[x]);
+            if (!nj_stream->row(nj_stream->opaque, yy, nj.width, nj.height, nj.rgb)) return 0;
+            continue;
+        }
 #endif
         for (int x = 0; x < nj.width; ++x) {
             int component[3];
@@ -1222,10 +1238,7 @@ static int njDeliverRows(int until, int *row) {
             if (nj.ncomp == 1) {
                 dst[0] = dst[1] = dst[2] = (unsigned char)component[0];
             } else {
-                const int y = component[0] << 8, cb = component[1] - 128, cr = component[2] - 128;
-                dst[0] = njClip((y + 359 * cr + 128) >> 8);
-                dst[1] = njClip((y - 88 * cb - 183 * cr + 128) >> 8);
-                dst[2] = njClip((y + 454 * cb + 128) >> 8);
+                njStoreRgb(dst, component[0], component[1], component[2]);
             }
             dst += 3;
         }
