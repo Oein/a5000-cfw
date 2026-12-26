@@ -229,3 +229,55 @@ stride 0xA00), or the 16-bpp buffers 0x8F758000 / 0x8F7EE000 (stride 0x500) afte
 Open items [?]: exact meaning of the 0x144 bit1 and 0x1C4 layers; the 16-bpp OSD format; alpha/blend registers (0x5538/0x553C,
 `VdfDisplayCmdSetOsdAlpha`); panel timing values at 0x5000; which of IRQ 101/102 belongs to the panel; ch55–58 roles; LCD-vs-EVF
 selection (a5000 has an LCD only, panel IC over SIO/GPIO as in RE_DISPLAY_GPU §4.2; HDMI = line output + hdmi.ko TX).
+
+## 7. Observed virtual LCD descriptor changes
+
+The QEMU LCD graphics callback consumes live channel registers when
+it composes the panel. The 60 Hz panel timer raises the display IRQs
+and clears the pending start bits. Sections 4 and 6 describe an
+earlier modeling hypothesis about latching at vsync. The following
+observations establish ordering in the emulator.
+
+The instrumented QEMU executable `f56bb3e3…` ran a published guarded
+CFW release and a stock control. It paired 2,873 guarded and 633 stock
+saved capture brackets with unique virtual compositions. All matched
+at the sampled RGB witness points. A separate ordinary release run
+used QEMU `42efaaa1…` and also captured mixed Fn and HUD pixels.
+The descriptor and composition pairings below come from the
+instrumented build.
+
+Five compositions consumed a temporary one-row descriptor. Three
+were guarded video inputs and two were stock OSD inputs. The
+preceding start for each layer used full height. During subsequent
+programming, a zero line count encoded one row. Full height was
+restored before the next start request. The stock OSD samples exposed
+video at the witness points. In one guarded portrait sample the
+stored panel image stayed identical under the full OSD. Two other
+guarded compositions read a replacement video source at full height.
+In both cases the next start request used that replacement source.
+
+The retained programming records contained 23,510 rising panel
+start requests. They contain zero repeated-high starts and zero
+nonzero-to-zero source or row-byte writes. The stock programming
+stream was complete. The guarded stream filled after the main
+replay's final pan and before the optional native Style return. The
+firmware-free control deliberately started and displayed a valid
+one-row transfer. Its pixels can match those of a temporary
+descriptor. Start-request order distinguishes the two cases.
+
+A guarded half-shutter Fn close also composed old and new content
+at stable full 480-row OSD geometry. The host recorded completion
+261.636 ms into the input-and-capture operation. Each pixel in the
+region that differed between the settled endpoints matched either
+the old Fn (54,475) or the new shooting HUD (61,598). The OSD
+source, row count, pitch and pixel format matched the neighboring
+compositions. The runtime wrote in place to one OSD buffer. A
+separate, intentional native Style handback showed the Sony shooting
+HUD before returning to the custom Fn cell. The selected OSD source
+changed during that handback and the sampled geometry remained full
+height.
+
+These are observations of host-requested virtual compositions.
+The sample offsets include emulator and capture scheduling. The
+underlying producer store order, physical LCD latch behavior and
+unsampled intervals remain open.

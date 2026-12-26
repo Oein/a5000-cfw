@@ -238,6 +238,7 @@ The [replacement HDMI replay](../../packages/custom-firmware/docs/RUNG2_IMPLEMEN
 captures the 1080p gallery and native menu, then verifies LCD return after unplug.
 The [prewarmed panel test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#7-a-separate-guest-process-wrote-one-prewarmed-panel-frame) verifies that a separate guest process can write and restore pixels with the stock UI stopped.
 The [reset-state ch53 test](display/0011.%20avcam-vdf-runtime-binding-resolved.md#8-reset-state-qemu-panel-scanout) verifies QEMU register-to-pixel scanout before guest execution and from a Linux process on a boot without im.elf.
+Instrumented QEMU captures distinguish temporary one-row descriptors, staged source changes and in-place Fn/HUD updates. [Observed virtual LCD descriptor changes](emulator/RE_DISPLAY_SCANOUT.md#7-observed-virtual-lcd-descriptor-changes).
 The [native OSD trace comparison](display/0011.%20avcam-vdf-runtime-binding-resolved.md#9-native-submit-and-ch53-comparison) matches submit and completion entries between stock and the parked sole owner, with different settled ch53 state.
 The [downstream stock trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#10-the-linux-completion-callback-can-precede-engine-delivery) separates local completion, engine receive and CPU1 ch53 programming.
 The [ObjRenderer pin trace](display/0011.%20avcam-vdf-runtime-binding-resolved.md#11-the-objrenderer-sequence-discovers-and-connects-the-osd-pin) records the stock initialization calls and OSD discovery and connect messages.

@@ -73,7 +73,7 @@ The focused replay separates the CPU0 timer and watchdog on one virtual clock ac
 | Report | One-line status |
 |---|---|
 | [RE_DISPLAY_GPU.md](RE_DISPLAY_GPU.md) | Graphics & display output (GPU / MA allocator / scan-out / HDMI / CEC) |
-| [RE_DISPLAY_SCANOUT.md](RE_DISPLAY_SCANOUT.md) | Display scan-out (VPH, AIF DMA, vsync IRQs, Rigel → VDF) |
+| [RE_DISPLAY_SCANOUT.md](RE_DISPLAY_SCANOUT.md) | Display scan-out (VPH, AIF DMA, vsync IRQs, Rigel → VDF). [Observed virtual LCD descriptor changes](RE_DISPLAY_SCANOUT.md#7-observed-virtual-lcd-descriptor-changes) |
 | [RE_GPU_P3D_CMD.md](RE_GPU_P3D_CMD.md) | DMP SMAPH-S30 P3D command lists and fixed-function registers |
 | [RE_GPU_P3D_SHADER.md](RE_GPU_P3D_SHADER.md) | DMP SMAPH-S30 shader unit (ISA, register files, upload) |
 | [RE_HDMI.md](RE_HDMI.md) | HDMI output and CEC (TX core, HPD, DDC/EDID, VPH line output). S86 verifies 1080i, live 1080p and Auto output. S87 verifies paired native Right-key reception. MP4 playback advances across HDMI attach. The guarded replacement switches S86 output and returns to the LCD after verified SD reinsertion (§10). |
