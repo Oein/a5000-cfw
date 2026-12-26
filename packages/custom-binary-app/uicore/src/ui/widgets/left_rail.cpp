@@ -69,6 +69,13 @@ void drawSelectedLabel(Canvas &c, const Gfx &g, int width, const char *label) {
     fittedText(c, g, font, LEFT + PAD, BOTTOM - 64, width, label + length, kText);
 }
 
+void drawScrollTriangle(Canvas &c, int center, int top, bool up) {
+    for (int row = 0; row < 4; ++row) {
+        const int half = up ? row : 3 - row;
+        c.fillRect(center - half, top + row, 2 * half + 1, 1, kDim);
+    }
+}
+
 bool drawColumn(Canvas &c, const Gfx &g, const LeftRail &rail, int index, int x, int width, int y) {
     const LeftRailColumn &column = rail.columns[index];
     const bool active = column.enabled && index == rail.activeColumn;
@@ -93,7 +100,7 @@ bool drawColumn(Canvas &c, const Gfx &g, const LeftRail &rail, int index, int x,
     const int maxRows = rowRoom / rowHeight;
     const int start = std::min(std::max(0, selectedRank - maxRows / 2), std::max(0, rows - maxRows));
     if (start > 0)
-        g.text(c, GF_UI_19, x + width / 2 - 4, y - 2, "^", kDim, false);
+        drawScrollTriangle(c, x + width / 2, y - 5, true);
     int visible = 0;
     int slot = 0;
     bool clipped = false;
@@ -126,7 +133,7 @@ bool drawColumn(Canvas &c, const Gfx &g, const LeftRail &rail, int index, int x,
             c.fillRect(x + width - 11, cy + rowHeight / 2 - 3, 5, 5, enabled ? kAmber : kDim);
     }
     if (start + maxRows < rows)
-        g.text(c, GF_UI_19, x + width / 2 - 4, y + slot * rowHeight + 11, "v", kDim, false);
+        drawScrollTriangle(c, x + width / 2, y + slot * rowHeight + 2, false);
     return clipped;
 }
 

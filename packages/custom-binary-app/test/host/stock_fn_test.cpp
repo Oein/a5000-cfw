@@ -275,15 +275,16 @@ int main(int argc, char **argv) {
     s->onAction(ACT_CONFIRM, 1, app);
     check("CENTER applies a shooting mode and returns to live view",
           cam.setId == SET_EXPOSURE_MODE && cam.setValue == 18 && s->acceptsNativeShootingKeys());
+    const int driveRow = menuItemIndex("drive");
+    cam.optionIndex[driveRow] = 2;  // Speed Priority is the current group 7 choice.
+    const int setsBeforeDrive = cam.sets;
     s->onAction(ACT_NAV_LEFT, 1, app);
     shot(s, app, canvas, shots, "left-drive");
-    s->onAction(ACT_NAV_DOWN, 1, app);
-    shot(s, app, canvas, shots, "left-drive-disabled-timer");
-    s->onAction(ACT_NAV_UP, 1, app);
     s->onAction(ACT_NAV_UP, 1, app);
     s->onAction(ACT_CONFIRM, 1, app);
-    check("LEFT applies ordinary Drive and returns to live view",
-          cam.setId == SET_DRIVE && cam.setValue == 1 && s->acceptsNativeShootingKeys() && cam.actions == 0);
+    check("LEFT applies ordinary Drive through group 7 and returns to live view",
+          cam.item == driveRow && cam.option == 1 && m.readOption(driveRow) == 1 &&
+          cam.sets == setsBeforeDrive && s->acceptsNativeShootingKeys() && cam.actions == 0);
 
     Screen *factoryGrid = createShootingScreen();
     const char *const slots[] = {

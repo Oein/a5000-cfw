@@ -98,6 +98,13 @@ Add localized choices to the
 extending generated menu pickers. The host picker test checks fallback
 coverage. Keep option IDs and values from the generated catalog.
 
+Drive Mode uses the same two-column chooser for shooting LEFT, the
+`drive-picker` Custom Key assignment, Fn, and Menu. Use Up, Down or the
+dial to choose a family or option, and Left or Right to switch columns.
+The options column lists durations, timed burst counts, or bracket
+variants for the selected family. OK confirms the selected group 7
+value and returns to the entry screen. MENU discards the selection.
+
 Creative Style (S21) opens the stock editor from both Menu and Fn.
 Its style choice and separate contrast, saturation, and sharpness
 controls need a multi-axis editor. Fixed two-button confirmations

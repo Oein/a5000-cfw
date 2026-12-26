@@ -27,7 +27,7 @@ namespace {
 const Rect kLiveView = {480, 142, 160, 240};
 enum {
     RAW_CONFIRM = 1000, RAW_BACK, RAW_RIGHT, RAW_FN, RAW_UP, RAW_UP_ALTERNATE,
-    RAW_DOWN, RAW_LEFT, RAW_MENU,
+    RAW_DOWN, RAW_LEFT, RAW_MENU, RAW_C1,
 };
 const Binding kRawPickerKeys[] = {
     {RAW_CONFIRM, CTX_GLOBAL, ACT_CONFIRM},
@@ -38,6 +38,7 @@ const Binding kRawPickerKeys[] = {
     {RAW_UP_ALTERNATE, CTX_GLOBAL, ACT_NAV_UP},
     {RAW_DOWN, CTX_GLOBAL, ACT_NAV_DOWN},
     {RAW_LEFT, CTX_GLOBAL, ACT_NAV_LEFT},
+    {RAW_C1, CTX_GLOBAL, ACT_CUSTOM_1},
     {RAW_MENU, CTX_GLOBAL, ACT_MENU},
 };
 
@@ -212,13 +213,15 @@ public:
     const char *path;
     const bool baked;
 
-    Fixture(const char *assets, const char *preview, Wifi *wifi = nullptr, Input *input = nullptr)
+    Fixture(const char *assets, const char *preview, Wifi *wifi = nullptr, Input *input = nullptr,
+            ShootKeymapStore *keymapStore = nullptr)
         : path(preview), baked(assets != nullptr) {
         Platform platform = {};
         platform.camera = &camera;
         platform.clock = &clock;
         platform.display = &display;
         platform.wifi = wifi;
+        platform.keymapStore = keymapStore;
         platform.input = input;
         platform.bindings = kRawPickerKeys;
         platform.bindingCount = sizeof kRawPickerKeys / sizeof kRawPickerKeys[0];
@@ -586,52 +589,86 @@ void pickerSnapshot(const char *assets) {
     require(f.frame().rgb != available.rgb, "picker repaints an option greyed after its last frame");
 }
 
+void requireText(const Fixture &f, const Frame &frame, int x, int baseline, int width,
+                 const char *label, Color background, Color ink, int font = GF_UI_19) {
+    const Gfx &gfx = f.app.gfx();
+    const int textWidth = gfx.textWidth(font, label);
+    require(textWidth <= width, std::string(label) + " fits its region");
+    Canvas reference;
+    reference.clear(background);
+    gfx.text(reference, font, x, baseline, label, ink, false);
+    const u8 plain[] = {background.r, background.g, background.b};
+    int glyphPixels = 0;
+    bool matches = true;
+    for (int y = baseline - gfx.fontAscent(font) - 2; y <= baseline + 4; ++y) {
+        for (int col = x; col < x + textWidth; ++col) {
+            const u8 *pixel = reference.pixels() + (y * PANEL_W + col) * 4;
+            if (!std::memcmp(pixel, plain, 3)) continue;
+            ++glyphPixels;
+            matches &= !std::memcmp(pixel, frame.pixel(col, y), 3);
+        }
+    }
+    require(glyphPixels > 0 && matches, std::string(label) + " renders in full");
+}
+
+void requireDriveFooter(const Fixture &f, const Frame &frame, int width) {
+    requireText(f, frame, 22, 444, width,
+                f.baked ? "◀▶ 열   ▲▼ 선택   OK 확인   MENU 뒤로"
+                        : "L/R Column  Up/Down  OK Select  MENU Back",
+                rgb(19, 25, 31), rgb(245, 247, 249));
+}
+
 void directDrive(const char *assets, const char *path) {
+    const int drive = menuItemIndex("drive");
+    const int shortTimer = optionForRaw("drive", 6);
+    const int longTimer = optionForRaw("drive", 5);
     Fixture f(assets, path);
     const Frame live = f.frame();
     f.tap(ACT_NAV_LEFT);
     const Frame first = f.frame("direct-drive-first");
-    const Rect primary = leftPicker(live, first, "direct Drive family", true, true);
-    f.tap(ACT_NAV_RIGHT);
-    f.tap(ACT_NAV_DOWN);
-    const Frame timer = f.frame("direct-drive-timer");
-    const Rect secondary = leftPicker(live, timer, "direct Drive timer", true, true);
-    require(secondary.x >= primary.x + primary.w, "timer selection sits to the right of the drive selection");
-    f.tap(ACT_NAV_DOWN);
-    const Frame timerEnd = f.frame("direct-drive-timer-last");
-    require(timerEnd.rgb != timer.rgb, "direct Drive 10-second timer draws independently of 2-second timer");
+    leftPicker(live, first, "direct Drive family", true, true);
     f.tap(ACT_MENU);
     expectCancel(f, live, "direct Drive Menu");
     f.tap(ACT_NAV_LEFT);
-    f.tap(ACT_NAV_UP);
-    const Frame bracket = f.frame("direct-drive-bracket-timer-unavailable");
-    const Rect focus = leftPicker(live, bracket, "direct Drive bracket", true, true);
-    require(focus.x == primary.x, "bracket restores the primary selection");
-    f.tap(ACT_NAV_RIGHT);
-    const Frame blocked = f.frame();
-    const Rect blockedFocus = leftPicker(live, blocked, "direct Drive blocked timer", true, true);
-    require(blockedFocus.x == focus.x && blockedFocus.y == focus.y && f.camera.calls == 0,
-            "bracket blocks unavailable timer column");
     f.tap(ACT_SHUTTER_HALF);
     expectCancel(f, live, "direct Drive half-shutter");
     f.tap(ACT_NAV_LEFT);
     f.tap(ACT_RETURN_TO_SHOOTING);
     expectCancel(f, live, "direct Drive return-to-shooting");
 
+    f.camera.options[drive] = shortTimer;
+    f.camera.optionAvailability[drive][shortTimer] = AV_GREYED;
     f.tap(ACT_NAV_LEFT);
-    f.tap(ACT_NAV_DOWN);
-    f.tap(ACT_CONFIRM);
-    int activeDrive = -1;
-    require(f.camera.state.get(SET_DRIVE, &activeDrive) && activeDrive == 1 &&
-            f.camera.calls == 1 && f.camera.handoffs == 0, "direct continuous mode applies locally");
-    f.tap(ACT_NAV_LEFT);
+    const Frame grey = f.frame("direct-drive-current-timer-grey");
+    leftPicker(live, grey, "direct Drive starts on the live timer family", true, true);
     f.tap(ACT_NAV_RIGHT);
-    f.tap(ACT_NAV_DOWN);
-    f.camera.systemResult = SA_DONE;
     f.tap(ACT_CONFIRM);
-    require(f.camera.handoffs == 1 && f.camera.lastAction == SYS_STOCK_ITEM &&
-            f.camera.lastGroup == "7" && f.camera.calls == 1,
-            "direct self-timer preserves the native detail route");
+    require(f.camera.calls == 0 && f.camera.handoffs == 0, "grey current timer cannot be confirmed");
+    f.tap(ACT_NAV_DOWN);
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 1 && f.camera.lastItem == drive && f.camera.lastOption == longTimer &&
+            f.app.model().readOption(drive) == longTimer && f.camera.handoffs == 0,
+            "direct Drive applies the enabled timer with one confirmation");
+    expectCancel(f, live, "direct timer confirm returns to shooting", 1);
+
+    f.camera.availability[drive] = AV_UNKNOWN;
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 1 && f.camera.handoffs == 0, "unknown Drive availability cannot apply");
+    f.tap(ACT_BACK);
+    expectCancel(f, live, "unavailable direct Drive Back", 1);
+
+    f.camera.availability[drive] = AV_OK;
+    f.camera.rejectedItem = drive;
+    f.tap(ACT_NAV_LEFT);
+    f.tap(ACT_NAV_UP, 3);
+    f.tap(ACT_CONFIRM);
+    require(f.camera.calls == 2 && f.camera.lastOption == optionForRaw("drive", 0) &&
+            f.app.model().readOption(drive) == longTimer && f.camera.handoffs == 0,
+            "refused Drive write leaves live value unchanged");
+    leftPicker(live, f.frame(), "direct Drive keeps a refused choice open", true, true);
+    f.tap(ACT_MENU);
+    expectCancel(f, live, "refused direct Drive Menu", 2);
 }
 
 struct DriveFamily {
@@ -648,35 +685,97 @@ const DriveFamily kDriveFamilies[] = {
     {2, {32, 33}, "wb-bracket"}, {2, {34, 35}, "dro-bracket"},
 };
 
-void fnDrive(const char *assets, const char *path) {
+void requireDriveTile(const Fixture &f, const Frame &frame, unsigned family, int variant) {
+    static const char *const names[][2] = {
+        {"Single", "단일"}, {"Cont.", "연속"}, {"Speed", "속도우선"},
+        {"2 s", "2초"}, {"10 s", "10초"}, {"10s x3", "10초 3장"}, {"10s x5", "10초 5장"},
+    };
+    static const char *const icons[] = {
+        "single", "cont", "speedprioritycont", "selftimer_2", "selftimer_10", 0, 0,
+        "brkc_03ev",
+    };
+    char expected[32];
+    const int index = family < 3 ? family : family <= 4 ? 3 + (family - 3) * 2 + variant : 7;
+    const char *icon = index < 7 || (family == 5 && variant == 0) ? icons[index] : 0;
+    if (index < 7) {
+        std::snprintf(expected, sizeof expected, "%s", names[index][f.baked]);
+    } else if (family == 5 || family == 6) {
+        static const char *const values[] = {"0.3", "0.7", "1.0", "2.0", "3.0"};
+        std::snprintf(expected, sizeof expected, "%c%sEV x3", family == 5 ? 'C' : 'S', values[variant]);
+    } else {
+        std::snprintf(expected, sizeof expected, "%s %s x3", family == 7 ? "WB" : "DRO", variant ? "Hi" : "Lo");
+    }
+    int iconSpace = 0, w = 0, h = 0;
+    if (icon && f.app.gfx().iconSize(f.app.gfx().iconByName(
+            (std::string("s_16_dd_parts_osd_icon_setting_drivemode_") + icon).c_str()), &w, &h))
+        iconSpace = 4 + w * 22 / h;
+    if (f.app.gfx().textWidth(GF_UI_19, expected) > 87 - iconSpace) iconSpace = 0;
+    requireText(f, frame, 125 + iconSpace, 366, 87 - iconSpace, expected,
+                rgb(61, 51, 36), rgb(255, 255, 255));
+}
+
+void driveVariants(const char *assets, const char *path, bool direct) {
+    const int drive = menuItemIndex("drive");
+    const int single = optionForRaw("drive", 0);
+    const char *prefix = direct ? "direct-drive-" : "fn-drive-";
     for (unsigned group = 0; group < sizeof kDriveFamilies / sizeof kDriveFamilies[0]; ++group) {
         const DriveFamily &family = kDriveFamilies[group];
         for (int variant = 0; variant < family.n; ++variant) {
             Fixture f(assets, path);
             const Frame live = f.frame();
-            f.fn(1);
-            f.frame();
-            f.tap(ACT_CONFIRM);
+            if (direct) f.tap(ACT_NAV_LEFT);
+            else {
+                f.fn(1);
+                f.frame();
+                f.tap(ACT_CONFIRM);
+            }
             f.tap(ACT_NAV_DOWN, group);
-            const Frame familyFrame = f.frame(variant == 0 ? std::string("fn-drive-") + family.name : "");
+            const Frame familyFrame = f.frame(variant == 0 ? std::string(prefix) + family.name : "");
+            if (group == 0) {
+                requireDriveFooter(f, familyFrame, 402);
+                requireText(f, familyFrame, 22, 53, 402, f.baked ? "드라이브 모드" : "Drive Mode",
+                            rgb(19, 25, 31), rgb(245, 247, 249), GF_UI_24);
+            }
             const Rect primary = leftPicker(live, familyFrame, family.name, true, true);
             if (family.n > 1) {
                 f.tap(ACT_NAV_RIGHT);
                 f.tap(ACT_NAV_DOWN, variant);
-                const std::string name = std::string("fn-drive-") + family.name + "-" + std::to_string(variant);
+                const std::string name = std::string(prefix) + family.name + "-" + std::to_string(variant);
                 const Frame secondaryFrame = f.frame(name);
                 const Rect secondary = leftPicker(live, secondaryFrame, name, true, true);
                 require(secondary.x >= primary.x + primary.w, name + " moves focus into the second rail");
+                if (group == 4 && variant == 1) {
+                    requireText(f, secondaryFrame, secondary.x + 8, secondary.y + (secondary.h + 3) / 2 + 5,
+                                secondary.w - 16, f.baked ? "10초 5장" : "10 s 5 shots",
+                                rgb(72, 53, 29), rgb(245, 247, 249), GF_UI_20);
+                }
+                if (group == 6 && variant == 4) {
+                    requireText(f, secondaryFrame, secondary.x + 8, secondary.y + (secondary.h + 3) / 2 + 5,
+                                secondary.w - 16, f.baked ? "3.0 EV 3장" : "3.0 EV x3",
+                                rgb(72, 53, 29), rgb(245, 247, 249), GF_UI_20);
+                }
             }
-            require(f.camera.calls == 0 && f.camera.handoffs == 0, "Fn Drive stages both selections");
+            require(f.camera.calls == 0 && f.camera.handoffs == 0, "Drive stages both selections");
             f.tap(ACT_CONFIRM);
-            require(f.camera.lastItem == menuItemIndex("drive") &&
-                    f.camera.lastOption == optionForRaw("drive", family.raw[variant]) &&
+            const int selected = optionForRaw("drive", family.raw[variant]);
+            require(f.camera.lastItem == drive && f.camera.lastOption == selected &&
+                    f.app.model().readOption(drive) == selected &&
                     f.camera.calls == 1 && f.camera.handoffs == 0,
-                    std::string("Fn Drive applies stock group 7 option: ") + family.name);
-            f.frame();
-            f.tap(ACT_MENU);
-            expectCancel(f, live, "Fn Drive confirms back to Fn", 1);
+                    std::string("Drive applies and reads back group 7 option: ") + family.name);
+            if (direct) {
+                expectCancel(f, live, "direct Drive confirms back to shooting", 1);
+                f.tap(ACT_NAV_LEFT);
+                f.tap(ACT_NAV_UP, group);
+                f.tap(ACT_CONFIRM);
+                require(f.camera.calls == 2 && f.camera.handoffs == 0 && f.app.model().readOption(drive) == single,
+                        "direct Drive reopens on its current selection and restores Single");
+                expectCancel(f, live, "restored direct Drive returns to shooting", 2);
+            } else {
+                const Frame applied = f.frame(std::string("fn-drive-value-") + family.name + "-" + std::to_string(variant));
+                requireDriveTile(f, applied, group, variant);
+                f.tap(ACT_MENU);
+                expectCancel(f, live, "Fn Drive confirms back to Fn", 1);
+            }
         }
     }
 }
@@ -721,6 +820,18 @@ Frame componentFrame(Fixture &f, const LeftRail &rail, const char *name = "") {
     return f.capture(name);
 }
 
+bool scrollCue(const Frame &frame, int center, int top, bool up) {
+    const u8 dim[] = {132, 140, 150};
+    for (int row = 0; row < 4; ++row) {
+        const int half = up ? row : 3 - row;
+        for (int col = -3; col <= 3; ++col) {
+            const bool ink = !std::memcmp(frame.pixel(center + col, top + row), dim, 3);
+            if (ink != (col >= -half && col <= half)) return false;
+        }
+    }
+    return true;
+}
+
 void component(const char *assets, const char *path) {
     Fixture f(assets, path);
     Canvas backdrop;
@@ -736,6 +847,18 @@ void component(const char *assets, const char *path) {
                      {{longText, 160, 14, 0, true}, {longText, 160, 5, 0, true}},
                      1, 0, false, 240, railRow, &labels};
     const Frame first = componentFrame(f, rail, "component-long-single-start");
+    require(!scrollCue(first, 102, 105, true) && scrollCue(first, 102, 332, false),
+            "first page shows only the lower scroll triangle");
+    rail.columns[0].selected = 7;
+    const Frame middle = componentFrame(f, rail, "component-long-single-middle");
+    require(scrollCue(middle, 102, 105, true) && scrollCue(middle, 102, 332, false),
+            "middle page shows both scroll triangles");
+    rail.columns[0].count = 5;
+    rail.columns[0].selected = 0;
+    const Frame shortList = componentFrame(f, rail);
+    require(!scrollCue(shortList, 102, 105, true) && !scrollCue(shortList, 102, 332, false),
+            "short list has no scroll triangle");
+    rail.columns[0].count = 14;
     const Rect firstFocus = leftPicker(scene, first, "long single rail", true);
     require(changed(scene, first, Rect{253, 0, PANEL_W - 253, PANEL_H}) == 0,
             "long single-rail title, rows and footer remain in the panel");
@@ -752,6 +875,8 @@ void component(const char *assets, const char *path) {
         require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED, "long column can scroll");
     require(rail.columns[0].selected == 12, "selection reaches the rows below the first page");
     const Frame nearEnd = componentFrame(f, rail, "component-long-single-end");
+    require(scrollCue(nearEnd, 102, 105, true) && !scrollCue(nearEnd, 102, 332, false),
+            "last page shows only the upper scroll triangle");
     require(nearEnd.rgb != first.rgb, "scrolling produces a new composed frame");
     require(handleLeftRail(ACT_NAV_DOWN, rail) == LEFT_RAIL_MOVED && rail.columns[0].selected == 13,
             "rail reaches final row");
@@ -1070,6 +1195,112 @@ void fnOpenerEdges() {
     require(injected.frame().rgb == lowerRow.rgb, "injected Fn actions do not need a physical release");
 }
 
+class DriveKeyConfig : public ShootKeymapStore {
+public:
+    const ShootKey remap;
+    int writes = 0;
+
+    explicit DriveKeyConfig(ShootKey key) : remap(key) {}
+    bool read(char *buf, int n) override {
+        std::snprintf(buf, n, "# a5k shooting custom-key map v1\n%s drive-picker\n", shootKeyToken(remap));
+        return true;
+    }
+    bool write(const char *) override { ++writes; return true; }
+};
+
+void checkDriveKeyEdges(const RawKey *keys, int count, ShootKey remap, const Frame &frame,
+                        const char *description, unsigned nativeModeKeys = 0) {
+    RawPickerInput input(keys, count);
+    DriveKeyConfig saved(remap);
+    Fixture f(nullptr, nullptr, nullptr, &input, remap == SK_COUNT ? nullptr : &saved);
+    input.clock = &f.clock;
+    if (nativeModeKeys) {
+        f.camera.state.nativeModePickerKeys = nativeModeKeys;
+        require(f.app.model().refresh(), "mock reports a native Shooting Mode assignment");
+    }
+    f.app.run();
+    require(f.display.last.rgb == frame.rgb && f.camera.calls == 0 && f.camera.handoffs == 0 &&
+            saved.writes == 0, description);
+}
+
+void driveOpenerEdges() {
+    Fixture reference(nullptr, nullptr);
+    const Frame shooting = reference.frame();
+    reference.tap(ACT_NAV_LEFT);
+    const Frame first = reference.frame();
+    reference.tap(ACT_NAV_DOWN, 3);
+    const Frame timer = reference.frame();
+    require(timer.rgb != first.rgb, "direct Drive test distinguishes the timer family");
+    reference.tap(ACT_NAV_UP, 4);
+    const Frame last = reference.frame();
+    require(last.rgb != first.rgb, "direct Drive test distinguishes the last family");
+    reference.tap(ACT_NAV_DOWN, 6);
+    reference.tap(ACT_NAV_RIGHT);
+    const Frame bracketFirst = reference.frame();
+    reference.tap(ACT_NAV_DOWN, 3);
+    const Frame bracketFourth = reference.frame();
+    require(bracketFourth.rgb != bracketFirst.rgb, "direct Drive test distinguishes held variant movement");
+
+    const struct { int raw; ShootKey remap; } openers[] = {
+        {RAW_LEFT, SK_COUNT}, {RAW_UP, SK_UP}, {RAW_DOWN, SK_DOWN},
+        {RAW_RIGHT, SK_RIGHT}, {RAW_CONFIRM, SK_CENTER}, {RAW_C1, SK_C1},
+    };
+    for (const auto &opener : openers) {
+        const RawKey hold[] = {{opener.raw, 1}, {opener.raw, 1}, {opener.raw, 2}, {opener.raw, 0}};
+        checkDriveKeyEdges(hold, sizeof hold / sizeof hold[0], opener.remap, first,
+              "direct Drive opener stays on its initial choice through repeated edges");
+    }
+
+    const struct { int raw; ShootKey key; } nativeOpeners[] = {{RAW_DOWN, SK_DOWN}, {RAW_C1, SK_C1}};
+    for (const auto &opener : nativeOpeners) {
+        const unsigned nativeModeKey = 1u << opener.key;
+        const RawKey press[] = {{opener.raw, 1}, {opener.raw, 0}};
+        checkDriveKeyEdges(press, sizeof press / sizeof press[0], opener.key, first,
+                           "saved Drive action overrides the native Shooting Mode assignment", nativeModeKey);
+
+        RawPickerInput input(press, sizeof press / sizeof press[0]);
+        Fixture f(nullptr, nullptr, nullptr, &input);
+        input.clock = &f.clock;
+        f.camera.state.nativeModePickerKeys = nativeModeKey;
+        f.camera.systemResult = SA_DONE;
+        require(f.app.model().refresh(), "mock reports the same native key without a custom override");
+        f.app.run();
+        require(f.camera.calls == 0 && f.camera.handoffs == 1 &&
+                f.camera.lastAction == SYS_STOCK_ITEM && f.camera.lastGroup == "193",
+                "the unmodified native Shooting Mode assignment stays reachable");
+    }
+
+    const RawKey distinct[] = {{RAW_UP, 1}, {RAW_UP_ALTERNATE, 1}, {RAW_UP_ALTERNATE, 0},
+                               {RAW_UP, 1}, {RAW_UP, 0}};
+    checkDriveKeyEdges(distinct, sizeof distinct / sizeof distinct[0], SK_UP, last,
+          "a distinct raw control sharing the opener action still moves the Drive selection");
+
+    const RawKey freshHold[] = {{RAW_DOWN, 1}, {RAW_DOWN, 0}, {RAW_DOWN, 1},
+                                {RAW_DOWN, 1}, {RAW_DOWN, 2}, {RAW_DOWN, 0}};
+    checkDriveKeyEdges(freshHold, sizeof freshHold / sizeof freshHold[0], SK_DOWN, timer,
+          "direct Drive repeats vertical movement after the opening release");
+
+    const RawKey variantHold[] = {
+        {RAW_LEFT, 1}, {RAW_LEFT, 1}, {RAW_LEFT, 0},
+        {RAW_DOWN, 1}, {RAW_DOWN, 1}, {RAW_DOWN, 1}, {RAW_DOWN, 1}, {RAW_DOWN, 2}, {RAW_DOWN, 0},
+        {RAW_RIGHT, 1}, {RAW_RIGHT, 0},
+        {RAW_DOWN, 1}, {RAW_DOWN, 1}, {RAW_DOWN, 2}, {RAW_DOWN, 0},
+    };
+    checkDriveKeyEdges(variantHold, sizeof variantHold / sizeof variantHold[0], SK_COUNT, bracketFourth,
+          "a fresh vertical hold repeats in Drive's Options rail");
+
+    const RawKey closeHeld[] = {{RAW_DOWN, 1}, {RAW_MENU, 1}, {RAW_MENU, 0},
+                                {RAW_DOWN, 1}, {RAW_DOWN, 0}, {RAW_DOWN, 1}, {RAW_DOWN, 0}};
+    checkDriveKeyEdges(closeHeld, 4, SK_DOWN, shooting, "a held direct Drive opener cannot reopen after cancel");
+    checkDriveKeyEdges(closeHeld, sizeof closeHeld / sizeof closeHeld[0], SK_DOWN, first,
+          "a new direct Drive press can reopen after cancel and release");
+
+    const RawKey oneShot[] = {{RAW_DOWN, 1, EV_KEY_ONESHOT}, {RAW_DOWN, 1, EV_KEY_ONESHOT},
+                               {RAW_DOWN, 1, EV_KEY_ONESHOT}, {RAW_DOWN, 1, EV_KEY_ONESHOT}};
+    checkDriveKeyEdges(oneShot, sizeof oneShot / sizeof oneShot[0], SK_DOWN, timer,
+          "direct Drive one-shots retain ordinary movement");
+}
+
 void nativeFocusCase(const RawKey *keys, int count, int nativeResult,
                      int handoffs, bool child, const char *description) {
     RawPickerInput input(keys, count);
@@ -1330,7 +1561,8 @@ void run(const char *assets, const char *path) {
     pickerSnapshot(assets);
     styleHandoff(assets, path);
     directDrive(assets, path);
-    fnDrive(assets, path);
+    driveVariants(assets, path, false);
+    driveVariants(assets, path, true);
     fnDriveAvailability(assets, path);
     menuPickers(assets, path);
     menuScroll(assets, path);
@@ -1348,6 +1580,7 @@ int main(int argc, char **argv) {
     rawMenuPickers();
     heldFnGrid();
     fnOpenerEdges();
+    driveOpenerEdges();
     nativeFocusInput();
     pendingFocus();
     pendingFocusSnapshots();

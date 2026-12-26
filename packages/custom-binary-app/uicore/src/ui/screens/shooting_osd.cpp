@@ -71,12 +71,16 @@ int driveIcon(int drive, int selfTimer) {
     }
 }
 
+const char *driveBracketEv(int raw) {
+    static const char *const steps[] = { 0, "0.3EV", 0, 0, 0, "0.7EV", 0, "1.0EV", "2.0EV", "3.0EV" };
+    return raw >= 12 && raw <= 31 ? steps[(raw - 12) % 10] : 0;
+}
+
 // Drive modes the icon atlas has no picture for: two short lines in the place of the icon.
 bool driveBadge(int raw, const char **a, const char **b) {
-    static const char *const kEv[10] = { 0, "0.3EV", 0, 0, 0, "0.7EV", 0, "1.0EV", "2.0EV", "3.0EV" };
     if (raw == 7 || raw == 8) { *a = "10s"; *b = raw == 7 ? "C3" : "C5"; return true; }
     if (raw == 13) return false;                                        // BRK C 0.3EV has an icon
-    if (raw >= 12 && raw <= 31) { *a = raw < 22 ? "BRK C" : "BRK S"; *b = kEv[(raw - 12) % 10]; return *b != 0; }
+    if (raw >= 12 && raw <= 31) { *a = raw < 22 ? "BRK C" : "BRK S"; *b = driveBracketEv(raw); return *b != 0; }
     if (raw >= 32 && raw <= 35) { *a = raw < 34 ? "BRK WB" : "BRK DRO"; *b = raw & 1 ? "Hi" : "Lo"; return true; }
     return false;
 }
@@ -144,11 +148,11 @@ enum { FN_COLS = 6, FN_COUNT = sizeof kFnCells / sizeof kFnCells[0] };
 const struct FnDriveFamily { int first, count; const char *label, *fallback; } kFnDriveFamilies[] = {
     {  0, 1, "단일 촬영", "Single" },
     {  1, 1, "연속 촬영", "Continuous" },
-    {  2, 1, "속도우선 연속", "Speed Priority" },
+    {  2, 1, "속도우선 연속", "Speed Pri." },
     {  3, 2, "셀프타이머", "Self-timer" },
-    {  5, 2, "연속 셀프타이머", "Cont. Self-timer" },
+    {  5, 2, "연속 셀프타이머", "Burst Timer" },
     {  7, 5, "연속 브래킷", "Cont. Bracket" },
-    { 12, 5, "단일 브래킷", "Single Bracket" },
+    { 12, 5, "단일 브래킷", "Single Brkt." },
     { 17, 2, "WB 브래킷", "WB Bracket" },
     { 19, 2, "DRO 브래킷", "DRO Bracket" },
 };
@@ -241,26 +245,14 @@ void qbValueLabel(int id, int val, char *out, int n) {
     snprintf(out, n, "%d", val);
 }
 
-// ---- Mode / drive pickers (CENTER = exposure mode, LEFT = drive mode) ----
-// Track A's onCameraKeyDown: ENTER -> openModePicker (exposure/scene mode), LEFT -> openDrivePicker.
-// Two modals matched to Track A: the mode picker is OptionPicker.openGridScreen -- a full-screen black
-// grid of GRID_COLS icon+name cells (4-way + dial), and the drive picker is DrivePicker -- a centred
-// dark card with two columns (drive mode + self-timer). Both apply through CameraModel::setSetting.
-enum ModalKind { MOD_NONE = 0, MOD_MODE, MOD_DRIVE };
+// The shooting-mode grid keeps its four-way and dial navigation.
+enum ModalKind { MOD_NONE = 0, MOD_MODE };
 enum { GRID_COLS = 3, GRID_ROWS = 5 };               // OptionPicker grid geometry
 
 // Display order (iAuto, P, A, S, M, then the advanced/scene modes) over SET_EXPOSURE_MODE values.
 const int kModeOrder[]  = { 0, MODE_PICK_SUPERIOR, 16, 18, 17, 19, MODE_PICK_MOVIE_P, MODE_PICK_MOVIE_A, MODE_PICK_MOVIE_S, MODE_PICK_MOVIE_M, MODE_PICK_PANORAMA,
                             24, 23, 2, 3, 12, 31, 5, 4, 9 };
 const int kModeOrderN   = (int)(sizeof kModeOrder / sizeof kModeOrder[0]);
-// Track A drive order: single, burst, speed-priority burst, bracket.
-const int kDriveOrder[] = { 0, 1, 3, 2 };
-const int kDriveOrderN  = (int)(sizeof kDriveOrder / sizeof kDriveOrder[0]);
-// Self-timer values the a5000 HAL exposes (SET_SELF_TIMER): off / 2s / 10s.
-const int kTimerOrder[] = { 0, 2, 10 };
-const int kTimerOrderN  = (int)(sizeof kTimerOrder / sizeof kTimerOrder[0]);
-const char *timerLabelKo(int v) { return v == 0 ? "끔" : v == 2 ? "2초" : v == 10 ? "10초" : "?"; }
-
 // UTF-8 aware truncation to fit maxPx physical pixels (keeps whole characters).
 void fitPx(const Gfx &g, int font, const char *s, int maxPx, char *out, int outN) {
     int n = (int)strlen(s);
@@ -304,24 +296,13 @@ const char *modeLabelKo(int v) {
     }
     return 0;
 }
-const char *driveLabelKo(int v) {
-    switch (v) {
-        case 0: return "단일 촬영";
-        case 1: return "연속 촬영";
-        case 3: return "속도우선 연속";
-        case 2: return "연속 브래킷";
-    }
-    return 0;
-}
-
 class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
                        histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
                        qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1), fnColumn_(0),
-                       fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), fnPending_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0),
-                       dSel_(0), tSel_(0), dCol_(0), driveError_(false) {}
+                       fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), fnPending_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0) {}
     void openMenuPicker(App &app, int item) {
         pickerFromMenu_ = true;
         openFnPicker(app.model(), item);
@@ -363,7 +344,7 @@ public:
         takeModeGrid(app);
         if (target_ != T_MAIN && now - lastUse_ > kTargetTimeoutMs) target_ = T_MAIN;
         if (a == ACT_SHUTTER_HALF) {
-            if (value && (fnOpen_ || fnItem_ >= 0 || modal_ == MOD_DRIVE)) {
+            if (value && (fnOpen_ || fnItem_ >= 0)) {
                 fnOpen_ = false;
                 closeFnPicker();
                 modal_ = MOD_NONE;
@@ -386,7 +367,7 @@ public:
                 break;
             default: break;
         }
-        if (modal_ != MOD_NONE) { modalAction(a, app, m); return; }  // mode / drive picker grabs keys
+        if (modal_ == MOD_MODE) { modeGridAction(a, app, m); return; }
         if (fnItem_ >= 0) {
             fnPickerAction(a, app, m);
             if (pickerFromMenu_ && fnItem_ < 0) app.popScreen();
@@ -470,8 +451,11 @@ public:
                 break;
             }
             case SF_SHUTTER:      lastUse_ = now; target_ = T_MAIN; break;
-            case SF_MODE_PICKER:  openModal(MOD_MODE, m);  break;
-            case SF_DRIVE_PICKER: openModal(MOD_DRIVE, m); break;
+            case SF_MODE_PICKER: openModeGrid(m); break;
+            case SF_DRIVE_PICKER:
+                openFnPicker(m, menuItemIndex("drive"));
+                if (fnItem_ >= 0) app.ignoreOpeningButtonRepeats();
+                break;
             case SF_PLAYBACK:     openGallery(app); break;
             case SF_MENU:         app.pushScreen(createMenuScreen());     break;
             case SF_DISP:         cycleDisplay(m.state()); break;
@@ -496,9 +480,8 @@ public:
         dispatchFunc(keymap.func(k), now, app, m);
     }
 
-    // ---- mode / drive picker modals ----
+    // ---- shooting-mode grid ----
     static int indexOf(const int *ord, int n, int v) { for (int i = 0; i < n; i++) if (ord[i] == v) return i; return 0; }
-    bool bracketSel() const { return kDriveOrder[dSel_] == 2; }    // bracket forbids self-timer (Track A)
 
     // The menu row "Shoot Mode" closes the menu and opens the grid here. A cancel goes back to that row, as in stock.
     void takeModeGrid(App &app) {
@@ -506,29 +489,14 @@ public:
         qbOpen_ = false;
         fnOpen_ = false;
         closeFnPicker();
-        openModal(MOD_MODE, app.model());
+        openModeGrid(app.model());
         gridFromMenu_ = true;
     }
 
-    void openModal(int kind, CameraModel &m) {
-        modal_ = kind;
+    void openModeGrid(CameraModel &m) {
+        modal_ = MOD_MODE;
         gridFromMenu_ = false;
-        const CameraState &st = m.state();
-        if (kind == MOD_MODE) {
-            modalSel_ = indexOf(kModeOrder, kModeOrderN, currentPick(st));
-        } else {
-            int dv = 0, tv = 0; st.get(SET_DRIVE, &dv); st.get(SET_SELF_TIMER, &tv);
-            dSel_ = indexOf(kDriveOrder, kDriveOrderN, dv);
-            tSel_ = indexOf(kTimerOrder, kTimerOrderN, tv);
-            dCol_ = 0;
-            driveError_ = false;
-            if (bracketSel()) tSel_ = 0;                          // off
-        }
-    }
-
-    void modalAction(Action a, App &app, CameraModel &m) {
-        if (modal_ == MOD_MODE) { modeGridAction(a, app, m); return; }
-        driveAction(a, m);
+        modalSel_ = indexOf(kModeOrder, kModeOrderN, currentPick(m.state()));
     }
 
     // the kModeOrder value of the camera's present mode
@@ -585,33 +553,6 @@ public:
         if (mi < 0 || kMenuItems[mi].group < 0) return false;
         char g[8]; snprintf(g, sizeof g, "%d", kMenuItems[mi].group);
         return m.systemAction(SYS_STOCK_ITEM, g) == SA_DONE;
-    }
-
-    // DrivePicker: LEFT/RIGHT switch column (right blocked while bracket), UP/DOWN/dial move in the active
-    // column (wrap), OK applies drive + self-timer, MENU cancels.
-    void driveAction(Action a, CameraModel &m) {
-        if (a == ACT_CONFIRM) fnRailState_.item = -1;
-        DriveRailContext context = { this, &m, 0, menuItemIndex("drive") };
-        LeftRail rail = makeDriveRail(context);
-        const LeftRailResult result = handleLeftRail(a, rail);
-        if (result == LEFT_RAIL_CANCEL) { modal_ = MOD_NONE; return; }
-        if (result == LEFT_RAIL_MOVED) {
-            dSel_ = rail.columns[0].selected;
-            tSel_ = rail.columns[1].selected;
-            dCol_ = rail.activeColumn;
-            if (bracketSel()) { dCol_ = 0; tSel_ = 0; }
-            driveError_ = false;
-            return;
-        }
-        if (result == LEFT_RAIL_UNAVAILABLE) { driveError_ = true; return; }
-        if (result != LEFT_RAIL_CONFIRM) return;
-        const bool needStock = bracketSel() || kTimerOrder[tSel_] != 0;
-        // Preserve the direct key's native timer/bracket editor and ordinary checked writes.
-        const bool available = driveRailRow(&context, 0, dSel_).enabled &&
-                               (bracketSel() || driveRailRow(&context, 1, tSel_).enabled);
-        const bool applied = available && (needStock ? stockItem(m, "drive") : m.setSetting(SET_DRIVE, kDriveOrder[dSel_]));
-        if (applied) modal_ = MOD_NONE;
-        else driveError_ = true;
     }
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
@@ -883,7 +824,7 @@ public:
                 if (item < 0) fnError_ = true;
                 else if (fnSel_ == 0) {
                     fnError_ = fnDisabled(m.itemAvail(item, -1));
-                    if (!fnError_) openModal(MOD_MODE, m);
+                    if (!fnError_) openModeGrid(m);
                 } else if (kMenuItems[item].group == 25) {
                     fnError_ = m.itemAvail(item, -1) != AV_OK || !stockItem(m, kMenuItems[item].key);
                     if (!fnError_) fnStamp_ = -1;
@@ -973,6 +914,43 @@ public:
         }
     }
 
+    static void fnDriveValueText(const MenuItem &row, int option, bool fonts, bool compact,
+                                 char *value, int size) {
+        const int raw = row.opts[option].eng;
+        const char *ev = driveBracketEv(raw);
+        const bool strengthBracket = raw >= 32 && raw <= 35;
+        if (compact) {
+            const char *label = 0;
+            switch (raw) {
+                case 0: label = fonts ? "단일" : "Single"; break;
+                case 1: label = fonts ? "연속" : "Cont."; break;
+                case 4: label = fonts ? "속도우선" : "Speed"; break;
+                case 5: label = fonts ? "10초" : "10 s"; break;
+                case 6: label = fonts ? "2초" : "2 s"; break;
+                case 7: label = fonts ? "10초 3장" : "10s x3"; break;
+                case 8: label = fonts ? "10초 5장" : "10s x5"; break;
+                default: break;
+            }
+            if (label) {
+                snprintf(value, size, "%s", label);
+                return;
+            }
+            if (ev) {
+                snprintf(value, size, "%c%s x3", raw < 22 ? 'C' : 'S', ev);
+                return;
+            }
+            if (strengthBracket) {
+                snprintf(value, size, "%s %s x3", raw < 34 ? "WB" : "DRO", raw & 1 ? "Hi" : "Lo");
+                return;
+            }
+        }
+        // The a5000's exposure, WB and DRO brackets all record three frames.
+        const char *suffix = ev || strengthBracket ? (fonts ? "  3장" : "  x3")
+                           : raw == 7 || raw == 8 ? (fonts ? "  10초" : "  10 s") : "";
+        snprintf(value, size, "%s%s", fonts ? fnOptionLabel(row, option) : fnEnglishValue(row, option),
+                 suffix);
+    }
+
     static void fnValueText(const MenuItem &row, int option, bool fonts, bool compact, char *value, int size) {
         if (option < 0 || option >= row.nOpts) {
             snprintf(value, size, "-");
@@ -993,10 +971,8 @@ public:
             snprintf(value, size, "%s", fnEnglishValue(row, option));
         } else if (row.group == 25) {
             snprintf(value, size, "%s", fonts ? row.opts[option].label : fnEnglishValue(row, option));
-        } else if (row.group == 7 && compact && raw >= 0 && raw <= 4) {
-            const char *label = raw == 0 ? (fonts ? "단일" : "Single") :
-                                raw == 1 ? (fonts ? "연속" : "Cont.") : (fonts ? "속도우선" : "Speed");
-            snprintf(value, size, "%s", label);
+        } else if (row.group == 7) {
+            fnDriveValueText(row, option, fonts, compact, value, size);
         } else {
             snprintf(value, size, "%s", fonts ? fnOptionLabel(row, option) : fnEnglishValue(row, option));
         }
@@ -1123,9 +1099,12 @@ public:
             if (g.iconSize(icon, &iw, &ih)) {
                 const int iconHeight = 22;
                 const int iconWidth = iw * iconHeight / ih;
-                g.iconScaled(c, icon, cx + valueOffset, cy + 24, iconHeight, ih, 0, 0, disabled ? 112 : 255);
-                if (row->group == 193 || row->group == 13) continue;
-                valueOffset += iconWidth + 4;
+                const int iconSpace = iconWidth + 4;
+                if (row->group != 7 || g.textWidth(GF_UI_19, value) <= cellWidth - valueOffset - iconSpace - 5) {
+                    g.iconScaled(c, icon, cx + valueOffset, cy + 24, iconHeight, ih, 0, 0, disabled ? 112 : 255);
+                    if (row->group == 193 || row->group == 13) continue;
+                    valueOffset += iconSpace;
+                }
             }
             fitPx(g, GF_UI_19, value, cellWidth - valueOffset - 5, fitted, sizeof fitted);
             g.text(c, GF_UI_19, cx + valueOffset, cy + 45, fitted, disabled ? dim : kWhite, false);
@@ -1184,14 +1163,16 @@ public:
         if (row.group == 7) {
             opt = fnDriveOption(fnDriveFamily(screen.fnOption_), index);
             static const char *const variants[] = {
-                "Single", "Continuous", "Speed Priority", "10 s", "2 s", "3 shots", "5 shots",
-                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV",
-                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV", "Lo", "Hi", "Lo", "Hi"
+                "Single", "Continuous", "Speed Priority", "10 s", "2 s", "10 s 3 shots", "10 s 5 shots",
+                "0.3 EV x3", "0.7 EV x3", "1.0 EV x3", "2.0 EV x3", "3.0 EV x3",
+                "0.3 EV x3", "0.7 EV x3", "1.0 EV x3", "2.0 EV x3", "3.0 EV x3",
+                "Lo x3", "Hi x3", "Lo x3", "Hi x3"
             };
             static const char *const variantsKo[] = {
-                "단일 촬영", "연속 촬영", "속도우선 연속", "10초", "2초", "3장", "5장",
-                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV",
-                "0.3 EV", "0.7 EV", "1.0 EV", "2.0 EV", "3.0 EV", "낮음", "높음", "낮음", "높음"
+                "단일 촬영", "연속 촬영", "속도우선 연속", "10초", "2초", "10초 3장", "10초 5장",
+                "0.3 EV 3장", "0.7 EV 3장", "1.0 EV 3장", "2.0 EV 3장", "3.0 EV 3장",
+                "0.3 EV 3장", "0.7 EV 3장", "1.0 EV 3장", "2.0 EV 3장", "3.0 EV 3장",
+                "낮음 3장", "높음 3장", "낮음 3장", "높음 3장"
             };
             snprintf(ctx.label, sizeof ctx.label, "%s",
                      fonts ? fnFallbackAt(variantsKo, opt) : fnFallbackAt(variants, opt));
@@ -1218,6 +1199,7 @@ public:
         if (!fonts) {
             for (int i = 0; i < FN_COUNT; ++i)
                 if (!strcmp(kFnCells[i].key, row.key)) { rail.title = kFnCells[i].fallback; break; }
+            if (row.group == 7) rail.title = "Drive Mode";
             if (row.group == 20) rail.title = "Exposure Compensation";
             if (row.group == 187) rail.title = "Focus Area";
         }
@@ -1235,8 +1217,8 @@ public:
         rail.columnCount = row.group == 7 ? 2 : 1;
         rail.activeColumn = rail.columnCount == 2 ? fnColumn_ : 0;
         if (rail.columnCount == 2) {
-            rail.footer = fonts ? "좌우 열 이동   휠 선택   OK 적용   MENU 뒤로"
-                                : "Left/Right Column   Wheel   OK Apply   MENU Back";
+            rail.footer = fonts ? "◀▶ 열   ▲▼ 선택   OK 확인   MENU 뒤로"
+                                : "L/R Column  Up/Down  OK Select  MENU Back";
             const int family = fnDriveFamily(fnOption_);
             const int count = std::max(0, std::min(kFnDriveFamilies[family].count,
                                                    row.nOpts - kFnDriveFamilies[family].first));
@@ -1293,7 +1275,7 @@ public:
         }
         drawFlash(c, app.model(), now);
         if (!(displayMask(s) & (1u << disp_))) cycleDisplay(s);
-        const bool leftPicker = fnItem_ >= 0 || modal_ == MOD_DRIVE;
+        const bool leftPicker = fnItem_ >= 0;
         if (!leftPicker && (disp_ == DISP_GRAPHIC || disp_ == DISP_ALL_INFO)) drawTop(c, g, s, now);
         if (!leftPicker && (disp_ != DISP_NO_INFO || s.monitorDisplayMask)) drawBottom(c, g, s, app);
         if (!leftPicker) drawZoom(c, g, s, now);
@@ -1319,7 +1301,7 @@ public:
         if (fnItem_ >= 0) drawFnPicker(c, g, app.model());
         else if (fnOpen_ && modal_ == MOD_NONE) drawFnGrid(c, g, app.model());
         if (qbOpen_) drawQuickBar(c, g, s);         // overlay: live view + OSD stay underneath
-        if (modal_ != MOD_NONE) drawModal(c, g, app.model());
+        if (modal_ == MOD_MODE) drawModeGrid(c, g, s);
         drawOffRefused(c, g, s);
     }
 
@@ -1633,11 +1615,6 @@ private:
         g.text(c, hf, (PANEL_W - hw) / 2, PANEL_H - 8, hint, kHint);
     }
 
-    void drawModal(Canvas &c, const Gfx &g, CameraModel &m) {
-        if (modal_ == MOD_MODE) drawModeGrid(c, g, m.state());
-        else drawDrivePicker(c, g, m);
-    }
-
     // OptionPicker.openGridScreen: a full-screen black grid of GRID_COLS icon+name cells. The whole
     // screen is an opaque black fill (the app pauses the live view behind it) -- cheap: one memset-like
     // clear plus the small per-cell rects/icons/text, no alpha blend or supersampling.
@@ -1707,83 +1684,6 @@ private:
         const char *gd = "\xe2\x96\xb2\xe2\x96\xbc\xe2\x97\x80\xe2\x96\xb6 \xec\x84\xa0\xed\x83\x9d   \xe2\x97\x8f \xed\x99\x95\xec\x9d\xb8   MENU \xec\xb7\xa8\xec\x86\x8c";
         int gw = g.textWidth(GF_UI_24, gd);
         g.text(c, GF_UI_24, PANEL_W - 30 - gw, PANEL_H - 16, gd, kHint, false);
-    }
-
-    struct DriveRailContext {
-        ShootingScreen *screen;
-        CameraModel *model;
-        const Gfx *gfx;
-        int item;
-    };
-
-    static int driveOptionFor(const MenuItem &row, int raw) {
-        for (int i = 0; i < row.nOpts; ++i)
-            if (row.opts[i].eng == raw) return i;
-        return -1;
-    }
-
-    static LeftRailRow driveRailRow(const void *data, int column, int index) {
-        const DriveRailContext &ctx = *static_cast<const DriveRailContext *>(data);
-        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
-        const int item = ctx.item;
-        const bool groupEnabled = item >= 0 && ctx.screen->fnRailState_.group == AV_OK;
-        static const int modes[] = { 0, 1, 4, 13 };
-        static const int timers[] = { -1, 6, 5 };
-        const int raw = column == 0 ? modes[index] : timers[index];
-        bool enabled = groupEnabled;
-        if (raw >= 0 && enabled) {
-            const int option = driveOptionFor(kMenuItems[item], raw);
-            enabled = option >= 0 && ctx.screen->railOptionAvail(*ctx.model, item, option) == AV_OK;
-        }
-        int drive = 0, timer = 0;
-        ctx.model->state().get(SET_DRIVE, &drive);
-        ctx.model->state().get(SET_SELF_TIMER, &timer);
-        if (column == 0) {
-            static const char *const fallback[] = { "Single", "Continuous", "Speed Priority", "Bracket" };
-            const int mode = kDriveOrder[index];
-            const int icon = driveIcon(mode, 0);
-            const char *label = fonts ? driveLabelKo(mode) : fallback[index];
-            LeftRailRow result = { label, icon, enabled, mode == drive, true, false };
-            return result;
-        }
-        static const char *const fallback[] = { "Off", "2 s", "10 s" };
-        const int seconds = kTimerOrder[index];
-        const char *label = fonts ? timerLabelKo(seconds) : fallback[index];
-        LeftRailRow result = { label, -1, enabled && !ctx.screen->bracketSel(),
-                               seconds == timer && !ctx.screen->bracketSel(), true, false };
-        return result;
-    }
-
-    LeftRail makeDriveRail(const DriveRailContext &ctx) {
-        const bool fonts = ctx.gfx && ctx.gfx->hasFonts();
-        const bool bracket = bracketSel();
-        LeftRail rail = LeftRail();
-        rail.title = fonts ? "드라이브 모드" : "Drive Mode";
-        rail.footer = fonts ? "◀▶ 열   ▲▼ 선택   OK 확인   MENU 취소" : "Left/Right Column   OK   MENU Back";
-        if (driveError_)
-            rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
-        const int item = ctx.item;
-        if (item >= 0) refreshFnRail(*ctx.model, item);
-        const bool enabled = item >= 0 && !fnGroupDisabled(kMenuItems[item], fnRailState_.group);
-        if (!enabled)
-            rail.status = fonts ? "현재 설정에서는 변경할 수 없습니다" : "Unavailable in this mode";
-        const char *timer = fonts ? (bracket ? "셀프타이머 (사용 불가)" : "셀프타이머")
-                                  : (bracket ? "Self-timer (Unavailable)" : "Self-timer");
-        LeftRailColumn drive = { fonts ? "드라이브" : "Drive", 182, kDriveOrderN, dSel_, enabled };
-        LeftRailColumn delay = { timer, 226, kTimerOrderN, tSel_, enabled && !bracket };
-        rail.columns[0] = drive;
-        rail.columns[1] = delay;
-        rail.columnCount = 2;
-        rail.activeColumn = dCol_;
-        rail.rowAt = driveRailRow;
-        rail.context = &ctx;
-        return rail;
-    }
-
-    void drawDrivePicker(Canvas &c, const Gfx &g, CameraModel &m) {
-        DriveRailContext context = { this, &m, &g, menuItemIndex("drive") };
-        const LeftRail rail = makeDriveRail(context);
-        drawLeftRail(c, g, rail);
     }
 
     void drawTop(Canvas &c, const Gfx &g, const CameraState &s, long now) {
@@ -2504,11 +2404,9 @@ private:
     FnRailState fnRailState_;
     FnPendingReadback fnPending_;
     bool pickerFromMenu_;
-    int    modal_;      // ModalKind: mode / drive picker (MOD_NONE = closed)
+    int    modal_;      // ModalKind: shooting-mode grid (MOD_NONE = closed)
     bool   gridFromMenu_; // mode grid opened by the menu row: a cancel goes back to the menu
     int    modalSel_;   // mode grid: selected index into kModeOrder
-    int    dSel_, tSel_, dCol_;
-    bool   driveError_;   // drive picker: drive row, timer row, active column (0=drive,1=timer)
 };
 
 } // namespace

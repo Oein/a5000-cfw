@@ -1,7 +1,9 @@
 // Link with the host libuicore.a. Pass uicore/build/assets to also exercise the baked
-// fonts and icons, followed by an optional output directory for the two previews.
+// fonts and icons. An optional output directory receives previews. An optional third
+// argument is an atlas directory that contains icons but lacks GF_UI_20.
 #include "uicore/app.h"
 #include "uicore/canvas.h"
+#include "uicore/menu_gen.h"
 #include "uicore/screen.h"
 
 #include <cassert>
@@ -16,12 +18,27 @@ using namespace uicore;
 namespace {
 
 struct TestCamera : CameraControl {
+    int drive = menuItemIndex("drive");
+    bool timerGrey = false;
+    int currentRaw = 6;
+
+    int option(int raw) const {
+        const MenuItem &item = kMenuItems[drive];
+        for (int n = 0; n < item.nOpts; ++n)
+            if (item.opts[n].eng == raw) return n;
+        return -1;
+    }
+
     bool connect() override { return true; }
     void disconnect() override {}
     bool connected() const override { return true; }
     bool dryrun() const override { return false; }
     int readInfo(int *, int *, int) override { return 0; }
-    int itemAvail(int, int) override { return AV_OK; }
+    int readSettingOption(int item) override { return item == drive ? option(currentRaw) : -1; }
+    int itemAvail(int item, int choice) override {
+        return item == drive && timerGrey && (choice == option(5) || choice == option(6))
+            ? AV_GREYED : AV_OK;
+    }
     bool readState(CameraState *out) override {
         out->shutterNum = 30;
         out->shutterDen = 1;
@@ -109,7 +126,7 @@ int focusStart(const Canvas &frame, Rect panel) {
     return -1;
 }
 
-void run(const char *assets, const char *previews) {
+void run(const char *assets, const char *previews, bool partial = false) {
     TestCamera camera;
     Platform platform = {};
     platform.camera = &camera;
@@ -117,7 +134,8 @@ void run(const char *assets, const char *previews) {
     Options options = {};
     options.assetsDir = assets;
     assert(app.init(options, platform) && app.model().refresh());
-    assert(app.gfx().hasFonts() == (assets != nullptr));
+    const bool baked = assets && !partial;
+    assert(app.gfx().hasFonts() == baked);
     assert(app.gfx().hasIcons() == (assets != nullptr));
 
     std::unique_ptr<Screen> screen(createShootingScreen());
@@ -126,32 +144,59 @@ void run(const char *assets, const char *previews) {
     // background with the existing no-info DISP mode for pixel comparisons.
     screen->onAction(ACT_CUSTOM_1, 1, app);
     screen->draw(shooting, app);
+    assert(screen->acceptsNativeShootingKeys());
     screen->onAction(ACT_NAV_LEFT, 1, app);
     screen->onAction(ACT_NAV_RIGHT, 1, app);
-    screen->onAction(ACT_NAV_DOWN, 1, app);  // Self-timer column, 2 s.
     screen->draw(enabled, app);
+    assert(!screen->acceptsNativeShootingKeys());
     const Rect timer = railBounds(enabled, shooting);
     const int secondary = focusStart(enabled, timer);
     assert(secondary > timer.x + 50);
+    const char *heading = baked ? "셀프타이머" : "Self-timer";
+    const Rect family = {timer.x + 10, timer.y + 90, secondary - timer.x - 12, 235};
+    assert(completeTitle(enabled, app.gfx(), heading, family));
+    const int dotX = timer.x + timer.w - 18;
+    const int dotY = timer.y + 125;
+    const u8 amber[] = {255, 188, 74};
+    assert(!std::memcmp(pixel(enabled, dotX, dotY), amber, 3));
 
+    screen->onAction(ACT_MENU, 1, app);
+    assert(screen->acceptsNativeShootingKeys());
+    camera.timerGrey = true;
     screen->onAction(ACT_NAV_LEFT, 1, app);
-    screen->onAction(ACT_NAV_UP, 1, app);  // Wrap from single shooting to bracket.
-    screen->onAction(ACT_NAV_RIGHT, 1, app);  // Unavailable while bracket is selected.
+    screen->onAction(ACT_NAV_RIGHT, 1, app);
+    screen->onAction(ACT_CONFIRM, 1, app);
     screen->draw(disabled, app);
-    const Rect bracket = railBounds(disabled, shooting);
-    assert(timer.x == bracket.x && timer.y == bracket.y && timer.w == bracket.w && timer.h == bracket.h);
-    const int primary = focusStart(disabled, bracket);
-    assert(primary >= bracket.x && primary < secondary);
-    const char *heading = assets ? "셀프타이머 (사용 불가)" : "Self-timer (Unavailable)";
-    const Rect secondHeading = {secondary, bracket.y + 50, bracket.x + bracket.w - secondary, 40};
-    assert(completeTitle(disabled, app.gfx(), heading, secondHeading));
+    const Rect blocked = railBounds(disabled, shooting);
+    assert(timer.x == blocked.x && timer.y == blocked.y && timer.w == blocked.w && timer.h == blocked.h);
+    assert(focusStart(disabled, blocked) == -1);
+    assert(completeTitle(disabled, app.gfx(), heading, family));
+    const u8 dim[] = {132, 140, 150};
+    assert(!std::memcmp(pixel(disabled, dotX, dotY), dim, 3));
 
     if (previews) {
         assert(enabled.writePAM((std::string(previews) + "/timer-active.pam").c_str()));
         assert(disabled.writePAM((std::string(previews) + "/timer-unavailable.pam").c_str()));
     }
-    std::puts(assets ? "PASS docked Drive picker with baked fonts and icons"
-                     : "PASS docked Drive picker with fallback font");
+    if (partial) {
+        assert(app.gfx().textWidth(GF_UI_20, "Burst Timer") == 99);
+        const struct { int raw; const char *label; } families[] = {
+            {4, "Speed Pri."}, {7, "Burst Timer"}, {23, "Single Brkt."},
+        };
+        screen->onAction(ACT_MENU, 1, app);
+        camera.timerGrey = false;
+        for (const auto &value : families) {
+            camera.currentRaw = value.raw;
+            assert(app.model().refresh());
+            screen->onAction(ACT_NAV_LEFT, 1, app);
+            screen->draw(enabled, app);
+            assert(completeTitle(enabled, app.gfx(), value.label, family));
+            screen->onAction(ACT_MENU, 1, app);
+        }
+    }
+    std::puts(partial ? "PASS docked Drive picker with fallback labels and baked icons"
+              : baked ? "PASS docked Drive picker with baked fonts and icons"
+                      : "PASS docked Drive picker with fallback font");
 }
 
 } // namespace
@@ -159,4 +204,5 @@ void run(const char *assets, const char *previews) {
 int main(int argc, char **argv) {
     run(nullptr, nullptr);
     if (argc > 1) run(argv[1], argc > 2 ? argv[2] : nullptr);
+    if (argc > 3) run(argv[3], nullptr, true);
 }
