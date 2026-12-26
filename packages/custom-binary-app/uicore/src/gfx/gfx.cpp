@@ -2,6 +2,7 @@
 #include "uicore/canvas.h"
 #include "assets_loader.h"
 #include "../../gen/fonts.h"
+#include "../../gen/fonts_packed.h"
 #include "../../gen/icons.h"
 #include <string.h>
 #include "uicore/log.h"
@@ -48,8 +49,12 @@ bool Gfx::load(const char *dir) {
     int okFonts = 0;
     for (int i = 0; i < GF_COUNT; i++) {
         FontAtlas *f = new FontAtlas;
-        const FontInfo &fi = kFonts[kMap[i].fontId];
-        if (f->load(src, fi.file, fi.checksum)) { fonts_[i] = f; okFonts++; }
+        const FontId id = (FontId)kMap[i].fontId;
+        const FontInfo &fi = kFonts[id];
+        if (f->loadChecked(src, fi.file, fi.checksum, packedFontChecksum(id, fi.checksum))) {
+            fonts_[i] = f;
+            okFonts++;
+        }
         else delete f;
     }
     fontsOk_ = okFonts == GF_COUNT;

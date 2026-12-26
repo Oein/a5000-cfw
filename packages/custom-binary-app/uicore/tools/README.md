@@ -43,6 +43,50 @@ $PY -I $U/tools/bake_fonts.py --fonts $FW/fonts --java $J \
 ```
 `--dump DIR` saves the atlases as PNG (for visual inspection; do not commit DIR either).
 
+### Optional compact font pack
+
+The default asset directory and existing card bundles keep the original
+UIFA atlases. A separate pack can shorten the atlases while preserving
+the existing glyph masks, metrics, and on-card filenames. The UI reads
+either approved layout. The standalone `FontAtlas::load` checksum
+parameter still selects the original layout when passed the original
+catalog checksum.
+
+Generate the separate pack from a complete original baked asset
+directory. The generator uses the current `gen/fonts.h` catalog.
+
+```sh
+APP=packages/custom-binary-app
+U="$APP/uicore"
+STAGE="$(mktemp -d)"
+python3 -I "$U/tools/compact_fonts.py" \
+    --source "$U/build/assets" --out "$STAGE/assets" \
+    --checksums "$STAGE/fonts_packed.h"
+cmp "$U/gen/fonts_packed.h" "$STAGE/fonts_packed.h"
+```
+
+Build the UI with the matching catalog and generated checksum header.
+If the header differs, regenerate the pair in the build's source tree
+before assembling a compact payload. Use `--assets "$STAGE/assets"`
+with `mkcard.py` or `mkpayload_dir.py` and select the matching
+`--ui-so`. The builders validate the generated pack manifest and UI
+marker before writing output. The stage's `.uifa` files become the
+ordinary `FUI*.BIN` and `FOSD*.BIN` files on the card. The packer-only
+manifest stays in the host staging directory. The original `--assets`
+default still uses `uicore/build/assets`.
+
+Use a fresh staging directory for payload updates and keep a full copy
+of the original on-card `A5K/ASSETS` directory. When updating an existing
+payload in place, install the compatible UI and its module checksums
+before installing the compact assets. Before installing an older UI
+and its matching module checksums, restore the whole original
+`A5K/ASSETS` directory. Omitting assets during directory assembly does
+not remove assets from an existing output directory.
+
+Run the host-only generator and pairing regression with
+`python3 -I "$U/tools/test_compact_fonts.py" -v`. It uses synthetic
+glyphs and does not need firmware resources.
+
 ### Collecting icon names
 Collects the string literals in the Java sources (excluding comments) and, among the APK drawable names, picks
 (1) those equal to a literal, and (2) those that decompose as `prefix ("s_16_..._") + literal (1~2 concatenated) [+ a suffix like "_normal"]`

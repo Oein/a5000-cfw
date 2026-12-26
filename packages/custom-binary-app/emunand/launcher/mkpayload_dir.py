@@ -40,6 +40,9 @@ LOVL_SECT = 8 + 26624             # SETTING.IMG (header area + nflasha2 overlay)
 _spec = importlib.util.spec_from_file_location('replacement_payload', os.path.join(HERE, 'replacement_payload.py'))
 REPLACEMENT = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(REPLACEMENT)
+_spec = importlib.util.spec_from_file_location('assets_payload', os.path.join(HERE, 'assets_payload.py'))
+ASSETS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ASSETS)
 
 
 def sparse(path, nbytes):
@@ -74,6 +77,12 @@ def main():
     usbx = None if (a.no_usbx or not os.path.isfile(a.usbx)) else a.usbx
     assets = None if (a.no_assets or a.no_ui or not os.path.isdir(a.assets)) else a.assets
 
+    try:
+        ui_data = Path(ui).read_bytes() if assets else None
+        asset_payload = ASSETS.read_assets(assets, ui_data) if assets else None
+    except (OSError, ValueError) as error:
+        ap.error(str(error))
+
     out = Path(a.outdir) / 'A5K'
     out.mkdir(parents=True, exist_ok=True)
 
@@ -97,7 +106,7 @@ def main():
     sums = []
     good = {}
     for name, src in files:
-        data = good[name] = open(src, 'rb').read()
+        data = good[name] = ui_data if name == 'A5KUI.SO' and ui_data is not None else Path(src).read_bytes()
         (out / name).write_bytes(data)
         if name != 'LAUNCH.SH':
             sums.append('%s  %s\n' % (hashlib.md5(data).hexdigest(), name))
@@ -108,17 +117,10 @@ def main():
         assert 16 <= len(k.rstrip(b'\r\n')) <= 64, 'USBX.KEY must be 16..64 bytes'
         (out / 'USBX.KEY').write_bytes(k)
 
-    if ui and assets:
+    if asset_payload is not None:
         ad = out / 'ASSETS'
         ad.mkdir(exist_ok=True)
-        for fn in sorted(os.listdir(assets)):
-            if not fn.endswith('.bin'):
-                continue
-            data = open(os.path.join(assets, fn), 'rb').read()
-            if fn == 'icons.bin':
-                alias = 'ICONS.BIN'
-            else:   # = uicore shortAlias(): font_ui_12.bin -> FUI12.BIN
-                alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
+        for alias, data, _ in asset_payload:
             (ad / alias).write_bytes(data)
 
     if replacement:

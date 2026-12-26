@@ -105,6 +105,9 @@ public:
              const char *utf8, Color c, const FontAtlas *fallback = 0) const;
 
 private:
+    friend class Gfx;
+    bool loadChecked(const AssetSource &src, const char *name, u32 expected, u32 packed);
+
     AssetSource src_;
     AssetBlob   blob_;
     const u8   *glyphs_;

@@ -172,9 +172,11 @@ def n83(name):
 
 
 REPLACEMENT = load_module('replacement_payload', os.path.join(HERE, 'replacement_payload.py'))
+ASSETS = load_module('assets_payload', os.path.join(HERE, 'assets_payload.py'))
 
 
-def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, replacement=None, filler_mib=0):
+def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key,
+         replacement=None, filler_mib=0, ui_data=None):
     if filler_mib:                        # a card in use: moves every payload extent
         fs.add_file(fs.root, 'FILLER.BIN', filler_mib << 20, None)
     d = fs.mkdir(fs.root, 'A5K')
@@ -208,7 +210,7 @@ def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, r
     sums = []
     good = {}
     for name, src in files:
-        data = good[name] = open(src, 'rb').read()
+        data = good[name] = ui_data if name == 'A5KUI.SO' and ui_data is not None else Path(src).read_bytes()
         if name != 'LAUNCH.SH':
             md5 = hashlib.md5(data).hexdigest()
             if name == 'EMUNAND.KO' and 'badmd5' in damage:
@@ -225,17 +227,10 @@ def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, r
         k = open(usbx_key, 'rb').read()
         assert 16 <= len(k.rstrip(b'\r\n')) <= 64, 'USBX.KEY must be 16..64 bytes'
         add_file('USBX.KEY', len(k), k)
-    if ui and assets:
+    if assets is not None:
         ad = fs.mkdir(d, 'ASSETS', nt=0x08)   # FAT32 case flags; exFAT stores uppercase
-        for fn in sorted(os.listdir(assets)):
-            if not fn.endswith('.bin'):
-                continue
-            data = open(os.path.join(assets, fn), 'rb').read()
-            if fn == 'icons.bin':
-                add_file('ICONS.BIN', len(data), data, parent=ad, nt=0x18)
-            else:                                         # = uicore shortAlias(): font_ui_12.bin -> FUI12.BIN
-                alias = ('F' + fn[5:] if fn.startswith('font_') else fn).replace('_', '').upper()
-                add_file(alias, len(data), data, parent=ad)
+        for alias, data, nt in assets:
+            add_file(alias, len(data), data, parent=ad, nt=nt)
     if replacement:
         for name, data in REPLACEMENT.contents(replacement, good):
             if name == 'REPLACE.MD5' and 'badmd5' in damage:
@@ -247,7 +242,10 @@ def pack(fs, bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, r
 
 def build(out, gib, bdir, launch, damage, ui=None, assets=None, resync=None, inject=None,
           usbx=None, usbx_key=None, filesystem="fat32", replacement=None, filler_mib=0):
-    payload = (bdir, launch, damage, ui, assets, resync, inject, usbx, usbx_key, replacement, filler_mib)
+    ui_data = Path(ui).read_bytes() if ui and assets else None
+    asset_payload = ASSETS.read_assets(assets, ui_data) if ui_data is not None else None
+    payload = (bdir, launch, damage, ui, asset_payload, resync, inject, usbx, usbx_key,
+               replacement, filler_mib, ui_data)
     if filesystem == "exfat":
         if "fragment" in damage:
             raise ValueError("fragment damage is available for FAT32 images")

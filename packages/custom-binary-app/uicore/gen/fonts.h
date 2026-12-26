@@ -3,6 +3,8 @@
 #pragma once
 #include <stdint.h>
 
+#define UICORE_UIFA_CATALOG_ID "4255b32b6d740c9b91fb6db5e5d274d4dcb28b66e05f15499747e19d4ae0743f"
+
 namespace uicore {
 
 enum FontFace { FACE_UI = 0, FACE_OSD = 1, FACE_DI = 2 };

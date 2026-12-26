@@ -8,6 +8,8 @@ The gallery measurements cover the retained image pool, thumbnail admission, str
 
 The V4 RAM comparison measures stock and protected Card CFW under matched ordinary Android boots and records a separate im.elf-free deployment and debug N20 observation. [V4 camera RAM](<0008. v4-matched-camera-ram.md>)
 
+The compact font pack reduces copied allocations and measured camera PSS on the matching replacement fixture. [Compact font assets and copied memory](<0009. compact-font-asset-memory.md>)
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [RAM Usage and Safe Trim List](0001.%20ram-footprint-and-trim.md) | emulator observed (stock + route-b injection), not confirmed on device |

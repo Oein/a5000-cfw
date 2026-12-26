@@ -266,18 +266,25 @@ void FontAtlas::unload() {
 }
 
 bool FontAtlas::load(const AssetSource &src, const char *name, u32 expectChecksum) {
+    return loadChecked(src, name, expectChecksum, 0);
+}
+
+bool FontAtlas::loadChecked(const AssetSource &src, const char *name, u32 expectChecksum,
+                            u32 packedChecksum) {
     unload();
     src_ = src;
     if (!src.open || !src.open(src.ctx, name, &blob_)) return false;
     const u8 *p = blob_.data;
     u32 n = blob_.size;
-    if (n < 36 || memcmp(p, "UIFA", 4) != 0 || rd16(p + 4) != 1) { unload(); return false; }
+    if (!p || n < 36 || memcmp(p, "UIFA", 4) != 0 || rd16(p + 4) != 1) { unload(); return false; }
     u32 w = rd16(p + 8), h = rd16(p + 10), count = rd32(p + 20);
     u32 gOff = rd32(p + 24), pOff = rd32(p + 28), sum = rd32(p + 32);
-    if (w == 0 || h == 0 || w > 8192 || h > 8192 || count > 0x20000 || gOff < 36 || gOff + count * 16 > pOff ||
-        pOff > n || w * h > n - pOff) { unload(); return false; }
+    if (w == 0 || h == 0 || w > 8192 || h > 8192 || count > 0x20000 ||
+        gOff < 36 || gOff > pOff || pOff > n || count > (pOff - gOff) / 16 ||
+        w * h > n - pOff) { unload(); return false; }
     glyphs_ = p + gOff;
-    if (fnv1a(glyphs_, count * 16) != sum || (expectChecksum && expectChecksum != sum)) {
+    if (fnv1a(glyphs_, count * 16) != sum ||
+        (expectChecksum && sum != expectChecksum && (!packedChecksum || sum != packedChecksum))) {
         unload(); return false;
     }
     for (u32 i = 0; i < count; ++i) {
