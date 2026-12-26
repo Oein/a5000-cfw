@@ -139,6 +139,56 @@ guard_state() {
 }
 guard_same() { guard_state && [ "$nonce" = "$GUARD_NONCE" ]; }
 
+start_of_new_log() {
+    if [ ! -e "$1" ]; then
+        echo 1
+        return 0
+    fi
+    [ -f "$1" ] || return 1
+    bytes=$(busybox wc -c < "$1") && number "$bytes" || return 1
+    echo "$((bytes+1))"
+}
+
+new_log_lines() { busybox tail -c "+$2" "$1" 2>/dev/null; }
+
+wait_for_ui() {
+    n=0
+    until busybox grep -q '^  \[ui\] start returned 0$' "$EH"; do
+        busybox grep -q 'native shooting view unavailable' "$EH" &&
+            fail "native shooting view unavailable; guard stays active"
+        busybox grep -Eq '^  \[ui\] (dlopen failed:|start export unavailable|start returned -?[1-9])' "$EH" &&
+            fail "UI worker could not start; guard stays active"
+        [ "$n" -lt 60 ] || fail "native shooting did not admit the UI; guard stays active"
+        n=$((n+1)); busybox sleep 1
+        engine_ok
+    done
+
+    # The constructor trace brackets the existing panel OSD wait. Allow
+    # extra time only while a fresh worker is in that wait.
+    n=0
+    setup_polls=0
+    until new_log_lines ui.log "$ui_log_start" |
+          busybox grep -Eq '^[0-9]+:[0-9]+:[0-9]+\.[0-9]+ inproc: uicore UI running \(frameMs='; do
+        new_log_lines ui.log "$ui_log_start" |
+            busybox grep -Eq 'inproc: .*-> abort|inproc: app init FAILED' &&
+            fail "UI worker aborted; guard stays active"
+        phase=
+        if [ -n "$ctor_log_start" ]; then
+            phase=$(new_log_lines ctor_ran "$ctor_log_start" |
+                    busybox grep -E '^(worker enter|past wait_osd_on)$') || phase=
+        fi
+        if [ "$phase" = 'worker enter' ]; then
+            [ "$n" -lt 210 ] || fail "UI worker panel wait did not finish; guard stays active"
+        else
+            [ "$setup_polls" -lt 60 ] || fail "UI worker did not become ready; guard stays active"
+            setup_polls=$((setup_polls+1))
+        fi
+        n=$((n+1)); busybox sleep 1
+        engine_ok
+    done
+    engine_ok
+}
+
 # ---------------------------------------------------------------- entry
 if [ -n "$(pidof im.elf)" ]; then echo "REPLACE.SH: im.elf is running; nothing done" >&2; exit 10; fi
 case "$#:${1-}" in 0:) ;; 1:--check) CHECK=1 ;; *) echo "usage: replace.sh [--check]" >&2; exit 64 ;; esac
@@ -265,6 +315,8 @@ is_tmpfs /tmp || busybox mount -t tmpfs -o size=16m tmpfs /tmp || fail "/tmp tmp
 busybox mkdir -p "$CARD" || fail "$CARD"
 busybox insmod /usr/kmod/liro.ko adr=0x83541000 fn=/system/av-cam.bin load=1 debug=1 delay=1 2>>"$LOG" || fail "insmod liro"
 [ -e /proc/liro/start ] || fail "liro start node missing"
+ui_log_start=$(start_of_new_log ui.log) || fail "UI log offset"
+ctor_log_start=$(start_of_new_log ctor_ran) || ctor_log_start=
 A5K_REPLACEMENT_UI=$D/ui.so LD_LIBRARY_PATH=/usr/lib:/lib ./engine_host --go </dev/null >"$EH" 2>&1 &
 n=0
 until busybox grep -q 'native SD ready' "$EH"; do
@@ -339,13 +391,7 @@ until guard_same; do      # the guard samples openers asynchronously
 done
 log "watcher running"
 STEP=ui
-n=0
-until busybox grep -q 'uicore UI running' ui.log 2>/dev/null; do
-    busybox grep -q 'native shooting view unavailable' "$EH" && fail "native shooting view unavailable; guard stays active"
-    [ "$n" -lt 60 ] || fail "UI did not start; guard stays active"
-    n=$((n+1)); busybox sleep 1
-    engine_ok
-done
+wait_for_ui
 guard_same || fail "guard state: $line"
 log "RUNNING: $line"
 save_log

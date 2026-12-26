@@ -188,6 +188,14 @@ a guest where `im.elf` is not running; it refuses otherwise. **QEMU only so far,
 camera.** Order, limits and tests: `packages/custom-firmware/docs/CARD_START.md`.
 `--handover FILE` also adds the module that enters that state from a stock boot (`docs/RE/boot/0033`).
 
+`REPLACE.SH` waits up to 60 one-second polls for the native shooting view to admit the UI.
+The admitted worker gets a cumulative 60 polls for ordinary setup. A current worker trace
+showing the pending panel OSD wait can extend that phase through the 210th worker poll.
+Readiness requires a fresh UI-ready record, a live engine and the strict guard check for
+the same session. On the tested HDMI-connected cold boot, a normal half-shutter from the
+native preview admitted the worker. See the QEMU timings and limits in the
+[replacement UI readiness report](<../../../../docs/RE/boot/0038. replacement-ui-readiness-on-hdmi.md>).
+
 ## What the launcher does
 
 0. Exits 0 at once if another instance holds the lock `/android/a5k/launch.lock`. If
