@@ -4,6 +4,8 @@ The replacement host now initializes the playback thumbnail cache. Native View M
 
 Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and idle sweeps, emulated panel timing and image memory are covered in the [gallery response measurements](<0011. gallery-response-measurements.md>).
 
+The sequential stock and replacement runs record time to the first complete view, later panel regressions and a separate guest CPU trace. [Full-system panel response](<0011. gallery-response-measurements.md#6-full-system-response-on-the-emulated-panel>)
+
 The [gallery worker and incremental grid](<0010. gallery-worker-and-incremental-grid.md>) record preview cancellation, shared zoom source and the QEMU playback checks.
 
 Reverse engineering of the stock handling paths for playback (movie playback) and gallery/review (stored images, especially RAW .ARW). This is the evidence base for the route-b custom UI to drive/replace playback and the gallery directly. Status: 9 reports written, centered on static analysis (local Hex-Rays cache cross-checked against emulator RE docs). Items requiring device confirmation are listed in each document.

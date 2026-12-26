@@ -4,6 +4,8 @@ The replacement host now initializes the playback thumbnail cache. All six nativ
 
 Gallery indexing, preview loading, JPEG decoding, rendering, OSD transfer and idle sweeps, emulated panel timing and image memory are covered in the [gallery response measurements](<playback/0011. gallery-response-measurements.md>).
 
+The sequential stock and replacement runs record time to the first complete view, later panel regressions and a separate guest CPU trace. [Full-system panel response](<playback/0011. gallery-response-measurements.md#6-full-system-response-on-the-emulated-panel>)
+
 The [three-configuration RAM measurement](<memory/0005. stock-card-cfw-and-im-elf-free-ram.md>) records 27 guest snapshots and the post-cache-drop comparison for stock, Card CFW and im.elf-free CFW.
 
 Paired N20 runs measure live idle growth and mixed gallery and Fn use after closing native model-query lists. [Synchronous native model-list lifetime](<memory/0006. synchronous-native-model-list-lifetime.md>)
