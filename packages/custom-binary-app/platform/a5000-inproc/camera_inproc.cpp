@@ -1385,11 +1385,12 @@ public:
             return APPLY_REJECTED;
         }
         bool invoked = false;
-        int rb = groupSetChecked(mi.group, raw, -1, mi.group == EV_FOCUSAREA ? &invoked : 0);
+        const bool deferredReadback = mi.group == EV_FOCUSAREA || isKey(item, "zoom-setting");
+        int rb = groupSetChecked(mi.group, raw, -1, deferredReadback ? &invoked : 0);
         logf("cam: apply S%02d %s opt%d (%s) -> group %d raw %d read-back %d", mi.stock, mi.key, value,
              mi.opts[value].label, mi.group, raw, rb);
         if (rb == raw) return APPLY_OK;
-        // Focus Area can post a change before the synchronous check sees it.
+        // Focus Area and Zoom Setting can post a change before the synchronous check sees it.
         return invoked ? APPLY_PENDING : APPLY_REJECTED;
     }
 
@@ -1434,7 +1435,10 @@ public:
 
     // Live option index of an ENUM row (reverse direction: a value set in the stock menu or kept from
     // a previous session shows in our menu). -1 = unreadable / a value with no option on this model.
-    int readSettingOption(int item) {
+    int readSettingOption(int item) { return readNativeOption(item, true); }
+    int readSettingOptionForConfirmation(int item) { return readNativeOption(item, false); }
+
+    int readNativeOption(int item, bool displayFallback) {
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
         if (mi.route == MR_PB) {
@@ -1457,7 +1461,7 @@ public:
         if (eng_->cvpdmCall(a5kinproc::Engine::CVPDM_CURINV, mi.group)) return -1;   // no meaning in this mode: the stock shows "-"
         int raw = -1;
         if (!eng_->cvpdmGroupRead(mi.group, &raw)) return -1;
-        if (isKey(item, "zoom-setting") && raw < 0) raw = 0;       // with RAW the Element answers -1 and the stock shows "Optical zoom only"
+        if (displayFallback && isKey(item, "zoom-setting") && raw < 0) raw = 0;       // with RAW the Element answers -1 and the stock shows "Optical zoom only"
         if (isKey(item, "image-size")) raw = (raw >= 21 && raw <= 26) ? (raw - 21) % 3 : -1;   // -> class
         for (int i = 0; i < mi.nOpts; i++) if (mi.opts[i].eng == raw) return i;
         return -1;

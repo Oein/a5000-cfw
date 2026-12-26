@@ -129,6 +129,9 @@ struct Camera : CameraControl {
     TestClock *applyClock = nullptr;
     int delayedItem = -1, delayedResult = APPLY_OK;
     long revealDelay = -1, issuedAt = -1;
+    int revealOption = -1;
+    int displayFallbackItem = -1;
+    int confirmationReads = 0;
     std::vector<long> readsAfterIssue;
     std::string lastGroup;
 
@@ -154,11 +157,20 @@ struct Camera : CameraControl {
     int readInfo(int *, int *, int) override { return 0; }
     bool readState(CameraState *out) override { *out = state; return true; }
     int readSettingOption(int item) override {
+        const int option = readOption(item);
+        return item == displayFallbackItem && option < 0 ? 0 : option;
+    }
+    int readSettingOptionForConfirmation(int item) override {
+        ++confirmationReads;
+        return readOption(item);
+    }
+    int readOption(int item) {
         if (item == watchedItem) ++watchedCurrentReads;
         if (item == delayedItem && issuedAt >= 0) {
             const long elapsed = applyClock->time - issuedAt;
             readsAfterIssue.push_back(elapsed);
-            if (revealDelay >= 0 && elapsed >= revealDelay) options[item] = lastOption;
+            if (revealDelay >= 0 && elapsed >= revealDelay)
+                options[item] = revealOption >= 0 ? revealOption : lastOption;
         }
         return options[item];
     }
@@ -1454,6 +1466,204 @@ void asciiMenuLabels() {
     }
 }
 
+void zoomPickerCurrent(const Frame &frame, int focused, int current, const char *stage) {
+    // S46 has three visible rows, each 72 px high. The outline and saved dot
+    // test independent state: moving the outline never changes the dot.
+    const u8 outline[] = {255, 188, 74};
+    for (int row = 0; row < 3; ++row) {
+        const int top = 84 + 72 * row;
+        const bool selected = !std::memcmp(frame.pixel(22, top), outline, sizeof outline);
+        const bool marked = !std::memcmp(frame.pixel(269, top + 35), outline, sizeof outline);
+        require(selected == (row == focused), std::string(stage) + " focus at option " + std::to_string(row));
+        require(marked == (row == current), std::string(stage) + " saved marker at option " + std::to_string(row));
+    }
+}
+
+void armDelayedEnum(Fixture &fixture, int item, long revealDelay) {
+    fixture.camera.delayedItem = item;
+    fixture.camera.delayedResult = APPLY_PENDING;
+    fixture.camera.applyClock = &fixture.clock;
+    fixture.camera.revealDelay = revealDelay;
+    fixture.camera.watchedItem = item;
+}
+
+void pendingZoomSetting(const char *assets, const char *path) {
+    const int zoom = menuItemIndex("zoom-setting");
+    const Rect status = {22, 402, 256, 27};
+    Fixture f(assets, path);
+    armDelayedEnum(f, zoom, 4807);
+    f.menu(zoom);
+    f.frame();
+    const int initialReads = f.camera.watchedCurrentReads;
+    f.tap(ACT_CONFIRM);
+    zoomPickerCurrent(f.frame(), 0, 0, "Optical 03/01");
+    require(f.camera.watchedCurrentReads == initialReads && f.camera.confirmationReads == 0,
+            "ordinary native enum open reuses the warm row without read-back");
+    f.tap(ACT_NAV_DOWN);
+    const Frame staged = f.frame();
+    zoomPickerCurrent(staged, 1, 0, "highlight Clear before applying");
+    f.tap(ACT_CONFIRM);
+    const Frame pending = f.frame("menu-zoom-checking");
+    zoomPickerCurrent(pending, 1, 0, "Clear still checking with Optical current");
+    require(changed(staged, pending, status) > 0 && f.camera.confirmationReads == 0,
+            "pending status is shown before the first scheduled check");
+    require(changed(staged, pending, {22, 427, 256, 24}) > 0,
+            "pending footer switches to the actual cancellation actions");
+    f.tap(ACT_CONFIRM);
+    f.tap(ACT_NAV_DOWN);
+    f.clock.time += 200;
+    zoomPickerCurrent(f.frame(), 1, 0, "hold and movement cannot change the pending request");
+    require(f.camera.calls == 1 && f.camera.lastItem == zoom && f.camera.lastOption == 1 &&
+            f.camera.confirmationReads == 1 && f.camera.handoffs == 0, "Clear issues one local apply");
+    f.clock.time += 249;
+    f.frame();
+    require(f.camera.confirmationReads == 1, "checks for a pending setting are spaced by at least 250 ms");
+    f.clock.time += 4362;
+    require(f.frame().rgb != pending.rgb && f.camera.confirmationReads == 2,
+            "settled Clear closes to the parent without another button");
+    f.tap(ACT_CONFIRM);
+    zoomPickerCurrent(f.frame("menu-zoom-current"), 1, 1, "reopened Clear 03/00");
+
+    f.camera.delayedItem = -1;
+    f.camera.rejectedItem = zoom;
+    f.tap(ACT_NAV_DOWN);
+    f.tap(ACT_CONFIRM);
+    f.frame();
+    f.tap(ACT_NAV_RIGHT);
+    zoomPickerCurrent(f.frame(), 1, 1, "reopen after real Digital refusal");
+    require(f.camera.calls == 2 && f.camera.confirmationReads == 2,
+            "a real refusal does not start pending checks or retry the write");
+    f.camera.rejectedItem = -1;
+    f.tap(ACT_NAV_DOWN);
+    f.tap(ACT_CONFIRM);
+    f.frame();
+    f.tap(ACT_NAV_RIGHT);
+    zoomPickerCurrent(f.frame(), 2, 2, "reopened Digital 05/00");
+    require(f.camera.calls == 3 && f.camera.handoffs == 0, "Digital uses one local write");
+
+    Fixture different(assets, path);
+    armDelayedEnum(different, zoom, 500);
+    different.camera.revealOption = 2;
+    different.menu(zoom);
+    different.frame();
+    different.tap(ACT_CONFIRM);
+    different.tap(ACT_NAV_DOWN);
+    different.tap(ACT_CONFIRM);
+    different.clock.time += 500;
+    const Frame wrong = different.frame();
+    zoomPickerCurrent(wrong, 1, 2, "different live Digital does not confirm requested Clear");
+    const int timeoutReads = different.camera.confirmationReads;
+    different.camera.revealOption = 1;
+    different.clock.time += 150000;
+    const Frame timedOut = different.frame("menu-zoom-unconfirmed");
+    zoomPickerCurrent(timedOut, 1, 2, "timeout keeps the authoritative Digital marker");
+    require(changed(wrong, timedOut, status) > 0, "expiry replaces checking with unconfirmed status");
+    different.tap(ACT_NAV_LEFT);
+    different.frame();
+    require(different.camera.confirmationReads == timeoutReads,
+            "a long scheduling gap cannot poll or auto-close a timed-out request");
+    different.tap(ACT_CONFIRM);
+    zoomPickerCurrent(different.frame(), 1, 1, "late settlement refreshes the same warm row after timeout");
+    require(different.camera.confirmationReads == timeoutReads + 1 && different.camera.calls == 1,
+            "reopen checks only the unresolved row and performs no writes");
+
+    Fixture cancel(assets, path);
+    armDelayedEnum(cancel, zoom, 900);
+    cancel.camera.options[zoom] = 1;
+    cancel.camera.displayFallbackItem = zoom;
+    cancel.menu(zoom);
+    cancel.frame();
+    cancel.tap(ACT_CONFIRM);
+    cancel.tap(ACT_NAV_UP);
+    cancel.tap(ACT_CONFIRM);
+    cancel.camera.options[zoom] = -1;
+    require(cancel.app.model().readOption(zoom) == 0, "fixture reproduces the RAW Optical display fallback");
+    cancel.clock.time += 250;
+    zoomPickerCurrent(cancel.frame(), 0, -1, "display fallback cannot confirm pending Optical");
+    cancel.tap(ACT_MENU);
+    cancel.frame();
+    const int cancelledReads = cancel.camera.confirmationReads;
+    cancel.camera.revealDelay = -1;
+    cancel.clock.time += 150000;
+    cancel.frame();
+    require(cancel.camera.confirmationReads == cancelledReads, "Back stops checking a pending write");
+    cancel.tap(ACT_CONFIRM);
+    zoomPickerCurrent(cancel.frame(), 0, 0, "reopening preserves the RAW Optical display fallback");
+    cancel.tap(ACT_BACK);
+    cancel.frame();
+    cancel.camera.revealDelay = 900;
+    cancel.tap(ACT_CONFIRM);
+    zoomPickerCurrent(cancel.frame(), 0, 0, "late restored Optical 03/01 refreshes the warm row after cancel");
+    require(cancel.camera.calls == 1 && cancel.camera.confirmationReads == cancelledReads + 2,
+            "unverified fallback does not clear the pending row's next strict check");
+
+    Fixture grey(assets, path);
+    armDelayedEnum(grey, zoom, 500);
+    grey.menu(zoom);
+    grey.frame();
+    grey.tap(ACT_CONFIRM);
+    grey.tap(ACT_NAV_DOWN);
+    grey.tap(ACT_CONFIRM);
+    grey.camera.optionAvailability[zoom][1] = AV_GREYED;
+    grey.clock.time += 5100;
+    zoomPickerCurrent(grey.frame(), 1, 1, "a matching but newly grey option does not auto-close");
+    require(grey.camera.calls == 1 && grey.camera.confirmationReads == 1,
+            "last sample during the idle grace period does not retry a now-unavailable write");
+}
+
+void pendingEnumOwnership() {
+    const int item = menuItemIndex("release-wo-lens");
+    for (const auto event : {ACT_RETURN_TO_SHOOTING, ACT_NONE}) {
+        Fixture f(nullptr, nullptr);
+        armDelayedEnum(f, item, 1000);
+        f.menu(item);
+        f.frame();
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_DOWN);
+        f.tap(ACT_CONFIRM);
+        if (event == ACT_NONE) f.camera.stockOpen = true;
+        else f.tap(event);
+        f.clock.time += 1200;
+        f.frame();
+        require(f.camera.calls == 1 && f.camera.confirmationReads == 0,
+                "no pending read after half-press return or native ownership");
+    }
+
+    for (bool reopen : {false, true}) {
+        std::vector<RawKey> keys(12, RawKey(0, 0, EV_NONE));
+        keys.emplace_back(RAW_CONFIRM, 1);
+        keys.insert(keys.end(), 15, RawKey(0, 0, EV_NONE));
+        keys.emplace_back(RAW_CONFIRM, 1);
+        keys.emplace_back(RAW_CONFIRM, 2);
+        keys.emplace_back(RAW_CONFIRM, 0);
+        if (reopen) {
+            keys.emplace_back(RAW_CONFIRM, 1);
+            keys.emplace_back(RAW_CONFIRM, 0);
+        }
+        RawPickerInput input(keys.data(), static_cast<int>(keys.size()));
+        Fixture f(nullptr, nullptr, nullptr, &input);
+        f.camera.options[item] = 0;
+        armDelayedEnum(f, item, 430);
+        input.clock = &f.clock;
+        f.menu(item);
+        f.frame();
+        f.tap(ACT_CONFIRM);
+        f.tap(ACT_NAV_DOWN);
+        f.frame();
+        f.app.run();
+        require(f.camera.calls == 1 && f.camera.lastItem == item && f.camera.lastOption == 1 &&
+                f.camera.confirmationReads > 0 && f.camera.handoffs == 0,
+                "pending group checks live option in the warm normal run and issues one apply");
+        Fixture expected(nullptr, nullptr);
+        expected.camera.options[item] = 1;
+        expected.menu(item);
+        expected.frame();
+        if (reopen) expected.tap(ACT_CONFIRM);
+        require(f.capture("").rgb == expected.frame().rgb,
+                "only a fresh Confirm after release can reopen a successfully changed enum");
+    }
+}
+
 void disabledMenuOption(const char *assets, const char *path) {
     Fixture f(assets, path);
     const int item = menuItemIndex("iso");
@@ -1567,6 +1777,7 @@ void run(const char *assets, const char *path) {
     menuPickers(assets, path);
     menuScroll(assets, path);
     namedMenuPickers(assets, path);
+    pendingZoomSetting(assets, path);
     disabledMenuOption(assets, path);
     utilityPickers(assets, path);
 }
@@ -1584,6 +1795,7 @@ int main(int argc, char **argv) {
     nativeFocusInput();
     pendingFocus();
     pendingFocusSnapshots();
+    pendingEnumOwnership();
     asciiMenuLabels();
     std::puts("PASS left picker composition and dispatch");
 }

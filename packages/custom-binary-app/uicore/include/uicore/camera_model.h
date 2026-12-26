@@ -36,6 +36,7 @@ public:
     int  applySetting(int item, int value);
     // Live option index of a menu item from the platform (-1 = unknown). Read-only.
     int  readOption(int item) const;
+    int  readOptionForConfirmation(int item) const;
     // Stock availability of a menu item (opt < 0) or one of its options (ItemAvail, platform.h).
     int  itemAvail(int item, int opt) const;
     // The menu opens / re-reads: forwarded to the platform (CameraControl::menuOpened).

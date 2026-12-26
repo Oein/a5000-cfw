@@ -152,6 +152,8 @@ public:
     // True while a stock screen opened by systemAction has the panel and the keys. A screen of ours that
     // stays open below it must not load anything meanwhile, and re-reads its content when this ends.
     virtual bool stockScreenOpen() { return false; }
+    // Pending writes need the live option without any display-only fallback.
+    virtual int  readSettingOptionForConfirmation(int /*item*/) { return -1; }
 };
 
 // ---- Storage -------------------------------------------------------------

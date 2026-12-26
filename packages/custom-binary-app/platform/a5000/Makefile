@@ -22,6 +22,9 @@ all: uicore $(OUT)/a5kui $(OUT)/a5kctl
 uicore:
 	$(MAKE) -C ../../uicore TARGET=$(TARGET)
 
+# Keep the standalone adapters in step with the CameraControl virtual interface.
+$(OBJS): ../../uicore/include/uicore/platform.h
+
 $(OBJDIR)/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(INCL) -c -o $@ $<

@@ -187,6 +187,11 @@ int CameraModel::readOption(int item) const {
     return cam_->readSettingOption(item);
 }
 
+int CameraModel::readOptionForConfirmation(int item) const {
+    if (item < 0 || item >= MENU_ITEMS || !cam_ || !online()) return -1;
+    return cam_->readSettingOptionForConfirmation(item);
+}
+
 void CameraModel::halfShutter(bool down) {
     if (!cam_) return;
     if (down == half_) return;                          // 516+517 both map here: dedupe

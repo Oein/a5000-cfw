@@ -274,7 +274,7 @@ void prettyOf(const char *raw, char *out, int n) {
 class MenuScreen : public Screen {
 public:
     explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
-                   pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true),
+                   pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true), pending_(), applyUnconfirmed_(false),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
             strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
@@ -282,6 +282,7 @@ public:
         }
         toast_[0] = 0; memset(&actDesc_, 0, sizeof actDesc_);
         prepGen_ = 0; rowMode_ = -1; app_ = 0; memset(fresh_, 0, sizeof fresh_);
+        memset(verifyOnOpen_, 0, sizeof verifyOnOpen_);
         for (int g = 0; atShootMode && g < nGroups(0); g++)
             for (int i = 0; i < nItems(0, g); i++) if (isShootMode(itemIdx(0, g, i))) { group_ = g; item_ = i; }
     }
@@ -322,22 +323,27 @@ public:
         memset(fresh_, 0, sizeof fresh_);
         dirty_ = true;
     }
-    void ensure(int i) const {
-        if (i < 0 || i >= MENU_ITEMS || fresh_[i] || !app_ || !app_->model().online()) return;
+    void ensure(int i, bool verify = false) const {
+        if (i < 0 || i >= MENU_ITEMS || (fresh_[i] && !verify) || !app_ || !app_->model().online()) return;
         fresh_[i] = 1;
         avail_[i] = app_->model().itemAvail(i, -1);
         const MenuItem &it = kMenuItems[i];
         if ((it.type == MT_ENUM && it.route != MR_PB) || (it.type == MT_ACTION && it.nOpts > 0)) {
-            int o = app_->model().readOption(i);
-            if (o >= 0 && o < optCount(i)) {
-                char raw[24], lab[48];
-                optAt(i, o, raw, lab);
-                strncpy(val_[i], raw, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
-            } else if (it.group >= 0) {
-                val_[i][0] = 0;         // no value now: never show the table's default as if it were set
-            }
+            const CameraModel &model = app_->model();
+            const int verified = verify ? model.readOptionForConfirmation(i) : -1;
+            cacheOption(i, verified >= 0 ? verified : model.readOption(i));
+            if (verify && verified + 1 == verifyOnOpen_[i]) verifyOnOpen_[i] = 0;
         }
         beat();                         // keep the input heartbeat fresh between rows (input/0004)
+    }
+    bool cacheOption(int item, int option) const {
+        char raw[24] = "", label[48];
+        if (option >= 0 && option < optCount(item)) optAt(item, option, raw, label);
+        else if (kMenuItems[item].group < 0) return false;
+        if (!strcmp(val_[item], raw)) return false;
+        strncpy(val_[item], raw, sizeof val_[item] - 1);
+        val_[item][sizeof val_[item] - 1] = 0;
+        return true;
     }
     // A row the user cannot open here: the stock menu greys or hides it in the current state.
     bool disabled(int idx) const {
@@ -456,6 +462,11 @@ public:
         }
         int idx = curItem();
         const MenuItem &it = kMenuItems[idx];
+        // The deferred write may become visible after this row was cached or its chooser closed.
+        if (verifyOnOpen_[idx]) {
+            ensure(idx, true);
+            dirty_ = true;
+        }
         if (disabled(idx)) return;
         if (isShootMode(idx)) { app.openModeGrid(); return; }
         if (it.group == 7 || it.group == 187) {
@@ -506,6 +517,7 @@ public:
             if (first == n_) return;
             valSel_ = first;
         }
+        applyUnconfirmed_ = false;
         modal_ = n_ > 0;
     }
 
@@ -540,6 +552,11 @@ public:
         if (!localized) prettyOf(item.key, rows.title, sizeof rows.title);
         rail.title = localized ? item.label : rows.title;
         rail.footer = localized ? "▲▼ 선택  ● 확정  MENU 뒤로" : "Up/Dn  OK  MENU Back";
+        if (pending_.option >= 0) {
+            rail.status = localized ? "설정 확인 중" : "Checking setting";
+            rail.footer = localized ? "◀ / MENU 뒤로" : "Left / MENU Back";
+        } else if (applyUnconfirmed_)
+            rail.status = localized ? "설정 결과 확인 실패" : "Setting unconfirmed";
         rail.columns[0].count = n_;
         rail.columns[0].selected = valSel_;
         rail.columns[0].enabled = true;
@@ -551,12 +568,16 @@ public:
     }
 
     void pickerAction(Action a, App &app) {
+        if (pending_.option >= 0 && a != ACT_MENU && a != ACT_BACK && a != ACT_NAV_LEFT) return;
         PickerRows rows;
         LeftRail rail = pickerRail(rows, true);
         LeftRailResult result = handleLeftRail(a, rail, LEFT_RAIL_BACK_ON_LEFT);
         valSel_ = rail.columns[0].selected;
         if (result == LEFT_RAIL_CONFIRM) commit(app);
-        else if (result == LEFT_RAIL_CANCEL) modal_ = false;
+        else if (result == LEFT_RAIL_CANCEL) {
+            pending_.option = -1;
+            modal_ = false;
+        }
     }
 
     // A hidden option takes no space. A greyed option remains visible but cannot be selected.
@@ -598,14 +619,27 @@ public:
             return;
         }
         optAt(idx, valSel_, raw, lab);
-        strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
         // Every picker commit goes through the generic apply path (conversion table). Catalog-backed
         // items still reach setSetting() via the default executor; the rest use the platform's routes.
         // RANGE: the number; enumerated: the option index.
         int val = (kMenuItems[idx].type == MT_RANGE) ? kMenuItems[idx].rmin + valSel_ : valSel_;
         int r = app.model().applySetting(idx, val);
         logf("menu: apply result %d", r);
+        if (r == APPLY_PENDING && kMenuItems[idx].type == MT_ENUM && kMenuItems[idx].route == MR_GROUP) {
+            const long now = app.nowMs();
+            pending_.option = valSel_;
+            pending_.generation = app.model().menuPrepGen();
+            pending_.nextRead = now + 200;
+            pending_.deadline = now + 5000;
+            verifyOnOpen_[idx] = valSel_ + 1;
+            applyUnconfirmed_ = false;
+            dirty_ = true;
+            logf("menu: checking %s = %s", kMenuItems[idx].key, raw);
+            return;
+        }
         logf("menu: set %s = %s", kMenuItems[idx].key, raw);
+        verifyOnOpen_[idx] = 0;
+        strncpy(val_[idx], raw, sizeof val_[idx] - 1); val_[idx][sizeof val_[idx] - 1] = 0;
         // Show what the camera actually holds now (a refused or partial apply must not leave the
         // picked label on screen). Items the platform cannot read keep the picked label.
         if (kMenuItems[idx].type != MT_RANGE) {
@@ -618,6 +652,41 @@ public:
         modal_ = false;
         synced_ = false;        // a change can move other rows (stock interlocks) -> re-read everything
         dirty_ = true;          // the item's value text changed -> force a full redraw
+    }
+
+    void update(App &app) {
+        if (pending_.option < 0) return;
+        CameraModel &model = app.model();
+        const int item = curItem();
+        const long now = app.nowMs();
+        // Let the next idle heartbeat take the final sample, but never resume an old verification
+        // after a long worker stall or another screen covered this menu.
+        if (now > pending_.deadline + 500 || !model.online() || app.stockScreenOpen() ||
+            model.menuPrepGen() != pending_.generation) {
+            pending_.option = -1;
+            applyUnconfirmed_ = true;
+            dirty_ = true;
+            return;
+        }
+        if (now < pending_.nextRead && now < pending_.deadline) return;
+        pending_.nextRead = now + 250;
+        const int current = model.readOptionForConfirmation(item);
+        beat();
+        dirty_ |= cacheOption(item, current);
+        if (current == pending_.option && model.itemAvail(item, -1) == AV_OK &&
+            model.itemAvail(item, current) == AV_OK) {
+            logf("menu: confirmed %s option %d", kMenuItems[item].key, current);
+            pending_.option = -1;
+            verifyOnOpen_[item] = 0;
+            modal_ = false;
+            synced_ = false;
+            dirty_ = true;
+        } else if (now >= pending_.deadline) {
+            logf("menu: %s option %d unconfirmed, current %d", kMenuItems[item].key, pending_.option, current);
+            pending_.option = -1;
+            applyUnconfirmed_ = true;
+            dirty_ = true;
+        }
     }
 
     // ---------------------------------------------------------- app-launch / action items
@@ -1026,6 +1095,13 @@ private:
     int  pFocus_, pCat_, pGroup_, pItem_, pStartI_;   // previous-draw state (dirty-region)
     int  pPickerSel_;                                  // previous picker selection, -1 when closed
     bool dirty_;                                       // force a full redraw next draw()
+    struct PendingReadback {
+        PendingReadback() : option(-1), generation(0), nextRead(0), deadline(0) {}
+        int option, generation;
+        long nextRead, deadline;
+    } pending_;
+    bool applyUnconfirmed_;
+    mutable unsigned char verifyOnOpen_[MENU_ITEMS];   // requested option + 1, or zero
     // app-launch / action overlay (menu_actions)
     enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST };
     int  actModal_;
