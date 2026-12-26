@@ -10,6 +10,8 @@ Paired N20 runs measure live idle growth and mixed gallery and Fn use after clos
 
 Gallery measurements cover the image memory budget, bounded JPEG streaming and large-input fallbacks. [Gallery decode memory and large JPEGs](<memory/0007. gallery-decode-memory.md>)
 
+Stock and protected Card CFW were measured on matched ordinary Android boots, alongside a separate im.elf-free V4 deployment. The report includes process mapping attribution and the separate debug N20 result. [V4 camera RAM](<memory/0008. v4-matched-camera-ram.md>)
+
 The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages and verify the app's loading, refusal, loaded and stopped screens and the ready HUD in QEMU.
 
 The replacement launcher now gives the admitted worker time to complete its existing panel OSD wait. Cold HDMI after a native half-shutter and ordinary LCD startup both reached the custom menu and guarded lever OFF in QEMU. [Replacement UI readiness on HDMI](<boot/0038. replacement-ui-readiness-on-hdmi.md>)

@@ -6,6 +6,8 @@ Repeated UI checks and paired N20 runs cover released gallery allocations and na
 
 The gallery measurements cover the retained image pool, thumbnail admission, streamed JPEG fallbacks and the scope of the 3.4 MB target. [Gallery decode memory and large JPEGs](<0007. gallery-decode-memory.md>)
 
+The V4 RAM comparison measures stock and protected Card CFW under matched ordinary Android boots and records a separate im.elf-free deployment and debug N20 observation. [V4 camera RAM](<0008. v4-matched-camera-ram.md>)
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [RAM Usage and Safe Trim List](0001.%20ram-footprint-and-trim.md) | emulator observed (stock + route-b injection), not confirmed on device |
