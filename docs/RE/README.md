@@ -14,7 +14,7 @@ Gallery measurements cover the image memory budget, bounded JPEG streaming and l
 
 Stock and protected Card CFW were measured on matched ordinary Android boots, alongside a separate im.elf-free V4 deployment. The report includes process mapping attribution and the separate debug N20 result. [V4 camera RAM](<memory/0008. v4-matched-camera-ram.md>)
 
-The [launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>) record the Card CFW startup stages and verify the app's loading, refusal, loaded and stopped screens and the ready HUD in QEMU.
+Card CFW launcher tests cover the b2e-11 app states, stage-specific lever OFF and guarded idle suspend in QEMU. [Launcher stage and ready notice](<boot/0035. launcher-stage-and-ready-notice.md>)
 
 The replacement launcher now gives the admitted worker time to complete its existing panel OSD wait. Cold HDMI after a native half-shutter and ordinary LCD startup both reached the custom menu and guarded lever OFF in QEMU. [Replacement UI readiness on HDMI](<boot/0038. replacement-ui-readiness-on-hdmi.md>)
 

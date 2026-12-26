@@ -1,6 +1,6 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
-The [launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>) record the startup stages and the visible loading, refusal, ready, UI-loaded and UI-stopped screens on the Card CFW QEMU path.
+Card CFW QEMU tests cover launcher status, the ready HUD, startup-stage lever OFF and guarded idle suspend. [Launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>)
 
 Cold HDMI startup after a native half-shutter and ordinary LCD startup both reached the custom menu and guarded lever OFF in QEMU. The launcher bounds the existing panel wait and retains the strict final guard. [Replacement UI readiness on HDMI](<0038. replacement-ui-readiness-on-hdmi.md>)
 
