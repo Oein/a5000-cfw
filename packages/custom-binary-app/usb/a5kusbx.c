@@ -2,6 +2,7 @@
  * a5kusbx.so - a custom USB command channel for the a5000 CFW, as a Sony "ext-cmd" plug-in.
  *
  * Injected into im.elf (a5kinject; the card launcher does it when A5K/A5KUSBX.SO is on the card).
+ * In the im.elf-free CFW engine_host loads it after the UI (REPLACE.SH, same card file).
  * It registers ONE new ext-cmd number (A5KX_CMD) with im.elf's ext-cmd dispatcher
  * (libInfraExtCmdSvc, OSAL queue 0xE18246) exactly the way the stock plug-ins do
  * (libInfraScalarExtCmdPlugIn = cmd 5). The stock transports then carry it with no gadget change
@@ -98,6 +99,8 @@
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+
+static int g_engine_host;              /* loaded by the im.elf-free host, see is_camera() */
 
 #define A5KX_CMD        0xA5u          /* our ext-cmd number (stock uses 0..6 and 0x23) */
 #define A5KX_MAGIC      0x584B3541u    /* "A5KX" little endian */
@@ -656,6 +659,7 @@ static unsigned do_status(char *b, unsigned cap)
     if (last_line(RUN "/ui.log", "loop ended", l, sizeof l)) n = addf(b, n, cap, "ui: %s\n", l);
     if (last_line(CARD "/A5K/LAUNCH.LOG", "result: ", l, sizeof l)) n = addf(b, n, cap, "launcher (card log): %s\n", l);
     if (last_line(CARD "/A5K/LAUNCH.LOG", "FAIL", l, sizeof l)) n = addf(b, n, cap, "launcher last FAIL line: %s\n", l);
+    if (g_engine_host && last_line(RUN "/replace.log", "RUNNING", l, sizeof l)) n = addf(b, n, cap, "im.elf-free start: %s\n", l);
     if (last_line(LAUNCH_OUT, "", l, sizeof l)) n = addf(b, n, cap, "usbx launch: %s\n", l);
     if (last_line(RUN "/b2e.out", "", l, sizeof l)) n = addf(b, n, cap, "app start: %s\n", l);
     {   /* payload versions: MD5SUMS on the card */
@@ -677,6 +681,7 @@ static unsigned do_status(char *b, unsigned cap)
  * Output and "exit=N" go to /android/a5k/usbx_launch.out. */
 static int do_launch(const char *parts, char *msg, unsigned cap)
 {
+    if (g_engine_host) { snprintf(msg, cap, "refused: the im.elf-free CFW is running"); return -16; }
     if (!exists(LAUNCHER)) { snprintf(msg, cap, "refused: %s not on the card", LAUNCHER); return -2; }
     if (exists(RUN "/launch.lock")) { snprintf(msg, cap, "refused: a launcher run is in progress (launch.lock)"); return -16; }
     if (exists(ARMED_FLAG)) { snprintf(msg, cap, "refused: a start is already armed (waits for the cable to be unplugged)"); return -16; }
@@ -806,6 +811,7 @@ static unsigned handle_request(unsigned rxlen)
         if (len != 1 || rq[0] >= A5K_PANEL_INPUT_COUNT)
             return put_resp(op, -EINVAL, seq, 0);
         void *ui = dlopen(RUN "/a5kinproc.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!ui) ui = dlopen(RUN "/ui.so", RTLD_NOW | RTLD_NOLOAD);      /* im.elf-free CFW */
         if (!ui) return put_resp(op, -ENODEV, seq, 0);
         int (*panel)(unsigned) = (int (*)(unsigned))dlsym(ui, "a5k_remote_panel");
         int rc = panel ? panel(rq[0]) : -ENOSYS;
@@ -1076,14 +1082,16 @@ static void *worker(void *arg)
     return 0;
 }
 
-static int is_im_elf(void)
+/* The camera process: stock im.elf, or engine_host of the im.elf-free CFW. */
+static int is_camera(void)
 {
     char c[32] = ""; int fd = open("/proc/self/comm", O_RDONLY);
     if (fd < 0) return 0;
     int r = read(fd, c, sizeof c - 1); close(fd);
     while (r > 0 && (c[r - 1] == '\n' || c[r - 1] == ' ')) r--;
     c[r > 0 ? r : 0] = 0;
-    return !strcmp(c, "im.elf");
+    g_engine_host = !strcmp(c, "engine_host");
+    return g_engine_host || !strcmp(c, "im.elf");
 }
 
 /* SHA-256 self-test (FIPS 180-2 "abc") and HMAC-SHA256 RFC 4231 case 2; failure = no auth at all */
@@ -1126,8 +1134,8 @@ static void *boot(void *arg)
     int rc = p_dynamic_id(0x29, OUR_DOMAIN, &g_q);          /* same op ExtCmdSvc uses for a local queue */
     if (rc) { ulog("osal_dynamic_id rc=%d", rc); return 0; }
     rc = p_reg_sync_cb(g_q, &g_rec, on_msg, 0);
-    ulog("a5kusbx proto %d loaded in im.elf pid %d: queue %08x reg rc=%d, cmd 0x%x, key %s, exec %s",
-         A5KX_PROTO, (int)getpid(), g_q, rc, A5KX_CMD, exists(KEY_PATH) ? "file present" : "ABSENT (authenticated ops refused)",
+    ulog("a5kusbx proto %d loaded in %s pid %d: queue %08x reg rc=%d, cmd 0x%x, key %s, exec %s",
+         A5KX_PROTO, g_engine_host ? "engine_host" : "im.elf", (int)getpid(), g_q, rc, A5KX_CMD, exists(KEY_PATH) ? "file present" : "ABSENT (authenticated ops refused)",
          exists(EXEC_FLAG) ? "ON" : "off");
     if (rc) return 0;
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
@@ -1139,7 +1147,7 @@ static void *boot(void *arg)
 /* The constructor only starts boot(): no OSAL, no dlsym, no allocation of ours on the hijacked thread. */
 __attribute__((constructor)) static void a5kusbx_init(void)
 {
-    if (!is_im_elf()) return;
+    if (!is_camera()) return;
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&t, &a, boot, 0)) ulog("pthread_create failed: not starting (no channel)");
     pthread_attr_destroy(&a);

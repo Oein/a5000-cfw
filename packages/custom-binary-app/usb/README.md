@@ -53,6 +53,10 @@ does not exist, `0x2006`), `usbx.dump` (create it: a thread / lock dump goes to 
 removed), `usbx.dumpregs` (with it, dumps also signal every `im.elf` thread for pc / lr / a stack
 scan; diagnostics only), `usbx_launch.armed` / `usbx.shooting` / `usbx_launch.out` (LAUNCH).
 
+In the im.elf-free CFW (`REPLACE.SH`) nothing is injected: `engine_host` loads the same card file after the UI when
+`A5K/REPLACE.MD5` lists it (`mkcard.py --replacement` does that). LAUNCH is refused there.
+[boot/0039](<../../../docs/RE/boot/0039. replacement-native-services-usb-and-wireless.md>) section 6.
+
 ## Use (host)
 
 The camera must be in **USB Connection = MTP** (MENU > Setup > USB Connection). In MTP mode the

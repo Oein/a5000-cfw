@@ -36,7 +36,7 @@ def from_arguments(args):
 def contents(files, shared):
     """Yield (name, bytes). `shared` maps the default payload names to their good contents."""
     data = [(name, open(path, 'rb').read()) for name, path in files]
-    listed = data + [(name, shared[name]) for name in SHARED]
+    listed = data + [(name, shared[name]) for name in SHARED + (('A5KUSBX.SO',) if 'A5KUSBX.SO' in shared else ())]
     yield from data
     yield 'REPLACE.LOG', b'\n' * LOG_BYTES
     yield 'REPLACE.MD5', ''.join(

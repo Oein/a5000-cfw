@@ -1050,6 +1050,9 @@ static int run_engine(int go) {
                 int mode = ui_mode();
                 if (mode >= 3 && mode <= 8) {
                     start_replacement_ui(pending_ui);
+                    const char *channel = getenv("A5K_USB_CHANNEL");
+                    if (channel && channel[0] == '/' && !dlopen(channel, RTLD_NOW | RTLD_LOCAL))
+                        fprintf(stderr, "  [usb] channel not loaded: %s\n", dlerror());
                     pending_ui = NULL;
                 }
             }

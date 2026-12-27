@@ -257,6 +257,12 @@ for pair in ENGHOST:engine_host EMUNAND.KO:emunand.ko BKRELOAD.KO:bkreload.ko A5
     fetch "${pair%:*}" "${pair#*:}" 4194304 || fail "A5K/${pair%:*} unreadable"
     same_sum "${pair%:*}" "${pair#*:}"
 done
+CHANNEL=                # our USB command channel, only when the card has it
+if [ -n "$(sum_of A5KUSBX.SO)" ]; then
+    fetch A5KUSBX.SO a5kusbx.so 1048576 || fail "A5K/A5KUSBX.SO unreadable"
+    same_sum A5KUSBX.SO a5kusbx.so
+    CHANNEL=$D/a5kusbx.so
+fi
 busybox chmod 755 engine_host
 log "payload verified"
 
@@ -325,7 +331,7 @@ busybox insmod /usr/kmod/liro.ko adr=0x83541000 fn=/system/av-cam.bin load=1 deb
 [ -e /proc/liro/start ] || fail "liro start node missing"
 ui_log_start=$(start_of_new_log ui.log) || fail "UI log offset"
 ctor_log_start=$(start_of_new_log ctor_ran) || ctor_log_start=
-A5K_REPLACEMENT_UI=$D/ui.so LD_LIBRARY_PATH=/usr/lib:/lib ./engine_host --go </dev/null >"$EH" 2>&1 &
+A5K_REPLACEMENT_UI=$D/ui.so A5K_USB_CHANNEL=$CHANNEL LD_LIBRARY_PATH=/usr/lib:/lib ./engine_host --go </dev/null >"$EH" 2>&1 &
 n=0
 until busybox grep -q 'native SD ready' "$EH"; do
     busybox grep -q 'native SD open failed' "$EH" && fail "engine could not open the card"
