@@ -306,6 +306,76 @@ private:
     FileMap(const FileMap &); void operator=(const FileMap &);
 };
 
+// One picture of a stock image file (docs/RE/misc/0004): a 20-byte record gives the size and the place of
+// an LZ77 stream (the format /dev/ldec unpacks) of RGBA4444 texels in 8x8 Morton tiles.
+class StockPicture {
+public:
+    StockPicture() : w(0), h(0), id_(0), px_(0) {}
+    ~StockPicture() { free(px_); }
+    int w, h;
+    void load(const FileMap *file, int files, unsigned id) {
+        if (id == id_) return;
+        id_ = id; w = h = 0;
+        for (int f = 0; f < files; ++f)
+            for (size_t o = 0; o + 24 <= file[f].n && o < 0x40000; o += 4) {
+                if (file[f].word(o) != id || file[f].word(o + 4) != 0xE0000000u) continue;
+                const unsigned size = file[f].word(o + 8), pw = size & 0xFFFF, ph = size >> 16;
+                const size_t at = o + 4 + file[f].word(o + 16);
+                if (!pw || !ph || pw > 640 || ph > 480 || at >= file[f].n) continue;
+                stride_ = (pw + 7) & ~7;
+                const size_t want = stride_ * ((ph + 7) & ~7) * 2;
+                unsigned char *px = (unsigned char *)realloc(px_, want);
+                if (!px) return;
+                px_ = px;
+                if (unpack(file[f].p + at, file[f].n - at, px_, want)) { w = pw; h = ph; }
+                return;
+            }
+    }
+    void draw(Canvas &c, int x, int y) const {
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i) {
+                const int a = i & 7, b = j & 7;
+                const int n = (a & 1) | (b & 1) << 1 | (a & 2) << 1 | (b & 2) << 2 | (a & 4) << 2 | (b & 4) << 3;
+                const unsigned char *t = px_ + (((j & ~7) * stride_ + (i & ~7) * 8) + n) * 2;
+                if (t[0] & 15) c.setPixel(x + i, y + j, rgba((t[1] >> 4) * 17, (t[1] & 15) * 17, (t[0] >> 4) * 17, (t[0] & 15) * 17));
+            }
+    }
+private:
+    static bool unpack(const unsigned char *in, size_t n, unsigned char *out, size_t want) {
+        static const unsigned char len[16] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32, 64 };
+        size_t i = 0, o = 0;
+        while (o < want) {
+            if (i + 4 > n) return false;
+            if (in[i] == 0x0F) {                              // stored
+                const size_t l = in[i + 2] | in[i + 3] << 8;
+                i += 4;
+                if (l > n - i || l > want - o) return false;
+                memcpy(out + o, in + i, l);
+                i += l; o += l;
+                continue;
+            }
+            if (in[i++] != 0xF0) return false;
+            for (bool end = false; !end && o < want;) {
+                if (i + 17 > n) return false;
+                const unsigned flags = in[i++];
+                for (int b = 0; b < 8 && o < want; ++b) {
+                    if (!(flags >> b & 1)) { out[o++] = in[i++]; continue; }
+                    const size_t back = (in[i] & 15) << 8 | in[i + 1];
+                    size_t l = len[in[i] >> 4];
+                    i += 2;
+                    if (!back) { end = true; break; }
+                    if (back > o) return false;
+                    for (; l && o < want; --l, ++o) out[o] = out[o - back];
+                }
+            }
+        }
+        return true;
+    }
+    StockPicture(const StockPicture &); void operator=(const StockPicture &);
+    unsigned id_; int stride_;
+    unsigned char *px_;
+};
+
 class TipsScreen : public EditorScreen {
 public:
     explicit TipsScreen(const char *root) : EditorScreen("촬영 팁 목록"), cats_(0), tips_(0), level_(0), cat_(0) { load(root); }
@@ -349,7 +419,7 @@ public:
 
 private:
     enum { SHOWN = 7, CATS = 8, TIPS = 224, TEXT = 1024, ROOT = 0x5D364, RULES = 0x3EE10, RULE_COUNT = 3481, NODES = 1024 };
-    struct Tip { unsigned t[5]; };                            // title, level, body, two "how to" texts
+    struct Tip { unsigned t[5], picture; };                   // title, level, body, two "how to" texts
 
     int first(int cat) const { int n = 0; for (int i = 0; i < cat; ++i) n += catTips_[i]; return n; }
     static size_t at(unsigned a) { return a >= 0x56D70 ? a - 0x56D70 + 0x4ED70 : a; }   // the two load segments
@@ -357,6 +427,8 @@ private:
         FileMap lib;
         if (!lib.open(root, "/usr/lib/viewUnified6.so") || !str_[0].open(root, "/usr/share/app/string_korean.uxc") ||
             !str_[1].open(root, "/usr/share/app/string_korean_guide.uxc")) return;
+        pic_[0].open(root, "/usr/share/app/image_Rich_Help_Guide_169.uxc");
+        pic_[1].open(root, "/usr/share/app/image_cmn_169.uxc");
         unsigned char rule[NODES];
         memset(rule, 0, sizeof rule);
         for (int i = 0; i < RULE_COUNT; ++i) {
@@ -382,6 +454,7 @@ private:
                 Tip &o = tip_[tips_++];
                 o.t[0] = lib.word(t + 12); o.t[1] = lib.word(t + 16);
                 for (int f = 0; f < 3; ++f) o.t[2 + f] = lib.word(p + 12 + f * 4);
+                o.picture = (lib.word(p + 24) & 0xFFFFFF) | 0x1A000000;
                 ++catTips_[cats_];
             }
             if (catTips_[cats_]) ++cats_;
@@ -427,9 +500,8 @@ private:
         out[o] = 0;
         return o != 0;
     }
-    // Draws s between x and 829, breaking at spaces; returns the next baseline.
-    static int wrap(Canvas &c, const Gfx &g, int font, int y, int step, char *s, Color col) {
-        const int room = LX(805) - LX(48);
+    // Draws s in a column of `room` pixels, breaking at spaces; returns the next baseline.
+    static int wrap(Canvas &c, const Gfx &g, int font, int room, int y, int step, char *s, Color col) {
         while (*s) {
             char *end = 0, *p = s, keep;
             for (;; ++p) {
@@ -448,17 +520,22 @@ private:
         }
         return y;
     }
-    void drawTip(Canvas &c, const Gfx &g, const Tip &t) const {
+    void drawTip(Canvas &c, const Gfx &g, const Tip &t) {
         char b[TEXT];
         get(t.t[0], b); text(c, g, GF_UI_26, 48, 92, b, kAccent);
         get(t.t[1], b); g.text(c, GF_UI_20, LX(805) - g.textWidth(GF_UI_20, b), 92, b, kDim, false);
         get(t.t[2], b);
         for (char *p = b; *p; ++p) if (*p == '\n') *p = ' ';  // stock breaks lines for its narrow column
-        int y = wrap(c, g, GF_UI_24, 132, 32, b, kWhite) + 8;
-        for (int j = 3; j < 5; ++j) if (get(t.t[j], b)) y = wrap(c, g, GF_UI_20, y, 27, b, kDim);
+        picture_.load(pic_, 2, t.picture);
+        const int right = LX(805), room = right - LX(48) - (picture_.w ? picture_.w + 14 : 0);
+        picture_.draw(c, right - picture_.w, 108);
+        const bool narrow = picture_.w > 0;
+        int y = wrap(c, g, narrow ? GF_UI_20 : GF_UI_24, room, 128, narrow ? 26 : 32, b, kWhite) + 6;
+        for (int j = 3; j < 5; ++j) if (get(t.t[j], b)) y = wrap(c, g, GF_UI_19, room, y, 24, b, kDim);
     }
 
-    FileMap str_[2];
+    FileMap str_[2], pic_[2];
+    StockPicture picture_;
     int cats_, tips_, level_, cat_;
     unsigned catText_[CATS]; int catTips_[CATS];
     Tip tip_[TIPS];
