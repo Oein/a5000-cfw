@@ -50,9 +50,9 @@ inline bool arg(Engine *e, const char *s, int *v) {
     if (!strcmp(s, "C")) { *v = *(int *)(e->vu() + 0x47FFFC); return true; }
     if (!strcmp(s, "L")) { *v = (int)(long)liveStockView(e, 0); return true; }
     if (!strcmp(s, "B")) { typedef void *(*gi)(void); *v = (int)(long)((gi)((e->vu() + 0x1714A0) | 1))(); return true; }
-    if (s[0] == '@' || !strncmp(s, "model/", 6)) {
-        static char strs[4][32]; static int k = 0;
-        char *d = strs[k++ & 3]; snprintf(d, 32, "%s", s); *v = (int)(long)d; return true;
+    if (s[0] == '@' || !strncmp(s, "model/", 6) || !strncmp(s, "view/", 5)) {
+        static char strs[4][40]; static int k = 0;
+        char *d = strs[k++ & 3]; snprintf(d, 40, "%s", s); *v = (int)(long)d; return true;
     }
     if (s[0] == 'E' || s[0] == 'V') {
         void *el = element(e, atoi(s + 1));

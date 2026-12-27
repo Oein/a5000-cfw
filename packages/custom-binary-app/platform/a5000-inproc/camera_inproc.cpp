@@ -22,6 +22,7 @@
 #include "uicore/apply.h"
 #include "uicore/log.h"
 #include "stock_ops.h"
+#include "cautions.h"
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -1629,6 +1630,7 @@ public:
     void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
     void opEnd() { a5kinproc::opEnd(eng_); }
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
+    bool notice(Notice *out) { return a5kinproc::coverNotice(out); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
     int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
