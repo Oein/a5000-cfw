@@ -121,7 +121,9 @@ public:
         else if (now_.state == SENDING) ModelRequest(eng_).send(PHONE, 7);
         const long from = nowMs();
         wait(500);
-        while (!g_powerOff && top() != base_ && nowMs() - from < 10000) {
+        if (kind_ == COMPUTER) settle();
+        const long idle = nowMs();
+        while (!g_powerOff && top() != base_ && nowMs() - idle < 10000) {
             const int id = top();
             struct Close { Engine *eng; int id; } c = { eng_, id };
             int r = -1;
@@ -174,6 +176,21 @@ public:
 
 private:
     int top() const { return eng_->viewId(eng_->topView()); }
+    // Closing the view destroys the model and unloads libptp.so. Its thread must have ended by then, or it runs on in
+    // unmapped memory. The model shows no thread state, so wait until its own state stands still.
+    void settle() {
+        const long from = nowMs();
+        long still = from;
+        int last = -2;
+        while (!g_powerOff && nowMs() - from < 30000 && nowMs() - still < 6000) {
+            int s = -1;
+            eng_->readModelParam(PC, 0, 0x100, &s);
+            if (s != last || (s >= 4 && s <= 8 && s != 7)) still = nowMs();
+            if (s != last) logf("link: computer state %d, %ld ms after the cancel", s, nowMs() - from);
+            last = s;
+            wait(200);
+        }
+    }
     static void wait(int ms) { usleep(ms * 1000); uicore::beat(); }
     // These views open view/MANUAL_REPAIR_FOR_PLAY first unless this flag says that the card's image database was
     // checked since the card went in. That view never ends behind our picture and forgets the boot element. The
