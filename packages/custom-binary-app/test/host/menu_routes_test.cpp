@@ -178,13 +178,12 @@ void run(const Route &route, const char *assets) {
 }
 
 
-void runSoftSkin(const char *assets, int quality) {
-    const Route route = { "soft-skin", 27, 32 };
+void runShootingPicker(const Route &route, const char *assets, int quality) {
     const int item = menuItemIndex(route.key);
     if (!check(item >= 0 && kMenuItems[item].type == MT_ENUM &&
                kMenuItems[item].route == MR_GROUP, route, "host fallback catalog")) return;
 
-    struct SoftSkinCamera : MockCamera {
+    struct PickerCamera : MockCamera {
         int row = -1, value = 1, reads = 0, quality = 0;
         int availability = AV_OK;
 
@@ -341,12 +340,14 @@ void runFormatCardSession(CardSession state, const char *assets) {
 int main(int argc, char **argv) {
     const char *assets = argc > 1 ? argv[1] : nullptr;
     for (const Route &route : routes) run(route, assets);
-    runSoftSkin(assets, 0);   // Fine/JPEG policy supplied by the camera
-    runSoftSkin(assets, 1);   // RAW uses the same provider availability gates
+    for (const Route &route : {Route{"lock-on-af", 25, 29}, Route{"soft-skin", 27, 32}}) {
+        runShootingPicker(route, assets, 0);   // JPEG availability is supplied by the camera
+        runShootingPicker(route, assets, 1);   // RAW uses the same provider gates
+    }
     for (CardSession state : {CARD_UP, CARD_AWAY, CARD_LATCHED})
         runFormatCardSession(state, assets);
     if (!failures)
-        std::printf("PASS 12 menu routes, S27 native entry and fallback, and 3 S93 card-session cases (%s)\n",
+        std::printf("PASS 12 menu routes, S25/S27 native entry and fallback, and 3 S93 card-session cases (%s)\n",
                     assets ? "with font atlases" : "fallback font");
     return failures ? 1 : 0;
 }

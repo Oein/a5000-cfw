@@ -266,8 +266,10 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             // runs the item's own handler: e.g. FaceRegistration, Introduction, ApplicationList).
             // menu/0012 s2. Enqueue-class call; the stock screen confirms destructive items itself.
             int g = arg ? atoi(arg) : -1;
-            if (!eng || !eng->ok() || g < 0 || g > 0xE3) return g == 32 ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
-            if (g == 32) {
+            const bool checkedPicker = g == 29 || g == 32;
+            if (!eng || !eng->ok() || g < 0 || g > 0xE3)
+                return checkedPicker ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
+            if (checkedPicker) {
                 bool disableKnown = false, greyKnown = false;
                 const int disabled = eng->cvpdmCall(Engine::CVPDM_DIS, g, 0, &disableKnown);
                 const int grey = eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &greyKnown);
@@ -282,7 +284,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             const bool picker = g == 193 /*Shoot Mode*/ || g == 7 /*Drive*/ || g == 187 /*Focus Area*/ ||
                                 g == 23 /*White Balance*/ || g == 25 /*Creative Style*/ ||
                                 g == 26 /*Picture Effect*/ || g == 31 /*Smile/Face Det.*/ ||
-                                g == 32 /*Soft Skin*/;
+                                g == 29 /*Lock-on AF*/ || g == 32 /*Soft Skin*/;
             handToStock_begin(eng, g == 174 || g == 175 || g == 184 ? EXIT_SHOOTING : picker ? EXIT_PICKER : EXIT_MENU);
             // On the view thread, like the stock menu (menu/0012 s3.8: Send to Computer / View on TV
             // called from our thread hung at "checking the image database file"). Direct call only
@@ -303,7 +305,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             logf("action: stock item group %d execProc -> %d%s [%s]", g, r, called ? "" : " (not called)", how);
             if (!called || r == 0) {
                 handToStock_cancel();
-                return called || g == 32 ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
+                return called || checkedPicker ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
             }
             return SA_DONE;
         }

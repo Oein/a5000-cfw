@@ -410,7 +410,7 @@ public:
     }
 
     bool delegatedPickerOpen(const App &app) const {
-        return handoff_ && actDesc_.group == 32 && app.stockScreenOpen();
+        return handoff_ && (actDesc_.group == 29 || actDesc_.group == 32) && app.stockScreenOpen();
     }
 
     // ---------------------------------------------------------- input
@@ -495,9 +495,10 @@ public:
             }
         }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
-        if (it.group == 32) {
-            // The stock picker saves the remembered level when Off is selected.
-            const MenuActionDesc d = { MAK_OPEN_VIEW, SYS_STOCK_ITEM, "32", it.label, 0, it.group };
+        if (it.group == 29 || it.group == 32) {
+            // The stock editors own Lock-on target setup and the remembered Soft Skin level.
+            const MenuActionDesc d = { MAK_OPEN_VIEW, SYS_STOCK_ITEM, it.group == 29 ? "29" : "32",
+                                       it.label, 0, it.group };
             if (startAction(app, d, true)) return;
         }
         if (!openable(idx)) return;
