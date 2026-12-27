@@ -163,7 +163,12 @@ private:
         const char *what = job_ == J_CONNECT ? "연결하고 등록하는 중..." : job_ == J_REMOVE ? "삭제하는 중..." :
                            pin ? "공유기에 이 PIN을 입력하세요" : "2분 안에 공유기의 WPS 버튼을 누르세요";
         line(c, g, GF_UI_26, 48, 170, what, kWhite);
-        if (pin) g.textBig(c, GF_OSD_40, PANEL_W / 2, 250, text_[0] ? text_ : "--------", kAccent, 2, 2, false);
+        if (pin) {                                          // textBig() holds four of these digits
+            const char *p = text_[0] ? text_ : "--------";
+            const char half[2][5] = { { p[0], p[1], p[2], p[3], 0 }, { p[4], p[5], p[6], p[7], 0 } };
+            g.textBig(c, GF_OSD_40, PANEL_W / 2 - 90, 250, half[0], kAccent, 2, 2, false);
+            g.textBig(c, GF_OSD_40, PANEL_W / 2 + 90, 250, half[1], kAccent, 2, 2, false);
+        }
         else if (job_ != J_WPS) line(c, g, GF_UI_24, 48, 210, text_, kDim);
         if (job_ != J_REMOVE) line(c, g, GF_UI_20, 48, 350, note_[0] ? note_ : "MENU 취소", kDim);
     }

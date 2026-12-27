@@ -27,6 +27,7 @@ Screen *createShootingScreen();
 Screen *createShootingSettingPicker(App &app, int item);
 Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/screens/tuning.cpp), 0 = not such a row
 Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
+Screen *createLinkScreen(App &app, int group);     // smartphone, computer, TV (src/ui/screens/link.cpp), 0 = none
 Screen *createWirelessScreen(App &app, int group); // WPS, access points, device name (src/ui/screens/wireless.cpp), 0 = none
 void    operationService(App &app); // per-frame: opens the function the camera asked for
 Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)

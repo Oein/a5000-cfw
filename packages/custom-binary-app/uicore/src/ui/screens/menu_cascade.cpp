@@ -481,7 +481,9 @@ public:
             app.pushScreen(picker);
             return;
         }
-        if (Screen *wireless = createWirelessScreen(app, it.group)) {
+        Screen *wireless = createWirelessScreen(app, it.group);
+        if (!wireless) wireless = createLinkScreen(app, it.group);
+        if (wireless) {
             synced_ = false;
             app.pushScreen(wireless);
             return;

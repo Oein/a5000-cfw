@@ -1,5 +1,6 @@
 #include "wireless_ops.h"
 #include "engine.h"
+#include "model_request.h"
 #include "resync.h"
 #include "stock_ops.h"
 #include "wifi_files.h"
@@ -19,36 +20,13 @@ const char *const SETTING = "model/WIFI_SETTING";
 const char *const INFO = "model/WIFI_INFO";
 enum { BOOT_DEVICE_NAME = 3 };      // the page of view/ACCESS_POINT that sends nothing by itself
 enum { MAX_AP = 32, AP_BYTES = 172 };
-enum : unsigned long { OFF_PrmNumber = 0x2DA97C, OFF_PrmBool = 0x2DBC54, OFF_PrmString = 0x2DD12C,
-                       OFF_getStruct = 0x2DBD00, OFF_structData = 0x2DBCF8 };
+enum : unsigned long { OFF_getStruct = 0x2DBD00, OFF_structData = 0x2DBCF8 };
 enum { CMD_SCAN = 2, CMD_DELETE = 4, CMD_CONNECT = 5, CMD_CONNECT_NEW = 6, CMD_DISCONNECT = 7, CMD_WPS = 8,
        CMD_WPS_CANCEL = 9, CMD_UPDATE = 10, CMD_SAVE = 11 };
 enum { P_HANDLE = 0x101, P_AP = 0x102, P_IP = 0x169, P_AUTO_IP = 0x16A, P_PRIORITY = 0x16B, P_SECURITY = 0x16F,
        P_SSID = 0x170, P_MASK = 0x171, P_KEY = 0x173, P_WPS_KIND = 0x174, P_GATEWAY = 0x17A };
 
 long nowMs() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000; }
-
-// A request with typed parameters. The event owns the list after send().
-class Request {
-public:
-    explicit Request(Engine *eng) : eng_(eng), list_(::operator new(8)) { ((One)(eng->libObj() + OFF_ParamList_ctor + 1))(list_); }
-    Request &number(unsigned id, int v)          { return add(id, OFF_PrmNumber, (void *)(long)v); }
-    Request &flag(unsigned id, bool v)           { return add(id, OFF_PrmBool, (void *)(long)v); }
-    Request &text(unsigned id, const char *s)    { return add(id, OFF_PrmString, (void *)s); }
-    int send(const char *model, unsigned long cmd) {
-        return ((int (*)(const char *, unsigned long, void *))((eng_->libObj() + OFF_requestModelExecute) | 1))(model, cmd, list_);
-    }
-private:
-    typedef void *(*One)(void *);
-    Request &add(unsigned id, unsigned long ctor, void *v) {
-        void *p = ::operator new(0x14);
-        ((void *(*)(void *, void *))((eng_->libObj() + ctor) | 1))(p, v);
-        ((void (*)(void *, unsigned long, void *))((eng_->libObj() + OFF_ParamList_add) | 1))(list_, id, p);
-        return *this;
-    }
-    Engine *eng_;
-    void *list_;
-};
 
 void copyText(char *out, int n, const char *in, int inMax) {
     int i = 0;
@@ -169,13 +147,13 @@ public:
         if (query(&q, 1) && q.ready) state_ = READY;
         else if (query(&q, 8) && (q.state == 7 || q.state == 8)) state_ = FAILED;
         else if (now - since_ > 90000) state_ = FAILED;
-        else if (eng_->viewId(eng_->topView()) != base_) Request(eng_).send(SETTING, CMD_SCAN);
+        else if (eng_->viewId(eng_->topView()) != base_) ModelRequest(eng_).send(SETTING, CMD_SCAN);
         asked_ = nowMs();
         if (state_ != STARTING) logf("wireless: radio service %s after %ld ms", state_ == READY ? "ready" : "failed", now - since_);
         return state_;
     }
 
-    void scan() { if (open_) Request(eng_).send(SETTING, CMD_SCAN); }
+    void scan() { if (open_) ModelRequest(eng_).send(SETTING, CMD_SCAN); }
     int found(AccessPoint *out, int max) { return list(1, out, max); }
     int saved(AccessPoint *out, int max) { return list(3, out, max); }
     bool savedFull() { Query q; if (query(&q, 2)) full_ = q.full; return full_; }
@@ -184,7 +162,7 @@ public:
         if (!open_ || state_ != READY || job_ != NONE) return false;
         ap_ = ap;
         remember(5);
-        Request r(eng_);
+        ModelRequest r(eng_);
         if (ap.handle) r.number(P_HANDLE, ap.handle);
         else r.text(P_SSID, ap.ssid).number(P_SECURITY, ap.security);
         if (ap.security != uicore::APS_OPEN && ap.key[0]) r.text(P_KEY, ap.key);
@@ -195,17 +173,17 @@ public:
     bool removeAp(int handle) {
         if (!open_ || state_ != READY || job_ != NONE) return false;
         ap_.handle = handle;
-        return start(REMOVE, Request(eng_).number(P_HANDLE, handle).send(SETTING, CMD_DELETE));
+        return start(REMOVE, ModelRequest(eng_).number(P_HANDLE, handle).send(SETTING, CMD_DELETE));
     }
     bool startWps(bool pin) {
         if (!open_ || state_ != READY || job_ != NONE) return false;
         remember(4);
-        return start(WPS, Request(eng_).number(P_WPS_KIND, pin).send(SETTING, CMD_WPS));
+        return start(WPS, ModelRequest(eng_).number(P_WPS_KIND, pin).send(SETTING, CMD_WPS));
     }
 
     void cancel() {
         if (job_ != CONNECT && job_ != WPS) return;
-        Request(eng_).send(SETTING, job_ == WPS ? CMD_WPS_CANCEL : CMD_DISCONNECT);
+        ModelRequest(eng_).send(SETTING, job_ == WPS ? CMD_WPS_CANCEL : CMD_DISCONNECT);
         if (!cancelled_) { cancelled_ = true; at_ = nowMs(); }
     }
 
@@ -227,7 +205,7 @@ public:
     bool deviceName(char *out, int n) { return eng_->ok() && eng_->modelString(INFO, 0, 0x100, out, n); }
     bool setDeviceName(const char *name) {
         if (!eng_->ok()) return false;
-        Request(eng_).text(0x100, name).send(INFO, 2);
+        ModelRequest(eng_).text(0x100, name).send(INFO, 2);
         char now[64];
         for (int i = 0; i < 20; ++i) {
             usleep(100 * 1000);
@@ -313,14 +291,14 @@ private:
     // Connected: the changed settings, then the registration (viewUnified4 sub_A8238).
     int store(const AccessPoint &now) {
         ap_.handle = now.handle;
-        Request update(eng_);
+        ModelRequest update(eng_);
         update.number(P_HANDLE, now.handle);
         if (!now.saved || now.priority != ap_.priority) update.flag(P_PRIORITY, ap_.priority);
         if (!sameSettings(now, ap_)) {
             update.flag(P_AUTO_IP, ap_.autoIp);
             if (!ap_.autoIp) update.text(P_IP, ap_.ip).text(P_MASK, ap_.mask).text(P_GATEWAY, ap_.gateway);
         }
-        const int u = update.send(SETTING, CMD_UPDATE), s = Request(eng_).number(P_HANDLE, now.handle).send(SETTING, CMD_SAVE);
+        const int u = update.send(SETTING, CMD_UPDATE), s = ModelRequest(eng_).number(P_HANDLE, now.handle).send(SETTING, CMD_SAVE);
         logf("wireless: connected, update %d save %d", u, s);
         job_ = SAVE;
         at_ = nowMs();

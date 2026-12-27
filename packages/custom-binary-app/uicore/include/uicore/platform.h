@@ -97,6 +97,7 @@ struct OpStatus {
 };
 enum { OP_REPAIR_AUTO = 1000 };
 
+class MediaLink;                    // uicore/media_link.h
 class Wireless;                     // uicore/wireless.h
 
 class CameraControl {
@@ -171,6 +172,7 @@ public:
     virtual void opStatus(OpStatus *out) { *out = OpStatus(); }
     virtual void opAnswer(bool /*yes*/) {}
     virtual void opEnd() {}
+    virtual MediaLink *mediaLink() { return 0; }            // phone, computer, TV; 0 = not available
     virtual Wireless *wireless() { return 0; }              // access points, WPS, device name; 0 = not available
     virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself
 
