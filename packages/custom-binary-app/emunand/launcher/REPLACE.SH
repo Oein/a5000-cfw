@@ -355,6 +355,7 @@ guard_state || fail "guard state: $line"
 GUARD_NONCE=$nonce
 [ "$GUARD_NONCE" != "$PRIOR" ] || fail "guard did not start a new session"
 GUARD=up
+echo "$E $ES $L $LS" > extents      # with watch.pid and resync.done: what the UI checks before it lends the card to USB
 log "guard up, nonce=$GUARD_NONCE"
 
 STEP=overlay
@@ -387,6 +388,7 @@ result=$(./a5kstore watch "$DISK" "$E" "$ES" "$L" "$LS" "$CARD" 2>>"$LOG") || fa
 log "$result"
 WATCH_PID=${result#watch=started pid=}
 number "$WATCH_PID" && echo "$WATCH_PID" > watch.pid || fail "watcher pid: $result"     # the UI checks it before Format
+: > resync.done                      # nothing to re-sync: this engine read its settings through the guard from the start
 n=0
 until guard_same && [ -n "$(pidof a5kstore)" ] && number "$watch"; do
     [ "$n" -lt 10 ] && [ -n "$(pidof a5kstore)" ] || fail "watcher not reporting: $line"

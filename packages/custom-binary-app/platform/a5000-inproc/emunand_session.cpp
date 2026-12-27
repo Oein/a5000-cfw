@@ -275,6 +275,22 @@ bool usbPortBranch(long offset, unsigned *code) {
     return true;
 }
 
+// Two pages for the stub. libObj.so leaves eight unused ones between its code and its data
+// (program headers: +0xe0e000 to +0xe16000), always within branch range. The loader keeps them
+// mapped without access. A copy of this UI that ran earlier may have taken some of them.
+unsigned long usbPortStubPlace(unsigned long lib) {
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps) return 0;
+    char line[256], perms[5];
+    unsigned long from, to, place = 0;
+    while (!place && fgets(line, sizeof line, maps))
+        if (sscanf(line, "%lx-%lx %4s", &from, &to, perms) == 3 && !strcmp(perms, "---p") &&
+            from >= lib + 0xe0e000 && to <= lib + 0xe16000 && to - from >= 0x2000)
+            place = from;
+    fclose(maps);
+    return place;
+}
+
 void putUsbPortCode(unsigned long target, unsigned code) {
     *(volatile unsigned *)target = code;
     __builtin___clear_cache((char *)target, (char *)target + sizeof code);
@@ -457,7 +473,9 @@ bool readSavedUsb(const UsbGuard &guard, char (&range)[4][11], unsigned mode) {
     size_t count = 0;
     const unsigned long start = nowMs();
     bool done = false;
-    while (child > 0 && nowMs() - start < 4000 && count < sizeof line - 1) {
+    // Several hundred card reads: 6 s in the emulator.
+    while (child > 0 && nowMs() - start < 20000 && count < sizeof line - 1) {
+        uicore::beat();
         struct pollfd watch = { fds[0], POLLIN, 0 };
         const int event = poll(&watch, 1, 50);
         if (event > 0) {
@@ -495,18 +513,12 @@ bool debugWatchUsbPort(Engine *eng) {
     const unsigned long page = target & ~0xfffUL;
     unsigned code = 0;
     void *stub = MAP_FAILED;
-    for (long offset = 0x1000; offset < 0x1000000L && stub == MAP_FAILED; offset += 0x1000) {
-        for (int direction = -1; direction <= 1; direction += 2) {
-            stub = mmap((void *)(page + direction * offset), 0x2000, PROT_READ | PROT_WRITE,
-                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (stub == MAP_FAILED) continue;
-            if (usbPortBranch((long)(unsigned long)stub - (long)(target + 4), &code)) break;
-            munmap(stub, 0x2000);
-            stub = MAP_FAILED;
-        }
-    }
+    const unsigned long at = usbPortStubPlace(lib);
+    if (at && usbPortBranch((long)at - (long)(target + 4), &code))
+        stub = mmap((void *)at, 0x2000, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     if (stub == MAP_FAILED) {
-        uicore::logf("usb-watch: no trampoline mapping within branch range");
+        uicore::logf("usb-watch: no room for the trampoline");
         return false;
     }
     const size_t stubSize = a5k_usb_port_stub_end - a5k_usb_port_stub;
@@ -666,10 +678,10 @@ static const char *prepareUsb(Engine *eng, unsigned mode, unsigned long long exp
         usleep(100 * 1000);
     }
     const unsigned savedWrites = current.writes;
-    if (!guardCommand("probe")) return "rejected: cannot open card reader probe";
-    const bool saved = readSavedUsb(original, range, mode);
-    const bool closed = guardCommand("probe end");
-    if (!saved || !closed) return "rejected: durable USB reader failed";
+    // The reader announces its own open to the guard and takes turns with the ownership checker.
+    // A "probe end" from here could end the checker's turn: the guard then takes its open for a
+    // USB hand-over.
+    if (!readSavedUsb(original, range, mode)) return "rejected: durable USB reader failed";
     if (!usbGuard(&current) || !stillUp(original, current) ||
         current.dirty || current.odirty || current.writes != savedWrites || !readUsbMode(eng, mode) ||
         !extents(recheck) || memcmp(range, recheck, sizeof range) ||
@@ -680,13 +692,23 @@ static const char *prepareUsb(Engine *eng, unsigned mode, unsigned long long exp
     char sequence[9], command[48];
     snprintf(sequence, sizeof sequence, "%08lx", seq + 1);
     snprintf(command, sizeof command, "usb-detach %s %s", original.nonce, sequence);
-    {
-        UsbSettingLock lock;
-        if (g_usbSettingRevision != revision)
-            return "rejected: USB setting revision changed";
-        if (epoch && (!usbPortWatching || *usbPortEpoch != epoch))
-            return "rejected: USB attachment changed before drain";
-        if (!guardCommand(command)) return "rejected: kernel request refused";
+    // The guard answers EBUSY while the ownership checker has the card open. The checker waits for
+    // the reader's turn and runs right after it, so that is likely here: ask again.
+    for (const unsigned long asked = nowMs();;) {
+        {
+            UsbSettingLock lock;
+            if (g_usbSettingRevision != revision)
+                return "rejected: USB setting revision changed";
+            if (epoch && (!usbPortWatching || *usbPortEpoch != epoch))
+                return "rejected: USB attachment changed before drain";
+            if (guardCommand(command)) {
+                if (nowMs() - asked >= 100) uicore::logf("usb-prepare: card busy for %lu ms", nowMs() - asked);
+                break;
+            }
+        }
+        if (errno != EBUSY || nowMs() - asked >= 20000) return "rejected: kernel request refused";
+        uicore::beat();
+        usleep(100 * 1000);
     }
     const unsigned long queued = nowMs();
     const char *failure = "rejected: drain or watcher exit unconfirmed";
@@ -756,8 +778,27 @@ static void cancelUsb(const char *nonce, const char *seq) {
 
 static const char armed[] = "armed for next USB attachment";
 
+// The port observer only sees changes, so before the first cable of a session it knows nothing.
+// Take the level UsbControl holds for port 0 instead. Its 0 also stands for "nothing reported yet".
+// That is safe here: storage only ever starts on the next attachment the observer sees.
+static void seedUsbPort() {
+    // Firmware 1.10 libUsbControl.so: UsbControl::GetJackStatus and the singleton GetInstance returns.
+    static const unsigned char entry[] = {0xb0, 0xb5, 0x82, 0xb0, 0x04, 0x46, 0x00, 0xaf};
+    unsigned long end = 0;
+    const unsigned long base = find_base("libUsbControl.so", &end);
+    if (!base || end < base || end - base < 0x1eaac ||
+        memcmp((const void *)(base + 0x12518), entry, sizeof entry)) return;
+    void *const control = *(void *volatile *)(base + 0x1eaa8);
+    if (!control) return;
+    const int level = ((int (*)(void *, unsigned))((base + 0x12518) | 1))(control, 1);
+    UsbSettingLock lock;
+    // A change seen meanwhile wins.
+    if (usbPortWatching) __sync_bool_compare_and_swap(usbPortEpoch, 0, level ? 3 : 2);
+}
+
 static const char *armMscStorage(Engine *eng, unsigned mode, bool selectMode) {
     if (mode != 1 && mode != 2) return "rejected: select Auto or Mass Storage";
+    if (!debugUsbPortEpoch()) seedUsbPort();
     unsigned epoch;
     unsigned long long revision;
     {
