@@ -20,6 +20,7 @@
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "cautions.h"
 #include "stock_ops.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -56,7 +57,7 @@ void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng
 void                   stopDebugChannel();
 void                   handToStock_forceReleaseInput();      // release key claim without touching native hooks
 void                   setPlaybackStopPredicate(bool (*stopping)());
-uicore::Media         *createInprocMedia();                   // M3 playback: DCF card gallery (READ-ONLY)
+uicore::Media         *createInprocMedia(Engine *eng);        // M3 playback: DCF card gallery
 }
 // ---- reused a5000 platform pieces (data + generic sys) ----
 namespace a5000 {
@@ -85,7 +86,7 @@ bool shutdownRequested() {
 }
 
 struct PublishWorkerExit {
-    ~PublishWorkerExit() { __sync_fetch_and_or(&workerState, WORKER_EXITED); }
+    ~PublishWorkerExit() { a5kinproc::earlyHoldEnd(); __sync_fetch_and_or(&workerState, WORKER_EXITED); }
 };
 
 pthread_mutex_t panelLock = PTHREAD_MUTEX_INITIALIZER;
@@ -200,12 +201,16 @@ static void coverLiveViewHook(bool shooting) {
     if (!g_hookEng) return;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     long now = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    static long ours = 0, sent = 0;                             // a screen of ours let the engine draw them: keep hiding for 2.5 s
+    if (a5kinproc::g_liveFramesOn) { a5kinproc::g_liveFramesOn = 0; shown = true; ours = now; }
     if (a5kinproc::stockOwnsScreen()) { shown = true; backAt = now; return; }
     if (backAt && now - backAt < 700) return;
     backAt = 0;
+    if (ours && now - ours > 2500) ours = 0;
+    if (ours && !shooting && now - sent >= 250) { shown = true; sent = now; }
     if (shooting == shown) return;
     if (g_hookEng->setLiveFrames(shooting)) shown = shooting;
-    uicore::logf("inproc: face frames %s", shooting ? "on" : "off");
+    if (!ours) uicore::logf("inproc: face frames %s", shooting ? "on" : "off");
 }
 
 void *worker(void *) {
@@ -311,8 +316,10 @@ void *worker(void *) {
         // only fires while the stock OSD present keeps submitting (we swap its
         // record's buffer to ours). So no suppressStock here, and the later
         // suppression block is skipped for the vdf-inproc backend.
-        uicore::Display *vd = a5kinproc::createVdfDisplay(&eng);
-        if (vd && vd->init()) {
+        uicore::Display *vd = a5kinproc::takeHeldDisplay();   // on the panel since before the stock view opened
+        const bool held = vd != 0;
+        if (!vd) vd = a5kinproc::createVdfDisplay(&eng);
+        if (held || (vd && vd->init())) {
             plat.display = vd;
             displayInited = true;
             uicore::logf("inproc: display backend = %s (VDF requested)", vd->name());
@@ -348,7 +355,7 @@ void *worker(void *) {
     plat.input   = a5kinproc::createCreateEventInput(&eng);   // live keys via createEvent hook
     plat.camera  = a5kinproc::createInprocCamera(&eng, replacement);
     if (replacement) a5kinproc::setPlaybackStopPredicate(shutdownRequested);
-    plat.media   = a5kinproc::createInprocMedia();            // M3 playback gallery (DCF card, READ-ONLY)
+    plat.media   = a5kinproc::createInprocMedia(&eng);        // M3 playback gallery (DCF card)
     if (shutdownRequested()) {
         delete plat.media;
         return 0;

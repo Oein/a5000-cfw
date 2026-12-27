@@ -1,5 +1,6 @@
 #include "wifi_files.h"
 #include "stock_ops.h"
+#include "cautions.h"
 #include "engine.h"
 #include "resync.h"
 #include "handoff_watch.h"
@@ -15,6 +16,7 @@ using uicore::OpStatus;
 using namespace uicore;
 
 volatile int g_hostedView = 0;
+volatile int g_liveFramesOn = 0;
 volatile int g_powerOff = 0;                    // the camera powers off: stock closes its own views, nobody may wait
 
 namespace {
@@ -59,7 +61,9 @@ bool host(Engine *eng, const char *view, int boot) {
 }
 int closeOnView(void *p) {
     Engine *eng = *(Engine **)p;
-    return eng->viewId(eng->topView()) == g_baseView ? 3 : eng->closeCurrentView();     // 3 = already gone
+    if (eng->viewId(eng->topView()) == g_baseView) return 3;     // already gone
+    if (eng->currentFuncEventMode() == 0) return 4;              // power-off took the views down: the top one is not ours
+    return eng->closeCurrentView();
 }
 
 int resetGroup(void *p) {
@@ -170,6 +174,14 @@ void step(Engine *eng) {
             const int now = (a << 9) | (ready << 8) | (b ? status & 0xff : 0xff);
             if (now != last) logf("op: image database model ready %d/%d status %d/%d after %ld ms", a, ready, b, status, age);
             last = now;
+            // At start the camera can open its shooting view over the repair view: open that once more. A view with
+            // nothing to repair, or whose question was declined before, closes by itself.
+            if (!a && age > 3000 && g_op.op == OP_REPAIR_AUTO && funcModeIsShooting(eng->currentFuncEventMode())) {
+                logf("op: the repair view closed by itself (%d)", g_op.step);
+                if (g_op.step == 0 && host(eng, "view/AUTOREPAIR", 1)) enter(OpStatus::PREP, 1);
+                else enter(OpStatus::GONE);
+                return;
+            }
             if (age >= 800 && a && ready && b) enter(OpStatus::ASK);
         } else if (g_op.op == G_FORMAT) {
             int status = -1;
@@ -284,7 +296,9 @@ bool opBegin(Engine *eng, int op) {
             break;
         }
         case G_REPAIR: if (!host(eng, "view/MANUALREPAIR", 0)) return false; break;
-        case OP_REPAIR_AUTO: if (!host(eng, "view/AUTOREPAIR", 1)) return false; break;
+        case OP_REPAIR_AUTO:
+            if (adoptRepairView(eng, &g_baseView)) g_hostedView = 1;
+            else if (!host(eng, "view/AUTOREPAIR", 1)) return false; break;
         case G_FORMAT: if (!host(eng, "view/FORMAT", 1)) return false; break;
         case G_MEDIA: if (!host(eng, "view/MEDIA_FILE_MANAGEMENT", 0)) return false; break;
         default: return false;
@@ -362,15 +376,32 @@ void opEnd(Engine *eng) {
         const int off[] = { 0x2DE, 0 };
         eng->modelSetN(SHOOT, 97, off, 1);
     }
-    if (g_hostedView && !g_powerOff) {
-        int r = -1;
-        const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
-        // Give the stock view time to leave before the gate looks at the funcMode again.
-        for (int i = 0; i < 30 && !g_powerOff && eng->viewId(eng->topView()) != g_baseView; ++i) { usleep(100 * 1000); uicore::beat(); }
-        logf("op: hosted view close vt %d ret %d, funcMode %d", vt, r, eng->currentFuncEventMode());
-        g_hostedView = 0;
-    }
+    hostClose(eng);
     g_op.op = 0;
+}
+
+bool hostOpen(Engine *eng, const char *view, int boot) { return !g_op.op && !g_hostedView && host(eng, view, boot); }
+bool hostGone(Engine *eng) { return g_hostedView && eng->viewId(eng->topView()) == g_baseView; }
+void hostCloseTo(Engine *eng, int baseView) {
+    const int base = g_baseView;
+    g_baseView = baseView;
+    int r = -1;
+    const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
+    // Give the stock view time to leave before the gate looks at the funcMode again. FuncMode 0 for 0.5 s is power-off:
+    // the previous view does not come back, and the terminal stop waits for this thread.
+    for (int i = 0, off = 0; i < 30 && !g_powerOff && r != 4 && off < 5 && eng->viewId(eng->topView()) != g_baseView; ++i) {
+        usleep(100 * 1000);
+        uicore::beat();
+        off = eng->currentFuncEventMode() == 0 ? off + 1 : 0;
+    }
+    logf("op: hosted view close vt %d ret %d, funcMode %d", vt, r, eng->currentFuncEventMode());
+    g_baseView = base;
+    g_liveFramesOn = 1;
+}
+void hostClose(Engine *eng) {
+    if (!g_hostedView || g_powerOff) return;
+    hostCloseTo(eng, g_baseView);
+    g_hostedView = 0;
 }
 
 int takeOpRequest() { return __sync_lock_test_and_set(&g_request, 0); }

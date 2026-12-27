@@ -8,12 +8,12 @@ enum MenuItemType { MT_ENUM = 0, MT_BOOL, MT_RANGE, MT_TODO, MT_INFO, MT_EXP, MT
 enum MenuItemFlags { MF_DISABLED = 1, MF_EXP_ON = 2 };
 enum MenuIconKind { MI_CAMERA = 0, MI_GEAR, MI_WIFI, MI_GRID, MI_PLAY, MI_WRENCH, MI_STAR };
 // How a row is carried out: MR_GROUP = option -> engine value of `group` (the stock Element's
-// setValue); MR_STOCK_ITEM = hand-off: the stock item itself (execProc(group)) opens its stock
-// screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher; MR_MODEL = option ->
+// setValue); MR_STOCK_ITEM = a row whose stock item has a screen of its own:
+// createActionScreen(group) or a picker draws ours; MR_VIEW, MR_APP = unused; MR_MODEL = option ->
 // value of a stock menu-page item without an Element: group = model/CAMERA cmd, arg = "param:backupId"
 // (CmnMRUtil::requestModelExecute, the stock page's call, which also stores the value).
-// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list; an option hands
-// off to its stock screen (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).
+// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list, run in our gallery
+// (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).
 enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL, MR_PB };
 
 struct MenuOpt  { const char *raw; const char *label; short eng; };   // eng = engine value

@@ -34,6 +34,7 @@
  *                                           file (no create, no truncate, must fit), fsync
  */
 #define _GNU_SOURCE
+#include <sys/file.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,8 +56,10 @@ static int rd_direct(uint64_t off, void *buf, size_t n);
 
 /* Optional 64 KiB read window for the many small FAT / bitmap reads of an extent check. */
 static int rcache_on; static uint64_t rc_base = (uint64_t)-1; static uint8_t rc_buf[65536];
+static void (*rd_tick)(void);          /* called before each read of the card (watch: keeps "probe" alive) */
 static int rd(uint64_t off, void *buf, size_t n)
 {
+    if (rd_tick) rd_tick();
     if (direct && rcache_on && n <= 4096) {
         uint64_t a = off + pbase, w = a & ~65535ull;
         if (a + n <= w + 65536) {
@@ -943,6 +946,15 @@ done:
     return 0;
 }
 
+static int proc_cmd(const char *cmd);
+static void probe_tick(void);
+/* The guard allows one extra opener of the disk: the watcher and usb-backup take turns. */
+static int probe_lock(void)
+{
+    int f = open("/android/a5k/probe.lock", O_RDWR | O_CREAT, 0600);
+    if (f >= 0) flock(f, LOCK_EX);
+    return f;
+}
 static int cmd_usb_backup(char **args)
 {
     uint32_t pos[4], i, length;
@@ -963,9 +975,12 @@ static int cmd_usb_backup(char **args)
     if (pos[1] < NEED_SECT || pos[3] < USB_SETTINGS_SECTORS + 8 ||
         ((uint64_t)pos[0] + pos[1] > pos[2] && (uint64_t)pos[2] + pos[3] > pos[0]))
         return 64;
+    const int turn = probe_lock();
+    proc_cmd("probe");
     fd = open(args[0], O_RDONLY | O_DIRECT);
-    if (fd < 0) { perror(args[0]); return 1; }
+    if (fd < 0) { perror(args[0]); proc_cmd("probe end"); close(turn); return 1; }
     direct = 1;
+    rd_tick = probe_tick;                    /* no effect before the guard is loaded */
     if (!usb_extents(pos)) goto out;
     pbase = rcache_on = 0;
     if (!usb_headers(pos[0], pos[1], pos[2], nonce)) goto out;
@@ -978,6 +993,9 @@ static int cmd_usb_backup(char **args)
     if (!usb_headers(pos[0], pos[1], pos[2], nonce)) mode = 0;
 out:
     close(fd);
+    rd_tick = 0;
+    proc_cmd("probe end");
+    close(turn);
     if (!mode) { fprintf(stderr, "USB Backup read failed: unverified extent, guard or settings image\n"); return 1; }
     printf("usb_mode=%02u nonce=%s\n", mode, nonce);
     return 0;
@@ -1055,6 +1073,11 @@ static void kv_get(const char *line, const char *key, char *out, size_t n)
         p += kl;
     }
 }
+static uint64_t mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+/* The guard allows our open of the disk for 5 s. A check beside a burst being saved takes longer, so
+ * every read says it again; a check that hangs in one read still runs out of its 5 s. */
+static uint64_t t_probe;
+static void probe_tick(void) { uint64_t n = mono_ms(); if (n - t_probe >= 1000) { proc_cmd("probe"); t_probe = n; } }
 /* 1 = both files own exactly the session's extents, 0 = not (why filled) */
 static uint32_t g_volid; static int g_volid_ok;  /* the session card's volume serial (first check) */
 static int owned(const char *disk, const char *rel, uint64_t E, uint64_t ES, uint64_t L, uint64_t LS, char *why, size_t wn, uint32_t *volid)
@@ -1062,7 +1085,10 @@ static int owned(const char *disk, const char *rel, uint64_t E, uint64_t ES, uin
     static const char *names[2] = { "EMUNAND.BIN", "SETTING.IMG" };
     static int base_bm[2] = { -2, -2 };
     uint64_t lb[2] = { E, L }, ls[2] = { ES, LS }; int k, ok = 1;
+    const int turn = probe_lock();
+    const uint64_t t0 = mono_ms();
     proc_cmd("probe");                       /* our own short open of the disk is not a USB hand-over */
+    t_probe = t0; rd_tick = probe_tick;
     for (k = 0; k < 2 && ok; k++) {
         char path[300], err[160]; struct res r; int rc;
         snprintf(path, sizeof path, "%s/%s", rel, names[k]);
@@ -1084,10 +1110,12 @@ static int owned(const char *disk, const char *rel, uint64_t E, uint64_t ES, uin
             ok = 0;
         }
     }
+    rd_tick = 0;
     proc_cmd("probe end");
+    close(turn);
+    if (mono_ms() - t0 >= 5000) wlog("slow check: %u ms", (unsigned)(mono_ms() - t0));
     return ok;
 }
-static uint64_t mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static int cmd_watch(const char *disk, uint64_t E, uint64_t ES, uint64_t L, uint64_t LS, const char *card)
 {
     char line[600], st[24], sub[16], vt[16], cmd[220], why[200], a5k[300], rel[16] = "A5K";

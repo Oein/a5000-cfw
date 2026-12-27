@@ -8,9 +8,11 @@
 #include "avchd_thumb.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <set>
@@ -188,6 +190,33 @@ bool clipPosition(const File &inp, const Entry &clip, int *group, int *item) {
 }
 
 }  // namespace
+
+// The Sony extension of a playlist: "PLEX", then at +8 the distance to its mark table: u32 length, u16 count and
+// 66 bytes for each chapter mark. Byte 7 of an entry is 1 while the clip is protected.
+bool a5kinproc::avchdProtected(const char *mts) {
+    enum { MARK = 66, FLAG = 7 };
+    const char *s = strstr(mts, "/STREAM/");
+    char dir[256];
+    if (!s || (size_t)(s - mts) + sizeof "/PLAYLIST" > sizeof dir) return false;
+    snprintf(dir, sizeof dir, "%.*s/PLAYLIST", (int)(s - mts), mts);
+    DIR *d = opendir(dir);
+    if (!d) return false;
+    bool locked = false, found = false;
+    for (dirent *de; !found && (de = readdir(d));) {
+        const char *dot = strrchr(de->d_name, '.');
+        if (!dot || strcasecmp(dot, ".MPL")) continue;
+        File mpl(dir, ".", de->d_name);
+        u32 mark = 0, marks = 0, ms = 0, ext = 0, block = 0, table = 0, count = 0;
+        u8 b[4], flag = 0;
+        if (!findClip(mpl, s + 8, &mark, &marks, &ms)) continue;
+        found = true;
+        if (mpl.g32(16, &ext) && ext && mpl.g32(ext + 4, &block) && mpl.get(ext + block, b, 4) && !memcmp(b, "PLEX", 4) &&
+            mpl.g32(ext + block + 8, &table) && mpl.g16(ext + block + table + 4, &count) && mark < count &&
+            mpl.get(ext + block + table + 6 + mark * MARK + FLAG, &flag, 1)) locked = flag != 0;
+    }
+    closedir(d);
+    return locked;
+}
 
 static int resolveClip(const char *mts, unsigned char *buf, int *group, int *item) {
     using a5kinproc::AVCHD_THUMB_MAX;

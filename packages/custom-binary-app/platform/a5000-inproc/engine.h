@@ -490,6 +490,31 @@ public:
         return (signed char)r == 0;
     }
 
+    // CmnViewMgrAfAdj: the stock table of AF micro adjustments, 30 lens ids and amounts in Backup (menu/0022).
+    enum AfAdjCall : unsigned long { AFA_RESET = 0x182856, AFA_SET = 0x182890, AFA_GET = 0x18296A, AFA_COUNT = 0x1829B0, AFA_KNOWN = 0x1829E2,
+                                     AFA_VALID = 0x182A16 };
+    int afAdjTable(AfAdjCall call, unsigned lens = 0, int amount = 0) {
+        enum { AFA_ctor = 0x182718, AFA_dtor = 0x182850 };
+        if (!ok_) return -1;
+        typedef void (*life)(void *);
+        typedef int (*fn)(void *, unsigned, int);
+        long table[0x100 / 4] = {};                          // the object has 0xF4 bytes
+        ((life)((vu_ + AFA_ctor) | 1))(table);
+        const int r = ((fn)((vu_ + call) | 1))(table, lens, amount);
+        ((life)((vu_ + AFA_dtor) | 1))(table);
+        return call == AFA_GET ? (signed char)r : r;
+    }
+
+    // Any Backup row as the stock views read it, and a write of the row's own size.
+    bool backupRead(unsigned id, void *out) {
+        typedef int (*bk_rd)(int, void *);
+        return ok_ && (signed char)((bk_rd)((libObj_ + 0x345A5A) | 1))((int)id, out) == 0;
+    }
+    bool backupWriteMenu(unsigned id, const void *row) {
+        typedef int (*bk_wr)(int, const void *);
+        return ok_ && (id >> 16) == 0x107 && (signed char)((bk_wr)((libObj_ + 0x345A2C) | 1))((int)id, row) == 0;
+    }
+
     // getModelInfo with several int inputs, one int output.
     bool modelQueryN(const char *model, unsigned long selector, const int *pairs, int count, unsigned id, int *out) {
         if (!ok_ || !model) return false;

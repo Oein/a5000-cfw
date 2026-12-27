@@ -32,7 +32,9 @@ static char guard_up[] = "state=UP sub=- hold=0 dirty=0 odirty=0 watch=0 opn=3 b
 static char guard_away[] = "state=AWAY sub=- hold=0 dirty=0 odirty=0 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=removed\n";
 static char guard_detached[] = "state=DETACHED sub=- hold=0 dirty=9 odirty=9 watch=74 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=ready why=explicit Format detach\n";
 static char guard_latched[] = "state=LATCHED sub=- hold=0 dirty=9 odirty=9 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=full\n";
+static char guard_dirty[] = "state=UP sub=- hold=0 dirty=1 odirty=1 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=none\n";
 static char *guard = guard_up;
+static unsigned dirty_reads;             // reads after the UI drained that still see an unsaved row
 static unsigned guard_reads, polls, ready_at, lose_guard, media_calls, camera_calls, phase_replies;
 static unsigned long simulated_us;
 static unsigned queued[5];
@@ -59,6 +61,7 @@ static int fake_close(int fd) {
 static FILE *guard_stream(const char *path, const char *mode) {
     assert(strcmp(path, "/proc/a5k_emunand") == 0 && strcmp(mode, "r") == 0);
     ++guard_reads;
+    if (guard == guard_dirty && !dirty_reads--) guard = guard_up;
     return fmemopen(guard, strlen(guard), "r");
 }
 
@@ -116,12 +119,13 @@ static int quiesce(void) {
     assert(media_calls == 0 && camera_calls == 0 && guard_reads == 1);
     if (!ready_at || polls < ready_at) return 0;
     if (lose_guard) guard = guard_away;
+    if (dirty_reads) guard = guard_dirty;
     return 1;
 }
 
 static void media_inact(int mode) {
     assert(mode == 4 && media_calls == 0 && camera_calls == 0);
-    if (shutdown.quiesce_ui) assert(polls == ready_at && guard_reads == 2);
+    if (shutdown.quiesce_ui) assert(polls == ready_at && guard_reads >= 2 && guard != guard_dirty);
     ++media_calls;
 }
 
@@ -224,6 +228,20 @@ int main(void) {
     puts("PASS already-drained UI reaches ordinary lever OFF without waiting");
 
     reset();
+    dirty_reads = 3;
+    off(MECHANICAL_OFF, WARM_OFF, 31);
+    assert(shutdown.phase == WAITING_FOR_INACT && guard_reads == 5 && simulated_us == 300000);
+    assert(media_calls == 1 && camera_calls == 1);
+    puts("PASS a row still being written after the UI drained delays the lever OFF and does not refuse it");
+
+    reset();
+    dirty_reads = 1000;
+    off(MECHANICAL_OFF, WARM_OFF, 31);
+    assert(shutdown.phase == FAILED && native_shutdown_mechanical_refused() && !media_calls && !camera_calls);
+    dirty_reads = 0;
+    puts("PASS a row that never gets written still refuses the OFF");
+
+    reset();
     ready_at = 2;
     off(8, WARM_OFF, 33);
     assert(shutdown.phase == WAITING_FOR_INACT && polls == 2 && guard_reads == 2);
@@ -265,6 +283,16 @@ int main(void) {
     off(SETTING_RESET_OFF, 28, 32);
     assert(shutdown.phase == FAILED && !media_calls);
     puts("PASS a setting reset restarts through the warm off only");
+
+    reset();
+    off(PROTECTIVE_OFF, COLD_OFF, 31);
+    assert(shutdown.phase == WAITING_FOR_INACT && media_calls == 1);
+    reset();
+    guard = guard_away;
+    off(PROTECTIVE_OFF, COLD_OFF, 31);
+    assert(shutdown.phase == FAILED && !media_calls);
+    guard = guard_up;
+    puts("PASS overheating switches off through the guarded suspend");
 
     reset();
     off(8, WARM_OFF, 31);

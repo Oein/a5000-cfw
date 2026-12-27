@@ -74,6 +74,8 @@ struct SmileMeter {
     int score;                         // 0..100
 };
 
+enum FocusView { FOCUS_VIEW_NONE, FOCUS_VIEW_MAGNIFIER, FOCUS_VIEW_PLACE, FOCUS_VIEW_REVIEW };
+
 struct CameraState {
     bool valid;                        // at least one successful read
     bool has[SET_COUNT];               // setting present in the last snapshot
@@ -120,6 +122,9 @@ struct CameraState {
     int  focalMm;                      // focal length of a power zoom lens (stock bar readout), 0 hidden
     int  zoomKind;                     // 0 none, 1 smart, 2 clear image, 3 digital
     int  zoomMag10;                    // magnification x10 (18 = x1.8), 0 unknown
+    int  focusView;                    // FocusView: what the camera shows instead of the plain live view
+    int  magnifyStep, magnifyX, magnifyY;  // FOCUS_VIEW_MAGNIFIER: 3 choose the place, 1 x6.8, 2 x13.6; centre in 640 x 480
+    int  portraitTimerMs;              // self-portrait timer (monitor flipped): ms left, 3000 = not started; -1 = other timer
     int  mfBarPermille;                // focus distance bar (MF / DMF): 0 near .. 1000 far, -1 = not shown
     int  mfDistMm;                     // its distance label: 0 none, -1 infinity, else mm
     int  wifiStatus;                   // WifiStatus
@@ -140,8 +145,9 @@ struct CameraState {
     bool exposureGuide;
     bool dialGuide;
     bool liveViewEffectsOff;
-    unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
-    unsigned nativeModePickerKeys;    // Native Shooting Mode assignments handled through the menu item.
+    unsigned nativeShootingKeys;      // Native assignments that the camera runs itself, without a screen.
+    unsigned nativeModePickerKeys;    // Native assignments that our screens run, see customKey.
+    unsigned char customKey[8];       // by ShootKey: customKeyAt() index of the assigned function
     long stampMs;
 
     CameraState() { reset(); }
@@ -151,6 +157,7 @@ struct CameraState {
         monitorGrid = GRID_OFF;
         nativeShootingKeys = 0;
         nativeModePickerKeys = 0;
+        for (unsigned i = 0; i < sizeof customKey; ++i) customKey[i] = 0;
         superiorAuto = false;
         modeMark = MODE_MARK_NONE;
         aspectRaw = -1; spotArea = false;
@@ -177,6 +184,7 @@ struct CameraState {
         movieFormat = movieRecSetting = -1; movieAudioOff = movieWindCut = false;
         airplaneMode = false;
         wifiStatus = WIFI_NONE; nfcState = 0; cardSession = CARD_NONE; settingsSyncPending = false;
+        focusView = FOCUS_VIEW_NONE; portraitTimerMs = -1; magnifyStep = magnifyX = magnifyY = 0;
         mechanicalOffRefused = false; zoomPermille = -1; focalMm = 0; zoomMag10 = 0; mfBarPermille = -1; mfDistMm = 0;
     }
     bool get(int id, int *out) const {

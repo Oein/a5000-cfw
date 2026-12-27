@@ -190,12 +190,8 @@ public:
     void zoom(int dir) { zoomPm_ += dir * 100; if (zoomPm_ < 0) zoomPm_ = 0; if (zoomPm_ > 1000) zoomPm_ = 1000; }
     bool movieRec(bool on) { movie_ = on; movieStart_ = nowMs(); return true; }
 
-    // Host sim: the stock view / app hand-off has no real engine here, so report a simulated
-    // success (SA_DONE) -- lets the host prove the menu wiring + confirm modal + toast end to end.
     int systemAction(int kind, const char *arg) {
-        if (kind == SYS_STOCK_ITEM && arg && (!strcmp(arg, "29") || !strcmp(arg, "32")))
-            return SA_UNSUPPORTED;
-        logf("fake-camera: systemAction kind=%d arg=%s (simulated)", kind, arg ? arg : "(launcher)");
+        logf("fake-camera: systemAction kind=%d arg=%s (simulated)", kind, arg ? arg : "");
         return SA_DONE;
     }
 

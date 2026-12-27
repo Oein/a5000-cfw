@@ -64,7 +64,7 @@ public:
 
     void update(App &app) {
         app.camera()->opStatus(&st_);
-        if (leave_ && app.nowMs() >= leave_) close(app);
+        if (st_.state == OpStatus::GONE || (leave_ && app.nowMs() >= leave_)) close(app);
         else if (st_.state == OpStatus::DONE && !leave_) leave_ = app.nowMs() + 3000;
     }
 
@@ -203,7 +203,7 @@ void operationService(App &app) {
     static long retry = 0;
     if (!app.camera()) return;
     if (int op = app.camera()->takeOpRequest()) wanted = op;
-    if (!wanted || !strcmp(app.topTitle(), "OPERATION") || app.camera()->stockScreenOpen() || app.nowMs() < retry) return;
+    if (!wanted || !strcmp(app.topTitle(), "OPERATION") || !strcmp(app.topTitle(), "NOTICE") || app.camera()->stockScreenOpen() || app.nowMs() < retry) return;
     retry = app.nowMs() + 1000;
     if (Screen *s = createOperationScreen(app, wanted)) {
         logf("op: opened by the camera (%d)", wanted);

@@ -443,6 +443,13 @@ typedef int (*replacement_mode_fn)(void);
 
 static int (*ui_media_repair)(void);
 
+/* Before the stock shooting view opens: the UI library keeps the stock screen and menu keys back until it draws. */
+static void hold_stock_screen(const char *path) {
+    void *ui = path && path[0] == '/' ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
+    int (*hold)(void) = ui ? (int (*)(void))dlsym(ui, "a5k_ui_hold_v1") : NULL;
+    if (hold) fprintf(stderr, "  [ui] stock screen held: %d\n", hold());
+}
+
 static void start_replacement_ui(const char *path) {
     void *ui = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!ui) {
@@ -907,6 +914,9 @@ static int run_engine(int go) {
                 int root_rc = ov("view/ROOT_POWER_SW", 0);
                 fprintf(stderr, "[power-test] native ROOT_POWER_SW open returned %d\n", root_rc);
                 sleep(2);
+#endif
+#ifdef REPLACEMENT_UI_TEST
+                hold_stock_screen(getenv("A5K_REPLACEMENT_UI"));
 #endif
                 int rc = ov(vn, 0);
                 fprintf(stderr, "  [stlrec] openView(\"%s\")=%d (model-owning engine view; expect requestModel->ModelManager->realize->ObjRenderer->SequencePinConnect)\n", vn, rc);

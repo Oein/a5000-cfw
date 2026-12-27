@@ -16,12 +16,16 @@
 // Each live value that becomes mappable can be dropped in here with zero UI change.
 #include "uicore/platform.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/custom_keys.h"
 #include "uicore/camera_state.h"
 #include "uicore/catalog.h"
 #include "uicore/menu_gen.h"
 #include "uicore/apply.h"
 #include "uicore/log.h"
+#include "playback_ops.h"
 #include "stock_ops.h"
+#include "cautions.h"
+#include "capture_hold.h"
 #include "app_ops.h"
 #include "link_ops.h"
 #include "wireless_ops.h"
@@ -533,7 +537,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
+    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), aspectLast_(-1), emptySince_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -658,7 +662,6 @@ public:
     void readFocusBar(const char *rec, bool manual, CameraState *out) {
         int lens = 0, st = 3, pos = 0, mm = 0;
         if (!manual || !eng_->readModelParam(rec, SEL_LENSFOCUS, 0x1E1, &lens) || lens == 0 || lens == 1 ||
-            eng_->currentFuncEventMode() == 24 ||                  // the magnified view has its own bar
             !eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x296, &st) || st == 3) { focusBarEnd_ = 0; return; }
         eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x295, &pos);
         const unsigned long now = monoMs();
@@ -761,6 +764,25 @@ public:
 
         out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
+        int drive = -1, timer = -1, stopped = 1, elapsed = 0;
+        if (!movie && eng_->cvpdmGroupRead(7, &drive) && drive == DRIVE_SELF_TIMER_2S &&
+            eng_->readModelParam("@M00F", TIMER_KIND_SEL, TIMER_KIND_PARAM, &timer) && isSelfPortraitTimer(drive, timer)) {
+            out->portraitTimerMs = 3000;
+            if (eng_->readModelParam("@M00F", 21, 0x14C, &stopped) && stopped == 0 &&
+                eng_->readModelParam("@M00F", 21, 0x14B, &elapsed) && elapsed > 0 && elapsed < 3000)
+                out->portraitTimerMs = 3000 - elapsed;
+        }
+        if (a5kinproc::autoReviewUp(eng_, eng_->currentFuncEventMode())) out->focusView = uicore::FOCUS_VIEW_REVIEW;
+        if (eng_->currentFuncEventMode() == 24) {
+            int step = 0;
+            const bool zoomed = eng_->readModelParam("@M00B", 111, 0x2FC, &step) && step >= 1 && step <= 3;
+            out->focusView = zoomed ? uicore::FOCUS_VIEW_MAGNIFIER : uicore::FOCUS_VIEW_PLACE;
+            out->magnifyStep = step;
+            if (zoomed) {
+                eng_->readModelParam("@M00B", 111, 0x2FF, &out->magnifyX);
+                eng_->readModelParam("@M00B", 111, 0x302, &out->magnifyY);
+            }
+        }
         out->focusMagnifier = eng_->readModelParam("@M00B", 106, 0x2E5, &v) && (v == 0 || v == 1);
 
         unsigned char databaseMedium[4] = {};
@@ -823,8 +845,8 @@ public:
         const int fm = eng_->currentFuncEventMode();
         int state = 0, phase = 0;
         afN_ = 0;
-        if (!(fm == 1 || (fm >= 3 && fm <= 11)) || !eng_->readModelParam("@M00F", 6, 0x106, &state)) return 0;
-        const bool shown = eng_->readModelParam("@M00F", 14, 0x13D, &phase) && phase >= 1 && phase <= 4;
+        if (!(fm == 1 || (fm >= 3 && fm <= 11) || fm == 24) || !eng_->readModelParam("@M00F", 6, 0x106, &state)) return 0;
+        const bool shown = fm == 24 || (eng_->readModelParam("@M00F", 14, 0x13D, &phase) && phase >= 1 && phase <= 4);
         if (full || state != af_.state) {
             int manual = 0, hide = 0, aspect = 2, servo = 0;
             unsigned char x[4], y[4];
@@ -871,6 +893,14 @@ public:
         // The camera leaves the shooting mode for the wireless views. The stock getter of the grid line group
         // (viewUnified2 sub_237868) then finds no 0x2FC and reads address 12, which stops the whole camera.
         if (a5kinproc::g_hostedView == a5kinproc::HOSTED_NOT_SHOOTING || eng_->modelLacks("@M00B", 111, 0x2FC)) return false;
+        // When a view closes to shooting (funcMode 1), the shooting model is empty for some seconds: mode 0, no focus
+        // mode, no aspect ratio. Keep the last values instead of showing Auto, EV 0 and ISO AUTO.
+        int probe = -1;
+        if (eng_->cvpdmGroupRead(EV_FOCUSMODE, &probe) || eng_->cvpdmRead(&probe)) emptySince_ = 0;
+        else {
+            if (!emptySince_) emptySince_ = (long)monoMs();
+            if ((long)monoMs() - emptySince_ < 10000) return false;
+        }
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
@@ -905,23 +935,30 @@ public:
             unsigned property;
             unsigned char reset;
             ShootKey key;
+            int group;
         } nativeKeys[] = {
-            { 0x01070AC4, 0x32, SK_C1 },
-            { 0x01070678, 0x1F, SK_CENTER },
-            { 0x01070A06, 0x02, SK_LEFT },
-            { 0x0107067A, 0x08, SK_RIGHT },
-            { 0x01070AB8, 0x01, SK_DOWN },
+            { 0x01070AC4, 0x32, SK_C1, 222 },
+            { 0x01070678, 0x1F, SK_CENTER, 197 },
+            { 0x01070A06, 0x02, SK_LEFT, 198 },
+            { 0x0107067A, 0x08, SK_RIGHT, 199 },
+            { 0x01070AB8, 0x01, SK_DOWN, 200 },
         };
         for (unsigned i = 0; i < sizeof nativeKeys / sizeof nativeKeys[0]; ++i) {
             unsigned char assignment[4];
             if (!storeRead(nativeKeys[i].property, assignment)) continue;
             const ShootKey key = nativeKeys[i].key;
-            if (assignment[0] != nativeKeys[i].reset) out->nativeShootingKeys |= 1u << key;
-            if (replacement_ && assignment[0] == 0x1F && (key == SK_C1 || key == SK_DOWN)) {
-                // Native S52 stores Shooting Mode as 0x1F. These two buttons reach the
-                // same stock mode dial through the Shooting Mode menu item in replacement mode.
-                out->nativeModePickerKeys |= 1u << key;
+            if (assignment[0] == nativeKeys[i].reset) continue;
+            KeyFunction &f = keyFunctions_[i];
+            if (f.stored != assignment[0] || f.index < 0) {
+                int value = -1;
+                f.stored = assignment[0];
+                f.index = eng_->cvpdmGroupRead(nativeKeys[i].group, &value) ? uicore::customKeyIndex(key, value) : -1;
+                logf("cam: key %d stored 0x%02x value %d -> function %d", key, assignment[0], value, f.index);
             }
+            if (f.index < 0) continue;
+            out->customKey[key] = f.index;
+            if (uicore::customKeyAt(f.index).kind == uicore::CK_STOCK) out->nativeShootingKeys |= 1u << key;
+            else out->nativeModePickerKeys |= 1u << key;
         }
 
         {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside
@@ -949,7 +986,8 @@ public:
         bool gotMode = eng_->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &modeD);
         bool gotAsp  = eng_->cvpdmRead(&aspect);
         int uiMode = gotMode ? modeDtoUicore(modeD) : 16;
-        out->aspectRaw = gotAsp ? aspect : -1;
+        if (gotAsp && (aspect == 0 || aspect == 1)) aspectLast_ = aspect;    // the engine answers 5 while a burst is saved
+        out->aspectRaw = gotAsp ? aspectLast_ : -1;
         out->spotArea = eng_->readModelParam("model/CAMERA", EV_METERAREA, 0x195, &raw) && raw == 4;
         setV(out, SET_EXPOSURE_MODE, uiMode);                                  // LIVE (enum re-derivation still open [?])
         out->superiorAuto = gotMode && modeD == 8;
@@ -1366,7 +1404,7 @@ public:
         // These Fn controls use the same measured settings groups as the shooting OSD.
         return mi.group == 7 || mi.group == 31 ||
                (mi.group == 23 && raw >= 0 && raw <= 10) ||
-               (mi.group == 187 && (raw == 0 || raw == 1 || raw == 6));
+               (mi.group == 187 && (raw == 0 || raw == 1 || (raw >= 3 && raw <= 6)));
     }
 
     int applySetting(int item, int value) {
@@ -1585,6 +1623,11 @@ public:
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
         if (mi.route == MR_PB) {
+            if (mi.group == 111) {                             // image index: Backup 1 = 30 images, else 12
+                unsigned char count = 0;
+                if (!eng_ || !eng_->storeByte(0x01070042, &count)) return -1;
+                for (int i = 0; i < mi.nOpts; ++i) if (mi.opts[i].eng == (count == 1 ? 18 : 19)) return i;
+            }
             if (mi.group != 110) return -1;
             // Stock playback initialization modes map to the S70 action codes.
             const int modeToCode[] = { 9, 10, 11, 8 };
@@ -1660,9 +1703,13 @@ public:
         int t[6], dst = 0;
         unsigned char format = 0;
         bool valid = false;
-        if (!eng_->readModelBool(M, 0, 0x100, &valid) || !valid || eng_->readModelParams(M, 0, ids, t, 6) != 6) return false;
-        if (!eng_->readModelParamIn(M, 3, 0x107, 0, 0x108, &v->offset) ||
-            !eng_->readModelParamIn(M, 4, 0x107, 0, 0x109, &dst, true) || !eng_->storeByte(0x01070040, &format)) return false;
+        const bool first = a5kinproc::clockAsked();             // not set yet: the date reads, the rest may not
+        if ((!first && (!eng_->readModelBool(M, 0, 0x100, &valid) || !valid)) || eng_->readModelParams(M, 0, ids, t, 6) != 6) return false;
+        const bool area = eng_->readModelParamIn(M, 3, 0x107, 0, 0x108, &v->offset);
+        const bool summer = eng_->readModelParamIn(M, 4, 0x107, 0, 0x109, &dst, true);
+        if (first && !area) v->offset = 540;
+        if (first && !summer) dst = 0;
+        if ((!first && (!area || !summer)) || !eng_->storeByte(0x01070040, &format)) return false;
         v->year = t[0]; v->month = t[1]; v->day = t[2]; v->hour = t[3]; v->minute = t[4]; v->second = t[5];
         v->dst = dst != 0;
         v->format = format & 3;
@@ -1676,6 +1723,9 @@ public:
     bool writeClock(const ClockValue &want) {
         ClockValue now;
         if (!readClock(&now) || !resyncBeforeWrite(143)) return false;
+        if (a5kinproc::clockAsked())                          // the model takes its first clock as one command
+            return a5kinproc::setFirstClock(eng_, &want) &&
+                   (want.format == now.format || eng_->settingWrite(0x01070040, want.format));
         const bool area = want.offset != now.offset, dst = want.dst != now.dst;
         bool sent = true;
         if (want.format != now.format) sent = eng_->settingWrite(0x01070040, want.format);
@@ -1720,6 +1770,7 @@ public:
         const int focus[] = { 0x1BF, on ? 1 : 2, 0x1C0, 0 }, frame[] = { 0x212, on ? 1 : 0 };
         eng_->modelSetN("@M00B", 0x30, focus, 2);
         eng_->modelSetN("@M00F", 0x37, frame, 1);
+        if (!on) a5kinproc::g_liveFramesOn = 1;
     }
     bool lockOnTarget() {
         int aspect = 0;
@@ -1729,10 +1780,74 @@ public:
         logf("cam: lock-on target, aspect %d -> %d", aspect, r);
         return r >= 0;
     }
+    // ---- AF Micro Adj. and face registration (menu/0022) ----
+    void afAdjustAim(bool on) { lockOnAim(on); }              // the stock screen sends the same two commands
+    bool readAfAdjust(AfAdjust *v) {
+        typedef a5kinproc::Engine E;
+        int kind = 0, state = 0, lens = 0, valid = 0;
+        unsigned char stored = 0;
+        if (!eng_ || !eng_->ok() || !eng_->storeByte(0x01070716, &stored)) return false;
+        eng_->readModelParam("@M00B", 115, 0x30B, &kind);
+        eng_->readModelParam("@M00B", 95, 0x2AC, &state);
+        eng_->readModelParam("model/CAMERA", 96, 0x2B1, &valid);
+        const bool lensId = valid && eng_->readModelParam("model/CAMERA", 96, 0x2B2, &lens) && eng_->afAdjTable(E::AFA_VALID, lens) != 0;
+        v->on = state == 1 || (state != 2 && stored == 1);
+        v->supported = lensId && kind != 0 && kind != 2;
+        v->lenses = eng_->afAdjTable(E::AFA_COUNT);
+        v->settable = lensId && (v->lenses < 30 || eng_->afAdjTable(E::AFA_KNOWN, lens) != 0);
+        v->amount = lensId ? eng_->afAdjTable(E::AFA_GET, lens) : 0;
+        return true;
+    }
+    bool afAdjustIs(bool on, int amount, const char *what) {
+        AfAdjust now;
+        unsigned char stored = 0;
+        bool same = false;
+        for (int i = 0; !same && i < 30; ++i) {
+            usleep(100 * 1000);
+            uicore::beat();
+            same = readAfAdjust(&now) && now.on == on && now.amount == amount && eng_->storeByte(0x01070716, &stored) && (stored == 1) == on;
+        }
+        logf("cam: AF micro adjustment %s on %d amount %d -> on %d amount %d lenses %d %s", what, on, amount, now.on, now.amount, now.lenses,
+             same ? "read back" : "not read back");
+        return same;
+    }
+    bool setAfAdjust(bool on, int amount) {
+        AfAdjust now;
+        if (amount < -20 || amount > 20 || !readAfAdjust(&now) || !resyncBeforeWrite(78)) return false;
+        bool sent = true;
+        if (on != now.on) sent = eng_->settingWrite(0x01070716, on) && eng_->modelSet1("@M00B", 0x5A, 0x2AB, on ? 1 : 2) >= 0;
+        if (sent && on && amount != now.amount) {
+            int lens = 0;
+            if (!now.supported || !now.settable || !eng_->readModelParam("model/CAMERA", 96, 0x2B2, &lens)) return false;
+            sent = eng_->modelSet1("@M00B", 0x5A, 0x2AE, amount) >= 0;
+            eng_->afAdjTable(a5kinproc::Engine::AFA_SET, lens, amount);
+        }
+        return sent && afAdjustIs(on, amount, "set");
+    }
+    bool clearAfAdjust() {
+        AfAdjust now;
+        if (!readAfAdjust(&now) || !resyncBeforeWrite(78)) return false;
+        const int zero[] = { 0x2AE, 0, 0x2AB, now.on ? 1 : 2 };
+        const bool sent = eng_->modelSetN("@M00B", 0x5A, zero, 2) >= 0 && eng_->settingWrite(0x01070716, now.on);
+        eng_->afAdjTable(a5kinproc::Engine::AFA_RESET);
+        return sent && afAdjustIs(now.on, 0, "clear") && eng_->afAdjTable(a5kinproc::Engine::AFA_COUNT) == 0;
+    }
+    bool faceOpen() { return resyncBeforeWrite(76) && a5kinproc::faceOpen(eng_); }
+    void faceClose() { a5kinproc::faceClose(eng_); }
+    FaceState faceState() { return a5kinproc::faceState(eng_); }
+    bool faceList(FaceList *out) { return a5kinproc::faceList(eng_, out); }
+    bool facePicture(int id, unsigned char *yuv) { return a5kinproc::facePicture(id, yuv); }
+    bool faceEdit(int what, int place, int before) { return a5kinproc::faceEdit(eng_, what, place, before); }
+    bool faceCapture(bool on) { return a5kinproc::faceCapture(eng_, on); }
+    void faceAnswer(bool save) { a5kinproc::faceAnswer(eng_, save); }
+
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
+    bool clockStartAsked() { return a5kinproc::clockAsked(); }
+    void clockStartEnd() { if (eng_ && a5kinproc::clockAsked()) a5kinproc::setFirstClock(eng_, 0); }
+    bool notice(Notice *out) { return a5kinproc::coverNotice(out); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
-    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
+    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0) + a5kinproc::playbackRestores(); }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
     // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide
@@ -1978,6 +2093,9 @@ private:
     int focusBarSt_, focusBarPos_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
+    struct KeyFunction { KeyFunction() : stored(0), index(-1) {} unsigned char stored; int index; } keyFunctions_[5];
+    long emptySince_;                // the shooting model has had no values since then, 0 = it has
+    int aspectLast_;                 // last 3:2 / 16:9 answer, -1 = none yet
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     int movieFm_, movieRec_;                      // last values, for the log
     unsigned shutEdgesSeen_;                      // shutter edge count at the last pollEvents

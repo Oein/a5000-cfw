@@ -56,6 +56,7 @@ int measuredJoin(pthread_t thread, void **result) {
 #define pthread_create measuredCreate
 #define pthread_join measuredJoin
 #include "playback_inproc.cpp"
+#include "playback_stubs.h"
 #undef pthread_join
 #undef pthread_create
 #undef pread
@@ -168,7 +169,7 @@ Media::PreviewState waitForPreview(InprocMedia &media, int index, MediaImage *im
 }
 
 void exerciseLoader(const char *root) {
-    InprocMedia media(root);
+    InprocMedia media(root, 0);
     check("indexes all three JPEGs", media.count() == 3);
     MediaImage im = {};
     check("decodes the rotated embedded thumbnail", media.load(0, 192, 144, true, &im) &&
@@ -208,7 +209,7 @@ void exerciseLoader(const char *root) {
 bool stopping() { return terminalStop.load(); }
 
 void exerciseTerminalStop(const char *root) {
-    InprocMedia media(root);
+    InprocMedia media(root, 0);
     MediaImage im = {};
     a5kinproc::setPlaybackStopPredicate(stopping);
     const int joinedBefore = joined;

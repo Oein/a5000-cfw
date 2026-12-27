@@ -62,40 +62,42 @@ public:
 // addressed by catalog id (uicore/catalog.h) with A-side values. All calls are
 // blocking and return quickly (the a5000 adapter uses short SDCom syncs); events are
 // queued by the adapter and drained with pollEvents() from the UI thread.
-// Non-setting menu actions (menu_cascade app-launch / action items). The UI dispatches
-// these through CameraControl::systemAction; the platform adapter maps them to the stock
-// native path (openView reuse / requestModelExecute / Android ABT world hand-off). Brick-0
-// CONTRACT: RAM/mount only -- an executor MUST NEVER write Backup.bin / flash / NAND.
+// Menu actions that are neither a setting nor a screen of ours. CONTRACT: RAM only -- an executor must never
+// write Backup.bin, flash or NAND.
 enum SysAction {
-    SYS_OPEN_VIEW = 0,   // openView(arg) reuse: arg = full stock view id ("view/SETTING_RESET", ...)
-    SYS_MODEL_EXEC,      // requestModelExecute toggle (airplane): arg = stock model name
-    SYS_LAUNCH_APP,      // Android world hand-off + launch: arg = "pkg/.Class" (0 = Sony launcher)
-    SYS_STOCK_ITEM,      // run a stock menu item exactly as the stock menu does when it is pressed
-                         // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
-                         // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
-    SYS_STOCK_PB,        // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
-                         // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting, 101 = Enlarge).
-                         // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
-    SYS_END_CARD_SESSION, // request guard detachment before the user separately selects Format
-    SYS_USB_STORAGE      // end the guarded session and allow one USB storage attachment
+    SYS_END_CARD_SESSION, // request guard detachment before the user selects Format again
+    SYS_USB_STORAGE,     // end the guarded session and allow one USB storage attachment
+    SYS_FOCUS_VIEW       // arg "magnifier" or "place": the stock view takes the keys, ours draws CameraState::focusView;
+                         // "review-end" ends Auto Review
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
-    SA_DEVICE_SEAL =  1, // path staged, but the on-device hand-off (ABT seq / openView offset) is unverified
-    SA_NOT_AVAILABLE = 2, // the stock item refused in the current state (its execProc returned 0): the stock
-                          // menu shows its caution "This function is currently not available" (menu/0012)
+    SA_NOT_AVAILABLE = 2, // refused in the current state
     SA_UNSUPPORTED = -1  // no route on this platform
 };
 
 enum ItemAvail { AV_UNKNOWN = -1, AV_OK = 0, AV_GREYED = 1, AV_HIDDEN = 2 };
 
 struct OpStatus {
-    enum State { PREP, INFO, ASK, RUN, DONE, FAIL, PICK };   // PICK: percent of seconds, moved by opStep
+    enum State { PREP, INFO, ASK, RUN, DONE, FAIL, PICK, GONE };   // PICK: percent of seconds, moved by opStep.
+                                                            // GONE: the camera withdrew the question
     int state, percent, seconds;                            // -1 = unknown
     char text[160];
     OpStatus() : state(FAIL), percent(-1), seconds(-1) { text[0] = 0; }
 };
 enum { OP_REPAIR_AUTO = 1000, OP_RESET_CAMERA, OP_RESET_ALL, OP_CUSTOM_WB };
+
+// AF Micro Adj. (menu/0022). amount is kept per lens; settable = the camera takes an amount now.
+struct AfAdjust {
+    bool on, supported, settable;
+    int  amount, lenses;                                    // -20..20; lenses with a stored amount (30 at most)
+    AfAdjust() : on(false), supported(false), settable(false), amount(0), lenses(0) {}
+};
+
+// Face registration (menu/0022). Pictures are FACE_SIZE square, 4:2:2 as Cb Y Cr Y.
+enum { FACES = 8, FACE_SIZE = 160 };
+struct FaceList { int count; unsigned char id[FACES]; };    // id = picture of each place, highest priority first
+enum FaceState { FACE_FAILED, FACE_OPENING, FACE_READY, FACE_FRAMING, FACE_WORKING, FACE_FOUND, FACE_MISSING, FACE_SAVED, FACE_GONE };
 
 struct ClockValue {
     int  year, month, day, hour, minute, second;
@@ -104,6 +106,18 @@ struct ClockValue {
     int  dstMinutes, format, minYear;                       // format: 0 Y-M-D, 1 Mon-D-Y, 2 M/D/Y, 3 D/M/Y
 };
 
+// A message the camera shows by itself (a stock caution, a USB connection). code and text identify it, our
+// own wording is in screens/notice.cpp.
+struct Notice {
+    enum { NONE, CAUTION, USB, WAIT, RECOVERY, COMPUTER_APP };
+    int kind;
+    unsigned code, text[3];     // stock caution and its text ids (type 28: heading, function, value)
+    int type, seconds;          // stock layout; time until it closes by itself, 0 = stays
+    int arg, row;               // USB: connection setting. RECOVERY: question 1..3, 0 = working, and the selected row.
+                                // WAIT: 1 = work on the card, 2 = a camera screen that does not close
+    bool dark;                  // the stock message blanks the live view
+    Notice() : kind(NONE), code(0), type(0), seconds(0), arg(0), row(0), dark(false) { text[0] = text[1] = text[2] = 0; }
+};
 class AppCatalog;                   // uicore/app_catalog.h
 class MediaLink;                    // uicore/media_link.h
 class Wireless;                     // uicore/wireless.h
@@ -171,6 +185,11 @@ public:
     // True while a stock screen opened by systemAction has the panel and the keys. A screen of ours that
     // stays open below it must not load anything meanwhile, and re-reads its content when this ends.
     virtual bool stockScreenOpen() { return false; }
+    // After Initialize or a lost clock the camera waits for its clock. readClock and writeClock work then too;
+    // clockStartEnd keeps the default date if nothing was stored.
+    virtual bool clockStartAsked() { return false; }
+    virtual void clockStartEnd() {}
+    virtual bool notice(Notice * /*out*/) { return false; }  // polled every frame: true while a message is due
     // Pending writes need the live option without any display-only fallback.
     virtual int  readSettingOptionForConfirmation(int /*item*/) { return -1; }
 
@@ -195,6 +214,25 @@ public:
     // The Lock-on AF target screen: aim(true) while it is up, target() starts tracking at its frame.
     virtual void lockOnAim(bool /*on*/) {}
     virtual bool lockOnTarget() { return false; }
+
+    // AF Micro Adj.: aim(true) while the screen is up. setAfAdjust stores the switch and, while on, the amount
+    // of the attached lens, and reads both back. clearAfAdjust forgets the amounts of all lenses.
+    virtual void afAdjustAim(bool /*on*/) {}
+    virtual bool readAfAdjust(AfAdjust * /*out*/) { return false; }
+    virtual bool setAfAdjust(bool /*on*/, int /*amount*/) { return false; }
+    virtual bool clearAfAdjust() { return false; }
+
+    // Face registration. The stock views run behind our picture from faceOpen to faceClose; faceState is polled
+    // once per frame. The shutter button reaches the stock camera view, which focuses and takes the picture.
+    enum { FACE_MOVE, FACE_DELETE, FACE_DELETE_ALL };
+    virtual bool faceOpen() { return false; }
+    virtual void faceClose() {}
+    virtual FaceState faceState() { return FACE_FAILED; }
+    virtual bool faceList(FaceList * /*out*/) { return false; }
+    virtual bool facePicture(int /*id*/, unsigned char * /*yuv*/) { return false; }
+    virtual bool faceEdit(int /*what*/, int /*place*/, int /*before*/) { return false; }
+    virtual bool faceCapture(bool /*on*/) { return false; }
+    virtual void faceAnswer(bool /*save*/) {}
 
     // Settings whose options carry values of their own (monitor level, style axes, white balance shift,
     // effect variant). readTune fills the values stored for one option and returns how many it has.
@@ -228,10 +266,26 @@ struct MediaEntry {
     int      w, h;          // original pixel size (0 = unknown)
     unsigned size;          // bytes
     int      year, mon, day, hour, min, sec;
-    bool     movie, prot, raw, panorama;
+    bool     movie, prot, raw, panorama, print;     // print = marked for printing (DPOF)
     int      durationSec;   // movies
 };
 struct MediaImage { int w, h; u8 *px; };    // RGBA8888, w*h*4 bytes
+
+// A change of files that the camera makes (Media::editBegin). The item indexes stay valid until editEnd().
+enum MediaEdit { EDIT_DELETE = 1, EDIT_PROTECT, EDIT_UNPROTECT, EDIT_PRINT, EDIT_UNPRINT, EDIT_ROTATE };
+struct MediaJob {
+    enum State { RUN, DONE, FAIL };         // FAIL = stopped early; `failed` counts files without the change
+    int state, done, total, failed;
+};
+struct MovieStatus {
+    enum State { OPENING, PLAY, PAUSE, FAST, REVERSE, ENDED, FAIL };
+    int state;
+    int posSec, totalSec;
+    int pos, total;                         // the same in frames, for the bar
+};
+enum MovieCommand { MOVIE_PLAY, MOVIE_PAUSE, MOVIE_FAST, MOVIE_REVERSE, MOVIE_NEXT_FRAME, MOVIE_PREV_FRAME };
+enum MediaView { VIEW_STILLS = 0, VIEW_MP4 = 1, VIEW_AVCHD = 2, VIEW_DATE = 3 };      // the stock View Mode values
+enum MediaPref { PREF_VIEW_MODE, PREF_INDEX_COUNT, PREF_SLIDE_SECONDS, PREF_SLIDE_REPEAT, PREF_PRINT_DATE };
 
 class Media {
 public:
@@ -267,6 +321,23 @@ public:
     }
     // One-based indexes in the camera’s native playback database.
     virtual bool stockPosition(int, int, int *, int *) { return false; }
+
+    // File changes, made by the camera's own file models without any view of it on the panel. One job at a
+    // time; poll editStatus() every frame, and call editEnd() when it no longer runs. refresh() after that.
+    virtual bool editBegin(int /*MediaEdit*/, const int * /*items*/, int /*count*/) { return false; }
+    virtual void editStatus(MediaJob *out) { out->state = MediaJob::FAIL; out->done = out->total = out->failed = 0; }
+    virtual void editEnd() {}
+    // Movie playback on the video plane behind the UI plane.
+    virtual bool movieOpen(int /*i*/) { return false; }
+    virtual void movieStatus(MovieStatus *out) { *out = MovieStatus(); out->state = MovieStatus::FAIL; }
+    virtual void movieCommand(int /*MovieCommand*/) {}
+    virtual void movieClose() {}
+    // Playback settings of the camera. -1 = unknown.
+    virtual int  pref(int /*MediaPref*/) { return -1; }
+    virtual void setPref(int /*MediaPref*/, int /*value*/) {}
+    // List only this kind (MediaView) until the next refresh().
+    virtual void show(int /*MediaView*/) {}
+    virtual void closed() {}                // the gallery is no longer on the panel
 };
 
 // ---- Wi-Fi ---------------------------------------------------------------

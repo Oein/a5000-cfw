@@ -14,6 +14,7 @@
 #include "uicore/camera_model.h"
 #include "uicore/gfx.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/custom_keys.h"
 #include "uicore/left_rail.h"
 #include "uicore/log.h"
 #include "../../../gen/icons.h"
@@ -299,7 +300,7 @@ const char *modeLabelKo(int v) {
 class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
-                       histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
+                       histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), portraitLeft_(3000), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
                        qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1), fnColumn_(0),
                        fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), fnPending_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0) {}
@@ -355,6 +356,10 @@ public:
         }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
         if (value == 0) return;
+        if (m.state().focusView == FOCUS_VIEW_REVIEW && a != ACT_MOVIE_REC) {     // any key ends the review
+            m.systemAction(SYS_FOCUS_VIEW, "review-end");
+            if (a != ACT_MENU && a != ACT_PLAYBACK) return;
+        }
         switch (a) {
             case ACT_NAV_LEFT: case ACT_NAV_RIGHT: {
                 const bool moves = (fnOpen_ && fnItem_ < 0) || modal_ == MOD_MODE ||
@@ -473,11 +478,33 @@ public:
         const unsigned bit = 1u << k;
         if (state.valid && !state.settingsSyncPending && (state.nativeModePickerKeys & bit) &&
             !(keymap.overrideMask & bit)) {
-            if (value == 1 && m.itemAvail(menuItemIndex("shoot-mode"), -1) == AV_OK)
-                stockItem(m, "shoot-mode");
+            if (value == 1) runCustomKey(customKeyAt(state.customKey[k]), app, m);
             return;
         }
         dispatchFunc(keymap.func(k), now, app, m);
+    }
+
+    // A function assigned in the camera's own Custom Key Settings.
+    void runCustomKey(const CustomKey &f, App &app, CameraModel &m) {
+        if (f.kind == CK_STANDARD) {
+            const int item = menuItemIndex("lock-on-af"), option = item < 0 ? -1 : m.readOption(item);
+            const int value = option < 0 ? 0 : kMenuItems[item].opts[option].eng;
+            if (value > 0 && m.itemAvail(item, -1) == AV_OK) { if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim); }
+            else m.systemAction(SYS_FOCUS_VIEW, "place");
+            return;
+        }
+        const int item = f.item ? menuItemIndex(f.item) : -1;
+        if (item < 0) return;
+        const MenuItem &row = kMenuItems[item];
+        const int avail = m.itemAvail(item, -1);
+        if (f.kind == CK_MODE) { if (avail == AV_OK) openModeGrid(m); return; }
+        app.ignoreOpeningButtonRepeats();
+        if (row.group == 184) { m.systemAction(SYS_FOCUS_VIEW, "magnifier"); return; }
+        Screen *screen = 0;
+        if (!fnDisabled(avail) && row.group != 7 && row.group != 187 && row.group != 31 &&
+            !(screen = createTuningScreen(app, item)) && row.type == MT_ACTION) screen = createActionScreen(app, row.group);
+        if (screen) app.pushScreen(screen);
+        else openFnPicker(m, item);
     }
 
     // ---- shooting-mode grid ----
@@ -529,8 +556,8 @@ public:
                 int v = kModeOrder[modalSel_];
                 if (m.state().capturing) break;
                 if (!m.setSetting(SET_EXPOSURE_MODE, v)) {
-                    if (fnOpen_) fnError_ = true;
-                    else stockItem(m, "shoot-mode");
+                    fnError_ = fnOpen_;
+                    if (!fnOpen_) break;            // refused now: the grid stays
                 }
                 fnStamp_ = -1;
                 modal_ = MOD_NONE; break;
@@ -546,13 +573,14 @@ public:
         }
     }
 
-    // Run the stock menu item behind one of our menu rows (its own screen; the platform hands the panel
-    // and keys to the stock camera and takes them back when that screen closes).
-    static bool stockItem(CameraModel &m, const char *key) {
-        int mi = menuItemIndex(key);
-        if (mi < 0 || kMenuItems[mi].group < 0) return false;
-        char g[8]; snprintf(g, sizeof g, "%d", kMenuItems[mi].group);
-        return m.systemAction(SYS_STOCK_ITEM, g) == SA_DONE;
+    // Zone and Flexible Spot go on to placing the frame, like the stock list.
+    void afterOption(App &app, CameraModel &m, const MenuItem &row, int option) {
+        const int raw = option >= 0 ? row.opts[option].eng : -1;
+        if (row.group == 29 && raw == 1)             // Lock-on AF On goes on to its target
+            if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim);
+        if (row.group != 187 || raw < 3) return;
+        const int opened = m.systemAction(SYS_FOCUS_VIEW, "place");
+        logf("osd: place the AF frame for option %d -> %d", option, opened);
     }
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
@@ -595,13 +623,7 @@ public:
     static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
 
     static int fnOptionCount(const MenuItem &row) {
-        if (row.group == 187) return std::min(4, static_cast<int>(row.nOpts));
         return row.nOpts;
-    }
-
-    static bool fnNeedsDetails(const MenuItem &row, int option) {
-        const int value = row.opts[option].eng;
-        return (row.group == 23 && value >= 11) || (row.group == 187 && value >= 3 && value <= 5);
     }
 
     static bool fnCheckedGroup(const MenuItem &row) { return row.group == 7 || row.group == 187; }
@@ -617,20 +639,8 @@ public:
     static int fnOptionAvail(CameraModel &m, int item, int option) {
         const MenuItem &row = kMenuItems[item];
         if (option < 0 || option >= fnOptionCount(row)) return AV_HIDDEN;
-        if (row.group == 187 && fnNeedsDetails(row, option)) {
-            // The native editor handles the size variants. Unknown means it
-            // owns the inhibition check; known hidden and grey variants do not.
-            bool visible = false;
-            for (int i = option; i < row.nOpts && i < 6; ++i) {
-                const int avail = m.itemAvail(item, i);
-                if (avail == AV_OK || avail == AV_UNKNOWN) return AV_OK;
-                visible |= avail == AV_GREYED;
-            }
-            return visible ? AV_GREYED : AV_HIDDEN;
-        }
         const int avail = m.itemAvail(item, option);
         if (avail != AV_UNKNOWN) return avail;
-        if (fnNeedsDetails(row, option)) return AV_OK;
         return fnCheckedGroup(row) ? AV_GREYED : AV_UNKNOWN;
     }
 
@@ -669,7 +679,7 @@ public:
         for (int i = 0; i < count; ++i) {
             option = (option + step + count) % count;
             const int avail = fnOptionAvail(m, item, option);
-            if (avail == AV_HIDDEN || (inlineChange && (fnDisabled(avail) || fnNeedsDetails(row, option)))) continue;
+            if (avail == AV_HIDDEN || (inlineChange && fnDisabled(avail))) continue;
             return option;
         }
         return -1;
@@ -687,7 +697,7 @@ public:
         if (fnError_) return;
         const MenuItem &row = kMenuItems[item];
         const int live = fnRailState_.current;
-        const int current = row.group == 187 && live > 3 ? 3 : live;
+        const int current = live;
         if (current >= 0 && current < fnOptionCount(row) && railOptionAvail(m, item, current) != AV_HIDDEN) {
             fnOption_ = current;
         } else {
@@ -741,13 +751,6 @@ public:
         // A displayed snapshot is useful for navigation, but never authorizes a write.
         fnError_ = fnGroupDisabled(m, fnItem_) || fnDisabled(fnOptionAvail(m, fnItem_, fnOption_));
         if (fnError_) return;
-        if (fnNeedsDetails(row, fnOption_)) {
-            if (stockItem(m, row.key)) {
-                fnOpen_ = false;
-                closeFnPicker();
-            } else fnError_ = true;
-            return;
-        }
         const int applied = m.applySetting(fnItem_, fnOption_);
         if (applied == APPLY_PENDING) {
             const long now = app.nowMs();
@@ -761,7 +764,9 @@ public:
         fnApplyUnconfirmed_ = row.group != 187 && applied == APPLY_REJECTED;
         if (!fnError_) {
             fnStamp_ = -1;
+            const int option = fnOption_;
             closeFnPicker();
+            afterOption(app, m, row, option);
         }
     }
 
@@ -785,7 +790,9 @@ public:
         fnPending_.nextRead = now + 250;
         if (m.readOption(fnItem_) != fnPending_.option) return;
         fnStamp_ = -1;
+        const int item = fnItem_, option = fnPending_.option;
         closeFnPicker();
+        afterOption(app, m, kMenuItems[item], option);
         if (pickerFromMenu_) app.popScreen();
     }
 
@@ -1177,11 +1184,11 @@ public:
                      fonts ? fnFallbackAt(variantsKo, opt) : fnFallbackAt(variants, opt));
         } else if (index == row.nOpts) {
             snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "세부 설정 열기" : "Open details");
-        } else if (row.group == 187 && index == 3) {
-            snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "플렉스블 스팟  >" : "Flexible Spot  >");
+        } else if (row.group == 187 && row.opts[index].eng >= 3 && row.opts[index].eng <= 5) {
+            snprintf(ctx.label, sizeof ctx.label, "%s %c  >", fonts ? "플렉스블 스팟" : "Flexible Spot", "SML"[row.opts[index].eng - 3]);
         } else fnValueText(row, opt, fonts, false, ctx.label, sizeof ctx.label);
         const int avail = screen.railOptionAvail(*ctx.model, item, opt);
-        const int current = row.group == 187 && ctx.current > 3 ? 3 : ctx.current;
+        const int current = ctx.current;
         LeftRailRow result = { ctx.label, row.group == 7 ? -1 : fnIcon(row, opt, ctx.model->state()),
                                !fnDisabled(avail), current == opt, avail != AV_HIDDEN, false };
         return result;
@@ -1202,9 +1209,7 @@ public:
             if (row.group == 20) rail.title = "Exposure Compensation";
             if (row.group == 187) rail.title = "Focus Area";
         }
-        const bool details = fnOption_ >= 0 && fnNeedsDetails(row, fnOption_);
-        rail.footer = details ? (fonts ? "OK 세부 설정   MENU 뒤로" : "OK Details   MENU Back")
-                              : (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
+        rail.footer = (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
         if (fnPending_.option >= 0)
             rail.status = fonts ? "설정 확인 중" : "Checking setting";
         else if (fnApplyUnconfirmed_)
@@ -1263,8 +1268,16 @@ public:
             g.text(c, GF_OSD_16, 20, 40, app.cameraConnected() ? "READING CAMERA..." : "CAMERA NOT CONNECTED", rgb(255, 160, 80));
             return;
         }
+        if (s.focusView == FOCUS_VIEW_REVIEW) {     // the photo is below our plane
+            drawTop(c, g, s, now);
+            drawBottom(c, g, s, app);
+            drawCardSession(c, g, s);
+            drawOffRefused(c, g, s);
+            return;
+        }
         const bool still32 = s.aspectRaw == 0 && s.modeMark != MODE_MARK_MOVIE && s.modeMark != MODE_MARK_PANORAMA;
         drawGrid(c, s.monitorGrid, still32 ? 50 : 0, still32 ? 540 : c.width());
+        if (s.focusView != FOCUS_VIEW_NONE) { drawFocusView(c, g, s, app); return; }
         if (s.spotArea) drawSpotArea(c);
         if (s.sweepPermille >= 0) {
             drawSweep(c, g, s);
@@ -1293,6 +1306,7 @@ public:
         drawCautions(c, g, s, now);
         if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
+        if (s.portraitTimerMs >= 0) drawPortraitTimer(c, g, s, now); else portraitLeft_ = 3000;
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
         drawCardSession(c, g, s);
@@ -2096,6 +2110,27 @@ private:
         c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, (u8)(230 - 230 * age / kFlashMs)));
     }
 
+    // Self-portrait timer: the seconds left in a ring, at the place of the stock one.
+    void drawPortraitTimer(Canvas &c, const Gfx &g, const CameraState &s, long now) {
+        int left = s.portraitTimerMs;
+        if (left < 3000) {
+            left -= (int)(now - s.stampMs);
+            if (left > portraitLeft_) left = portraitLeft_;       // a late sample never counts back up
+        }
+        portraitLeft_ = left;
+        const int sec = left <= 1000 ? 1 : (left + 999) / 1000;
+        const int cx = 590, cy = 350, r = 32;
+        const Color on = rgb(255, 122, 26);
+        for (int y = -r; y <= r; ++y)
+            for (int x = -r; x <= r; ++x) {
+                const int d = x * x + y * y;
+                if (d > r * r) continue;
+                c.fillRect(cx + x, cy + y, 1, 1, d < (r - 5) * (r - 5) ? rgba(0, 0, 0, 170) : left < 3000 ? on : kWhite);
+            }
+        char t[8]; snprintf(t, sizeof t, "%d", sec);
+        g.textBig(c, GF_OSD_40, cx, cy + 14, t, left < 3000 ? on : kWhite, 1, 1, false);
+    }
+
     // Self-timer: large orange seconds in the middle (Track A: 96dp, #ff7a2e).
     void drawCountdown(Canvas &c, const Gfx &g, int sec) {
         char t[8]; snprintf(t, sizeof t, "%d", sec);
@@ -2338,6 +2373,46 @@ private:
         }
     }
 
+    static void arrow(Canvas &c, int x, int y, int dx, int dy) {        // tip at x, y
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i < 10; ++i) {
+                const int e = pass ? 0 : 1, half = i * 7 / 10 + e, px = x - dx * i, py = y - dy * i;
+                c.fillRect(px - (dx ? e : half), py - (dx ? half : e), dx ? 1 + 2 * e : 2 * half + 1,
+                           dx ? 2 * half + 1 : 1 + 2 * e, pass ? kWhite : rgb(0, 0, 0));
+            }
+    }
+
+    // The magnifier and the AF frame placing: the camera's own view has the keys, we draw where it is.
+    void drawFocusView(Canvas &c, const Gfx &g, const CameraState &s, App &app) {
+        const bool place = s.focusView == FOCUS_VIEW_PLACE, choose = s.magnifyStep == 3;
+        const int fw = 94, fh = 70;                                     // 640 x 480 / 6.8, measured
+        if (place) drawFocusFrame(c, s);
+        else {
+            if (choose) {
+                const int x = s.magnifyX - fw / 2, y = s.magnifyY - fh / 2;
+                for (int i = 0; i < 5; ++i)
+                    c.rectOutline(x + i, y + i, fw - 2 * i, fh - 2 * i, i == 0 || i == 4 ? rgb(0, 0, 0) : rgb(255, 122, 26));
+            } else {
+                const int mx = 40, my = 316, w = s.magnifyStep == 2 ? 7 : 14, h = s.magnifyStep == 2 ? 5 : 10;
+                c.fillRect(mx, my, fw, fh, rgba(0, 0, 0, 200));
+                c.rectOutline(mx, my, fw, fh, kWhite);
+                const int x = mx + s.magnifyX * fw / 640 - w / 2, y = my + s.magnifyY * fh / 480 - h / 2;
+                c.rectOutline(x, y, w, h, rgb(255, 122, 26)); c.rectOutline(x + 1, y + 1, w - 2, h - 2, rgb(255, 122, 26));
+            }
+            g.text(c, GF_UI_24, 14, 32, choose ? "x1.0" : s.magnifyStep == 1 ? "x6.8" : "x13.6", kWhite);
+            drawBars(c, g, s, app.nowMs());
+            drawBottom(c, g, s, app);
+            if (s.batteryPct >= 0) drawBattery(c, PANEL_W - dp(12) - 28, 14, 28, 18, s.batteryPct);
+        }
+        if (place || !choose) {
+            arrow(c, 320, 8, 0, -1); arrow(c, 320, 424, 0, 1);
+            arrow(c, 8, 230, -1, 0); arrow(c, 631, 230, 1, 0);
+        }
+        if (place) g.text(c, GF_UI_24, 14, 466, g.hasFonts() ? "▲▼◀▶ 위치   ● 확정" : "Move   OK", kWhite);
+        drawCardSession(c, g, s);
+        drawOffRefused(c, g, s);
+    }
+
     // Smile Shutter: face icon for the sensitivity, level bar, and the release point (display/0016 s1).
     static void drawSmile(Canvas &c, const SmileMeter &m) {
         const int top = 146;                                // the stock has 137: below our AEL tag
@@ -2389,6 +2464,7 @@ private:
     long   infoAt_;                     // all-info display: last read of the menu values
     const char *info_[DETAIL_PANELS][INFO_ROWS];
     bool   histogramVisible_;
+    int    portraitLeft_;       // ms the self-portrait ring showed last
     long   exposureGuideUntil_;
     long   noticeFrom_;                 // start notice: first frame on the panel, -1 = not yet
     bool   noticeSync_, noticeOver_;    // settings were still loading / shown, never again
