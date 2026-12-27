@@ -760,9 +760,9 @@ public:
 
         out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
-        int drive = -1, kind = -1, stopped = 1, elapsed = 0;
+        int drive = -1, timer = -1, stopped = 1, elapsed = 0;
         if (!movie && eng_->cvpdmGroupRead(7, &drive) && drive == DRIVE_SELF_TIMER_2S &&
-            eng_->readModelParam("@M00F", TIMER_KIND_SEL, TIMER_KIND_PARAM, &kind) && isSelfPortraitTimer(drive, kind)) {
+            eng_->readModelParam("@M00F", TIMER_KIND_SEL, TIMER_KIND_PARAM, &timer) && isSelfPortraitTimer(drive, timer)) {
             out->portraitTimerMs = 3000;
             if (eng_->readModelParam("@M00F", 21, 0x14C, &stopped) && stopped == 0 &&
                 eng_->readModelParam("@M00F", 21, 0x14B, &elapsed) && elapsed > 0 && elapsed < 3000)
