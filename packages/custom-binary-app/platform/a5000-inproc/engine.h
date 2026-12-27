@@ -427,6 +427,8 @@ public:
     }
 
     // The same enqueue with any number of int params: pairs = id, value, id, value, ...
+    enum : unsigned long { OFF_BoolParam_ctor = 0x2DBC55, OFF_PointParam_ctor = 0x142D09 };   // thumb
+    enum { AS_BOOL = 0x40000000 };                       // or-ed into an id: the model wants a PrmBool
     int modelSetN(const char *model, unsigned long cmd, const int *pairs, int count) {
         if (!ok_ || !model) return -1;
         typedef void *(*pl_ctor)(void *);
@@ -439,10 +441,44 @@ public:
         for (int i = 0; i < count; ++i) {
             void *p = malloc(0x10);
             if (!p) return -1;
-            ((ip_ctor)((vu_ + OFF_IntParam_ctor) | 1))(p, pairs[2 * i + 1]);
-            ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(list, pairs[2 * i], p);
+            const bool flag = (pairs[2 * i] & AS_BOOL) != 0;
+            ((ip_ctor)(flag ? libObj_ + OFF_BoolParam_ctor : (vu_ + OFF_IntParam_ctor) | 1))(p, pairs[2 * i + 1]);
+            ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(list, pairs[2 * i] & ~AS_BOOL, p);
         }
         return ((req_fn)((libObj_ + OFF_requestModelExecute) | 1))(model, cmd, list);
+    }
+
+    // Lock-on AF target on the live view (focus/0004 s14): @M00B cmd 0xB {0x1CC = 0, 0x10E = point}.
+    int lockOnTarget(int x, int y) {
+        if (!ok_) return -1;
+        typedef void *(*pl_ctor)(void *);
+        typedef void *(*ip_ctor)(void *, int);
+        typedef void *(*pt_ctor)(void *, int, int);
+        typedef void  (*pl_add)(void *, unsigned long, void *);
+        typedef int   (*req_fn)(const char *, unsigned long, void *);
+        void *list = malloc(8), *kind = malloc(0x10), *point = malloc(0x14);
+        if (!list || !kind || !point) return -1;
+        ((pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1))(list);
+        ((ip_ctor)((vu_ + OFF_IntParam_ctor) | 1))(kind, 0);
+        ((pt_ctor)(vu_ + OFF_PointParam_ctor))(point, x, y);
+        ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(list, 0x1CC, kind);
+        ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(list, 0x10E, point);
+        return ((req_fn)((libObj_ + OFF_requestModelExecute) | 1))("@M00B", 0xB, list);
+    }
+
+    // WrapperSoftSkinEffect::setSoftSkinEffect. The group setter leaves the level of Off behind (menu/0019).
+    bool softSkin(int level) {
+        enum { SK_ctor = 0x22475D, SK_dtor = 0x224725, SK_set = 0x224919 };
+        if (!ok_ || !cvpdmConstructed() || level < 0 || level > 3) return false;
+        void *view = ((void **)(vu_ + OFF_CVPDM_obj))[1];
+        if (!view) return false;
+        typedef void *(*life)(void *);
+        typedef int (*set_fn)(void *, void *, int);
+        long wrapper[16] = {};
+        ((life)(vu_ + SK_ctor))(wrapper);
+        const int r = ((set_fn)(vu_ + SK_set))(wrapper, view, level ? level + 2 : 1);
+        ((life)(vu_ + SK_dtor))(wrapper);
+        return (signed char)r == 0;
     }
 
     // getModelInfo with several int inputs, one int output.

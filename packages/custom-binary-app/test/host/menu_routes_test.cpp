@@ -156,6 +156,13 @@ void run(const Route &route, const char *assets) {
     camera.setDisabled(-1);
     check(render(menu, app) == selected, route, "availability refresh did not restore the row");
 
+    if (operationKnown(route.group)) {                   // our own screen; this camera cannot run the function
+        tap(app, camera, ACT_CONFIRM);
+        check(camera.calls == 0 && isMenu(app) && render(menu, app) != selected, route, "no notice for a function that cannot start");
+        tap(app, camera, ACT_BACK);
+        check(camera.calls == 0 && render(menu, app) == selected, route, "Back did not dismiss the notice");
+        return;
+    }
     tap(app, camera, ACT_CONFIRM);
     check(camera.matches(route, 1) && !camera.handedOff && isMenu(app) && render(menu, app) != selected,
           route, "unavailable result did not show a caution after the expected action");
@@ -181,7 +188,7 @@ void run(const Route &route, const char *assets) {
 void runShootingPicker(const Route &route, const char *assets, int quality) {
     const int item = menuItemIndex(route.key);
     if (!check(item >= 0 && kMenuItems[item].type == MT_ENUM &&
-               kMenuItems[item].route == MR_GROUP, route, "host fallback catalog")) return;
+               kMenuItems[item].route == MR_GROUP, route, "catalog route")) return;
 
     struct PickerCamera : MockCamera {
         int row = -1, value = 1, reads = 0, quality = 0;
@@ -229,50 +236,27 @@ void runShootingPicker(const Route &route, const char *assets, int quality) {
     ++camera.generation;
     check(render(menu, app) == selected, route, "availability did not restore the same row");
 
-    camera.result = SA_NOT_AVAILABLE;
-    camera.availability = AV_UNKNOWN;
     tap(app, camera, ACT_CONFIRM);
-    const auto refusal = render(menu, app);
-    check(camera.matches(route, 1) && refusal != selected && !camera.handedOff,
-          route, "failed native preflight did not show the normal refusal");
-    camera.availability = AV_OK;
-    tap(app, camera, ACT_BACK);
-    check(render(menu, app) == selected, route, "Back did not restore the refused row");
-
-    camera.result = SA_DONE;
-    tap(app, camera, ACT_CONFIRM);
-    check(camera.matches(route, 2) && camera.handedOff && isMenu(app),
-          route, "ordinary confirm did not open once without a scalar write");
-    const int reads = camera.reads;
-    check(render(menu, app) == selected && camera.reads == reads,
-          route, "hidden draw consumed the pending refresh during native ownership");
-    camera.handedOff = false;
-    check(render(menu, app) == selected && camera.reads > reads,
-          route, "native cancel did not refresh the retained row");
-    tap(app, camera, ACT_CONFIRM);
-    check(camera.matches(route, 3) && camera.handedOff, route, "fresh confirm after native cancel was lost");
-
-    camera.value = 0;   // value now reported by the native editor
-    camera.handedOff = false;
-    const int beforeRefresh = camera.reads;
-    const auto refreshed = render(menu, app);
-    check((!assets || refreshed != selected) && camera.reads > beforeRefresh &&
-          camera.matches(route, 3), route, "returned row did not refresh the camera value");
-    app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
-    check(!std::strcmp(app.topTitle(), "SHOOTING"), route, "normal return-to-shooting did not close the menu");
-
-    menu = createMenuScreen();
-    app.pushScreen(menu);
-    if (!check(selectItem(app, camera, item), route, "failed to reopen the ordinary menu row")) return;
-    const auto beforeHostPicker = render(menu, app);
-    camera.result = SA_UNSUPPORTED;
-    tap(app, camera, ACT_CONFIRM);
-    check(camera.matches(route, 4) && !camera.handedOff && render(menu, app) != beforeHostPicker,
-          route, "unsupported host did not retain the local picker");
+    check(render(menu, app) != selected && camera.calls == 0 && camera.writes == 0 && isMenu(app),
+          route, "Confirm did not open our own picker");
     tap(app, camera, ACT_NAV_DOWN);
     tap(app, camera, ACT_MENU);
-    check(render(menu, app) == beforeHostPicker && camera.matches(route, 4),
-          route, "host picker cancel did not restore the menu without a write");
+    check(render(menu, app) == selected && camera.calls == 0 && camera.writes == 0,
+          route, "cancel did not restore the menu without a write");
+
+    for (int option = 0; option < kMenuItems[item].nOpts; ++option) {
+        camera.value = option;                           // the picker opens on the present value
+        ++camera.generation;
+        render(menu, app);
+        const int writes = camera.writes;
+        tap(app, camera, ACT_CONFIRM);
+        tap(app, camera, ACT_CONFIRM);
+        check(camera.writes == writes + 1 && camera.calls == 0, route, "a choice did not write once");
+        const bool aims = route.group == 29 && !std::strcmp(kMenuItems[item].opts[option].label, "켬");
+        check(std::strcmp(app.topTitle(), aims ? "LOCK-ON" : "MENU") == 0, route, "wrong screen after the choice");
+        if (aims) tap(app, camera, ACT_MENU);
+        check(isMenu(app), route, "the menu did not come back");
+    }
 }
 
 bool showsEndCardSession(App &app, const std::vector<u8> &frame) {
@@ -347,7 +331,7 @@ int main(int argc, char **argv) {
     for (CardSession state : {CARD_UP, CARD_AWAY, CARD_LATCHED})
         runFormatCardSession(state, assets);
     if (!failures)
-        std::printf("PASS 12 menu routes, S25/S27 native entry and fallback, and 3 S93 card-session cases (%s)\n",
+        std::printf("PASS 12 menu routes, S25/S27 pickers, and 3 S93 card-session cases (%s)\n",
                     assets ? "with font atlases" : "fallback font");
     return failures ? 1 : 0;
 }

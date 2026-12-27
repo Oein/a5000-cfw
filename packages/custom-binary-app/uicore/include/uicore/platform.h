@@ -90,12 +90,19 @@ enum SysActionResult {
 enum ItemAvail { AV_UNKNOWN = -1, AV_OK = 0, AV_GREYED = 1, AV_HIDDEN = 2 };
 
 struct OpStatus {
-    enum State { PREP, INFO, ASK, RUN, DONE, FAIL };
+    enum State { PREP, INFO, ASK, RUN, DONE, FAIL, PICK };   // PICK: percent of seconds, moved by opStep
     int state, percent, seconds;                            // -1 = unknown
     char text[160];
     OpStatus() : state(FAIL), percent(-1), seconds(-1) { text[0] = 0; }
 };
-enum { OP_REPAIR_AUTO = 1000 };
+enum { OP_REPAIR_AUTO = 1000, OP_RESET_CAMERA, OP_RESET_ALL, OP_CUSTOM_WB };
+
+struct ClockValue {
+    int  year, month, day, hour, minute, second;
+    int  offset;                                            // home area, minutes from GMT
+    bool dst;
+    int  dstMinutes, format, minYear;                       // format: 0 Y-M-D, 1 Mon-D-Y, 2 M/D/Y, 3 D/M/Y
+};
 
 // A message the camera shows by itself (a stock caution, a USB connection). code and text identify it, our
 // own wording is in screens/notice.cpp.
@@ -188,6 +195,17 @@ public:
     virtual void opAnswer(bool /*yes*/) {}
     virtual void opEnd() {}
     virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself
+
+    virtual void opStep(int /*dir*/) {}                     // OpStatus::PICK: the next or previous choice
+
+    // Clock, home area and the DISP button checklist (screens/editors.cpp). writeClock stores whatever
+    // differs from the present values and reads it back.
+    virtual bool readClock(ClockValue * /*out*/) { return false; }
+    virtual bool writeClock(const ClockValue & /*want*/) { return false; }
+    virtual bool setDisplayMask(unsigned /*mask*/) { return false; }
+    // The Lock-on AF target screen: aim(true) while it is up, target() starts tracking at its frame.
+    virtual void lockOnAim(bool /*on*/) {}
+    virtual bool lockOnTarget() { return false; }
 
     // Settings whose options carry values of their own (monitor level, style axes, white balance shift,
     // effect variant). readTune fills the values stored for one option and returns how many it has.
