@@ -98,6 +98,18 @@ struct OpStatus {
 };
 enum { OP_REPAIR_AUTO = 1000, OP_RESET_CAMERA, OP_RESET_ALL, OP_CUSTOM_WB };
 
+// AF Micro Adj. (menu/0022). amount is kept per lens; settable = the camera takes an amount now.
+struct AfAdjust {
+    bool on, supported, settable;
+    int  amount, lenses;                                    // -20..20; lenses with a stored amount (30 at most)
+    AfAdjust() : on(false), supported(false), settable(false), amount(0), lenses(0) {}
+};
+
+// Face registration (menu/0022). Pictures are FACE_SIZE square, 4:2:2 as Cb Y Cr Y.
+enum { FACES = 8, FACE_SIZE = 160 };
+struct FaceList { int count; unsigned char id[FACES]; };    // id = picture of each place, highest priority first
+enum FaceState { FACE_FAILED, FACE_OPENING, FACE_READY, FACE_FRAMING, FACE_WORKING, FACE_FOUND, FACE_MISSING, FACE_SAVED, FACE_GONE };
+
 struct ClockValue {
     int  year, month, day, hour, minute, second;
     int  offset;                                            // home area, minutes from GMT
@@ -206,6 +218,25 @@ public:
     // The Lock-on AF target screen: aim(true) while it is up, target() starts tracking at its frame.
     virtual void lockOnAim(bool /*on*/) {}
     virtual bool lockOnTarget() { return false; }
+
+    // AF Micro Adj.: aim(true) while the screen is up. setAfAdjust stores the switch and, while on, the amount
+    // of the attached lens, and reads both back. clearAfAdjust forgets the amounts of all lenses.
+    virtual void afAdjustAim(bool /*on*/) {}
+    virtual bool readAfAdjust(AfAdjust * /*out*/) { return false; }
+    virtual bool setAfAdjust(bool /*on*/, int /*amount*/) { return false; }
+    virtual bool clearAfAdjust() { return false; }
+
+    // Face registration. The stock views run behind our picture from faceOpen to faceClose; faceState is polled
+    // once per frame. The shutter button reaches the stock camera view, which focuses and takes the picture.
+    enum { FACE_MOVE, FACE_DELETE, FACE_DELETE_ALL };
+    virtual bool faceOpen() { return false; }
+    virtual void faceClose() {}
+    virtual FaceState faceState() { return FACE_FAILED; }
+    virtual bool faceList(FaceList * /*out*/) { return false; }
+    virtual bool facePicture(int /*id*/, unsigned char * /*yuv*/) { return false; }
+    virtual bool faceEdit(int /*what*/, int /*place*/, int /*before*/) { return false; }
+    virtual bool faceCapture(bool /*on*/) { return false; }
+    virtual void faceAnswer(bool /*save*/) {}
 
     // Settings whose options carry values of their own (monitor level, style axes, white balance shift,
     // effect variant). readTune fills the values stored for one option and returns how many it has.

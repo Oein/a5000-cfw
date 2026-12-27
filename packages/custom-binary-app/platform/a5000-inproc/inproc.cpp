@@ -201,12 +201,16 @@ static void coverLiveViewHook(bool shooting) {
     if (!g_hookEng) return;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     long now = ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+    static long ours = 0, sent = 0;                             // a screen of ours let the engine draw them: keep hiding for 2.5 s
+    if (a5kinproc::g_liveFramesOn) { a5kinproc::g_liveFramesOn = 0; shown = true; ours = now; }
     if (a5kinproc::stockOwnsScreen()) { shown = true; backAt = now; return; }
     if (backAt && now - backAt < 700) return;
     backAt = 0;
+    if (ours && now - ours > 2500) ours = 0;
+    if (ours && !shooting && now - sent >= 250) { shown = true; sent = now; }
     if (shooting == shown) return;
     if (g_hookEng->setLiveFrames(shooting)) shown = shooting;
-    uicore::logf("inproc: face frames %s", shooting ? "on" : "off");
+    if (!ours) uicore::logf("inproc: face frames %s", shooting ? "on" : "off");
 }
 
 void *worker(void *) {
