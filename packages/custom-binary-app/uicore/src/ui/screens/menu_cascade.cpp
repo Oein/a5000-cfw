@@ -409,8 +409,14 @@ public:
         return (a == ACT_CONFIRM || a == ACT_NAV_RIGHT) && !modal_ && focus_ < 2;
     }
 
+    bool delegatedPickerOpen(const App &app) const {
+        return handoff_ && actDesc_.group == 32 && app.stockScreenOpen();
+    }
+
     // ---------------------------------------------------------- input
     void onAction(Action a, int value, App &app) {
+        // A poll can already contain further CFW key edges when the stock editor opens.
+        if (delegatedPickerOpen(app)) return;
         if (!synced_) { syncFromModel(app); synced_ = true; }
         if (!app.pickerActionAllowed()) return;
         refreshModelRows(app);
@@ -489,6 +495,11 @@ public:
             }
         }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
+        if (it.group == 32) {
+            // The stock picker saves the remembered level when Off is selected.
+            const MenuActionDesc d = { MAK_OPEN_VIEW, SYS_STOCK_ITEM, "32", it.label, 0, it.group };
+            if (startAction(app, d, true)) return;
+        }
         if (!openable(idx)) return;
         folderScope_ = false;
         if (it.route == MR_PB && (it.group == 109 || it.group == 116)) {
@@ -693,7 +704,7 @@ public:
     // deeper() lands here for a menu_actions row. Safe actions (app launch / openView / model
     // toggle) run at once; destructive ones (format/reset/db-recover/delete) open a confirm modal
     // and run only when BOTH the user confirms AND menuActionGateEnabled() (CLAUDE.md s1 brick-0).
-    void startAction(App &app, const MenuActionDesc &d) {
+    bool startAction(App &app, const MenuActionDesc &d, bool localFallback = false) {
         actDesc_ = d;
         const int cardSession = app.model().state().cardSession;
         if (d.group == 145 && cardSession == CARD_UP) {
@@ -704,20 +715,20 @@ public:
             confirmSel_ = 0;
             actModal_ = AMK_CONFIRM;
             dirty_ = true;
-            return;
+            return true;
         }
         if (d.kind == MAK_USB_STORAGE) {
             confirmSel_ = 0;
             actModal_ = AMK_CONFIRM;
             dirty_ = true;
-            return;
+            return true;
         }
         if (const char *no = menuActionCardBlock(d, cardSession)) {
             snprintf(toast_, sizeof toast_, "%s", no);
             logf("menu-action: %s refused: card session (%s)", d.arg ? d.arg : "?", no);
             actModal_ = AMK_TOAST;
             dirty_ = true;
-            return;
+            return true;
         }
         if (d.kind == MAK_DESTRUCTIVE) {
             if (!menuActionGateEnabled()) {
@@ -730,17 +741,19 @@ public:
                 actModal_ = AMK_CONFIRM;
             }
             dirty_ = true;
-            return;
+            return true;
         }
         // stock-screen hand-off: dispatch now. The stock screen takes the panel and the keys; when it
         // closes our menu resumes here and re-reads every value (the stock screen may change anything).
         int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
         if (r == SA_DONE && (d.kind == MAK_OPEN_VIEW || d.kind == MAK_APP_LAUNCH)) {
             handoff_ = true; synced_ = false; dirty_ = true;
-            return;
+            return true;
         }
+        if (localFallback && r == SA_UNSUPPORTED) return false;
         actModal_ = AMK_TOAST;
         dirty_ = true;
+        return true;
     }
 
     void actModalAction(Action a, App &app) {
@@ -786,6 +799,7 @@ public:
     }
 
     void draw(Canvas &c, App &app) {
+        if (delegatedPickerOpen(app)) return;
         const Gfx &g = app.gfx();
         refreshModelRows(app);
         {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints

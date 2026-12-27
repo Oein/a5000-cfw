@@ -193,6 +193,7 @@ public:
     // Host sim: the stock view / app hand-off has no real engine here, so report a simulated
     // success (SA_DONE) -- lets the host prove the menu wiring + confirm modal + toast end to end.
     int systemAction(int kind, const char *arg) {
+        if (kind == SYS_STOCK_ITEM && arg && !strcmp(arg, "32")) return SA_UNSUPPORTED;
         logf("fake-camera: systemAction kind=%d arg=%s (simulated)", kind, arg ? arg : "(launcher)");
         return SA_DONE;
     }

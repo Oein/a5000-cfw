@@ -177,6 +177,105 @@ void run(const Route &route, const char *assets) {
           route, "Menu did not return to shooting");
 }
 
+
+void runSoftSkin(const char *assets, int quality) {
+    const Route route = { "soft-skin", 27, 32 };
+    const int item = menuItemIndex(route.key);
+    if (!check(item >= 0 && kMenuItems[item].type == MT_ENUM &&
+               kMenuItems[item].route == MR_GROUP, route, "host fallback catalog")) return;
+
+    struct SoftSkinCamera : MockCamera {
+        int row = -1, value = 1, reads = 0, quality = 0;
+        int availability = AV_OK;
+
+        bool readState(CameraState *out) override {
+            if (!MockCamera::readState(out)) return false;
+            out->has[SET_STORAGE_FMT] = true;
+            out->v[SET_STORAGE_FMT] = quality;
+            return true;
+        }
+        int itemAvail(int n, int option) override {
+            return n == row && option < 0 ? availability : MockCamera::itemAvail(n, option);
+        }
+        int readSettingOption(int n) override {
+            if (n != row) return -1;
+            ++reads;
+            return value;
+        }
+    } camera;
+    camera.row = item;
+    camera.quality = quality;
+    Platform platform = {};
+    platform.camera = &camera;
+    Options opts = {};
+    opts.assetsDir = assets;
+    App app;
+    if (!check(app.init(opts, platform) && app.model().refresh(), route, "mock setup")) return;
+    if (assets && !check(app.gfx().hasFonts(), route, "supplied font atlases did not load")) return;
+    Screen *menu = createMenuScreen();
+    app.pushScreen(menu);
+    if (!check(selectItem(app, camera, item), route, "row is not in the menu tree")) return;
+    const auto selected = render(menu, app);
+    if (!check(!selected.empty(), route, "custom menu did not render")) return;
+
+    for (int inhibited : { AV_GREYED, AV_HIDDEN }) {
+        camera.availability = inhibited;
+        ++camera.generation;
+        const auto disabled = render(menu, app);
+        tap(app, camera, ACT_CONFIRM);
+        check(disabled != selected && render(menu, app) == disabled &&
+              camera.calls == 0 && camera.writes == 0, route, "inhibited row dispatched an edit");
+    }
+    camera.availability = AV_OK;
+    ++camera.generation;
+    check(render(menu, app) == selected, route, "availability did not restore the same row");
+
+    camera.result = SA_NOT_AVAILABLE;
+    camera.availability = AV_UNKNOWN;
+    tap(app, camera, ACT_CONFIRM);
+    const auto refusal = render(menu, app);
+    check(camera.matches(route, 1) && refusal != selected && !camera.handedOff,
+          route, "failed native preflight did not show the normal refusal");
+    camera.availability = AV_OK;
+    tap(app, camera, ACT_BACK);
+    check(render(menu, app) == selected, route, "Back did not restore the refused row");
+
+    camera.result = SA_DONE;
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.matches(route, 2) && camera.handedOff && isMenu(app),
+          route, "ordinary confirm did not open once without a scalar write");
+    const int reads = camera.reads;
+    check(render(menu, app) == selected && camera.reads == reads,
+          route, "hidden draw consumed the pending refresh during native ownership");
+    camera.handedOff = false;
+    check(render(menu, app) == selected && camera.reads > reads,
+          route, "native cancel did not refresh the retained row");
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.matches(route, 3) && camera.handedOff, route, "fresh confirm after native cancel was lost");
+
+    camera.value = 0;   // value now reported by the native editor
+    camera.handedOff = false;
+    const int beforeRefresh = camera.reads;
+    const auto refreshed = render(menu, app);
+    check((!assets || refreshed != selected) && camera.reads > beforeRefresh &&
+          camera.matches(route, 3), route, "returned row did not refresh the camera value");
+    app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
+    check(!std::strcmp(app.topTitle(), "SHOOTING"), route, "normal return-to-shooting did not close the menu");
+
+    menu = createMenuScreen();
+    app.pushScreen(menu);
+    if (!check(selectItem(app, camera, item), route, "failed to reopen the ordinary menu row")) return;
+    const auto beforeHostPicker = render(menu, app);
+    camera.result = SA_UNSUPPORTED;
+    tap(app, camera, ACT_CONFIRM);
+    check(camera.matches(route, 4) && !camera.handedOff && render(menu, app) != beforeHostPicker,
+          route, "unsupported host did not retain the local picker");
+    tap(app, camera, ACT_NAV_DOWN);
+    tap(app, camera, ACT_MENU);
+    check(render(menu, app) == beforeHostPicker && camera.matches(route, 4),
+          route, "host picker cancel did not restore the menu without a write");
+}
+
 bool showsEndCardSession(App &app, const std::vector<u8> &frame) {
     if (frame.empty()) return false;
     // Match the visible confirmation line independently of the cursor state.
@@ -242,10 +341,12 @@ void runFormatCardSession(CardSession state, const char *assets) {
 int main(int argc, char **argv) {
     const char *assets = argc > 1 ? argv[1] : nullptr;
     for (const Route &route : routes) run(route, assets);
+    runSoftSkin(assets, 0);   // Fine/JPEG policy supplied by the camera
+    runSoftSkin(assets, 1);   // RAW uses the same provider availability gates
     for (CardSession state : {CARD_UP, CARD_AWAY, CARD_LATCHED})
         runFormatCardSession(state, assets);
     if (!failures)
-        std::printf("PASS 12 menu routes and 3 S93 card-session cases (%s)\n",
+        std::printf("PASS 12 menu routes, S27 native entry and fallback, and 3 S93 card-session cases (%s)\n",
                     assets ? "with font atlases" : "fallback font");
     return failures ? 1 : 0;
 }
