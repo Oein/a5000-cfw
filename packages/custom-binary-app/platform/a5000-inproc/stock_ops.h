@@ -13,6 +13,7 @@ void opEnd(Engine *eng);
 
 // A stock view is up behind our picture: the funcMode gate must not hand the screen over (display_rigel.cpp).
 extern volatile int g_hostedView;
+extern volatile int g_powerOff;
 
 // Startup repair of the image database: engine_host asks, our screen answers (a5k_ui_media_repair_v1).
 int  takeOpRequest();

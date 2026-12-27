@@ -18,7 +18,7 @@ class App;
 class Screen;
 
 enum TextGroups    { TG_LOWER = 1, TG_UPPER = 2, TG_DIGIT = 4, TG_SYMBOL = 8, TG_ALL = 15 };
-enum TextValidator { TV_NONE = 0, TV_NAME, TV_SSID, TV_WIFI_PSK };
+enum TextValidator { TV_NONE = 0, TV_NAME, TV_SSID, TV_WIFI_PSK, TV_WEP_KEY, TV_IPV4 };
 enum TextBackend   { TB_AUTO = 0, TB_WHEEL_STRIP, TB_TOUCH_QWERTY };   // TOUCH = a6400 (stub: falls back)
 
 struct TextConstraints {
@@ -53,6 +53,7 @@ void editText(App &app, const TextField &f, const TextConstraints &c, TextEditDo
 
 // ---- validation (shared with the future touch backend) ----
 struct TextValidity { int level; char msg[72]; int strength; };   // level 0 ok, 1 warn, 2 invalid; strength 0..3 (secrets)
+bool validIpv4(const char *text);
 void textValidate(const TextConstraints &c, const char *text, TextValidity *out);
 
 // ---- TEXT catalog fields (data-driven; the menu looks items up by key+label) ----

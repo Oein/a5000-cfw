@@ -481,6 +481,11 @@ public:
             app.pushScreen(picker);
             return;
         }
+        if (Screen *wireless = createWirelessScreen(app, it.group)) {
+            synced_ = false;
+            app.pushScreen(wireless);
+            return;
+        }
         // Format ends the card session first when that session is up (startAction).
         if (it.type == MT_ACTION && !(it.group == 145 && app.model().state().cardSession == CARD_UP)) {
             if (Screen *operation = createOperationScreen(app, it.group)) {

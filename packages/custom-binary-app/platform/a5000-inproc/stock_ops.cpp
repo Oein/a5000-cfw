@@ -14,6 +14,7 @@ using uicore::OpStatus;
 using namespace uicore;
 
 volatile int g_hostedView = 0;
+volatile int g_powerOff = 0;                    // the camera powers off: stock closes its own views, nobody may wait
 
 namespace {
 enum { G_FORMAT = 145, G_REPAIR = 152, G_MEDIA = 153, G_VERSION = 154, G_MAC = 161, G_SSID = 165, G_NETWORK = 166 };
@@ -227,11 +228,11 @@ void opAnswer(Engine *eng, bool yes) {
 }
 
 void opEnd(Engine *eng) {
-    if (g_hostedView) {
+    if (g_hostedView && !g_powerOff) {
         int r = -1;
         const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
         // Give the stock view time to leave before the gate looks at the funcMode again.
-        for (int i = 0; i < 30 && eng->viewId(eng->topView()) != g_baseView; ++i) { usleep(100 * 1000); uicore::beat(); }
+        for (int i = 0; i < 30 && !g_powerOff && eng->viewId(eng->topView()) != g_baseView; ++i) { usleep(100 * 1000); uicore::beat(); }
         logf("op: hosted view close vt %d ret %d, funcMode %d", vt, r, eng->currentFuncEventMode());
         g_hostedView = 0;
     }

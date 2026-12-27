@@ -508,6 +508,7 @@ extern "C" __attribute__((visibility("default")))
 int a5k_ui_quiesce_v1(void) {
     // Called only after the launcher admits native terminal shutdown. The
     // launcher polls with a deadline while the UI thread drains its work.
+    a5kinproc::g_powerOff = 1;
     return (__sync_fetch_and_or(&workerState, SHUTDOWN_REQUESTED) & WORKER_EXITED) != 0;
 }
 

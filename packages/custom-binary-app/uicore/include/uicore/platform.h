@@ -97,6 +97,8 @@ struct OpStatus {
 };
 enum { OP_REPAIR_AUTO = 1000 };
 
+class Wireless;                     // uicore/wireless.h
+
 class CameraControl {
 public:
     virtual ~CameraControl() {}
@@ -169,6 +171,7 @@ public:
     virtual void opStatus(OpStatus *out) { *out = OpStatus(); }
     virtual void opAnswer(bool /*yes*/) {}
     virtual void opEnd() {}
+    virtual Wireless *wireless() { return 0; }              // access points, WPS, device name; 0 = not available
     virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself
 
     // Settings whose options carry values of their own (monitor level, style axes, white balance shift,
