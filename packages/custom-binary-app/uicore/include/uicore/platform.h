@@ -103,7 +103,7 @@ enum { OP_REPAIR_AUTO = 1000 };
 struct ClockStart { int year, month, day, hour, minute, offset; bool summer; };    // offset: minutes from GMT
 
 struct Notice {
-    enum { NONE, CAUTION, USB, WAIT, RECOVERY };
+    enum { NONE, CAUTION, USB, WAIT, RECOVERY, COMPUTER_APP };
     int kind;
     unsigned code, text[3];     // stock caution and its text ids (type 28: heading, function, value)
     int type, seconds;          // stock layout; time until it closes by itself, 0 = stays

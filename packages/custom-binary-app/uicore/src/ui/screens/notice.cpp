@@ -204,17 +204,22 @@ Action g_after = ACT_NONE;           // MENU or PLAY pressed on a message: done 
 class NoticeScreen : public Screen {
 public:
     NoticeScreen(const Notice &n, bool overShooting) : n_(n), overShooting_(overShooting), dirty_(true) {}
-    const char *title() const { return "NOTICE"; }
+    const char *title() const { return n_.kind == Notice::COMPUTER_APP ? "APP_NOTICE" : "NOTICE"; }
     bool wantsFrame() const { return dirty_; }
 
     void update(App &app) {
         Notice now;
+        if (n_.kind == Notice::COMPUTER_APP) return;         // ours alone: no stock view behind it
         if (!app.camera()->notice(&now)) { app.popScreen(); return; }
         if (now.kind != n_.kind || now.code != n_.code || now.arg != n_.arg || now.row != n_.row) { n_ = now; dirty_ = true; }
     }
     // The stock message behind this screen gets the keys. As on stock, MENU and PLAY also do their own work.
-    void onAction(Action a, int value, App &) {
-        if (value == 1 && overShooting_ && (a == ACT_MENU || a == ACT_PLAYBACK)) g_after = a;
+    void onAction(Action a, int value, App &app) {
+        if (n_.kind == Notice::COMPUTER_APP) {
+            if (value == 1 && a != ACT_SHUTTER_HALF) app.popScreen();
+            return;
+        }
+        if (value == 1 && n_.kind == Notice::CAUTION && overShooting_ && (a == ACT_MENU || a == ACT_PLAYBACK)) g_after = a;
     }
 
     void draw(Canvas &c, App &app) {
@@ -243,6 +248,10 @@ public:
             head = "USB";
             text = n_.arg == 2 ? "컴퓨터가 메모리 카드를 사용하고 있습니다" : n_.arg == 4 ? "컴퓨터에서 카메라를 조작하고 있습니다" : "컴퓨터에 연결되어 있습니다";
             more = "연결을 끝내려면 컴퓨터에서 장치를 꺼낸 뒤 케이블을 뽑아 주세요";
+        } else if (n_.kind == Notice::COMPUTER_APP) {
+            head = "안내";
+            text = "컴퓨터용 프로그램 PlayMemories Home을 받을 수 있습니다";
+            more = "www.sony.net/pm";
         } else {
             head = "안내";
             text = "잠시 기다려 주세요";
@@ -250,7 +259,7 @@ public:
         g.text(c, GF_UI_20, LX(80), 156, head, kAccent, false);
         g.text(c, fit(g, text), LX(80), 214, text, kWhite, false);
         if (more) g.text(c, fit(g, more) == GF_UI_19 ? GF_UI_19 : GF_UI_20, LX(80), 254, more, kDim, false);
-        if (n_.kind == Notice::CAUTION && !n_.seconds && n_.type != 9)
+        if ((n_.kind == Notice::CAUTION && !n_.seconds && n_.type != 9) || n_.kind == Notice::COMPUTER_APP)
             g.text(c, GF_UI_20, LX(80), 318, "버튼을 누르면 닫힙니다", kDim, false);
     }
 
@@ -287,6 +296,12 @@ private:
 };
 
 } // namespace
+
+Screen *createComputerAppNotice() {
+    Notice n;
+    n.kind = Notice::COMPUTER_APP;
+    return new NoticeScreen(n, false);
+}
 
 void noticeService(App &app) {
     Notice n;

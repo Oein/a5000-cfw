@@ -107,6 +107,7 @@ private:
 void clockStartService(App &app) {
     ClockStart v;
     if (!app.camera() || strcmp(app.topTitle(), "SHOOTING") || !app.camera()->clockStart(&v)) return;
+    app.pushScreen(createComputerAppNotice());          // stock shows it after the clock, set or not
     app.pushScreen(new ClockStartScreen(v));
 }
 

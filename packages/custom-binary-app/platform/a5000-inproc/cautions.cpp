@@ -11,7 +11,7 @@ using uicore::Notice;
 using uicore::logf;
 
 namespace {
-enum : unsigned long { OFF_IdGet = 0x37DCBC, OFF_GetResource = 0x34978C, OFF_HighlightPos = 0x1A5DD0 /* viewUnified2 */ };
+enum : unsigned long { OFF_IdGet = 0x37DCBC, OFF_GetResource = 0x34978C, OFF_HighlightManager = 0xEED98C };
 enum { NO_CAUTION = 0xFFFF, TRIGGER = 1, STAY = 2, EXCLUSION = 16 };
 
 // Fields of the stock ViewCaution (viewUnified2 sub_36A156 and the actions it calls).
@@ -45,13 +45,18 @@ bool g_hadPanel;
 Notice g_notice;
 
 // The shooting views, to go back to the one the camera was in.
-struct Shooting { const char *name; int id; };
-Shooting g_shooting[] = { { "view/STLREC", -1 }, { "view/PANORAMA_STL", -1 }, { "view/MOVIE_REC_PATCH", -1 } };
+struct Named { const char *name; int id; };
+Named g_shooting[] = { { "view/STLREC", -1 }, { "view/PANORAMA_STL", -1 }, { "view/MOVIE_REC_PATCH", -1 } };
 int g_lastShooting;
 long g_straySince, g_strayTry;  // 0 = no stray view
+long g_strayFirst;              // the first of a run of stray views
+int g_strayCount;
 bool g_strayGivenUp;
-enum { STRAY_NOTICE_MS = 700, STRAY_CLOSE_MS = 1200, STRAY_GIVE_UP_MS = 15000 };
+enum { STRAY_NOTICE_MS = 700, STRAY_CLOSE_MS = 1200, STRAY_GIVE_UP_MS = 15000, STRAY_RUN_MS = 60000, STRAY_RUN = 4 };
 
+// Views that work on the card: closing one could leave the work half done, so stock keeps the screen.
+Named g_keep[] = { { "view/RECOVERY", -1 }, { "view/REPAIR_BROWSER", -1 }, { "view/AUTOREPAIR", -1 },
+                      { "view/FORMAT", -1 }, { "view/SETTING_SAVE", -1 } };
 int g_clockView = -1;           // the stock clock wizard: our own setup screen takes its place
 
 int closeTop(void *p) {
@@ -72,6 +77,8 @@ int findIds(void *p) {
     for (int i = 0; i < VIEWS; ++i)
         g_views[i].id = ((Get)((eng->libObj() + OFF_IdGet) | 1))(g_views[i].name, 0);
     g_clockView = ((Get)((eng->libObj() + OFF_IdGet) | 1))("view/INITIAL_SETTING", 0);
+    for (unsigned i = 0; i < sizeof g_keep / sizeof g_keep[0]; ++i)
+        g_keep[i].id = ((Get)((eng->libObj() + OFF_IdGet) | 1))(g_keep[i].name, 0);
     for (unsigned i = 0; i < sizeof g_shooting / sizeof g_shooting[0]; ++i)
         g_shooting[i].id = ((Get)((eng->libObj() + OFF_IdGet) | 1))(g_shooting[i].name, 0);
     return 1;
@@ -79,12 +86,14 @@ int findIds(void *p) {
 
 int readRow(void *p) {
     Engine *eng = *(Engine **)p;
-    typedef void (*Get)(void *, unsigned *, unsigned *);
-    unsigned widget = 0, row = 0;
+    // The two rows are widgets of their own. HighlightManager: +24 = 32-byte records per layer (+8 = the
+    // selected widget), +28 = the layer in use. ViewBaseProduct::GetHighlightPos reads another layer here.
+    enum { ROW_OK = 0x7E23FEB, ROW_CANCEL = 0x7E33FEB, LAYERS = 64 };
     void *view = eng->topView();
-    if (!view || eng->viewId(view) != recoveryId()) return -1;
-    ((Get)((eng->vu() + OFF_HighlightPos) | 1))(view, &widget, &row);
-    return (int)row;
+    const int *hl = *(const int *const *)(eng->libObj() + OFF_HighlightManager);
+    if (!view || eng->viewId(view) != recoveryId() || !hl || !hl[6] || hl[7] < 0 || hl[7] >= LAYERS) return -1;
+    const int widget = ((const int *)hl[6])[8 * hl[7] + 2];
+    return widget == ROW_OK ? 0 : widget == ROW_CANCEL ? 1 : -1;
 }
 
 const Covered *coveredView(Engine *eng) {
@@ -173,6 +182,15 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
     }
     if (!g_eng || g_strayGivenUp || (funcMode != 21 && funcMode != 23) || !eng->viewIsNative()) return false;
     if (!g_straySince) {
+        const int id = eng->viewId(eng->topView());
+        bool keep = false;
+        for (unsigned i = 0; i < sizeof g_keep / sizeof g_keep[0]; ++i) keep = keep || (id > 0 && g_keep[i].id == id);
+        if (!g_strayFirst || now - g_strayFirst > STRAY_RUN_MS) { g_strayFirst = now; g_strayCount = 0; }
+        if (keep || ++g_strayCount > STRAY_RUN) {
+            logf("notice: view 0x%x (funcMode %d) left to stock (%s)", id, funcMode, keep ? "works on the card" : "comes back");
+            g_strayGivenUp = true;
+            return false;
+        }
         g_straySince = now;
         g_strayTry = now;
         logf("notice: unasked stock view 0x%x (funcMode %d) kept behind our picture", eng->viewId(eng->topView()), funcMode);
