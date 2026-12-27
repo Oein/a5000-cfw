@@ -35,7 +35,15 @@ void    operationService(App &app); // per-frame: opens the function the camera 
 void    noticeService(App &app);    // per-frame: shows and closes messages of the camera (src/ui/screens/notice.cpp)
 Screen *createComputerAppNotice(); // the last page of the stock clock wizard (src/ui/screens/notice.cpp)
 void    clockStartService(App &app); // opens the first clock setup when the camera waits for it (clock_start.cpp)
-Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)
+// Playback / gallery (src/ui/screens/playback.cpp). A task opens it for one job of the Playback menu.
+enum GalleryTask {
+    GALLERY_BROWSE = 0,
+    GALLERY_DELETE, GALLERY_PROTECT, GALLERY_PRINT,              // tick files, then apply
+    GALLERY_DELETE_SET, GALLERY_PROTECT_SET, GALLERY_UNPROTECT_SET, GALLERY_PRINT_CLEAR,   // a whole date or folder
+    GALLERY_PRINT_SETTING, GALLERY_ROTATE, GALLERY_ENLARGE, GALLERY_SLIDE
+};
+Screen *createPlaybackScreen(int task = GALLERY_BROWSE);
+Screen *createMovieScreen(App &app, int item);  // movie player over the video plane (movie_player.cpp), 0 = cannot open
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)
 void    nfcService(App &app);       // per-frame: a phone tap opens the one-touch screen from anywhere

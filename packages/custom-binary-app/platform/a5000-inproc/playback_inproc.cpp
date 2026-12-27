@@ -50,6 +50,7 @@
 #include "card_read.h"
 #include "gallery_index.h"
 #include "kept_buffers.h"
+#include "playback_ops.h"
 
 #include <dirent.h>
 #include <pthread.h>
@@ -163,6 +164,8 @@ struct Entry {
     char folder[12];
     int  folderNo, fileNo;
     bool movie, raw, dead;          // dead = deduped (ARW hidden behind a JPG)
+    bool print;                     // named in the DPOF print order
+    bool attr, prot;                // prot (the read-only attribute) has been read
     unsigned char stemLength;
     // lazily filled by info():
     bool   meta;
@@ -823,10 +826,10 @@ static bool decodeFilePreview(int fd, unsigned at, int size, int maxW, int maxH,
 }
 
 // ======================= the Media provider ==================================
-class InprocMedia : public Media {
+class InprocMedia : public Media, private a5kinproc::PbSource {
 public:
-    explicit InprocMedia(const char *root)
-        : previewActive_(false), previewStopping_(false), previewRunning_(false),
+    InprocMedia(const char *root, a5kinproc::Engine *eng)
+        : eng_(eng), turnedFrom_(0), only_(-1), previewActive_(false), previewStopping_(false), previewRunning_(false),
           previewReady_(false), previewCancel_(0), n_(0) {
         pthread_mutex_init(&previewMutex_, 0);
         pthread_cond_init(&previewChanged_, 0);
@@ -846,7 +849,8 @@ public:
     }
 
     // pictures taken in this session (stock capture) appear when the gallery opens again (boot/0029 s5)
-    void refresh() { cancelPreview(true); n_ = 0; scan(root_); }
+    void refresh() { cancelPreview(true); n_ = 0; only_ = -1; scan(root_); }
+    void show(int kind) { cancelPreview(true); n_ = 0; only_ = kind; scan(root_); }
 
     int  count() { return n_; }
 
@@ -867,7 +871,11 @@ public:
 
     bool describe(int i, MediaEntry *e) {
         if (i < 0 || i >= n_) return false;
-        const Entry &en = ent_[i];
+        Entry &en = ent_[i];
+        if (!en.attr) {
+            en.attr = true;
+            en.prot = isProtected(en);
+        }
         memset(e, 0, sizeof *e);
         strncpy(e->name, en.name, sizeof e->name - 1);
         strncpy(e->folder, en.folder, sizeof e->folder - 1);
@@ -875,7 +883,7 @@ public:
         e->w = en.w; e->h = en.h; e->size = en.size;
         e->year = en.year; e->mon = en.mon; e->day = en.day;
         e->hour = en.hour; e->min = en.min; e->sec = en.sec;
-        e->movie = en.movie; e->raw = en.raw; e->prot = false; e->panorama = en.panorama;
+        e->movie = en.movie; e->raw = en.raw; e->prot = en.prot; e->print = en.print; e->panorama = en.panorama;
         e->durationSec = 0;
         return true;
     }
@@ -1169,7 +1177,26 @@ private:
 public:
     void release(MediaImage *img) { if (img && img->px) { keptPut(img->px); img->px = 0; img->w = img->h = 0; } }
 
-    // remove() deliberately NOT overridden: READ-ONLY (brick-safe). The delete UI stays inert.
+    // Every change of the card is made by the camera's own file models (playback_ops.cpp).
+    bool canEdit() const { return true; }
+    bool editBegin(int edit, const int *items, int count) {
+        cancelPreview(true);
+        if (edit == EDIT_ROTATE) turnedFrom_ = orientation(items[0]);
+        return a5kinproc::editBegin(eng_, edit, items, count, this);
+    }
+    void editStatus(MediaJob *out) { a5kinproc::editStatus(eng_, out); }
+    void editEnd() { a5kinproc::editEnd(eng_); }
+    bool movieOpen(int i) {
+        a5kinproc::PbFile f;
+        cancelPreview(true);
+        return locate(i, &f) && a5kinproc::movieOpen(eng_, f);
+    }
+    void movieStatus(MovieStatus *out) { a5kinproc::movieStatus(eng_, out); }
+    void movieCommand(int command) { a5kinproc::movieCommand(eng_, command); }
+    void movieClose() { a5kinproc::movieClose(eng_); }
+    int  pref(int which) { return a5kinproc::playbackPref(eng_, which); }
+    void setPref(int which, int value) { a5kinproc::setPlaybackPref(eng_, which, value); }
+    void closed() { a5kinproc::playbackClosed(eng_); }
 
 private:
     struct PreviewRequest {
@@ -1185,9 +1212,77 @@ private:
     PreviewRequest previewRequest_;
     MediaImage previewImage_;
     bool prefetchReady_;
+    a5kinproc::Engine *eng_;
+    unsigned turnedFrom_;          // EXIF orientation before a rotation
+    int   only_;                   // MediaView to list, -1 = the camera's View Mode
     int   n_;
     char  root_[256];
     Entry ent_[kMaxEntries];
+
+    static int viewOf(const Entry &e) { return !e.movie ? VIEW_STILLS : hasExt(e.name, ".MP4") ? VIEW_MP4 : VIEW_AVCHD; }
+    // Stills and MP4 files are made read-only; an AVCHD clip is marked in its playlist.
+    static bool isProtected(const Entry &e) {
+        struct stat st;
+        if (viewOf(e) == VIEW_AVCHD) return a5kinproc::avchdProtected(e.path);
+        return stat(e.path, &st) == 0 && !(st.st_mode & 0222);
+    }
+    bool locate(int i, a5kinproc::PbFile *out) {
+        if (i < 0 || i >= n_) return false;
+        out->mode = viewOf(ent_[i]);
+        return stockPosition(i, out->mode, &out->group, &out->item);
+    }
+    static unsigned orientationOf(const char *path) {
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) return 0;
+        JpegMeta m;
+        ImageHeader head(fd);
+        streamJpeg(head, &m);
+        close(fd);
+        return m.orientation;
+    }
+    unsigned orientation(int i) const { return orientationOf(ent_[i].path); }
+    bool changed(int i, int edit) {
+        struct stat st;
+        const bool there = stat(ent_[i].path, &st) == 0;
+        if (edit == EDIT_DELETE) return !there;
+        if (!there) return false;
+        switch (edit) {
+            case EDIT_PROTECT:   return isProtected(ent_[i]);
+            case EDIT_UNPROTECT: return !isProtected(ent_[i]);
+            case EDIT_PRINT: case EDIT_UNPRINT:
+                readPrintOrder();
+                return ent_[i].print == (edit == EDIT_PRINT);
+            case EDIT_ROTATE:    return orientation(i) != turnedFrom_;
+        }
+        return true;
+    }
+
+    // MISC/AUTPRINT.MRK, the DPOF order the camera writes: <IMG SRC = "../DCIM/100MSDCF/DSC00001.JPG">
+    void readPrintOrder() {
+        char p[sizeof root_ + 24], line[256];
+        const char *sl = strrchr(root_, '/');
+        for (int i = 0; i < n_; ++i) ent_[i].print = false;
+        snprintf(p, sizeof p, "%.*s/MISC/AUTPRINT.MRK", sl ? (int)(sl - root_) : 0, root_);
+        FILE *f = fopen(p, "r");
+        if (!f) return;
+        while (fgets(line, sizeof line, f)) {
+            const char *dir = strstr(line, "DCIM/");
+            if (!strstr(line, "IMG SRC") || !dir) continue;
+            const char *name = strchr(dir += 5, '/');
+            const char *end = name ? strchr(++name, '"') : 0;
+            if (!end) continue;
+            const int dirLen = (int)(name - 1 - dir), nameLen = (int)(end - name);
+            for (int i = 0; i < n_; ++i) {
+                Entry &e = ent_[i];
+                if (e.movie || strncasecmp(e.name, name, nameLen) || e.name[nameLen] ||
+                    strncasecmp(e.folder, dir, dirLen) || e.folder[dirLen]) continue;
+                e.print = true;
+                break;
+            }
+            uicore::beat();
+        }
+        fclose(f);
+    }
 
     // ---- enumeration ------------------------------------------------------
     uint16_t order_[kMaxEntries];  // scratch indices for the 4000-entry cap
@@ -1262,6 +1357,14 @@ private:
         if (n_ < kMaxEntries) scanMovies(root);  // A movie-only card may have no DCIM directory.
         int discovered = n_;
         a5kinproc::orderGallery(ent_, n_, order_, mtimeOf, uicore::beat);
+        const int kind = only_ >= 0 ? only_ : pref(PREF_VIEW_MODE);
+        if (kind >= VIEW_STILLS && kind < VIEW_DATE) {
+            int kept = 0;
+            for (int i = 0; i < n_; ++i)
+                if (viewOf(ent_[i]) == kind) { if (kept != i) ent_[kept] = ent_[i]; ++kept; }
+            n_ = kept;
+        }
+        readPrintOrder();
         uicore::logf("media: DCIM '%s' -> %d item(s) (%d ARW hidden by JPG), oldest-first", root, n_, discovered - n_);
     }
 
@@ -1292,8 +1395,16 @@ private:
         e.meta = true;
         e.w = e.h = 0; e.size = 0;
         struct stat st;
-        if (stat(e.path, &st) == 0) e.size = (unsigned)st.st_size;
-        if (e.movie) return;
+        const bool there = stat(e.path, &st) == 0;
+        if (there) e.size = (unsigned)st.st_size;
+        if (e.movie) {                                   // the end of the recording; the card keeps local time
+            struct tm t;
+            if (there && gmtime_r(&st.st_mtime, &t)) {
+                e.year = t.tm_year + 1900; e.mon = t.tm_mon + 1; e.day = t.tm_mday;
+                e.hour = t.tm_hour; e.min = t.tm_min; e.sec = t.tm_sec;
+            }
+            return;
+        }
         int fd = open(e.path, O_RDONLY);
         if (fd < 0) return;
         ImageHeader head(fd);
@@ -1333,5 +1444,5 @@ static const char *resolveDcimRoot() {
 
 namespace a5kinproc {
 void setPlaybackStopPredicate(bool (*stopping)()) { playbackStopping = stopping; }
-uicore::Media *createInprocMedia() { return new InprocMedia(resolveDcimRoot()); }
+uicore::Media *createInprocMedia(Engine *eng) { return new InprocMedia(resolveDcimRoot(), eng); }
 }

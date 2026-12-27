@@ -21,6 +21,7 @@
 #include "uicore/menu_gen.h"
 #include "uicore/apply.h"
 #include "uicore/log.h"
+#include "playback_ops.h"
 #include "stock_ops.h"
 #include "cautions.h"
 #include "capture_hold.h"
@@ -1599,6 +1600,11 @@ public:
         if (item < 0 || item >= MENU_ITEMS) return -1;
         const MenuItem &mi = kMenuItems[item];
         if (mi.route == MR_PB) {
+            if (mi.group == 111) {                             // image index: Backup 1 = 30 images, else 12
+                unsigned char count = 0;
+                if (!eng_ || !eng_->storeByte(0x01070042, &count)) return -1;
+                for (int i = 0; i < mi.nOpts; ++i) if (mi.opts[i].eng == (count == 1 ? 18 : 19)) return i;
+            }
             if (mi.group != 110) return -1;
             // Stock playback initialization modes map to the S70 action codes.
             const int modeToCode[] = { 9, 10, 11, 8 };
@@ -1753,7 +1759,7 @@ public:
     bool notice(Notice *out) { return a5kinproc::coverNotice(out); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
-    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
+    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0) + a5kinproc::playbackRestores(); }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
     // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide

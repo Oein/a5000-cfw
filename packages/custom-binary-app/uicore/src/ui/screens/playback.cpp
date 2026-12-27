@@ -8,8 +8,11 @@
 //   - Input = abstract actions only: NAV_* / DIAL_MAIN_* move, CONFIRM opens / info, BACK or PLAYBACK or MENU
 //     leave (single -> grid -> exit), ZOOM_T opens the single view from the grid, DELETE.
 // Media comes through the Platform Media interface (list + scaled load -> RGBA); no decoding/file code here.
-//   - Movie and panorama OK, and DELETE without write access, open stock screens. The gallery stays open below
-//     them, loads nothing meanwhile, and shows the same file again when they close (docs/RE/playback/0003).
+//   - The Playback menu opens the gallery with a task: tick files for delete / protect / print, one date or folder
+//     at once, rotate, enlarge, slide show. The camera changes the files through Media::editBegin; no view of it
+//     is on the panel (docs/RE/playback/0014). Movies play in movie_player.cpp, panoramas scroll here.
+//   - A provider without canEdit() still hands movies, panoramas and delete to the camera's own screens. The
+//     gallery stays open below them and shows the same file again when they close (docs/RE/playback/0003).
 // Asynchronous providers share a single decoded still between fit, zoom and pan.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
 #include "uicore/screen.h"
@@ -18,6 +21,8 @@
 #include "uicore/gfx.h"
 #include "uicore/platform.h"
 #include "uicore/log.h"
+#include "uicore/menu_gen.h"
+#include "uicore/camera_model.h"
 #include "menu_actions.h"
 #include <stdio.h>
 #include <string.h>
@@ -38,15 +43,19 @@ const Color kBtn    = { 0x3a, 0x3d, 0x42, 255 };
 const int kBarOpacity = 120;
 
 enum {
-    COLS = 4, ROWS = 3, PER_PAGE = COLS * ROWS,
-    TOP_H = 34, FOOT_Y = PANEL_H - 32, CELL_W = PANEL_W / COLS, CELL_H = 136, GRID_Y = TOP_H,
-    CACHE = PER_PAGE, THUMB_W = 192, THUMB_H = 144,
+    TOP_H = 34, FOOT_Y = PANEL_H - 32, GRID_Y = TOP_H, MAX_CELL_W = PANEL_W / 4, MAX_CELL_H = 136,
+    CACHE = 12, THUMB_W = 192, THUMB_H = 144,
     CACHE_BYTES = 600 * 1024,  // eight 160x120 RGBA thumbnails or more smaller ones
     // Allow one above-normal result while retaining the usual eight
     // thumbnails within CACHE_BYTES after it is admitted.
     THUMB_LOADING_BYTES = CACHE_BYTES + (THUMB_W * THUMB_H - 160 * 120) * 4,
+    BOX_X = 90, BOX_W = 460,
     LOADS_PER_FRAME = 3, FLASH_MS = 1800
 };
+
+// Image Index: 12 or 30 pictures on a page.
+struct Grid { int cols, rows, w, h; };
+const Grid kGrid12 = { 4, 3, PANEL_W / 4, MAX_CELL_H }, kGrid30 = { 6, 5, PANEL_W / 6, 81 };
 
 // The panel plane holds 4 bits per colour. Spread the rounding error over a 4x4 pattern, so that smooth
 // areas of a photo do not show steps. The result is one of the 16 values that the plane can show.
@@ -260,7 +269,8 @@ void repeatRows(u8 *out, const u32 *line, int count) {
     }
 }
 
-void drawGridBackground(Canvas &c, int cells) {
+void drawGridBackground(Canvas &c, const Grid &grid, int cells) {
+    const int COLS = grid.cols, ROWS = grid.rows, CELL_W = grid.w, CELL_H = grid.h;
     const u32 black = rgbaOrder(0xff000000);
     const u32 empty = rgbaOrder(0xff1a1a1a);
     u32 blackLine[PANEL_W], cellLine[PANEL_W];
@@ -295,6 +305,7 @@ void frame(Canvas &c, int x, int y, int w, int h, int t, Color col) {
 // In-gallery zoom factors (relative to fit). Index 0 = fit (not zoomed); 1..ZMAX zoom in.
 // Our own zoom+pan so a still never kicks out to the stock Sony viewer.
 static const float kZoomFac[] = { 1.0f, 2.0f, 3.5f, 6.0f };
+const int kSlideSeconds[] = { 1, 3, 5, 10, 30 };
 
 void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie badge
     for (int y = -r; y <= r; y++) {
@@ -305,20 +316,34 @@ void playTriangle(Canvas &c, int cx, int cy, int r, Color col) {      // movie b
 
 class PlaybackScreen : public Screen {
 public:
-    PlaybackScreen() : grid_(true), sel_(0), infoOn_(false), modal_(false), modalDelete_(false),
+    explicit PlaybackScreen(int task) : grid_(true), sel_(0), infoOn_(false), headDirty_(false),
                        flashUntil_(0), tick_(0), mediaRef_(0), previewPending_(false),
                        gridCount_(-1), gridSelection_(-1), lastFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
                        drawnPi_(-1), drawnLevel_(0), drawnX_(0), drawnY_(0), drawnInfo_(false),
                        drawnSource_(Missing), drawnRaster_(), failedPi_(-1), triedThumb_(-1),
-                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false) {
+                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false),
+                       task_(task), layout_(kGrid12), started_(false), box_(BOX_NONE), boxDirty_(false), boxRow_(0),
+                       footDirty_(false), badgeAt_(-1), marks_(0), marksN_(0), marked_(0), scan_(0), jobs_(0), jobAt_(0), jobSplit_(0),
+                       jobItems_(0), jobDone_(0), jobFailed_(0), jobTask_(0), slide_(false), slideSec_(3), slideRepeat_(false),
+                       slideAt_(0), movie_(false), panoAt_(0), media_(0) {
+        memset(&job_, 0, sizeof job_);
         memset(&awayFile_, 0, sizeof awayFile_);
         memset(cache_, 0, sizeof cache_);
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
     }
-    ~PlaybackScreen() { if (mediaRef_) mediaRef_->cancelPreview(true); dropAll(); }
+    ~PlaybackScreen() {
+        if (box_ == BOX_WORK && media_) media_->editEnd();
+        if (mediaRef_) mediaRef_->cancelPreview(true);
+        dropAll();
+        free(marks_);
+        free(jobItems_);
+        if (media_) media_->closed();
+    }
 
-    bool wantsFrame() const { return previewPending_; }
+    bool wantsFrame() const {
+        return previewPending_ || box_ == BOX_WORK || box_ == BOX_SCAN || (box_ && boxDirty_) || zoomLvl_ == PANO || footDirty_;
+    }
     Context context() const { return CTX_PLAYBACK; }
     const char *title() const { return "playback"; }
 
@@ -330,9 +355,16 @@ public:
         int n = m && !cardUnavailable(app) ? m->count() : 0;
         if (n > 0 && sel_ >= n) sel_ = n - 1;
 
-        if (modal_) { modalAction(a, app, m, n); return; }
+        if (box_) { boxAction(a, app, m, n); return; }
         if (n == 0) { if (a == ACT_BACK || a == ACT_PLAYBACK || a == ACT_MENU) app.popScreen(); return; }
 
+        if (slide_) { slideAction(a, app, n); return; }
+        if (zoomLvl_ == PANO) {                                          // a scrolling panorama: any key ends it
+            zoomReset();
+            if (a == ACT_CONFIRM || a == ACT_BACK) return;
+        }
+        if (taskAction(a, app, m, n)) return;
+        const int COLS = layout_.cols;
         if (grid_) {
             switch (a) {
                 case ACT_NAV_LEFT:  case ACT_DIAL_MAIN_CCW: moveSel(-1, n); break;
@@ -365,9 +397,10 @@ public:
                 case ACT_NAV_UP: case ACT_ZOOM_W: case ACT_BACK: grid_ = true; infoOn_ = false; break;
                 case ACT_CONFIRM: {
                     MediaEntry e;
-                    if (m && m->info(pidx(n), &e) && (e.movie || e.panorama))
-                        toStock(app, m, n, 0, 0, stockView(m, n));   // movie / panorama still open the stock player
-                    else infoOn_ = !infoOn_;
+                    if (!m || !m->info(pidx(n), &e) || !(e.movie || e.panorama)) infoOn_ = !infoOn_;
+                    else if (!m->canEdit()) toStock(app, m, n, 0, 0, stockView(m, n));
+                    else if (e.movie) playMovie(app, m, n);
+                    else startPanorama(app);
                     break;
                 }
                 case ACT_ZOOM_T: {                                   // stills: our own zoom, never the stock viewer
@@ -398,22 +431,31 @@ public:
             if (cardGone) {
                 m->cancelPreview(true);
                 dropAll();
-                infoOn_ = modal_ = false;
+                infoOn_ = slide_ = false;
+                if (box_ != BOX_WORK) box_ = BOX_NONE;
                 grid_ = true;
             } else m->refresh();
         }
         int n = m && !cardGone ? m->count() : 0;
         if (n > 0 && sel_ >= n) sel_ = n - 1;
         tick_++;
-        const bool flashing = flash_[0] && app.nowMs() < flashUntil_;
+        if (flash_[0] && app.nowMs() >= flashUntil_) { flash_[0] = 0; footDirty_ = true; }
         const bool consecutive = app.frame() == lastFrame_ || app.frame() == lastFrame_ + 1;
         lastFrame_ = app.frame();
-        const bool redrawGrid = gridCount_ != n || gridSelection_ / PER_PAGE != page() ||
-                                !consecutive || modal_ || flashing;
+        if (box_) {                                                      // over the last picture, which stays
+            if (!consecutive) c.clear(kBlack);
+            if (!consecutive || boxDirty_) drawBox(c, g, m, n);
+            boxDirty_ = false;
+            gridCount_ = drawnPi_ = -1;
+            return;
+        }
+        const int PER_PAGE = layout_.cols * layout_.rows;
+        const bool redrawGrid = gridCount_ != n || gridSelection_ / PER_PAGE != page() || !consecutive;
         if (!n) {
             if (gridCount_ || !consecutive) {
                 c.clear(kBlack);
                 message(c, g, "사진이 없습니다");
+                if (flash_[0]) drawFoot(c, g, flash_, kFrame);
                 gridCount_ = 0;
             }
             return;
@@ -427,14 +469,14 @@ public:
             const int remaining = n - page() * PER_PAGE;
             const int cells = remaining < PER_PAGE ? remaining : PER_PAGE;
             if (redrawGrid) {
-                drawGridBackground(c, cells);
+                drawGridBackground(c, layout_, cells);
                 gridThumbs_ = 0;
             }
             int loads = LOADS_PER_FRAME;
             drawGrid(c, g, m, n, &loads, redrawGrid);
             if (!previewPending_) {
                 previewPending_ = gridThumbs_ != ((1u << cells) - 1);
-                if (!previewPending_ && !modal_ && m->canPrefetch()) {
+                if (!previewPending_ && m->canPrefetch()) {
                     // Exactly one source. Selection changes supersede this job, and
                     // opening the selected still consumes the very same request.
                     MediaEntry e;
@@ -454,27 +496,60 @@ public:
                     }
                 }
             }
-            if (redrawGrid || gridSelection_ != sel_) {
+            if (redrawGrid || gridSelection_ != sel_ || headDirty_) {
                 if (!redrawGrid) c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
-                drawBarText(c, g, m, n, true, redrawGrid);
+                drawBarText(c, g, m, n, true, false);
             }
-            gridCount_ = modal_ || flashing ? -1 : n;
+            if (redrawGrid || footDirty_) {
+                if (!redrawGrid) c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, kBlack);
+                drawBarText(c, g, m, n, false, true);
+            }
+            footDirty_ = headDirty_ = false;
+            gridCount_ = n;
             gridSelection_ = sel_;
         } else {
             gridCount_ = -1;
-            if (!consecutive || modal_ || flashing) drawnPi_ = -1;
+            if (!consecutive || footDirty_ || headDirty_) drawnPi_ = -1;
+            footDirty_ = headDirty_ = false;
             if (!drawSingle(c, g, m, n)) return;
             if (infoOn_) drawInfo(c, g, m, n);
-            if (modal_ || flashing) drawnPi_ = -1;
         }
-        if (modal_) drawModal(c, g, m, n);
-        if (flashing) drawFlash(c, g);
+    }
+
+    // -------------------------------------------------------------- work that runs between frames
+    void update(App &app) {
+        Media *m = app.media();
+        media_ = m;
+        if (!m || cardUnavailable(app)) {
+            // The card left during a job: the camera's view must still be closed.
+            if (box_ == BOX_WORK && m) { m->editEnd(); box_ = BOX_NONE; }
+            return;
+        }
+        if (!started_) start(app, m);
+        const int n = m->count();
+        if (movie_) {                                                     // the player closed (this screen is on top again)
+            movie_ = false;
+            if (slide_) slideNext(app, m, n);
+        }
+        if (box_ == BOX_SCAN) scanSet(app, m, n);
+        else if (box_ == BOX_WORK) runJob(app, m);
+        else if (zoomLvl_ == PANO) {
+            const float t = (app.nowMs() - panoAt_) / 8000.0f;
+            if (t >= 1.15f) zoomReset();
+            else zcx_ = t < 0 ? 0 : t > 1 ? 1 : t;
+        } else if (slide_ && n > 0) {
+            MediaEntry e;
+            if (m->describe(pidx(n), &e) && e.movie) playMovie(app, m, n);
+            else if (previewPending_ || drawnPi_ != pidx(n)) slideAt_ = app.nowMs() + slideSec_ * 1000L;
+            else if (app.nowMs() >= slideAt_) slideNext(app, m, n);
+        }
     }
 
 private:
     bool grid_;
     int  sel_;                     // 0 = newest
-    bool infoOn_, modal_, modalDelete_;
+    bool infoOn_;
+    bool headDirty_;
     long flashUntil_;
     char flash_[48];
 
@@ -487,7 +562,7 @@ private:
     unsigned lastFrame_, gridThumbs_;
     bool cardWasUnavailable_;
     // Only the inner pixel of the focus frame covers the underlying thumbnail.
-    u32 rim_[2 * (CELL_W + CELL_H)];
+    u32 rim_[2 * (MAX_CELL_W + MAX_CELL_H)];
     int drawnPi_, drawnLevel_;
     float drawnX_, drawnY_;
     bool drawnInfo_;
@@ -497,15 +572,39 @@ private:
     int failedPi_, triedThumb_;
 
     // ---- in-gallery zoom (own zoom+pan; a still never falls through to the stock viewer) ----
-    enum { ZMAX = 3, PREVIEW_W = 800, PREVIEW_H = 480 };
+    enum { ZMAX = 3, PANO = 4, PREVIEW_W = 800, PREVIEW_H = 480 };
     MediaImage zoomImg_;          // shared source for fit and zoom within the preview buffer budget
-    int   zoomLvl_;               // 0 = fit (not zoomed); 1..ZMAX = zoomed
+    int   zoomLvl_;               // 0 = fit (not zoomed); 1..ZMAX = zoomed; PANO = scrolling
     int   zoomPi_;                // provider index zoomImg_ belongs to (-1 = none)
     float zcx_, zcy_;             // zoom view centre, fraction 0..1 of the source
 
     // ---- hand-off to a stock screen: this screen stays open below it ----
     bool       away_;             // a stock screen was opened and its return has not been handled yet
     MediaEntry awayFile_;         // the file that was selected then
+
+    // ---- tasks ----
+    int  task_;                   // GalleryTask
+    Grid layout_;
+    bool started_;
+    int  box_;                    // Box over the picture, 0 = none
+    bool boxDirty_;
+    int  boxRow_;                 // focused row or button
+    bool footDirty_;
+    int  badgeAt_;                // screen index of a tick to paint again
+    u8  *marks_;                  // one byte per provider index
+    int  marksN_, marked_, scan_;
+    char set_[32];                // the date or folder of a whole-set task
+    int  jobs_, jobAt_, jobSplit_;   // files to change; next entry of jobsOf(); files of its first entry
+    int *jobItems_;
+    int  jobDone_, jobFailed_, jobTask_;
+    MediaJob job_;
+    bool slide_;
+    int  slideSec_;
+    bool slideRepeat_;
+    long slideAt_;
+    bool movie_;                  // the movie player is above this screen
+    long panoAt_;
+    Media *media_;
 
     // True while the stock screen is open. On the first call after it closed, the card is read again,
     // because the stock can have deleted files, and the same file is selected. If that file is gone, the
@@ -535,11 +634,11 @@ private:
     }
 
     int pidx(int n) const { return n - 1 - sel_; }                       // screen index -> provider index
-    int page() const { return sel_ / PER_PAGE; }
+    int page() const { return sel_ / (layout_.cols * layout_.rows); }
 
     void moveSel(int d, int n) { int v = sel_ + d; if (v < 0) v = 0; if (v >= n) v = n - 1; sel_ = v; }
     void wrapSel(int d, int n) { sel_ = ((sel_ + d) % n + n) % n; }
-    void flash(App &app, const char *s) { strncpy(flash_, s, sizeof flash_ - 1); flash_[sizeof flash_ - 1] = 0; flashUntil_ = app.nowMs() + FLASH_MS; }
+    void flash(App &app, const char *s) { strncpy(flash_, s, sizeof flash_ - 1); flash_[sizeof flash_ - 1] = 0; flashUntil_ = app.nowMs() + FLASH_MS; footDirty_ = true; if (gridCount_ == 0) gridCount_ = -1; }
 
     // ---- zoom controls (single still view) ----
     void clampPan() {
@@ -594,26 +693,349 @@ private:
     }
 
     void askDelete(App &app, Media *m, int n) {
-        if (!app.opt().allowWrite) { toStock(app, m, n, 109, 0, stockView(m, n)); return; }   // stock multi-select
-        modal_ = true; modalDelete_ = false;                              // default focus = cancel (safe)
+        if (!m->canEdit()) { toStock(app, m, n, 109, 0, stockView(m, n)); return; }
+        MediaEntry e;
+        if (m->describe(pidx(n), &e) && e.prot) { flash(app, "보호된 이미지는 삭제할 수 없습니다"); return; }
+        clearMarks();
+        if (!mark(m, pidx(n))) return;
+        askConfirm(app, GALLERY_DELETE);
     }
 
-    void modalAction(Action a, App &app, Media *m, int n) {
-        switch (a) {
-            case ACT_NAV_LEFT: case ACT_NAV_RIGHT: case ACT_NAV_UP: case ACT_NAV_DOWN:
-            case ACT_DIAL_MAIN_CW: case ACT_DIAL_MAIN_CCW: modalDelete_ = !modalDelete_; break;
-            case ACT_BACK: case ACT_MENU: modal_ = false; break;
-            case ACT_CONFIRM:
-                modal_ = false;
-                if (modalDelete_ && m && m->remove(pidx(n))) {
-                    dropAll();                                            // provider indices shifted
-                    if (m->count() == 0) grid_ = true;
-                    else if (sel_ >= m->count()) sel_ = m->count() - 1;
-                    flash(app, "삭제했습니다");
-                } else if (modalDelete_) flash(app, "삭제 실패");
-                break;
-            default: break;
+    // ---- tasks of the Playback menu ----
+    bool ticking() const { return task_ == GALLERY_DELETE || task_ == GALLERY_PROTECT || task_ == GALLERY_PRINT; }
+    bool wholeSet() const { return task_ == GALLERY_DELETE_SET || task_ == GALLERY_PROTECT_SET || task_ == GALLERY_UNPROTECT_SET; }
+    bool byFolder() const {                                               // AVCHD has no folders to choose from
+        const int view = media_ ? media_->pref(PREF_VIEW_MODE) : -1;
+        return view == VIEW_STILLS || view == VIEW_MP4;
+    }
+    const char *taskTitle() const {
+        switch (task_) {
+            case GALLERY_DELETE: return "삭제";
+            case GALLERY_PROTECT: return "보호";
+            case GALLERY_PRINT: return "인쇄 지정";
+            case GALLERY_DELETE_SET: return "전체 삭제";
+            case GALLERY_PROTECT_SET: return "전체 보호";
+            case GALLERY_UNPROTECT_SET: return "전체 보호 취소";
+            case GALLERY_ROTATE: return "회전";
         }
+        return 0;
+    }
+    const char *taskHint() const {
+        if (ticking()) return "OK 선택   T 크게   MENU 실행   재생 취소";
+        if (wholeSet()) return byFolder() ? "대상 폴더의 이미지에서 OK   재생 취소" : "대상 날짜의 이미지에서 OK   재생 취소";
+        if (task_ == GALLERY_ROTATE) return "OK 회전   좌우 이동   재생 나가기";
+        return 0;
+    }
+
+    // First frame with a card: the page size, and the state the task begins in.
+    void start(App &app, Media *m) {
+        started_ = true;
+        if (m->pref(PREF_INDEX_COUNT) == 30) layout_ = kGrid30;
+        const int view = m->pref(PREF_VIEW_MODE);
+        const bool stills = task_ == GALLERY_PRINT || task_ == GALLERY_PRINT_CLEAR || task_ == GALLERY_PRINT_SETTING || task_ == GALLERY_ROTATE || task_ == GALLERY_ENLARGE;
+        if (stills && view != VIEW_STILLS) m->show(VIEW_STILLS);
+        const int n = m->count();
+        if (n == 0) { if (task_ != GALLERY_PRINT_SETTING) return; }
+        switch (task_) {
+            case GALLERY_ROTATE: grid_ = false; break;
+            case GALLERY_ENLARGE: grid_ = false; zoomStep(+1); task_ = GALLERY_BROWSE; break;
+            case GALLERY_SLIDE: {
+                const int sec = m->pref(PREF_SLIDE_SECONDS);
+                for (int i = 0; i < 5; ++i) if (kSlideSeconds[i] == sec) slideSec_ = sec;
+                slideRepeat_ = m->pref(PREF_SLIDE_REPEAT) == 1;
+                boxRow_ = 2;
+                openBox(BOX_SLIDE);
+                break;
+            }
+            case GALLERY_PRINT_SETTING: boxRow_ = m->pref(PREF_PRINT_DATE) == 1 ? 0 : 1; openBox(BOX_PRINT_DATE); break;
+            case GALLERY_PRINT_CLEAR: beginScan(); break;
+        }
+        (void)app;
+    }
+
+    // Keys that mean something else in a task. true = used.
+    bool taskAction(Action a, App &app, Media *m, int n) {
+        MediaEntry e;
+        if (zoomLvl_ > 0) return false;
+        if (ticking()) {
+            if (a == ACT_CONFIRM) {
+                if (!m->describe(pidx(n), &e)) return true;
+                if (task_ == GALLERY_DELETE && e.prot) flash(app, "보호된 이미지는 삭제할 수 없습니다");
+                else if (task_ == GALLERY_PRINT && (e.movie || e.raw)) flash(app, "이 파일은 인쇄 지정할 수 없습니다");
+                else { mark(m, pidx(n)); badgeAt_ = sel_; headDirty_ = true; }
+                return true;
+            }
+            if (a == ACT_MENU) {
+                if (!marked_) flash(app, "OK로 이미지를 선택하세요");
+                else askConfirm(app, task_);
+                return true;
+            }
+            if (a == ACT_DELETE) return true;
+        } else if (wholeSet() && a == ACT_CONFIRM) {
+            beginScan();
+            return true;
+        } else if (task_ == GALLERY_ROTATE && a == ACT_CONFIRM) {
+            if (!m->describe(pidx(n), &e)) return true;
+            if (e.movie || e.raw || e.prot) flash(app, e.prot ? "보호된 이미지는 회전할 수 없습니다" : "이 파일은 회전할 수 없습니다");
+            else {
+                clearMarks();
+                mark(m, pidx(n));
+                startJobs(app, m, GALLERY_ROTATE);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // ---- ticks. A mark means "change this file": the tick shows its state after the change. ----
+    void clearMarks() { free(marks_); marks_ = 0; marksN_ = marked_ = 0; }
+    bool mark(Media *m, int pi) {
+        const int n = m->count();
+        if (marks_ && marksN_ != n) clearMarks();
+        if (!marks_) { marks_ = (u8 *)calloc(n, 1); marksN_ = marks_ ? n : 0; }
+        if (pi < 0 || pi >= marksN_) return false;
+        marks_[pi] ^= 1;
+        marked_ += marks_[pi] ? 1 : -1;
+        return true;
+    }
+    bool ticked(Media *m, int pi) const {
+        MediaEntry e;
+        const bool changed = pi < marksN_ && marks_[pi];
+        if (task_ == GALLERY_DELETE || !m->describe(pi, &e)) return changed;
+        return changed != (task_ == GALLERY_PRINT ? e.print : e.prot);
+    }
+    void tick(Canvas &c, const Gfx &g, Media *m, int n, int si) {
+        if (!ticking()) return;
+        const int x = (si % layout_.cols) * layout_.w + 8;
+        const int y = GRID_Y + si % (layout_.cols * layout_.rows) / layout_.cols * layout_.h + 8;
+        const bool on = ticked(m, n - 1 - si);
+        c.fillRect(x, y, 22, 26, on ? sonyOrange() : kCard);
+        c.rectOutline(x, y, 22, 26, kWhite);
+        if (on) for (int i = 0; i < 13; ++i) c.fillRect(x + 4 + i, y + (i < 5 ? 12 + i : 20 - i), 2, 4, kWhite);
+        (void)g;
+    }
+
+    // ---- one date or one folder ----
+    void beginScan() { clearMarks(); scan_ = 0; openBox(BOX_SCAN); }
+    void scanSet(App &app, Media *m, int n) {
+        MediaEntry want, e;
+        const int task = task_;
+        const bool folder = byFolder();
+        if (task != GALLERY_PRINT_CLEAR && !m->info(pidx(n), &want)) { closeBox(); return; }
+        for (const long until = app.nowMs() + 60; scan_ < n && app.nowMs() < until; ++scan_) {
+            if (task == GALLERY_PRINT_CLEAR) { if (m->describe(scan_, &e) && e.print) mark(m, scan_); continue; }
+            if (!(folder ? m->describe(scan_, &e) : m->info(scan_, &e))) continue;
+            const bool in = folder ? !strcmp(e.folder, want.folder) && e.movie == want.movie
+                                   : e.year == want.year && e.mon == want.mon && e.day == want.day;
+            if (in && e.prot == (task == GALLERY_UNPROTECT_SET)) mark(m, scan_);
+            beat();
+        }
+        if (scan_ < n) return;
+        if (marked_) {
+            if (folder) snprintf(set_, sizeof set_, "폴더 %s", want.folder);
+            else snprintf(set_, sizeof set_, "%04d-%02d-%02d", want.year, want.mon, want.day);
+            if (task == GALLERY_PRINT_CLEAR) set_[0] = 0;
+            askConfirm(app, task);
+        } else {
+            closeBox();
+            flash(app, task == GALLERY_PRINT_CLEAR ? "인쇄 지정된 이미지가 없습니다" : "해당하는 이미지가 없습니다");
+            if (task == GALLERY_PRINT_CLEAR) task_ = GALLERY_BROWSE;
+        }
+    }
+
+    // ---- boxes ----
+    enum Box { BOX_NONE, BOX_CONFIRM, BOX_SCAN, BOX_WORK, BOX_SLIDE, BOX_PRINT_DATE };
+    void openBox(int box) { box_ = box; boxDirty_ = true; infoOn_ = false; }
+    void closeBox() { box_ = BOX_NONE; gridCount_ = drawnPi_ = -1; }
+
+    void askConfirm(App &app, int task) {
+        jobTask_ = task;
+        const bool removes = task == GALLERY_DELETE || task == GALLERY_DELETE_SET;
+        const int item = removes ? menuItemIndex("delete-confirm") : -1;   // which button has the focus first
+        boxRow_ = !removes || (item >= 0 && app.model().readOption(item) == 0) ? 0 : 1;
+        openBox(BOX_CONFIRM);
+    }
+
+    void boxAction(Action a, App &app, Media *m, int n) {
+        const bool back = a == ACT_BACK || a == ACT_MENU || a == ACT_PLAYBACK;
+        const bool next = a == ACT_NAV_DOWN || a == ACT_DIAL_MAIN_CW, prev = a == ACT_NAV_UP || a == ACT_DIAL_MAIN_CCW;
+        const bool side = a == ACT_NAV_LEFT || a == ACT_NAV_RIGHT;
+        boxDirty_ = true;
+        switch (box_) {
+            case BOX_CONFIRM:
+                if (next || prev || side) boxRow_ ^= 1;
+                else if (a == ACT_CONFIRM && boxRow_ == 0) startJobs(app, m, jobTask_);
+                else if (a == ACT_CONFIRM || back) {
+                    closeBox();
+                    if (!ticking()) clearMarks();
+                    if (task_ == GALLERY_PRINT_CLEAR) task_ = GALLERY_BROWSE;
+                }
+                break;
+            case BOX_SCAN:
+                if (back) { closeBox(); clearMarks(); if (task_ == GALLERY_PRINT_CLEAR) task_ = GALLERY_BROWSE; }
+                break;
+            case BOX_PRINT_DATE:
+                if (next || prev) boxRow_ ^= 1;
+                else if (a == ACT_CONFIRM) {
+                    m->setPref(PREF_PRINT_DATE, boxRow_ == 0);
+                    // An existing order takes the new setting when it is written again.
+                    MediaEntry e;
+                    int i = 0;
+                    while (i < n && !(m->describe(i, &e) && e.print)) ++i;
+                    if (i == n) { app.popScreen(); break; }
+                    clearMarks();
+                    mark(m, i);
+                    startJobs(app, m, GALLERY_PRINT_SETTING);
+                }
+                else if (back) app.popScreen();
+                break;
+            case BOX_SLIDE:
+                if (next) boxRow_ = (boxRow_ + 1) % 3;
+                else if (prev) boxRow_ = (boxRow_ + 2) % 3;
+                else if (back) app.popScreen();
+                else if (boxRow_ == 0 && (side || a == ACT_CONFIRM)) {
+                    int i = 0;
+                    while (i < 4 && kSlideSeconds[i] != slideSec_) ++i;
+                    slideSec_ = kSlideSeconds[(i + (a == ACT_NAV_LEFT ? 4 : 1)) % 5];
+                } else if (boxRow_ == 1 && (side || a == ACT_CONFIRM)) slideRepeat_ = !slideRepeat_;
+                else if (a == ACT_CONFIRM) {
+                    m->setPref(PREF_SLIDE_SECONDS, slideSec_);
+                    m->setPref(PREF_SLIDE_REPEAT, slideRepeat_);
+                    closeBox();
+                    grid_ = false;
+                    sel_ = n > 0 ? n - 1 : 0;                              // oldest first
+                    slide_ = n > 0;
+                    slideAt_ = app.nowMs() + slideSec_ * 1000L;
+                }
+                break;
+        }
+    }
+
+    // ---- slide show ----
+    void slideNext(App &app, Media *m, int n) {
+        if (sel_ > 0) --sel_;
+        else if (slideRepeat_) sel_ = n - 1;
+        else { stopSlide(); flash(app, "슬라이드 쇼가 끝났습니다"); return; }
+        slideAt_ = app.nowMs() + slideSec_ * 1000L;
+        (void)m;
+    }
+    void stopSlide() { slide_ = false; task_ = GALLERY_BROWSE; drawnPi_ = -1; }
+    void slideAction(Action a, App &app, int n) {
+        if (a == ACT_NAV_LEFT || a == ACT_NAV_RIGHT) {
+            sel_ = ((sel_ + (a == ACT_NAV_LEFT ? 1 : -1)) % n + n) % n;
+            slideAt_ = app.nowMs() + slideSec_ * 1000L;
+        } else if (a == ACT_CONFIRM || a == ACT_BACK) stopSlide();
+        else if (a == ACT_MENU || a == ACT_PLAYBACK) app.popScreen();
+    }
+
+    // ---- movie and panorama ----
+    void playMovie(App &app, Media *m, int n) {
+        m->cancelPreview(true);
+        dropAll();                                                         // the player gets the memory of the images
+        Screen *player = createMovieScreen(app, pidx(n));
+        if (!player) { slide_ = false; flash(app, "동영상을 재생할 수 없습니다"); return; }
+        movie_ = true;
+        infoOn_ = false;
+        app.pushScreen(player);
+    }
+    void startPanorama(App &app) {
+        if (!zoomImg_.px || previewPending_) return;
+        infoOn_ = false;
+        zoomLvl_ = PANO;
+        zcx_ = 0;
+        panoAt_ = app.nowMs() + 500;
+    }
+
+    // ---- file changes ----
+    // Protect and print ticks can go both ways, so one apply is up to two jobs of the camera.
+    static int jobsOf(int task, int out[2]) {
+        out[1] = 0;
+        switch (task) {
+            case GALLERY_DELETE: case GALLERY_DELETE_SET: out[0] = EDIT_DELETE; break;
+            case GALLERY_PROTECT: out[0] = EDIT_PROTECT; out[1] = EDIT_UNPROTECT; break;
+            case GALLERY_PROTECT_SET: out[0] = EDIT_PROTECT; break;
+            case GALLERY_UNPROTECT_SET: out[0] = EDIT_UNPROTECT; break;
+            case GALLERY_PRINT: out[0] = EDIT_PRINT; out[1] = EDIT_UNPRINT; break;
+            case GALLERY_PRINT_CLEAR: out[0] = EDIT_UNPRINT; break;
+            case GALLERY_PRINT_SETTING: out[0] = EDIT_PRINT; break;
+            case GALLERY_ROTATE: out[0] = EDIT_ROTATE; break;
+            default: return 0;
+        }
+        return out[1] ? 2 : 1;
+    }
+    void startJobs(App &app, Media *m, int task) {
+        jobTask_ = task;
+        jobs_ = marked_;
+        jobAt_ = jobDone_ = jobFailed_ = 0;
+        m->describe(pidx(m->count()), &awayFile_);                         // selected again afterwards
+        m->cancelPreview(true);
+        dropAll();
+        free(jobItems_);
+        jobItems_ = (int *)malloc((marked_ > 0 ? marked_ : 1) * sizeof *jobItems_);
+        openBox(BOX_WORK);
+        // The first job takes the files without the property, the second those that have it. Sorted now: the
+        // state read later already shows the first job.
+        int edits[2];
+        const bool two = jobsOf(task, edits) == 2;
+        jobSplit_ = 0;
+        for (int pass = 0, k = 0; pass < 2 && jobItems_; ++pass)
+            for (int i = 0; i < marksN_; ++i) {
+                MediaEntry e;
+                if (!marks_[i]) continue;
+                const bool has = two && m->describe(i, &e) && (task == GALLERY_PRINT ? e.print : e.prot);
+                if (has != (pass == 1)) continue;
+                jobItems_[k++] = i;
+                if (!has) jobSplit_ = k;
+            }
+        if (!jobItems_ || !nextJob(m)) finishJobs(app, m);
+    }
+    bool nextJob(Media *m) {
+        int edits[2];
+        const int n = jobsOf(jobTask_, edits);
+        while (jobAt_ < n) {
+            const int at = jobAt_++;
+            const int *items = jobItems_ + (at ? jobSplit_ : 0), count = at ? jobs_ - jobSplit_ : jobSplit_;
+            if (!count) continue;
+            if (m->editBegin(edits[at], items, count)) return true;
+            jobFailed_ += count;
+        }
+        return false;
+    }
+    void runJob(App &app, Media *m) {
+        MediaJob now;
+        m->editStatus(&now);
+        if (now.done != job_.done || now.total != job_.total) boxDirty_ = true;
+        job_ = now;
+        if (now.state == MediaJob::RUN) return;
+        jobDone_ += now.total;
+        jobFailed_ += now.failed;
+        m->editEnd();
+        if (!nextJob(m)) finishJobs(app, m);
+    }
+    void finishJobs(App &app, Media *m) {
+        const int task = jobTask_, good = jobs_ - jobFailed_;
+        free(jobItems_);
+        jobItems_ = 0;
+        memset(&job_, 0, sizeof job_);
+        clearMarks();
+        const bool stills = task == GALLERY_ROTATE || task == GALLERY_PRINT || task == GALLERY_PRINT_CLEAR || task == GALLERY_PRINT_SETTING;
+        if (stills) m->show(VIEW_STILLS);
+        else m->refresh();
+        const int n = m->count(), i = m->find(awayFile_);
+        if (i >= 0) sel_ = n - 1 - i;
+        else if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
+        if (n == 0) grid_ = true;
+        closeBox();
+        const char *what = task == GALLERY_DELETE || task == GALLERY_DELETE_SET ? "삭제했습니다"
+                         : task == GALLERY_UNPROTECT_SET ? "보호를 취소했습니다"
+                         : task == GALLERY_PROTECT || task == GALLERY_PROTECT_SET ? "보호 설정을 바꿨습니다"
+                         : task == GALLERY_ROTATE ? 0 : "인쇄 지정을 바꿨습니다";
+        char msg[sizeof flash_];
+        if (jobFailed_) snprintf(msg, sizeof msg, "%d개 중 %d개를 처리하지 못했습니다", jobs_, jobFailed_);
+        else if (what) snprintf(msg, sizeof msg, "%d개 %s", good, what);
+        if (jobFailed_ || what) flash(app, msg);
+        logf("gallery: task %d finished, %d of %d, %d item(s) now", task, good, jobs_, n);
+        if (task_ != GALLERY_ROTATE) task_ = GALLERY_BROWSE;
     }
 
     // ---- caches ----
@@ -697,6 +1119,7 @@ private:
     }
 
     void rim(Canvas &c, int x, int y, bool save) {
+        const int CELL_W = layout_.w, CELL_H = layout_.h;
         const int w = CELL_W - 4, h = CELL_H - 4;
         u8 *p = c.pixels() + (y * PANEL_W + x) * 4;
         for (int i = 0; i < 2; ++i) {
@@ -719,6 +1142,7 @@ private:
     }
 
     void drawGrid(Canvas &c, const Gfx &g, Media *m, int n, int *loads, bool full) {
+        const int COLS = layout_.cols, PER_PAGE = COLS * layout_.rows, CELL_W = layout_.w, CELL_H = layout_.h;
         int first = page() * PER_PAGE;
         if (!full && gridSelection_ != sel_) {
             const int k = gridSelection_ - first;
@@ -746,7 +1170,8 @@ private:
                     *loads = 0;
                     previewPending_ = true;
                 } else if (im || tryLoad) gridThumbs_ |= bit;
-                if (!im && !focusChanged && !(full && isSel)) continue;
+                const bool noPicture = !im && !ready && (gridThumbs_ & bit);
+                if (!im && !focusChanged && !noPicture && !(full && isSel)) continue;
                 const int x = (k % COLS) * CELL_W + 2, y = GRID_Y + (k / COLS) * CELL_H + 2;
                 const int w = CELL_W - 4, h = CELL_H - 4;
                 if (im) {
@@ -754,16 +1179,20 @@ private:
                     MediaEntry e;
                     if (m->describe(n - 1 - si, &e)) {
                         if (e.movie) playTriangle(c, x + 18, y + h - 20, 12, kWhite);
-                        if (e.prot) g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, "잠김") - 4, y + h - 6, "잠김", kFrame, true);
+                        const char *tag = e.prot && e.print ? "잠김 인쇄" : e.prot ? "잠김" : e.print ? "인쇄" : 0;
+                        if (tag) g.text(c, GF_UI_19, x + w - g.textWidth(GF_UI_19, tag) - 4, y + h - 6, tag, kFrame, true);
                     }
                 }
-                if (isSel) {
+                if (im || noPicture) tick(c, g, m, n, si);
+                if (isSel && (im || !noPicture || focusChanged)) {
                     rim(c, x, y, true);
                     frame(c, x - 2, y - 2, w + 4, h + 4, 3, kFrame);
                 }
                 beat();
             }
         }
+        if (badgeAt_ >= first && badgeAt_ < first + PER_PAGE) tick(c, g, m, n, badgeAt_);
+        badgeAt_ = -1;
     }
 
     const MediaImage *ensureThumb(Media *m, int pi) {
@@ -823,11 +1252,18 @@ private:
                     if (h > 0 && h < height && barred(*im, false)) height = h;
                 }
             }
-            float zf = kZoomFac[zoomLvl_];
+            const bool pano = zoomLvl_ == PANO, tall = height > width;
+            float zf = pano ? 1 : kZoomFac[zoomLvl_];
             int sw = (int)(width / zf), sh = (int)(height / zf);
+            if (pano && tall) { if (sh > width * 480 / 853) sh = width * 480 / 853; }
+            else if (pano && sw > height * 853 / 480) sw = height * 853 / 480;
             if (sw < 1) sw = 1;
             if (sh < 1) sh = 1;
             int sx = (int)(zcx_ * width) - sw / 2, sy = (int)(zcy_ * height) - sh / 2;
+            if (pano) {                                           // zcx_ is the way along the long side
+                sx = tall ? 0 : (int)(zcx_ * (width - sw));
+                sy = tall ? (int)((1 - zcx_) * (height - sh)) : 0;
+            }
             if (sx < 0) sx = 0;
             else if (sx > width - sw) sx = width - sw;
             if (sy < 0) sy = 0;
@@ -864,19 +1300,19 @@ private:
                 c.fillRect(0, 0, PANEL_W, TOP_H, kBlack);
                 c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, kBlack);
             } else c.clear(kBlack);
-            if (im) blit(c, *im, view, view.area, temporary, !temporary);
+            if (im) blit(c, *im, view, view.area, temporary, !temporary && !slide_);
             else if (!movie && !previewPending_) message(c, g, "미리보기 없음");
         }
         if (movie) {
             c.fillRect(PANEL_W / 2 - 34, PANEL_H / 2 - 34, 68, 68, rgba(0, 0, 0, 120));
             playTriangle(c, PANEL_W / 2 - 2, PANEL_H / 2, 24, kWhite);
         }
-        if (temporary) {
+        if (temporary && !slide_) {
             const Color shade = rgba(0, 0, 0, kBarOpacity);
             c.fillRect(0, 0, PANEL_W, TOP_H, shade);
             c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, shade);
         }
-        drawBarText(c, g, m, n, header, footer, clippedBars ? &view.area : 0);
+        if (!slide_) drawBarText(c, g, m, n, header, footer, clippedBars ? &view.area : 0);
         drawnPi_ = pi; drawnLevel_ = zoomLvl_; drawnSource_ = source;
         drawnX_ = zcx_; drawnY_ = zcy_; drawnInfo_ = infoOn_; drawnRaster_ = view;
         return true;
@@ -921,7 +1357,8 @@ private:
 
     void infoLine(char *out, int outN, const MediaEntry &e, int n) {
         char extra[24] = ""; if (e.raw) snprintf(extra, sizeof extra, "   RAW"); 
-        snprintf(out, outN, "%d-%04d    %d / %d%s%s", e.folderNo, e.fileNo % 10000, sel_ + 1, n, extra, e.prot ? "   [잠김]" : "");
+        snprintf(out, outN, "%d-%04d    %d / %d%s%s%s", e.folderNo, e.fileNo % 10000, sel_ + 1, n, extra,
+                 e.prot ? "   [잠김]" : "", e.print ? "   [인쇄]" : "");
     }
 
     void drawBarText(Canvas &c, const Gfx &g, Media *m, int n, bool header, bool footer, const Rect *image = 0) {
@@ -929,8 +1366,12 @@ private:
         MediaEntry e;
         bool ok = m->describe(pidx(n), &e);
         if (header && ok) {
-            char line[64];
-            if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
+            char line[96];
+            if (const char *name = taskTitle()) {
+                if (ticking()) snprintf(line, sizeof line, "%s    %d / %d    선택 %d%s", name, sel_ + 1, n, marked_,
+                                        grid_ ? "" : ticked(m, pidx(n)) ? "    [✓]" : "    [ ]");
+                else snprintf(line, sizeof line, "%s    %d-%04d    %d / %d", name, e.folderNo, e.fileNo % 10000, sel_ + 1, n);
+            } else if (e.movie && !e.durationSec) snprintf(line, sizeof line, "%s    %d / %d", e.name, sel_ + 1, n);
             else if (e.movie) snprintf(line, sizeof line, "%s    %d / %d   %d:%02d", e.name, sel_ + 1, n, e.durationSec / 60, e.durationSec % 60);
             else         infoLine(line, sizeof line, e, n);
             if (image) g.atlasTextClipped(c, GF_UI_20, 10, 25, line, kWhite, true,
@@ -943,6 +1384,8 @@ private:
         else if (grid_) h = "방향/다이얼 선택   OK 보기   재생 나가기";
         else if (ok && e.movie) h = "OK 재생   좌우 이동   위 인덱스   삭제   재생 나가기";
         else if (ok && e.panorama) h = "OK 스크롤   좌우 이동   위 인덱스   삭제   재생 나가기";
+        if (const char *t = zoomLvl_ > 0 ? 0 : taskHint()) h = t;
+        if (flash_[0]) { drawFoot(c, g, flash_, kFrame); return; }
         if (image) g.atlasTextClipped(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, true,
                                       intersect(*image, Rect{0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y}));
         else g.text(c, GF_UI_19, 10, PANEL_H - 10, h, kHint, !grid_);
@@ -963,33 +1406,76 @@ private:
         for (int i = 0; i < 5; i++) g.text(c, GF_UI_20, 20, TOP_H + 6 + 28 * (i + 1) + 2, l[i], kWhite, true);
     }
 
-    void drawModal(Canvas &c, const Gfx &g, Media *m, int n) {
-        MediaEntry e; bool ok = m->info(pidx(n), &e);
-        c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 150));
-        int x = 120, y = 150, w = 400, h = 180;
-        c.fillRect(x, y, w, h, kCard); c.rectOutline(x, y, w, h, kCardLn);
-        g.text(c, GF_UI_24, x + 20, y + 38, "삭제", kWhite, false);
-        if (ok) g.text(c, GF_UI_20, x + 20, y + 76, e.name, kDim, false);
-        g.text(c, GF_UI_20, x + 20, y + 104, "삭제하시겠습니까?", kWhite, false);
-        const char *lab[2] = { "삭제", "취소" };
-        for (int i = 0; i < 2; i++) {
-            bool foc = (i == 0) == modalDelete_;
-            int bx = x + 20 + i * 190, by = y + h - 46, bw = 170, bh = 34;
-            c.fillRect(bx, by, bw, bh, foc ? sonyOrange() : kBtn);
-            int tw = g.textWidth(GF_UI_20, lab[i]);
-            g.text(c, GF_UI_20, bx + (bw - tw) / 2, by + 24, lab[i], kWhite, false);
-        }
+    void drawFoot(Canvas &c, const Gfx &g, const char *s, Color col) {
+        c.fillRect(0, FOOT_Y, PANEL_W, PANEL_H - FOOT_Y, kCard);
+        g.text(c, GF_UI_20, 10, PANEL_H - 9, s, col, false);
     }
 
-    void drawFlash(Canvas &c, const Gfx &g) {
-        int tw = g.textWidth(GF_UI_20, flash_), w = tw + 36, x = (PANEL_W - w) / 2, y = PANEL_H - 92;
-        c.fillRect(x, y, w, 36, rgba(0x20, 0x22, 0x26, 230));
-        g.text(c, GF_UI_20, x + 18, y + 26, flash_, kWhite, false);
+    void row(Canvas &c, const Gfx &g, int y, bool focus, const char *name, const char *value) {
+        c.fillRect(BOX_X + 16, y, BOX_W - 32, 40, focus ? sonyOrange() : kBtn);
+        g.text(c, GF_UI_24, BOX_X + 30, y + 29, name, kWhite, false);
+        if (value) g.text(c, GF_UI_24, BOX_X + BOX_W - 30 - g.textWidth(GF_UI_24, value), y + 29, value, kWhite, false);
+    }
+
+    void drawBox(Canvas &c, const Gfx &g, Media *m, int n) {
+        const int h = 210, y = (PANEL_H - h) / 2;
+        c.fillRect(BOX_X, y, BOX_W, h, kCard);
+        c.rectOutline(BOX_X, y, BOX_W, h, kCardLn);
+        const bool removes = jobTask_ == GALLERY_DELETE || jobTask_ == GALLERY_DELETE_SET;
+        const char *title = 0;
+        char line[96] = "", b[32];
+        switch (box_) {
+            case BOX_CONFIRM: {
+                const char *verb = jobTask_ == GALLERY_UNPROTECT_SET ? "보호를 취소할까요?" : jobTask_ == GALLERY_PROTECT_SET ? "보호할까요?"
+                                 : jobTask_ == GALLERY_PRINT_CLEAR ? "인쇄 지정을 해제할까요?" : removes ? "삭제할까요?" : "적용할까요?";
+                title = removes ? "삭제" : jobTask_ == GALLERY_PRINT || jobTask_ == GALLERY_PRINT_CLEAR ? "인쇄 지정" : "보호";
+                MediaEntry e;
+                if (jobTask_ == GALLERY_DELETE && task_ == GALLERY_BROWSE && m->describe(pidx(n), &e)) snprintf(line, sizeof line, "%s", e.name);
+                else snprintf(line, sizeof line, "%s%s이미지 %d개", wholeSet() ? set_ : "", wholeSet() ? "   " : "", marked_);
+                g.text(c, GF_UI_20, BOX_X + 20, y + 76, line, kDim, false);
+                g.text(c, GF_UI_24, BOX_X + 20, y + 112, verb, kWhite, false);
+                const char *yes = removes ? "삭제" : "실행";
+                for (int i = 0; i < 2; ++i) {
+                    const int bw = (BOX_W - 48) / 2, bx = BOX_X + 16 + i * (bw + 16);
+                    const char *s = i ? "취소" : yes;
+                    c.fillRect(bx, y + h - 56, bw, 40, boxRow_ == i ? sonyOrange() : kBtn);
+                    g.text(c, GF_UI_24, bx + (bw - g.textWidth(GF_UI_24, s)) / 2, y + h - 27, s, kWhite, false);
+                }
+                break;
+            }
+            case BOX_SCAN:
+                title = "이미지 확인 중...";
+                break;
+            case BOX_WORK:
+                title = removes ? "삭제 중..." : jobTask_ == GALLERY_ROTATE ? "회전 중..." : "적용 중...";
+                if (job_.total > 1) {
+                    const int w = BOX_W - 40;
+                    snprintf(line, sizeof line, "%d / %d", jobDone_ + job_.done, jobs_);
+                    g.text(c, GF_UI_24, BOX_X + 20, y + 90, line, kWhite, false);
+                    c.fillRect(BOX_X + 20, y + 112, w, 12, kBtn);
+                    c.fillRect(BOX_X + 20, y + 112, w * (jobDone_ + job_.done) / (jobs_ > 0 ? jobs_ : 1), 12, kFrame);
+                }
+                g.text(c, GF_UI_20, BOX_X + 20, y + h - 24, "전원을 끄거나 카드를 빼지 마세요", kDim, false);
+                break;
+            case BOX_SLIDE:
+                title = "슬라이드 쇼";
+                snprintf(b, sizeof b, "%d초", slideSec_);
+                row(c, g, y + 54, boxRow_ == 0, "간격", b);
+                row(c, g, y + 102, boxRow_ == 1, "반복", slideRepeat_ ? "켬" : "끔");
+                row(c, g, y + 150, boxRow_ == 2, "시작", 0);
+                break;
+            case BOX_PRINT_DATE:
+                title = "날짜 인쇄";
+                row(c, g, y + 70, boxRow_ == 0, "켬", 0);
+                row(c, g, y + 118, boxRow_ == 1, "끔", 0);
+                break;
+        }
+        if (title) g.text(c, GF_UI_26, BOX_X + 20, y + 38, title, kWhite, false);
     }
 };
 
 } // namespace
 
-Screen *createPlaybackScreen() { return new PlaybackScreen(); }
+Screen *createPlaybackScreen(int task) { return new PlaybackScreen(task); }
 
 } // namespace uicore
