@@ -53,3 +53,5 @@ The 128 GiB exFAT follow-up passed both native New Folder dialogs, started the R
 [Magnifier, frame placing, tips and custom keys](<0023. magnifier-frame-placing-tips-and-custom-keys.md>) covers S14, S23, S34, the functions assigned in S52, Auto Review and the self-portrait timer in our UI.
 
 [Face Registration and AF Micro Adjustment in our UI](<0022. face-registration-and-af-micro-adjustment.md>) covers S51 and S54 without a Sony frame in the emulator: the full capture order, the storage of faces and lens amounts, a cold start, and two power-off faults with hosted views. The emulator's recogniser accepts no face, so saving was run with the firmware's test switch.
+
+[Wireless and application screens in our UI](<0020. wireless-and-application-screens.md>) covers S56-S59, S61-S63, S65-S68 without a Sony frame in the emulator: access points, WPS, device name and both resets work; phone and computer transfers stop where the emulator has no peer; a TV connects but gets no picture yet.
