@@ -16,6 +16,7 @@
 // Each live value that becomes mappable can be dropped in here with zero UI change.
 #include "uicore/platform.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/custom_keys.h"
 #include "uicore/camera_state.h"
 #include "uicore/catalog.h"
 #include "uicore/menu_gen.h"
@@ -920,23 +921,30 @@ public:
             unsigned property;
             unsigned char reset;
             ShootKey key;
+            int group;
         } nativeKeys[] = {
-            { 0x01070AC4, 0x32, SK_C1 },
-            { 0x01070678, 0x1F, SK_CENTER },
-            { 0x01070A06, 0x02, SK_LEFT },
-            { 0x0107067A, 0x08, SK_RIGHT },
-            { 0x01070AB8, 0x01, SK_DOWN },
+            { 0x01070AC4, 0x32, SK_C1, 222 },
+            { 0x01070678, 0x1F, SK_CENTER, 197 },
+            { 0x01070A06, 0x02, SK_LEFT, 198 },
+            { 0x0107067A, 0x08, SK_RIGHT, 199 },
+            { 0x01070AB8, 0x01, SK_DOWN, 200 },
         };
         for (unsigned i = 0; i < sizeof nativeKeys / sizeof nativeKeys[0]; ++i) {
             unsigned char assignment[4];
             if (!storeRead(nativeKeys[i].property, assignment)) continue;
             const ShootKey key = nativeKeys[i].key;
-            if (assignment[0] != nativeKeys[i].reset) out->nativeShootingKeys |= 1u << key;
-            if (replacement_ && assignment[0] == 0x1F && (key == SK_C1 || key == SK_DOWN)) {
-                // Native S52 stores Shooting Mode as 0x1F. These two buttons reach the
-                // same stock mode dial through the Shooting Mode menu item in replacement mode.
-                out->nativeModePickerKeys |= 1u << key;
+            if (assignment[0] == nativeKeys[i].reset) continue;
+            KeyFunction &f = keyFunctions_[i];
+            if (f.stored != assignment[0] || f.index < 0) {
+                int value = -1;
+                f.stored = assignment[0];
+                f.index = eng_->cvpdmGroupRead(nativeKeys[i].group, &value) ? uicore::customKeyIndex(key, value) : -1;
+                logf("cam: key %d stored 0x%02x value %d -> function %d", key, assignment[0], value, f.index);
             }
+            if (f.index < 0) continue;
+            out->customKey[key] = f.index;
+            if (uicore::customKeyAt(f.index).kind == uicore::CK_STOCK) out->nativeShootingKeys |= 1u << key;
+            else out->nativeModePickerKeys |= 1u << key;
         }
 
         {   // emuNAND card session for the OSD / menu (settings/0006 s9); rate-limited inside
@@ -2005,6 +2013,7 @@ private:
     int focusBarSt_, focusBarPos_;
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
+    struct KeyFunction { KeyFunction() : stored(0), index(-1) {} unsigned char stored; int index; } keyFunctions_[5];
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     int movieFm_, movieRec_;                      // last values, for the log
     unsigned shutEdgesSeen_;                      // shutter edge count at the last pollEvents

@@ -480,8 +480,7 @@ public:
         // Format waits for the end of a card session (startAction asks for it or refuses).
         const int session = app.model().state().cardSession;
         if (it.type == MT_ACTION && !(it.group == 145 && session != CARD_NONE && session != CARD_DETACHED)) {
-            Screen *operation = createEditorScreen(app, it.group);
-            if (operation || (operation = createOperationScreen(app, it.group))) {
+            if (Screen *operation = createActionScreen(app, it.group)) {
                 synced_ = false;
                 app.pushScreen(operation);
                 return;

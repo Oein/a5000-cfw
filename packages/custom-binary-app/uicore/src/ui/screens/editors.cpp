@@ -588,4 +588,9 @@ Screen *createEditorScreen(App &app, int group) {
     return 0;
 }
 
+Screen *createActionScreen(App &app, int group) {
+    Screen *screen = createEditorScreen(app, group);
+    return screen ? screen : createOperationScreen(app, group);
+}
+
 } // namespace uicore

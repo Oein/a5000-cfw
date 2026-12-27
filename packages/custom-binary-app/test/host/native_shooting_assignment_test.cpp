@@ -34,7 +34,6 @@ struct Saved : ShootKeymapStore {
 struct Camera : CameraControl {
     CameraState state;
     ItemAvail shootMode = AV_OK;
-    int modeResult = SA_DONE;
     int actions = 0;
     int otherActions = 0;
 
@@ -56,7 +55,7 @@ struct Camera : CameraControl {
     int systemAction(int kind, const char *arg) override {
         if (kind == SYS_STOCK_ITEM && arg && !std::strcmp(arg, "193")) {
             ++actions;
-            return modeResult;
+            return SA_DONE;
         }
         ++otherActions;
         return SA_DONE;
@@ -135,9 +134,9 @@ void run(const char *name, Camera &camera, Script &input, int expectedActions, c
 int main() {
     {
         Camera camera;
-        Script keys{{595, 1, others, true}, {595, 2, others, true}, {595, 0, others, true},
-                    {108, 1, others, true}, {108, 2, others, true}, {108, 0, others, true}};
-        run("C and Down send one native mode request per gesture, others retain native routing", camera, keys, 2);
+        Script keys{{595, 1, others, true}, {595, 2, 0}, {595, 0, 0}, {514, 1, 0}, {514, 0, others, true},
+                    {108, 1, others, true}, {108, 2, 0}, {108, 0, 0}, {514, 1, 0}, {514, 0, others, true}};
+        run("C and Down open our mode grid, others retain native routing", camera, keys, 0);
     }
     {
         Camera camera;
@@ -169,8 +168,8 @@ int main() {
     {
         Camera camera;
         camera.state.modeMark = MODE_MARK_PANORAMA;
-        Script keys{{108, 1, others, true}};
-        run("an eligible panorama shooting screen can open the assigned mode picker", camera, keys, 1);
+        Script keys{{108, 1, others, true}, {108, 0, 0}};
+        run("an eligible panorama shooting screen can open the assigned mode picker", camera, keys, 0);
     }
     {
         Camera camera;
@@ -192,19 +191,16 @@ int main() {
         Script keys{{105, 1, active, true}, {105, 1, 0}, {105, 2, 0},
                     {514, 1, 0}, {514, 0, active, true}, {105, 1, active, true}, {105, 2, active, true},
                     {105, 0, active, true}, {105, 1, active, true}, {595, 1, 0}, {595, 0, 0},
-                    {EV_RETURN_TO_SHOOTING, 0}, {595, 1, active, true}, {595, 0, active, true},
-                    {0, 0, active, true}};
+                    {EV_RETURN_TO_SHOOTING, 0}, {595, 1, active, true}, {595, 0, 0}, {0, 0, 0}};
         run("held Left does not reopen Fn after Menu closes it, and Half restores the C assignment",
-            camera, keys, 1, "left stock-fn\n");
+            camera, keys, 0, "left stock-fn\n");
     }
     {
         Camera camera;
-        camera.modeResult = SA_NOT_AVAILABLE;
-        Script keys{{595, 1, others, true}, {595, 0, others, true},
-                    {108, 1, others, true}, {108, 0, others, true},
-                    {514, 1, others, true}, {EV_RETURN_TO_SHOOTING, 0},
-                    {595, 1, others, true}, {595, 0, others, true}};
-        run("native refusal, Menu exit and Half restore independent C and Down gestures", camera, keys, 3);
+        Script keys{{595, 1, others, true}, {595, 0, 0}, {EV_RETURN_TO_SHOOTING, 0},
+                    {108, 1, others, true}, {108, 0, 0}, {EV_RETURN_TO_SHOOTING, 0},
+                    {595, 1, others, true}, {595, 0, 0}};
+        run("Half closes the mode grid and restores independent C and Down gestures", camera, keys, 0);
     }
     return failures != 0;
 }

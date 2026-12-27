@@ -14,6 +14,7 @@
 #include "uicore/camera_model.h"
 #include "uicore/gfx.h"
 #include "uicore/keymap_shoot.h"
+#include "uicore/custom_keys.h"
 #include "uicore/left_rail.h"
 #include "uicore/log.h"
 #include "../../../gen/icons.h"
@@ -477,11 +478,33 @@ public:
         const unsigned bit = 1u << k;
         if (state.valid && !state.settingsSyncPending && (state.nativeModePickerKeys & bit) &&
             !(keymap.overrideMask & bit)) {
-            if (value == 1 && m.itemAvail(menuItemIndex("shoot-mode"), -1) == AV_OK)
-                openModeGrid(m);
+            if (value == 1) runCustomKey(customKeyAt(state.customKey[k]), app, m);
             return;
         }
         dispatchFunc(keymap.func(k), now, app, m);
+    }
+
+    // A function assigned in the camera's own Custom Key Settings.
+    void runCustomKey(const CustomKey &f, App &app, CameraModel &m) {
+        if (f.kind == CK_STANDARD) {
+            const int item = menuItemIndex("lock-on-af"), option = item < 0 ? -1 : m.readOption(item);
+            const int value = option < 0 ? 0 : kMenuItems[item].opts[option].eng;
+            if (value > 0 && m.itemAvail(item, -1) == AV_OK) { if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim); }
+            else m.systemAction(SYS_FOCUS_VIEW, "place");
+            return;
+        }
+        const int item = f.item ? menuItemIndex(f.item) : -1;
+        if (item < 0) return;
+        const MenuItem &row = kMenuItems[item];
+        const int avail = m.itemAvail(item, -1);
+        if (f.kind == CK_MODE) { if (avail == AV_OK) openModeGrid(m); return; }
+        app.ignoreOpeningButtonRepeats();
+        if (row.group == 184) { m.systemAction(SYS_FOCUS_VIEW, "magnifier"); return; }
+        Screen *screen = 0;
+        if (!fnDisabled(avail) && row.group != 7 && row.group != 187 && row.group != 31 &&
+            !(screen = createTuningScreen(app, item)) && row.type == MT_ACTION) screen = createActionScreen(app, row.group);
+        if (screen) app.pushScreen(screen);
+        else openFnPicker(m, item);
     }
 
     // ---- shooting-mode grid ----
@@ -551,8 +574,10 @@ public:
     }
 
     // Zone and Flexible Spot go on to placing the frame, like the stock list.
-    void placeFrame(CameraModel &m, const MenuItem &row, int option) {
+    void afterOption(App &app, CameraModel &m, const MenuItem &row, int option) {
         const int raw = option >= 0 ? row.opts[option].eng : -1;
+        if (row.group == 29 && raw == 1)             // Lock-on AF On goes on to its target
+            if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim);
         if (row.group != 187 || raw < 3) return;
         const int opened = m.systemAction(SYS_FOCUS_VIEW, "place");
         logf("osd: place the AF frame for option %d -> %d", option, opened);
@@ -739,8 +764,9 @@ public:
         fnApplyUnconfirmed_ = row.group != 187 && applied == APPLY_REJECTED;
         if (!fnError_) {
             fnStamp_ = -1;
-            placeFrame(m, row, fnOption_);
+            const int option = fnOption_;
             closeFnPicker();
+            afterOption(app, m, row, option);
         }
     }
 
@@ -764,8 +790,9 @@ public:
         fnPending_.nextRead = now + 250;
         if (m.readOption(fnItem_) != fnPending_.option) return;
         fnStamp_ = -1;
-        placeFrame(m, kMenuItems[fnItem_], fnPending_.option);
+        const int item = fnItem_, option = fnPending_.option;
         closeFnPicker();
+        afterOption(app, m, kMenuItems[item], option);
         if (pickerFromMenu_) app.popScreen();
     }
 

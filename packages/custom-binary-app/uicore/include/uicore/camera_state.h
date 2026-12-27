@@ -145,8 +145,9 @@ struct CameraState {
     bool exposureGuide;
     bool dialGuide;
     bool liveViewEffectsOff;
-    unsigned nativeShootingKeys;      // Native assignments changed from the camera defaults.
-    unsigned nativeModePickerKeys;    // Native Shooting Mode assignments handled through the menu item.
+    unsigned nativeShootingKeys;      // Native assignments that the camera runs itself, without a screen.
+    unsigned nativeModePickerKeys;    // Native assignments that our screens run, see customKey.
+    unsigned char customKey[8];       // by ShootKey: customKeyAt() index of the assigned function
     long stampMs;
 
     CameraState() { reset(); }
@@ -156,6 +157,7 @@ struct CameraState {
         monitorGrid = GRID_OFF;
         nativeShootingKeys = 0;
         nativeModePickerKeys = 0;
+        for (unsigned i = 0; i < sizeof customKey; ++i) customKey[i] = 0;
         superiorAuto = false;
         modeMark = MODE_MARK_NONE;
         aspectRaw = -1; spotArea = false;

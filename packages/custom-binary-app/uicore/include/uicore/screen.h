@@ -30,6 +30,7 @@ Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/
 Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
 bool    operationKnown(int op);
 Screen *createEditorScreen(App &app, int group); // clock, area, DISP button, reset choice (src/ui/screens/editors.cpp), 0 = none
+Screen *createActionScreen(App &app, int group); // whichever screen of ours runs this action row, 0 = none (same file)
 Screen *createLockOnScreen(App &app);            // aims Lock-on AF at the centre frame (same file)
 void    operationService(App &app); // per-frame: opens the function the camera asked for
 void    noticeService(App &app);    // per-frame: shows and closes messages of the camera (src/ui/screens/notice.cpp)
