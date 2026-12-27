@@ -273,6 +273,15 @@ public:
         return true;
     }
 
+    // The model answers this selector without the parameter. Stock getters do not check for that.
+    bool modelLacks(const char *model, unsigned long selector, unsigned paramId) {
+        if (!ok_) return false;
+        ModelOutputList list(libObj_);
+        typedef int (*ReadModel)(const char *, unsigned long, void *, void *, void *);
+        return ((ReadModel)((libObj_ + OFF_getModelInfo) | 1))(model, selector, list.data(), 0, 0) != 0 &&
+               !modelParam(list.data(), OFF_ParamList_get, paramId);
+    }
+
     // Read one selector snapshot. Preserve the caller's defaults for absent parameters.
     int readModelParams(const char *model, unsigned long selector,
                         const unsigned int *paramIds, int *values, int count) {

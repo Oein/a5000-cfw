@@ -485,7 +485,7 @@ public:
                 app.pushScreen(operation);
                 return;
             }
-            if (operationKnown(it.group) || it.group == 76) {   // never fall back to the Sony screen
+            if (operationKnown(it.group) || wirelessKnown(it.group) || it.group == 76) {   // never fall back to the Sony screen
                 actDesc_ = MenuActionDesc();
                 actDesc_.title = it.label;
                 snprintf(toast_, sizeof toast_, "%s", "지금은 사용할 수 없습니다");

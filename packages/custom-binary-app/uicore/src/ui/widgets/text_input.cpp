@@ -4,7 +4,7 @@
 //  | title                                            |
 //  | [추천] [chip][chip][chip]    <- presets/recent/autocomplete/generated (UP to focus)
 //  | [ edit field  text|caret  (ghost completion)  ]  |  live validation line + strength
-//  | [abc] ABC 123 #+=                                |  groups (Fn cycles)
+//  | [abc] ABC 123 #+=                                |  groups (Down or Fn cycles)
 //  |   ... x y [ Z ] a b c ...        <- 1D strip, big focused cell, wraps around
 //  +--------------------------------------------------+
 // Wheel/LEFT/RIGHT scrub, CONFIRM types the focused cell, trash=backspace, zoom lever=caret,
@@ -116,7 +116,7 @@ public:
             case ACT_DIAL_SUB_CW:  scrub(+8); break;                   // coarse scrub (a6400 rear/front dial)
             case ACT_DIAL_SUB_CCW: scrub(-8); break;
             case ACT_NAV_UP:   if (nSug_ > 0) { focus_ = 0; if (sugSel_ >= nSug_) sugSel_ = 0; } break;
-            case ACT_NAV_DOWN: focus_ = 1; break;
+            case ACT_NAV_DOWN: if (focus_ == 1) nextGroup(); focus_ = 1; break;   // the a5000 has no Fn button
             case ACT_CONFIRM:  if (focus_ == 0) applySuggestion(sugSel_); else activate(app); break;
             case ACT_FN:       nextGroup(); break;
             case ACT_DELETE:   backspace(); break;
@@ -263,7 +263,7 @@ public:
         drawTabs(c, g);
         drawStrip(c, g);
         c.fillRect(0, 443, PANEL_W, 2, kRule);
-        const char *h = "휠 선택  \xe2\x97\x8f 입력  Fn 종류  \xe2\x96\xb2 추천  휴지통 지움  MENU 취소";
+        const char *h = "휠 선택  \xe2\x97\x8f 입력  \xe2\x96\xbc 종류  \xe2\x96\xb2 추천  휴지통 지움  MENU 취소";
         g.text(c, GF_UI_20, PANEL_W - 10 - g.textWidth(GF_UI_20, h), 468, h, kDim, false);
     }
 
@@ -371,7 +371,7 @@ public:
             g.text(c, GF_UI_24, x + 14, 237, kGroupName[i], on ? kWhite : kDim, false);
             x += w + 6;
         }
-        const char *h = "Fn 으로 전환";
+        const char *h = "\xe2\x96\xbc 로 전환";
         g.text(c, GF_UI_19, PANEL_W - 14 - g.textWidth(GF_UI_19, h), 236, h, kFaint, false);
     }
 
@@ -458,6 +458,22 @@ private:
 } // namespace
 
 // ---------------------------------------------------------------- validation
+bool validIpv4(const char *t) {
+    int parts = 0;
+    while (*t) {
+        int v = 0, n = 0;
+        while (*t >= '0' && *t <= '9' && n < 4) { v = v * 10 + *t++ - '0'; n++; }
+        if (!n || n > 3 || v > 255) return false;
+        parts++;
+        if (*t == '.' && parts < 4 && t[1]) t++;
+        else if (*t) return false;
+    }
+    return parts == 4;
+}
+static bool allHex(const char *t) {
+    for (; *t; t++) if (!((*t >= '0' && *t <= '9') || (*t >= 'a' && *t <= 'f') || (*t >= 'A' && *t <= 'F'))) return false;
+    return true;
+}
 void textValidate(const TextConstraints &c, const char *t, TextValidity *o) {
     int n = (int)strlen(t);
     o->level = 0; o->strength = 0; o->msg[0] = 0;
@@ -471,12 +487,21 @@ void textValidate(const TextConstraints &c, const char *t, TextValidity *o) {
     switch (c.validator) {
         case TV_WIFI_PSK:
             if (n < 8) { o->level = 2; snprintf(o->msg, sizeof o->msg, "비밀번호는 8~63자 (현재 %d자, %d자 더 필요)", n, 8 - n); }
+            else if (n > 63 && !allHex(t)) { o->level = 2; snprintf(o->msg, sizeof o->msg, "64자는 16진수(0-9, a-f)만 가능"); }
             else snprintf(o->msg, sizeof o->msg, "사용 가능  %d자", n);
             return;
         case TV_SSID:
             if (n < 1) { o->level = 2; snprintf(o->msg, sizeof o->msg, "SSID를 입력하세요 (1~32자)"); }
             else if (t[0] == ' ' || t[n - 1] == ' ') { o->level = 1; snprintf(o->msg, sizeof o->msg, "앞뒤 공백은 연결 문제를 일으킬 수 있음"); }
             else snprintf(o->msg, sizeof o->msg, "사용 가능  %d/32바이트", n);
+            return;
+        case TV_WEP_KEY:
+            if (n == 5 || n == 13 || ((n == 10 || n == 26) && allHex(t))) snprintf(o->msg, sizeof o->msg, "사용 가능  %d자", n);
+            else { o->level = 2; snprintf(o->msg, sizeof o->msg, "WEP 키는 5자, 13자 또는 16진수 10자, 26자"); }
+            return;
+        case TV_IPV4:
+            if (validIpv4(t)) snprintf(o->msg, sizeof o->msg, "사용 가능");
+            else { o->level = 2; snprintf(o->msg, sizeof o->msg, "예: 192.168.0.10"); }
             return;
         default:
             if (n < c.minLen) { o->level = 2; snprintf(o->msg, sizeof o->msg, "%d자 이상 입력하세요", c.minLen); }

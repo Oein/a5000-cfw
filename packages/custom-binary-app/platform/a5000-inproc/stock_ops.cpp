@@ -1,3 +1,4 @@
+#include "wifi_files.h"
 #include "stock_ops.h"
 #include "cautions.h"
 #include "engine.h"
@@ -16,8 +17,15 @@ using namespace uicore;
 
 volatile int g_hostedView = 0;
 volatile int g_liveFramesOn = 0;
+volatile int g_powerOff = 0;                    // the camera powers off: stock closes its own views, nobody may wait
 
 namespace {
+enum { ID_CREDENTIAL = 0x013E0006, ID_CREDENTIAL_SET = 0x013E0007, CREDENTIAL = 200 };
+unsigned char g_credential[CREDENTIAL];     // the phone's SSID and password before the reset
+bool g_hadCredential;
+bool readStore(Engine *eng, int id, void *out) {
+    return ((int (*)(int, void *))((eng->libObj() + 0x345A5A) | 1))(id, out) == 0;
+}
 enum { G_FORMAT = 145, G_REPAIR = 152, G_MEDIA = 153, G_VERSION = 154, G_MAC = 161, G_SSID = 165, G_NETWORK = 166,
        G_FOLDER = 148, G_NEW_FOLDER = 150 };
 enum : unsigned long { OFF_Bkup_Reset = 0x34599C, OFF_RecoverFactory = 0x38E558 };
@@ -252,8 +260,10 @@ void step(Engine *eng) {
             enter(r < 0 ? OpStatus::FAIL : OpStatus::RUN, 1);
         }
     } else if (g_op.op == G_SSID) {
-        int result = -1;
-        if (age >= 500 && number(eng, WIFI, 5, 0x109, &result)) enter(result == 0 ? OpStatus::DONE : OpStatus::FAIL);
+        // The stored value decides: the model's result was 0 after a request that changed nothing. A camera that
+        // never made a password has none to replace; it makes one when it first needs it.
+        unsigned char now[CREDENTIAL];
+        if (age >= 500 && (!g_hadCredential || (readStore(eng, ID_CREDENTIAL, now) && memcmp(now, g_credential, CREDENTIAL)))) enter(OpStatus::DONE);
         else if (age > 10000) enter(OpStatus::FAIL);
     }
 }
@@ -328,10 +338,16 @@ void opAnswer(Engine *eng, bool yes) {
         r = eng->modelExec0(REPAIR, 2);
     }
     else if (g_op.op == G_FORMAT) r = eng->modelExec0(FORMAT, 3);
-    else if (g_op.op == G_SSID) r = eng->modelSet1(WIFI, 3, 0x10A, 5);
+    else if (g_op.op == G_SSID) {
+        unsigned char set = 0;
+        wifiFilesPrepare();                             // the service takes the current one from its file
+        g_hadCredential = readStore(eng, ID_CREDENTIAL_SET, &set) && set && readStore(eng, ID_CREDENTIAL, g_credential);
+        r = eng->modelSet1(WIFI, 3, 0x10A, 5);
+    }
     else if (g_op.op == G_NETWORK) {
         struct { Engine *eng; int kind; } call = { eng, 3 };
         const int vt = callOnViewThread(eng, resetGroup, &call, sizeof call, &r);
+        if (vt == VT_RAN) wifiFilesReset();
         logf("op: network settings reset, view thread %d ret %d", vt, r);
         enter(vt == VT_RAN ? OpStatus::DONE : OpStatus::FAIL);
         return;
@@ -373,7 +389,7 @@ void hostCloseTo(Engine *eng, int baseView) {
     const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
     // Give the stock view time to leave before the gate looks at the funcMode again. FuncMode 0 for 0.5 s is power-off:
     // the previous view does not come back, and the terminal stop waits for this thread.
-    for (int i = 0, off = 0; i < 30 && r != 4 && off < 5 && eng->viewId(eng->topView()) != g_baseView; ++i) {
+    for (int i = 0, off = 0; i < 30 && !g_powerOff && r != 4 && off < 5 && eng->viewId(eng->topView()) != g_baseView; ++i) {
         usleep(100 * 1000);
         uicore::beat();
         off = eng->currentFuncEventMode() == 0 ? off + 1 : 0;
@@ -383,7 +399,7 @@ void hostCloseTo(Engine *eng, int baseView) {
     g_liveFramesOn = 1;
 }
 void hostClose(Engine *eng) {
-    if (!g_hostedView) return;
+    if (!g_hostedView || g_powerOff) return;
     hostCloseTo(eng, g_baseView);
     g_hostedView = 0;
 }

@@ -13,6 +13,7 @@ void opStep(Engine *eng, int dir);
 void opEnd(Engine *eng);
 
 // A stock view is up behind our picture: the funcMode gate must not hand the screen over (display_rigel.cpp).
+enum { HOSTED_NOT_SHOOTING = 2 };                  // the camera left the shooting mode for it
 extern volatile int g_hostedView;
 extern volatile int g_liveFramesOn;     // something of ours let the engine draw its face frames again (display/0014)
 
@@ -31,6 +32,7 @@ bool facePicture(int id, unsigned char *yuv);
 bool faceEdit(Engine *eng, int what, int place, int before);
 bool faceCapture(Engine *eng, bool on);
 void faceAnswer(Engine *eng, bool save);
+extern volatile int g_powerOff;
 
 // Startup repair of the image database: engine_host asks, our screen answers (a5k_ui_media_repair_v1).
 int  takeOpRequest();

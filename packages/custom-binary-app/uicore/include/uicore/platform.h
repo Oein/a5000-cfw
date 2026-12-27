@@ -128,6 +128,9 @@ struct Notice {
     bool dark;                  // the stock message blanks the live view
     Notice() : kind(NONE), code(0), type(0), seconds(0), arg(0), row(0), dark(false) { text[0] = text[1] = text[2] = 0; }
 };
+class AppCatalog;                   // uicore/app_catalog.h
+class MediaLink;                    // uicore/media_link.h
+class Wireless;                     // uicore/wireless.h
 
 class CameraControl {
 public:
@@ -206,6 +209,9 @@ public:
     virtual void opStatus(OpStatus *out) { *out = OpStatus(); }
     virtual void opAnswer(bool /*yes*/) {}
     virtual void opEnd() {}
+    virtual AppCatalog *appCatalog() { return 0; }          // Android applications; 0 = not available
+    virtual MediaLink *mediaLink() { return 0; }            // phone, computer, TV; 0 = not available
+    virtual Wireless *wireless() { return 0; }              // access points, WPS, device name; 0 = not available
     virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself
 
     virtual void opStep(int /*dir*/) {}                     // OpStatus::PICK: the next or previous choice

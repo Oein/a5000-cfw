@@ -26,6 +26,9 @@
 #include "stock_ops.h"
 #include "cautions.h"
 #include "capture_hold.h"
+#include "app_ops.h"
+#include "link_ops.h"
+#include "wireless_ops.h"
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -887,6 +890,9 @@ public:
 
     bool readState(CameraState *out) {
         if (!out || !eng_ || !eng_->ok()) return false;
+        // The camera leaves the shooting mode for the wireless views. The stock getter of the grid line group
+        // (viewUnified2 sub_237868) then finds no 0x2FC and reads address 12, which stops the whole camera.
+        if (a5kinproc::g_hostedView == a5kinproc::HOSTED_NOT_SHOOTING || eng_->modelLacks("@M00B", 111, 0x2FC)) return false;
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
@@ -1676,6 +1682,9 @@ public:
     void opStatus(OpStatus *out) { a5kinproc::opStatus(eng_, out); }
     void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
     void opEnd() { a5kinproc::opEnd(eng_); }
+    AppCatalog *appCatalog() { return a5kinproc::appOps(); }
+    MediaLink *mediaLink() { return a5kinproc::linkOps(eng_); }
+    Wireless *wireless() { return a5kinproc::wirelessOps(eng_); }
     void opStep(int dir) { a5kinproc::opStep(eng_, dir); }
 
     // ---- clock, area, DISP button, Lock-on target (menu/0019, menu/0021) ----

@@ -28,6 +28,10 @@ Screen *createShootingScreen();
 Screen *createShootingSettingPicker(App &app, int item);
 Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/screens/tuning.cpp), 0 = not such a row
 Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
+Screen *createAppsScreen(App &app, int group);     // application list, introduction, one-touch (src/ui/screens/apps.cpp), 0 = none
+Screen *createLinkScreen(App &app, int group);     // smartphone, computer, TV (src/ui/screens/link.cpp), 0 = none
+bool    wirelessKnown(int group);                    // a row of one of these, whether it can start or not
+Screen *createWirelessScreen(App &app, int group); // WPS, access points, device name (src/ui/screens/wireless.cpp), 0 = none
 bool    operationKnown(int op);
 Screen *createEditorScreen(App &app, int group); // clock, area, DISP button, reset choice (src/ui/screens/editors.cpp), 0 = none
 Screen *createActionScreen(App &app, int group); // whichever screen of ours runs this action row, 0 = none (same file)

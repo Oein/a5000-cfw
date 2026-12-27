@@ -1,10 +1,13 @@
 // Wi-Fi settings / connection screen (own design). Pages: MASTER (on/off + mode), STA scan list,
 // STA saved-networks manager, AP (smartphone) page. Entered from the wireless menu group.
 #pragma once
+#include "uicore/types.h"
 
 namespace uicore {
 
 class App;
+class Canvas;
+class Gfx;
 
 enum WifiPage { WP_MASTER = 0, WP_STA, WP_SAVED, WP_AP };
 enum { WP_AUTOSTART = 0x100 };      // createWifiScreen(page | WP_AUTOSTART)
@@ -17,5 +20,13 @@ bool wifiMenuEntry(const char *key, const char *label, int *page, bool *autoStar
 // "radio on + AP mode + AP started with them" (= what the smartphone page does on entry). False = no Wi-Fi backend.
 void wifiApCredentials(const char **ssid, const char **password);
 bool wifiStartPhoneAp(App &app);
+
+// Drawing shared with the access point screen (wireless.cpp).
+namespace wifi_draw {
+void fitText(const Gfx &g, int font, const char *s, int maxPx, char *out, int outN);   // cuts at a character
+void bars(Canvas &c, int x, int baseY, int signal, bool dimmed);                       // 4 bars, signal 0..100
+void lockIcon(Canvas &c, int x, int y, Color col);                                     // 14x16
+void checkIcon(Canvas &c, int x, int y, Color col);                                    // 14x10
+} // namespace wifi_draw
 
 } // namespace uicore

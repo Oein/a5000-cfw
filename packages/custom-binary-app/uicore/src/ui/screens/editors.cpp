@@ -676,6 +676,9 @@ Screen *createEditorScreen(App &app, int group) {
 
 Screen *createActionScreen(App &app, int group) {
     Screen *screen = createEditorScreen(app, group);
+    if (!screen) screen = createWirelessScreen(app, group);
+    if (!screen) screen = createLinkScreen(app, group);
+    if (!screen) screen = createAppsScreen(app, group);
     return screen ? screen : createOperationScreen(app, group);
 }
 

@@ -52,6 +52,8 @@ void fillL(Canvas &c, int x0, int y0, int x1, int y1, Color col) {
     int p0 = LX(x0), p1 = LX(x1);
     if (p1 > p0 && y1 > y0) c.fillRect(p0, y0, p1 - p0, y1 - y0, col);
 }
+} // namespace
+namespace wifi_draw {
 void fitText(const Gfx &g, int font, const char *s, int maxPx, char *out, int outN) {
     int n = (int)strlen(s); if (n >= outN) n = outN - 1;
     memcpy(out, s, n); out[n] = 0;
@@ -60,6 +62,9 @@ void fitText(const Gfx &g, int font, const char *s, int maxPx, char *out, int ou
         out[n] = 0;
     }
 }
+} // namespace wifi_draw
+using namespace wifi_draw;
+namespace {
 void disc(Canvas &c, float cx, float cy, float r, Color col) {
     for (int y = (int)(cy - r - 1); y <= (int)(cy + r + 1); y++)
         for (int x = (int)(cx - r - 1); x <= (int)(cx + r + 1); x++) {
@@ -87,6 +92,8 @@ void glyph(Canvas &c, int cx, int by, int R, int lit, Color on, Color off, bool 
     }
     if (slash) for (int i = -R; i <= R; i++) { disc(c, cx + i * 0.8f, by - R / 2 + i * 0.8f, 1.6f, kRed); }
 }
+} // namespace
+namespace wifi_draw {
 void bars(Canvas &c, int x, int baseY, int signal, bool dimmed) {      // 4 bars, 5px wide
     int lit = (signal + 24) / 25; if (lit > 4) lit = 4; if (lit < 1) lit = 1;
     for (int i = 0; i < 4; i++) {
@@ -103,7 +110,9 @@ void checkIcon(Canvas &c, int x, int y, Color col) {                   // 14x10
     for (int i = 0; i < 5; i++) c.fillRect(x + i, y + 4 + i, 3, 3, col);
     for (int i = 0; i < 9; i++) c.fillRect(x + 4 + i, y + 8 - i, 3, 3, col);
 }
+} // namespace wifi_draw
 
+namespace {
 const char *errText(int e) {
     switch (e) {
         case WE_AUTH: return "비밀번호가 올바르지 않습니다";

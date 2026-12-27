@@ -156,8 +156,12 @@ void run(const Route &route, const char *assets) {
     camera.setDisabled(-1);
     check(render(menu, app) == selected, route, "availability refresh did not restore the row");
 
-    if (operationKnown(route.group)) {                   // our own screen; this camera cannot run the function
+    if (operationKnown(route.group) || wirelessKnown(route.group)) {                   // our own screen; this camera cannot run the function
         tap(app, camera, ACT_CONFIRM);
+        if (route.group == 212) {                          // the introduction needs nothing from the camera
+            check(camera.calls == 0 && !isMenu(app), route, "our page did not open");
+            return;
+        }
         check(camera.calls == 0 && isMenu(app) && render(menu, app) != selected, route, "no notice for a function that cannot start");
         tap(app, camera, ACT_BACK);
         check(camera.calls == 0 && render(menu, app) == selected, route, "Back did not dismiss the notice");
