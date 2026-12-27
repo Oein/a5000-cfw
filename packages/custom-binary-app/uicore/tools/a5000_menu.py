@@ -129,7 +129,8 @@ SHOW_EFFECT = ([(0, "끔")] + same("토이 카메라", 2, 3, 4, 5, 6) + [(7, "�
                + [(18, "하이컨트라스트모노")] + same("소프트 초점", 20, 21, 22) + same("HDR 그림", 24, 25, 26)
                + [(27, "리치톤 모노크롬")] + same("미니어처", 29, 30, 31, 32, 33, 34, 35) + [(36, "수채화")]
                + same("일러스트레이션", 38, 39, 40))
-SHOW_FACE = [(0, "끔"), (1, "켬 (등록된 얼굴)"), (2, "켬")]
+SHOW_FACE = [(0, "끔"), (1, "켬 (등록된 얼굴)"), (2, "켬"),
+             (4, "스마일: 작은"), (5, "스마일: 보통"), (6, "스마일: 큰")]
 SHOW_BRIGHTNESS = [(1, "수동"), (2, "화창한 날씨")]
 
 CATS = [
@@ -189,7 +190,7 @@ CATS = [
             E("S30", "color-space", "색 공간", 41, [(0, "sRGB"), (1, "AdobeRGB")]),
         ]),
         ("얼굴/자동", [
-            H("S26", "face-detect", "미소/얼굴 인식", 31, "Smile Shutter carries a sensitivity -> stock picker", SHOW_FACE),
+            H("S26", "face-detect", "미소/얼굴 인식", 31, "our picker; 4-6 are the Smile Shutter sensitivities", SHOW_FACE),
             E("S27", "soft-skin", "소프트 스킨 효과", 32, [(0, "끔"), (3, "낮음"), (2, "중간"), (1, "높음")]),
             E("S28", "auto-framing", "자동 피사체 프레이밍", 33, [(0, "끔"), (1, "자동")]),
             E("S29", "steadyshot", "SteadyShot", 208, onoff()),

@@ -1357,7 +1357,7 @@ public:
         if (mi.route != MR_STOCK_ITEM || value < 0 || value >= mi.nOpts) return false;
         const int raw = mi.opts[value].eng;
         // These Fn controls use the same measured settings groups as the shooting OSD.
-        return mi.group == 7 ||
+        return mi.group == 7 || mi.group == 31 ||
                (mi.group == 23 && raw >= 0 && raw <= 10) ||
                (mi.group == 187 && (raw == 0 || raw == 1 || raw == 6));
     }
@@ -1385,12 +1385,12 @@ public:
             return APPLY_REJECTED;
         }
         bool invoked = false;
-        const bool deferredReadback = mi.group == EV_FOCUSAREA || isKey(item, "zoom-setting");
+        const bool deferredReadback = mi.group == EV_FOCUSAREA || mi.group == 31 || isKey(item, "zoom-setting");
         int rb = groupSetChecked(mi.group, raw, -1, deferredReadback ? &invoked : 0);
         logf("cam: apply S%02d %s opt%d (%s) -> group %d raw %d read-back %d", mi.stock, mi.key, value,
              mi.opts[value].label, mi.group, raw, rb);
         if (rb == raw) return APPLY_OK;
-        // Focus Area and Zoom Setting can post a change before the synchronous check sees it.
+        // Focus Area, Face Detection and Zoom Setting can post a change before the synchronous check sees it.
         return invoked ? APPLY_PENDING : APPLY_REJECTED;
     }
 

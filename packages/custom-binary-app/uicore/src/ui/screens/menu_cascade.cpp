@@ -475,13 +475,11 @@ public:
         }
         if (disabled(idx)) return;
         if (isShootMode(idx)) { app.openModeGrid(); return; }
-        if (it.group == 7 || it.group == 187) {
-            if (Screen *picker = createShootingSettingPicker(app, idx)) {
-                dirty_ = true;
-                synced_ = false;
-                app.pushScreen(picker);
-                return;
-            }
+        if (Screen *picker = createShootingSettingPicker(app, idx)) {
+            dirty_ = true;
+            synced_ = false;
+            app.pushScreen(picker);
+            return;
         }
         if (it.group == 154 && app.camera()) {
             int major, minor;

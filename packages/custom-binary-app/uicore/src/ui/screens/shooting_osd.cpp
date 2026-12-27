@@ -2416,7 +2416,7 @@ Screen *createShootingScreen() { return new ShootingScreen(); }
 Screen *createShootingSettingPicker(App &app, int item) {
     if (item < 0 || item >= MENU_ITEMS) return 0;
     const int group = kMenuItems[item].group;
-    if (group != 7 && group != 187) return 0;
+    if (group != 7 && group != 187 && group != 23 && group != 31) return 0;
     ShootingScreen *screen = new ShootingScreen();
     screen->openMenuPicker(app, item);
     return screen;

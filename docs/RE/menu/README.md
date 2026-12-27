@@ -1,6 +1,6 @@
 # menu — Stock Menu Structure, Inventory, and Action Paths
 
-Final goal: no Sony screen is visible. 41 of 101 menu items still open one. [Stock screens to replace](<0017. stock-screens-to-replace.md>)
+Final goal: no Sony screen is visible. 40 of 101 menu items still open one. [Stock screens to replace](<0017. stock-screens-to-replace.md>)
 
 | No. | Report | Status |
 |---|---|---|

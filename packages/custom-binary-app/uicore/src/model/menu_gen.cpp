@@ -282,6 +282,9 @@ const MenuOpt kO30[] = {   // S26 face-detect
     { "0", "끔", 0 },
     { "1", "켬 (등록된 얼굴)", 1 },
     { "2", "켬", 2 },
+    { "4", "스마일: 작은", 4 },
+    { "5", "스마일: 보통", 5 },
+    { "6", "스마일: 큰", 6 },
 };
 const MenuOpt kO31[] = {   // S27 soft-skin
     { "0", "끔", 0 },
@@ -766,7 +769,7 @@ const MenuItem kMenuItems[107] = {
     { "creative-style", "크리에이티브 스타일", MT_ACTION, 0, 7, kO27, 0, 0, "", 21, 25, MR_STOCK_ITEM, 0 },   // S21
     { "picture-effect", "사진 효과", MT_ACTION, 0, 34, kO28, 0, 0, "", 22, 26, MR_STOCK_ITEM, 0 },   // S22
     { "color-space", "색 공간", MT_ENUM, 0, 2, kO29, 0, 0, "0", 30, 41, MR_GROUP, 0 },   // S30
-    { "face-detect", "미소/얼굴 인식", MT_ACTION, 0, 3, kO30, 0, 0, "", 26, 31, MR_STOCK_ITEM, 0 },   // S26
+    { "face-detect", "미소/얼굴 인식", MT_ACTION, 0, 6, kO30, 0, 0, "", 26, 31, MR_STOCK_ITEM, 0 },   // S26
     { "soft-skin", "소프트 스킨 효과", MT_ENUM, 0, 4, kO31, 0, 0, "0", 27, 32, MR_GROUP, 0 },   // S27
     { "auto-framing", "자동 피사체 프레이밍", MT_ENUM, 0, 2, kO32, 0, 0, "0", 28, 33, MR_GROUP, 0 },   // S28
     { "steadyshot", "SteadyShot", MT_ENUM, 0, 2, kO33, 0, 0, "0", 29, 208, MR_GROUP, 0 },   // S29
