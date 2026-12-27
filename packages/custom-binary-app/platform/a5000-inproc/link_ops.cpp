@@ -91,7 +91,7 @@ public:
         logged_ = -1;
         polled_ = asked_ = 0;
         since_ = nowMs();
-        listing_ = ran_ = false;
+        listing_ = sent_ = false;
         base_ = top();
         open_ = true;
         int air = 0;
@@ -118,7 +118,7 @@ public:
         if (g_powerOff || !g_hostedView) return;
         if (kind_ == TV) ModelRequest(eng_).flag(0x16F, true).send(UPLOADER, 7);
         else if (kind_ == COMPUTER) ModelRequest(eng_).send(PC, 3);
-        else if (now_.state == SENDING) ModelRequest(eng_).send(PHONE, 7);
+        else if (now_.state == SENDING || now_.state == CONNECTED) ModelRequest(eng_).send(PHONE, 7);
         const long from = nowMs();
         wait(500);
         if (kind_ == COMPUTER) settle();
@@ -273,10 +273,10 @@ private:
             case 6: case 8: now_.state = SENDING; break;
             case 7: now_.state = DONE; break;
             case 11: case 12: case 19: error_ = ERR_CANCELLED; break;
-            case 13: case 14: error_ = ERR_DISCONNECTED; break;
-            case 15: case 16: case 20: error_ = ERR_NOTHING_NEW; break;
+            case 13: error_ = ERR_DISCONNECTED; break;
+            case 15: case 16: error_ = ERR_NO_AP; break;            // stock offers WPS and the access point list here
             case 17: error_ = ERR_COMPUTER_AWAY; break;
-            case 18: error_ = ERR_UNKNOWN; break;
+            case 14: case 18: case 20: error_ = ERR_UNKNOWN; break;
             case 24: error_ = ERR_AUTH; break;
             default: now_.state = STARTING; if (now - since_ > 90000) error_ = ERR_UNKNOWN; break;
         }
@@ -290,13 +290,17 @@ private:
         trace(s, result, x);
         // Selector 13 (guards in viewUnified4 0x13DC44-0x13E954): 1 the camera's own network is up or starting, 2 a
         // phone is connected, 5 it asks to be accepted, 6 connecting, 7 it asks for a WPS PIN (not offered here).
-        if (s == 2) ran_ = true;
+        if (x == 0 || x == 1) sent_ = true;
         bool valid = false;
         if (eng_->readModelBool(PHONE, 9, 0x104, &valid) && valid) eng_->modelString(PHONE, 8, 0x105, now_.name, sizeof now_.name);
         if (result == 4 || result == 5) { error_ = ERR_AUTH; return; }
         if (result == 10) { error_ = ERR_UNKNOWN; return; }
-        if (ran_ && s == 1) { if (now_.state == SENDING) now_.state = DONE; else error_ = ERR_DISCONNECTED; return; }
-        if (x == 0 || x == 1 || s == 2) now_.state = SENDING;
+        if (s == 1 && (now_.state == SENDING || now_.state == CONNECTED)) {
+            if (sent_) now_.state = DONE; else error_ = ERR_DISCONNECTED;
+            return;
+        }
+        if (x == 0 || x == 1) now_.state = SENDING;
+        else if (s == 2) now_.state = CONNECTED;
         else if (s == 5) now_.state = ASK_PHONE;
         else if (s == 6) now_.state = CONNECTING;
         else if (s == 7) error_ = ERR_PIN;
@@ -308,7 +312,7 @@ private:
     }
 
     Engine *eng_;
-    bool open_, listing_, ran_;
+    bool open_, listing_, sent_;
     int kind_, base_, error_, logged_;
     long tried_, since_, polled_, asked_;
     Status now_;
