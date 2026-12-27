@@ -537,7 +537,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), aspectLast_(-1), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
+    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), aspectLast_(-1), emptySince_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -893,6 +893,14 @@ public:
         // The camera leaves the shooting mode for the wireless views. The stock getter of the grid line group
         // (viewUnified2 sub_237868) then finds no 0x2FC and reads address 12, which stops the whole camera.
         if (a5kinproc::g_hostedView == a5kinproc::HOSTED_NOT_SHOOTING || eng_->modelLacks("@M00B", 111, 0x2FC)) return false;
+        // When a view closes to shooting (funcMode 1), the shooting model is empty for some seconds: mode 0, no focus
+        // mode, no aspect ratio. Keep the last values instead of showing Auto, EV 0 and ISO AUTO.
+        int probe = -1;
+        if (eng_->cvpdmGroupRead(EV_FOCUSMODE, &probe) || eng_->cvpdmRead(&probe)) emptySince_ = 0;
+        else {
+            if (!emptySince_) emptySince_ = (long)monoMs();
+            if ((long)monoMs() - emptySince_ < 10000) return false;
+        }
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;
@@ -2086,6 +2094,7 @@ private:
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
     struct KeyFunction { KeyFunction() : stored(0), index(-1) {} unsigned char stored; int index; } keyFunctions_[5];
+    long emptySince_;                // the shooting model has had no values since then, 0 = it has
     int aspectLast_;                 // last 3:2 / 16:9 answer, -1 = none yet
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     int movieFm_, movieRec_;                      // last values, for the log
