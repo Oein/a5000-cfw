@@ -288,22 +288,23 @@ private:
         eng_->readModelParam(PHONE, 12, 0x107, &result);
         eng_->readModelParam(PHONE, 15, 0x10F, &x);
         trace(s, result, x);
-        if (s > 1) ran_ = true;                             // 0 and 1 also come before the start
+        // Selector 13 (guards in viewUnified4 0x13DC44-0x13E954): 1 the camera's own network is up or starting, 2 a
+        // phone is connected, 5 it asks to be accepted, 6 connecting, 7 it asks for a WPS PIN (not offered here).
+        if (s == 2) ran_ = true;
         bool valid = false;
         if (eng_->readModelBool(PHONE, 9, 0x104, &valid) && valid) eng_->modelString(PHONE, 8, 0x105, now_.name, sizeof now_.name);
         if (result == 4 || result == 5) { error_ = ERR_AUTH; return; }
         if (result == 10) { error_ = ERR_UNKNOWN; return; }
         if (ran_ && s == 1) { if (now_.state == SENDING) now_.state = DONE; else error_ = ERR_DISCONNECTED; return; }
-        if (x == 0 || x == 1) { now_.state = SENDING; return; }
-        if (s == 7) now_.state = ASK_PHONE;
+        if (x == 0 || x == 1 || s == 2) now_.state = SENDING;
+        else if (s == 5) now_.state = ASK_PHONE;
         else if (s == 6) now_.state = CONNECTING;
-        else if (s == 5) {
-            valid = false;
-            if (!eng_->readModelBool(PHONE, 7, 0x104, &valid) || !valid || !query(PHONE, 6, 0x103)) return;
+        else if (s == 7) error_ = ERR_PIN;
+        else if (eng_->readModelBool(PHONE, 7, 0x104, &valid) && valid && query(PHONE, 6, 0x103)) {
             memcpy(now_.ssid, g_read.ssid, sizeof now_.ssid);
             memcpy(now_.key, g_read.key, sizeof now_.key);
             now_.state = WAIT_PHONE;
-        } else if (!ran_ && now - since_ > 60000) error_ = ERR_UNKNOWN;
+        } else if (now - since_ > 60000) error_ = ERR_UNKNOWN;
     }
 
     Engine *eng_;
