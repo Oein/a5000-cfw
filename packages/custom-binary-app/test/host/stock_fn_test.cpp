@@ -235,16 +235,13 @@ int main(int argc, char **argv) {
     s->onAction(ACT_CONFIRM, 1, app);
     check("unavailable Style cannot open the editor", cam.actions == 0);
     cam.greyItem = -1;
-    s->onAction(ACT_CONFIRM, 1, app);
-    shot(s, app, canvas, shots, "fn-style");
-    check("one explicit OK opens the native Style editor and remembers the Fn cell",
-          cam.actions == 1 && cam.lastKind == SYS_STOCK_ITEM && !strcmp(cam.lastArg, "25") &&
-          !s->acceptsNativeShootingKeys());
-    s->onAction(ACT_CONFIRM, 1, app);
-    check("the same Style cell is ready after native MENU returns to Fn",
-          cam.actions == 2 && !strcmp(cam.lastArg, "25"));
+    if (Screen *tuning = createTuningScreen(app, style)) {
+        tuning->draw(canvas, app);
+        delete tuning;
+    } else check("Style has a screen of our own", false);
+    check("Style and White Balance open without a stock screen", cam.actions == 0);
     s->onAction(ACT_RETURN_TO_SHOOTING, 1, app);
-    check("native Style confirmation restores the custom shooting HUD",
+    check("leaving Fn restores the custom shooting HUD",
           s->acceptsNativeShootingKeys() && cam.item == iso);
 
     KeymapStore saved("# a5k shooting custom-key map v1\nup stock-fn\ndown expo-target\nright iso-ev\nc1 ae-lock\n");

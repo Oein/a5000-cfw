@@ -12,7 +12,7 @@ Paired N20 runs measure live idle growth and mixed gallery and Fn use after clos
 
 Gallery measurements cover the image memory budget, bounded JPEG streaming and large-input fallbacks. [Gallery decode memory and large JPEGs](<memory/0007. gallery-decode-memory.md>)
 
-40 of 101 menu items still open a Sony screen; the goal is none. [Stock screens to replace](<menu/0017. stock-screens-to-replace.md>)
+32 of 101 menu items still open a Sony screen; the goal is none. [Stock screens to replace](<menu/0017. stock-screens-to-replace.md>)
 
 The im.elf-free host loads the stock USB and wireless services in QEMU. [Native services](<boot/0039. replacement-native-services-usb-and-wireless.md>)
 

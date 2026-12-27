@@ -25,6 +25,9 @@ Screen *createTestScreen();
 Screen *createShootingScreen();
 // Open the shared Drive or Focus Area picker above the current menu row.
 Screen *createShootingSettingPicker(App &app, int item);
+Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/screens/tuning.cpp), 0 = not such a row
+Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
+void    operationService(App &app); // per-frame: opens the function the camera asked for
 Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)

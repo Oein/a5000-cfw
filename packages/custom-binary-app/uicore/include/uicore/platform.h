@@ -89,6 +89,14 @@ enum SysActionResult {
 
 enum ItemAvail { AV_UNKNOWN = -1, AV_OK = 0, AV_GREYED = 1, AV_HIDDEN = 2 };
 
+struct OpStatus {
+    enum State { PREP, INFO, ASK, RUN, DONE, FAIL };
+    int state, percent, seconds;                            // -1 = unknown
+    char text[160];
+    OpStatus() : state(FAIL), percent(-1), seconds(-1) { text[0] = 0; }
+};
+enum { OP_REPAIR_AUTO = 1000 };
+
 class CameraControl {
 public:
     virtual ~CameraControl() {}
@@ -154,6 +162,21 @@ public:
     virtual bool stockScreenOpen() { return false; }
     // Pending writes need the live option without any display-only fallback.
     virtual int  readSettingOptionForConfirmation(int /*item*/) { return -1; }
+
+    // A stock function run from our own screen (screens/operation.cpp). op = the stock item group, or
+    // OP_REPAIR_AUTO. One at a time; opStatus is polled once per frame.
+    virtual bool opBegin(int /*op*/) { return false; }
+    virtual void opStatus(OpStatus *out) { *out = OpStatus(); }
+    virtual void opAnswer(bool /*yes*/) {}
+    virtual void opEnd() {}
+    virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself
+
+    // Settings whose options carry values of their own (monitor level, style axes, white balance shift,
+    // effect variant). readTune fills the values stored for one option and returns how many it has.
+    // applyTune selects the option with these values; verify = wait for the read-back.
+    enum { TUNE_AXES = 3 };
+    virtual int  readTune(int /*item*/, int /*option*/, int * /*values*/) { return 0; }
+    virtual int  applyTune(int /*item*/, int /*option*/, const int * /*values*/, bool /*verify*/) { return APPLY_NO_ROUTE; }
 };
 
 // ---- Storage -------------------------------------------------------------

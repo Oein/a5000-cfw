@@ -20,6 +20,7 @@
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "stock_ops.h"
 #include "resync.h"
 #include "emunand_session.h"
 #include "../../usb/remote_panel.h"
@@ -516,6 +517,13 @@ int a5k_ui_quiesce_v1(void) {
 extern "C" __attribute__((visibility("default")))
 int a5k_ui_usb_storage_gate_v1(void) {
     return a5kinproc::usbStorageGateHeld();
+}
+
+// The card's image database needs a repair: our screen asks the user (stock opens view/AUTOREPAIR).
+extern "C" __attribute__((visibility("default")))
+int a5k_ui_media_repair_v1(void) {
+    a5kinproc::requestOp(uicore::OP_REPAIR_AUTO);
+    return 0;
 }
 
 extern "C" __attribute__((visibility("default")))

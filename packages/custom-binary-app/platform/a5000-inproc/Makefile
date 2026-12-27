@@ -48,12 +48,12 @@ UICORE_SRCS := \
   src/action.cpp src/keymap.cpp src/keymap_shoot.cpp src/log.cpp src/canvas.cpp src/app.cpp \
   src/screen_test.cpp src/gfx/assets_loader.cpp src/gfx/gfx.cpp \
   src/model/catalog.cpp src/model/catalog_gen.cpp src/model/camera_model.cpp \
-  src/ui/screens/shooting_osd.cpp src/ui/screens/menu_cascade.cpp src/ui/screens/key_config.cpp \
+  src/ui/screens/shooting_osd.cpp src/ui/screens/menu_cascade.cpp src/ui/screens/key_config.cpp src/ui/screens/tuning.cpp src/ui/screens/operation.cpp \
   src/ui/screens/playback.cpp src/ui/screens/wifi.cpp src/ui/screens/nfc.cpp src/ui/screens/menu_actions.cpp src/ui/widgets/text_input.cpp src/ui/widgets/left_rail.cpp \
   src/model/menu_gen.cpp src/model/apply.cpp src/model/apply_gen.cpp
 
 # this backend + reused a5000 data/sys
-LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp avchd_thumb.cpp actions_inproc.cpp resync.cpp emunand_session.cpp
+LOCAL_SRCS  := debug_channel.cpp inproc.cpp display_osd.cpp display_rigel.cpp input_createevent.cpp camera_inproc.cpp playback_inproc.cpp avchd_thumb.cpp actions_inproc.cpp stock_ops.cpp resync.cpp emunand_session.cpp
 CLOCAL_SRCS := nanojpeg.c            # baseline JPEG decoder (MIT, compiled as C)
 REUSE_SRCS  := $(NATIVE)/platform/a5000/keymap.cpp $(NATIVE)/platform/a5000/sys_a5000.cpp
 
@@ -89,6 +89,8 @@ $(OBJDIR)/reuse/sys_a5000.o: $(NATIVE)/platform/a5000/sys_a5000.cpp
 $(TARGETSO): $(UICORE_OBJS) $(LOCAL_OBJS) $(CLOCAL_OBJS) $(REUSE_OBJS)
 	@mkdir -p $(OUT)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+	@# a source missing from the list would only fail at dlopen in the camera
+	@! $(CXX:g++=nm) --undefined-only $@ | grep -E "uicore|a5kinproc" || { rm -f $@; exit 1; }
 
 $(RESYNCSO): $(OBJDIR)/local/resync_main.o $(OBJDIR)/local/resync.o
 	@mkdir -p $(OUT)

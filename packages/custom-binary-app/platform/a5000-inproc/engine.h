@@ -426,6 +426,70 @@ public:
         return req(model, cmd, list);
     }
 
+    // The same enqueue with any number of int params: pairs = id, value, id, value, ...
+    int modelSetN(const char *model, unsigned long cmd, const int *pairs, int count) {
+        if (!ok_ || !model) return -1;
+        typedef void *(*pl_ctor)(void *);
+        typedef void *(*ip_ctor)(void *, int);
+        typedef void  (*pl_add)(void *, unsigned long, void *);
+        typedef int   (*req_fn)(const char *, unsigned long, void *);
+        void *list = malloc(8);
+        if (!list) return -1;
+        ((pl_ctor)((libObj_ + OFF_ParamList_ctor) | 1))(list);
+        for (int i = 0; i < count; ++i) {
+            void *p = malloc(0x10);
+            if (!p) return -1;
+            ((ip_ctor)((vu_ + OFF_IntParam_ctor) | 1))(p, pairs[2 * i + 1]);
+            ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(list, pairs[2 * i], p);
+        }
+        return ((req_fn)((libObj_ + OFF_requestModelExecute) | 1))(model, cmd, list);
+    }
+
+    // getModelInfo with several int inputs, one int output.
+    bool modelQueryN(const char *model, unsigned long selector, const int *pairs, int count, unsigned id, int *out) {
+        if (!ok_ || !model) return false;
+        typedef void (*ip_ctor)(void *, int);
+        typedef void (*pl_add)(void *, unsigned long, void *);
+        typedef int (*gmi)(const char *, unsigned long, void *, void *, void *);
+        ModelOutputList in(libObj_), result(libObj_);
+        for (int i = 0; i < count; ++i) {
+            void *p = ::operator new(0x10, std::nothrow);
+            if (!p) return false;
+            ((ip_ctor)((vu_ + OFF_IntParam_ctor) | 1))(p, pairs[2 * i + 1]);
+            ((pl_add)((libObj_ + OFF_ParamList_add) | 1))(in.data(), pairs[2 * i], p);
+        }
+        if (!((gmi)((libObj_ + OFF_getModelInfo) | 1))(model, selector, result.data(), in.data(), 0)) return false;
+        const char *p = modelParam(result.data(), OFF_ParamList_get, id);
+        if (!p) return false;
+        *out = *reinterpret_cast<const int *>(p + 12);
+        return true;
+    }
+
+    // One byte of a menu property (subsystem 0x107), read only.
+    bool storeByte(unsigned id, unsigned char *out) {
+        typedef int (*bk_rd)(int, void *);
+        unsigned char buf[64] = {};
+        if (!ok_ || (id >> 16) != 0x107 || ((bk_rd)((libObj_ + 0x345A5A) | 1))((int)id, buf) != 0) return false;
+        *out = buf[0];
+        return true;
+    }
+
+    // A PrmString output (parameter type 2): the text pointer is at +12.
+    bool modelString(const char *model, unsigned long selector, unsigned id, char *out, int n) {
+        if (!ok_ || !model || n <= 0) return false;
+        typedef int (*gmi)(const char *, unsigned long, void *, void *, void *);
+        typedef const char *(*get_fn)(const void *, unsigned long, unsigned long);
+        enum { OFF_ParamList_getTyped = 0x708FBA };
+        ModelOutputList list(libObj_);
+        if (!((gmi)((libObj_ + OFF_getModelInfo) | 1))(model, selector, list.data(), 0, 0)) return false;
+        const char *p = ((get_fn)((libObj_ + OFF_ParamList_getTyped) | 1))(list.data(), id, 2);
+        const char *text = p ? *reinterpret_cast<const char *const *>(p + 12) : 0;
+        if (!text || !*text) return false;
+        strncpy(out, text, n - 1);
+        out[n - 1] = 0;
+        return true;
+    }
+
     // The same enqueue with two int params (value2 is left out when param2 is 0).
     int modelSet2(const char *model, unsigned long cmd, unsigned int param1, int value1, unsigned int param2, int value2) {
         if (!ok_ || !model) return -1;
@@ -546,19 +610,30 @@ public:
     // ViewBase::closeView @0x3940E8 (PINNED re/ida/libObj.so.c:726656): posts a close-Event
     // 0x11012002 via View::pushEvent -- the SAME enqueue-only / engine-queue class as openView
     // and requestModelExecute (brick-0, nothing writes Backup/flash/NAND). Unlike openView it
-    // needs a live `ViewBase* this`; we pass dword_EEDDE0 (the ViewManager current-view global,
-    // == OFF_g_currentView used in display_rigel.cpp). a2 is a fallback IdGenerator name that the
+    // needs a live `ViewBase* this`: topView(). a2 is a fallback IdGenerator name that the
     // impl OVERRIDES from the live view when one exists; stock itself passes "" (libObj.so.c:719527).
     // Popping the paused ShootingInfoDisp view returns stock to a continuous-liveview shooting
     // funcMode, which then submits path-A at frame rate so our detour-swap carrier stops starving.
     static const unsigned long OFF_closeView = 0x3940E8;
-    int closeCurrentView() {
-        if (!ok_ || OFF_closeView == 0) return 1;
-        unsigned cur = *(volatile unsigned *)(libObj_ + 0xEEDDE0);  // dword_EEDDE0 = live current-view
-        if (!cur) return 2;                                          // no current view -> honest no-op
+    // The top valid view of the ViewManager stack, walked like sub_70A734 (getCurrentFuncEventMode) does.
+    // Global 0xEEDDE0 is the view-name mapper, not a view: closeView on it aborted the engine (menu/0018).
+    void *topView() {
+        typedef int (*valid_fn)(const void *);
+        typedef void *(*view_fn)(const void *);
+        const int *vm = *(const int *const *)(libObj_ + 0xEEDDD8);
+        if (!vm) return 0;
+        for (int i = vm[0] - 1; i >= 0; --i) {
+            const char *entry = (const char *)vm[9] + 16 * i;
+            if (((valid_fn)((libObj_ + 0x70A55C) | 1))(entry)) return ((view_fn)((libObj_ + 0x70A56A) | 1))(entry);
+        }
+        return 0;
+    }
+    int viewId(const void *view) const { return view ? ((const int *)view)[6] : -1; }
+    int closeCurrentView() {                                         // view thread only
+        void *cur = ok_ ? topView() : 0;
+        if (!cur) return 2;
         typedef int (*cv_fn)(void *, const char *);
-        cv_fn cv = (cv_fn)((libObj_ + OFF_closeView) | 1);
-        cv((void *)cur, "");    // this = current ViewBase*; a2 "" = stock's own fallback
+        ((cv_fn)((libObj_ + OFF_closeView) | 1))(cur, "");
         return 0;
     }
 
@@ -656,6 +731,53 @@ public:
         if (ok) *ok = true;
         return r;
     }
+    // Creative Style with its three axes: CmnViewProcessDataMgr::setValue(group, style, box, contrast,
+    // saturation, sharpness), slot 15. It stores the axes for this style, then runs @M00B command 0x26.
+    bool styleWrite(int style, int contrast, int saturation, int sharpness) {
+        if (!ok_ || !cvpdmConstructed()) return false;
+        void **obj = (void **)(vu_ + OFF_CVPDM_obj);
+        unsigned long vt = (unsigned long)*obj;
+        if (!inVu(vt)) return false;
+        unsigned long m = *(unsigned long *)(vt + 4UL * 15);
+        if (!inVu(m & ~1UL)) return false;
+        typedef int (*wr)(void *, int, int, int, int, int, int);
+        return ((wr)m)(obj, 25, style, 0, contrast, saturation, sharpness) != 0;
+    }
+
+    // WrapperWhiteBalance::getWhiteBalance / setWhiteBalance, linked into viewUnified2.so. preset is the
+    // wrapper's enum. The setter checks ranges and the inhibition, stores the shift, and runs @M00B 0x12.
+    bool whiteBalance(bool write, int preset, int *kelvin, int *ab, int *gm) {
+        enum { WB_ctor = 0x224F01, WB_dtor = 0x224EC9, WB_get = 0x224F25, WB_set = 0x2258B1 };
+        if (!ok_ || !cvpdmConstructed()) return false;
+        void *view = ((void **)(vu_ + OFF_CVPDM_obj))[1];
+        if (!view) return false;
+        typedef void *(*life)(void *);
+        typedef int (*get_fn)(void *, void *, int *, int *, int *, int *, int);
+        typedef int (*set_fn)(void *, void *, int, int, int, int);
+        long wrapper[16] = {};
+        ((life)(vu_ + WB_ctor))(wrapper);
+        int now = 0;
+        const int r = write ? ((set_fn)(vu_ + WB_set))(wrapper, view, preset, *kelvin, *ab, *gm)
+                            : ((get_fn)(vu_ + WB_get))(wrapper, view, &now, kelvin, ab, gm, preset);
+        ((life)(vu_ + WB_dtor))(wrapper);
+        return (signed char)r == 0;
+    }
+
+    // WrapperSettingUtil::writeBackup(view, id, value), the call the stock pickers use to remember a value.
+    bool settingWrite(unsigned int id, int value) {
+        enum { SU_ctor = 0x2231A1, SU_dtor = 0x223171, SU_write = 0x2231BD };
+        if (!ok_ || !cvpdmConstructed() || (id >> 16) != 0x107) return false;
+        void *view = ((void **)(vu_ + OFF_CVPDM_obj))[1];
+        if (!view) return false;
+        typedef void *(*life)(void *);
+        typedef void (*wr)(void *, void *, unsigned int, signed char);
+        long util[8] = {};
+        ((life)(vu_ + SU_ctor))(util);
+        ((wr)(vu_ + SU_write))(util, view, id, (signed char)value);
+        ((life)(vu_ + SU_dtor))(util);
+        return true;
+    }
+
     // aspect = group 1 (back-compat wrappers; §18).
     bool cvpdmRead(int *out)  { return cvpdmGroupRead(1, out); }
     bool cvpdmWrite(int val)  { return cvpdmGroupWrite(1, val) != 0; }

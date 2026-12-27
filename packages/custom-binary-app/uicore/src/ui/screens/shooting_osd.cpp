@@ -373,7 +373,7 @@ public:
             if (pickerFromMenu_ && fnItem_ < 0) app.popScreen();
             return;
         }
-        if (fnOpen_) { fnAction(a, m); return; }
+        if (fnOpen_) { fnAction(a, app, m); return; }
         if (qbOpen_) { quickBarAction(a, app, m); return; }   // quick bar grabs all discrete keys while open
         switch (a) {
             case ACT_MOVIE_REC: m.toggleMovie(); break;
@@ -596,11 +596,10 @@ public:
 
     static int fnOptionCount(const MenuItem &row) {
         if (row.group == 187) return std::min(4, static_cast<int>(row.nOpts));
-        return row.nOpts + (row.group == 23 ? 1 : 0);
+        return row.nOpts;
     }
 
     static bool fnNeedsDetails(const MenuItem &row, int option) {
-        if (option == row.nOpts) return true;
         const int value = row.opts[option].eng;
         return (row.group == 23 && value >= 11) || (row.group == 187 && value >= 3 && value <= 5);
     }
@@ -618,7 +617,6 @@ public:
     static int fnOptionAvail(CameraModel &m, int item, int option) {
         const MenuItem &row = kMenuItems[item];
         if (option < 0 || option >= fnOptionCount(row)) return AV_HIDDEN;
-        if (option == row.nOpts) return AV_OK;
         if (row.group == 187 && fnNeedsDetails(row, option)) {
             // The native editor handles the size variants. Unknown means it
             // owns the inhibition check; known hidden and grey variants do not.
@@ -798,7 +796,7 @@ public:
             const int selection = indexOf(kModeOrder, kModeOrderN, currentPick(m.state()));
             if (!m.state().capturing)
                 fnError_ = !m.setSetting(SET_EXPOSURE_MODE, kModeOrder[(selection + step + kModeOrderN) % kModeOrderN]);
-        } else if (kMenuItems[item].group != 25) {
+        } else if (kMenuItems[item].group != 25) {   // a style change goes with its axes: OK opens them
             const int current = m.readOption(item);
             // Start at the end when stepping backwards from an unknown value.
             const int next = nextFnOption(m, item, current < 0 && step < 0 ? 0 : current, step, true);
@@ -810,7 +808,7 @@ public:
         fnStamp_ = -1;
     }
 
-    void fnAction(Action a, CameraModel &m) {
+    void fnAction(Action a, App &app, CameraModel &m) {
         const int item = menuItemIndex(kFnCells[fnSel_].key);
         fnError_ = false;
         switch (a) {
@@ -825,9 +823,11 @@ public:
                 else if (fnSel_ == 0) {
                     fnError_ = fnDisabled(m.itemAvail(item, -1));
                     if (!fnError_) openModeGrid(m);
-                } else if (kMenuItems[item].group == 25) {
-                    fnError_ = m.itemAvail(item, -1) != AV_OK || !stockItem(m, kMenuItems[item].key);
-                    if (!fnError_) fnStamp_ = -1;
+                } else if (fnDisabled(m.itemAvail(item, -1))) {
+                    fnError_ = true;
+                } else if (Screen *tuning = createTuningScreen(app, item)) {
+                    app.pushScreen(tuning);
+                    fnStamp_ = -1;
                 } else openFnPicker(m, item);
                 break;
             default: break;
@@ -835,7 +835,6 @@ public:
     }
 
     static const char *fnOptionLabel(const MenuItem &row, int index) {
-        if (index == row.nOpts) return "세부 설정 열기";
         if (row.group == 7) {
             switch (row.opts[index].eng) {
                 case 5: return "셀프타이머 10초";
@@ -2415,8 +2414,9 @@ Screen *createShootingScreen() { return new ShootingScreen(); }
 
 Screen *createShootingSettingPicker(App &app, int item) {
     if (item < 0 || item >= MENU_ITEMS) return 0;
+    if (Screen *tuning = createTuningScreen(app, item)) return tuning;
     const int group = kMenuItems[item].group;
-    if (group != 7 && group != 187 && group != 23 && group != 31) return 0;
+    if (group != 7 && group != 187 && group != 31) return 0;
     ShootingScreen *screen = new ShootingScreen();
     screen->openMenuPicker(app, item);
     return screen;

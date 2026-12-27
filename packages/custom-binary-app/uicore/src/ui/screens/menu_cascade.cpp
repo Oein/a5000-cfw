@@ -481,6 +481,14 @@ public:
             app.pushScreen(picker);
             return;
         }
+        // Format ends the card session first when that session is up (startAction).
+        if (it.type == MT_ACTION && !(it.group == 145 && app.model().state().cardSession == CARD_UP)) {
+            if (Screen *operation = createOperationScreen(app, it.group)) {
+                synced_ = false;
+                app.pushScreen(operation);
+                return;
+            }
+        }
         if (it.group == 154 && app.camera()) {
             int major, minor;
             if (app.camera()->firmwareVersion(major, minor)) {

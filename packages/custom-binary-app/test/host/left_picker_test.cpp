@@ -490,24 +490,17 @@ void shootingDisabled(const char *assets, const char *path) {
             "flexible spot exposes native placement without applying a scalar");
 }
 
-void styleHandoff(const char *assets, const char *path) {
+void styleScreen(const char *assets, const char *path) {
     Fixture f(assets, path);
     const Frame live = f.frame();
     f.fn(11);
     const Frame grid = f.frame("fn-style");
     require(f.camera.handoffs == 0, "Fn highlights Style without opening stock");
-    f.camera.systemResult = SA_DONE;
     f.tap(ACT_CONFIRM);
-    require(f.camera.stockOpen && f.camera.handoffs == 1 && f.camera.lastAction == SYS_STOCK_ITEM &&
-            f.camera.lastGroup == "25", "Style confirms directly into the working native editor");
-    f.camera.stockOpen = false;
-    ++f.camera.generation;
-    require(f.frame().rgb == grid.rgb, "native Style cancel restores the selected Fn cell");
-    f.tap(ACT_CONFIRM);
-    require(f.camera.stockOpen && f.camera.handoffs == 2, "Style is still selected after native cancel");
-    f.camera.stockOpen = false;
-    f.tap(ACT_RETURN_TO_SHOOTING);
-    require(f.frame().rgb == live.rgb, "native Style confirmation returns to shooting");
+    f.frame("fn-style-values");
+    require(f.camera.handoffs == 0 && !std::strcmp(f.app.topTitle(), "TUNING"), "Style opens our own screen");
+    f.tap(ACT_MENU);
+    require(f.frame().rgb == grid.rgb, "Style cancel returns to the same Fn cell");
 }
 
 void nativeChoiceAvailability(const char *assets, const char *path) {
@@ -548,24 +541,6 @@ void nativeChoiceAvailability(const char *assets, const char *path) {
             require(f.camera.handoffs == 0 && f.camera.calls == 0,
                     "known-grey Flexible Spot refuses both local apply and native handoff");
         }
-    }
-
-    const int wb = menuItemIndex("white-balance");
-    for (int raw : {11, 13}) {
-        Fixture f(assets, path);
-        const int option = optionForRaw("white-balance", raw);
-        f.camera.options[wb] = option;
-        f.camera.optionAvailability[wb][option] = AV_GREYED;
-        f.camera.systemResult = SA_DONE;
-        f.fn(9);
-        f.tap(ACT_CONFIRM);
-        f.tap(ACT_CONFIRM);
-        require(f.camera.handoffs == 0 && f.camera.calls == 0,
-                "known-grey White Balance detail does not hand off to stock");
-        f.tap(ACT_NAV_DOWN, kMenuItems[wb].nOpts - option);
-        f.tap(ACT_CONFIRM);
-        require(f.camera.handoffs == 1 && f.camera.lastGroup == "23" && f.camera.calls == 0,
-                "the explicit White Balance details row remains available");
     }
 
 }
@@ -1005,7 +980,7 @@ void menuScroll(const char *assets, const char *path) {
 }
 
 void namedMenuPickers(const char *assets, const char *path) {
-    for (const char *key : {"focus-area", "drive", "creative-style"}) {
+    for (const char *key : {"focus-area", "drive"}) {
         ZoomRouteProbe input;
         Fixture f(assets, path, nullptr, &input);
         const int item = menuItemIndex(key);
@@ -1014,15 +989,6 @@ void namedMenuPickers(const char *assets, const char *path) {
         const Frame menu = f.frame();
         f.camera.systemResult = SA_DONE;
         f.tap(ACT_CONFIRM);
-        if (!std::strcmp(key, "creative-style")) {
-            require(f.camera.stockOpen && f.camera.handoffs == 1 &&
-                    f.camera.lastGroup == "25" && f.camera.lastAction == SYS_STOCK_ITEM,
-                    "menu Style keeps the native choice and adjustment axes");
-            f.camera.stockOpen = false;
-            ++f.camera.generation;
-            require(f.frame().rgb == menu.rgb, "native Style cancel returns to the same menu row");
-            continue;
-        }
         const bool drive = !std::strcmp(key, "drive");
         require(input.routesZoomThroughCfw, std::string(key) + " keeps menu ownership of zoom keys");
         const Frame picker = f.frame(std::string("menu-") + key);
@@ -1772,7 +1738,7 @@ void run(const char *assets, const char *path) {
     shootingDisabled(assets, path);
     nativeChoiceAvailability(assets, path);
     pickerSnapshot(assets);
-    styleHandoff(assets, path);
+    styleScreen(assets, path);
     directDrive(assets, path);
     driveVariants(assets, path, false);
     driveVariants(assets, path, true);

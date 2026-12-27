@@ -21,6 +21,7 @@
 #include "uicore/menu_gen.h"
 #include "uicore/apply.h"
 #include "uicore/log.h"
+#include "stock_ops.h"
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -1433,6 +1434,129 @@ public:
         return rb == v ? APPLY_OK : APPLY_REJECTED;
     }
 
+    // settings/0005 §3: a write before the re-sync would store the engine's boot values back.
+    bool resyncBeforeWrite(int group) {
+        if (!a5kinproc::resyncPending()) return true;
+        char why[160] = "";
+        if (a5kinproc::engineResync(eng_, logf, why, sizeof why) != a5kinproc::RESYNC_OK) {
+            logf("cam: settings reloaded from the card, engine not re-synced (%s) -> group %d write refused", why, group);
+            return false;
+        }
+        logf("cam: engine re-synced before the first setting write (%s)", why);
+        return true;
+    }
+
+    // ---- options with values of their own (settings/0007) ----
+    static int wbPreset(int raw) { return raw <= 11 ? raw + 1 : raw; }        // group 23 -> wrapper enum
+    // Creative Style axes: one signed byte per style in three tables of the group-25 Element.
+    static unsigned styleProp(int axis, int style) {
+        static const unsigned char contrast[] = { 0x35, 0x36, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x37, 0x38, 0x39 };
+        if (style < 0 || style > 13 || style == 12) return 0;
+        return 0x01070700u + contrast[style == 13 ? 12 : style] + 13u * axis;
+    }
+    // Picture Effect: @M00B 0x5B takes the effect kind and, for some kinds, one variant parameter. The
+    // stock picker remembers the last variant of each kind in a property of its own.
+    struct Effect { int kind, param, variant; unsigned prop; };
+    static Effect effectOf(int raw) {
+        static const struct { signed char first, last, kind; short param; unsigned prop; } rows[] = {
+            { 0, 0, 0, 0, 0 }, { 2, 6, 1, 0x2B6, 0x010706EB }, { 7, 7, 2, 0, 0 }, { 9, 10, 3, 0x2B9, 0x010706E8 }, { 11, 11, 4, 0, 0 }, { 12, 12, 5, 0, 0 },
+            { 14, 17, 6, 0x2BC, 0x010706E6 }, { 18, 18, 7, 0, 0 }, { 20, 22, 8, 0x2C2, 0x010706EA }, { 24, 26, 9, 0x2C5, 0x010706E7 }, { 27, 27, 10, 0, 0 },
+            { 29, 35, 11, 0x2C8, 0x010706E4 }, { 36, 36, 12, 0, 0 }, { 38, 40, 13, 0x32C, 0x01070A08 } };
+        static const signed char miniature[] = { 0, 4, 5, 6, 3, 2, 1 };
+        for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; ++i) {
+            if (raw < rows[i].first || raw > rows[i].last) continue;
+            Effect e = { rows[i].kind, rows[i].param, raw - rows[i].first, rows[i].prop };
+            if (e.kind == 3) e.variant = 1 - e.variant;
+            if (e.kind == 11) e.variant = miniature[e.variant];
+            return e;
+        }
+        Effect none = { -1, 0, 0, 0 };
+        return none;
+    }
+
+    int readTune(int item, int option, int *v) {
+        if (item < 0 || item >= MENU_ITEMS || !eng_ || !eng_->ok()) return 0;
+        const MenuItem &mi = kMenuItems[item];
+        if (option < 0 || option >= mi.nOpts) return 0;
+        const int raw = mi.opts[option].eng;
+        unsigned char b[4];
+        if (mi.group == 120) {
+            if (raw != 1 || !storeRead(0x01070055, b) || b[0] > 4) return 0;
+            v[0] = (int)b[0] - 2;
+            return 1;
+        }
+        if (mi.group == 25) {
+            for (int i = 0; i < 3; ++i) {
+                const unsigned prop = styleProp(i, raw);
+                if (!prop || !storeRead(prop, b)) return 0;
+                v[i] = (signed char)b[0];
+                if (v[i] < -3 || v[i] > 3) return 0;
+            }
+            return 3;
+        }
+        if (mi.group == 26) {                             // the option of this kind that was used last
+            const Effect want = effectOf(raw);
+            if (!want.prop || !storeRead(want.prop, b)) return 0;
+            for (int i = 0; i < mi.nOpts; ++i) {
+                const Effect e = effectOf(mi.opts[i].eng);
+                if (e.kind == want.kind && e.variant == b[0]) { v[0] = i; return 1; }
+            }
+            return 0;
+        }
+        if (mi.group == 23) {
+            int kelvin = 0, ab = 0, gm = 0;
+            if (!eng_->whiteBalance(false, wbPreset(raw), &kelvin, &ab, &gm)) return 0;
+            if (ab < -7 || ab > 7 || gm < -7 || gm > 7) return 0;
+            v[0] = ab; v[1] = gm;
+            if (raw != 11) return 2;
+            v[2] = kelvin;
+            return 3;
+        }
+        return 0;
+    }
+
+    int applyTune(int item, int option, const int *v, bool verify) {
+        if (item < 0 || item >= MENU_ITEMS) return APPLY_UNMAPPED;
+        const MenuItem &mi = kMenuItems[item];
+        if (option < 0 || option >= mi.nOpts) return APPLY_UNMAPPED;
+        if (!eng_ || !eng_->ok()) return APPLY_NO_ROUTE;
+        if (mi.group != 120 && mi.group != 25 && mi.group != 23 && mi.group != 26) return APPLY_UNMAPPED;
+        const int raw = mi.opts[option].eng;
+        const int whole = itemAvail(item, -1), one = itemAvail(item, option);
+        if (whole == AV_GREYED || whole == AV_HIDDEN || one == AV_GREYED || one == AV_HIDDEN) return APPLY_REJECTED;
+        if (!resyncBeforeWrite(mi.group)) return APPLY_REJECTED;
+        bool sent = false;
+        if (mi.group == 120) {
+            int now = -1;
+            sent = (eng_->cvpdmGroupRead(120, &now) && now == raw) || eng_->cvpdmGroupWrite(120, raw);
+            if (sent && raw == 1 && v[0] >= -2 && v[0] <= 2)
+                sent = eng_->modelSet1("@M006", 0x11, 0x12006011, v[0] + 2) == 0;
+        } else if (mi.group == 25) {
+            for (int i = 0; i < 3; ++i) if (v[i] < -3 || v[i] > 3) return APPLY_REJECTED;
+            sent = styleProp(0, raw) && eng_->styleWrite(raw, v[0], v[1], v[2]);
+        } else if (mi.group == 23) {
+            int ab = v[0], gm = v[1], kelvin = raw == 11 ? v[2] : 0;
+            sent = eng_->whiteBalance(true, wbPreset(raw), &kelvin, &ab, &gm);
+        } else {
+            const Effect e = effectOf(raw);
+            if (e.prop && !eng_->settingWrite(e.prop, e.variant)) return APPLY_REJECTED;
+            sent = e.kind >= 0 && eng_->modelSet2("@M00B", 0x5B, 0x2B3, e.kind, e.param, e.variant) == 0;
+        }
+        bool same = false;
+        for (int i = 0; sent && verify && !same && i < 50; ++i) {
+            usleep(100 * 1000);
+            uicore::beat();
+            int now = -1, got[TUNE_AXES] = {};
+            if (!eng_->cvpdmGroupRead(mi.group, &now) || now != raw) continue;
+            const int n = mi.group == 26 ? 0 : readTune(item, option, got);
+            same = true;
+            for (int a = 0; a < n; ++a) same = same && got[a] == v[a];
+        }
+        logf("cam: tune S%02d %s opt%d raw %d {%d %d %d} -> %s", mi.stock, mi.key, option, raw, v[0], v[1], v[2],
+             !sent ? "refused" : !verify ? "sent" : same ? "read back" : "not read back");
+        return !sent ? APPLY_REJECTED : !verify || same ? APPLY_OK : APPLY_PENDING;
+    }
+
     // Live option index of an ENUM row (reverse direction: a value set in the stock menu or kept from
     // a previous session shows in our menu). -1 = unreadable / a value with no option on this model.
     int readSettingOption(int item) { return readNativeOption(item, true); }
@@ -1500,6 +1624,11 @@ public:
         if (pthread_create(&t, 0, prepThread, eng_) == 0) pthread_detach(t);
         else s_prepRunning = 0;
     }
+    bool opBegin(int op) { return a5kinproc::opBegin(eng_, op); }
+    void opStatus(OpStatus *out) { a5kinproc::opStatus(eng_, out); }
+    void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
+    void opEnd() { a5kinproc::opEnd(eng_); }
+    int takeOpRequest() { return a5kinproc::takeOpRequest(); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
     int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
@@ -1594,15 +1723,7 @@ public:
             logf("cam: group %d not in the measured store whitelist -> refused (no write)", group);
             return -1;
         }
-        if (a5kinproc::resyncPending()) {   // settings/0005 §3: a write now would store the engine's boot values back
-            char why[160] = "";
-            int rs = a5kinproc::engineResync(eng_, logf, why, sizeof why);
-            if (rs != a5kinproc::RESYNC_OK) {
-                logf("cam: settings reloaded from the card, engine not re-synced (%s) -> group %d write refused", why, group);
-                return -1;
-            }
-            logf("cam: engine re-synced before the first setting write (%s)", why);
-        }
+        if (!resyncBeforeWrite(group)) return -1;
         bool usbBlocked = false;
         int r = group == 138 ? a5kinproc::writeUsbConnectionSetting(eng_, internalVal, usbBlocked)
                              : eng_->cvpdmGroupWrite(group, internalVal, invoked);

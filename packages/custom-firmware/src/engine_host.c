@@ -441,6 +441,8 @@ static int wait_for_sd_guard(void) {
 #if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
 typedef int (*replacement_mode_fn)(void);
 
+static int (*ui_media_repair)(void);
+
 static void start_replacement_ui(const char *path) {
     void *ui = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!ui) {
@@ -448,6 +450,7 @@ static void start_replacement_ui(const char *path) {
         return;
     }
     int (*start)(void) = (int (*)(void))dlsym(ui, "a5k_ui_start_v1");
+    ui_media_repair = (int (*)(void))dlsym(ui, "a5k_ui_media_repair_v1");
     if (start)
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
     {
@@ -589,6 +592,11 @@ static int try_native_media_repair(unsigned return_token) {
     if (repair != 1 || salvage != 0 || root == 1)
         return 0;
 
+    if (ui_media_repair) {
+        ui_media_repair();
+        fprintf(stderr, "  [auto-repair] handed to the replacement UI\n");
+        return 1;
+    }
     int result = api.open("view/AUTOREPAIR", 1);
     fprintf(stderr, "  [auto-repair] requested native confirmation (openView returned %d)\n", result);
     return 1;
@@ -1013,7 +1021,7 @@ static int run_engine(int go) {
                 try_native_media_repair(return_token))
                 salvage_return_token = return_token;
 #endif
-            if (repair_pending) {
+            if (repair_pending && !pending_ui) {   /* the UI asks the user, so it comes first */
                 struct timespec repair_now;
                 if (try_native_media_repair(0)) {
                     repair_pending = 0;

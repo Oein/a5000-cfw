@@ -59,6 +59,7 @@
 #include "uicore/canvas.h"
 #include "uicore/types.h"
 #include "uicore/log.h"
+#include "stock_ops.h"
 #include "engine.h"
 #include "resync.h"
 #include <stdlib.h>
@@ -1888,6 +1889,7 @@ void funcModeTick() {
     }
     int m = e->currentFuncEventMode();
     g_funcMode = m;
+    if (g_hostedView) return;             // a stock view runs behind our picture on purpose (stock_ops.cpp)
     if (funcModeIsStockView(m) || m == 24) g_htsKeyView = m;
     // 24 is the magnified view. MF Assist opens it on its own when the focus ring turns (focus/0004 s11).
     bool stockView = funcModeIsStockView(m) || m == 24 || !e->viewIsNative();
