@@ -40,6 +40,7 @@ App::~App() {
 }
 
 void App::pushScreen(Screen *s) {
+    if (nScreens_ && nScreens_ < kScreens) screens_[nScreens_ - 1]->covered();
     if (nScreens_ < kScreens) screens_[nScreens_++] = s;
     updateZoomKeys();
 }

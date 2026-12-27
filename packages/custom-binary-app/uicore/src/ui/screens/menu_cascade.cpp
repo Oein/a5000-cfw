@@ -688,6 +688,8 @@ public:
             if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim);
     }
 
+    // "Connect the USB cable" is out of date once the camera has shown its USB notice.
+    void covered() { if (actModal_ == AMK_TOAST) { actModal_ = AMK_NONE; dirty_ = true; } }
     void update(App &app) {
         if (pending_.option < 0) return;
         CameraModel &model = app.model();
