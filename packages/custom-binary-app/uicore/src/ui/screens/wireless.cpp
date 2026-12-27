@@ -76,8 +76,15 @@ public:
         }
         if (page_ == P_LIST && now - polled_ >= 1000) {
             polled_ = now;
+            const int id = n_ ? id_[sel_] : 0;
+            char ssid[33] = "";
+            if (id < nAp_) strcpy(ssid, ap_[id].ssid);
             const int n = w_->found(ap_, MAX_AP);
-            if (n >= 0 || nAp_ >= 0) { nAp_ = n < 0 ? nAp_ : n; rows(); }
+            if (n < 0) return;
+            nAp_ = n;
+            rows();
+            if (!strcmp(ssid, "") || id >= R_RESCAN) select(id);              // the cursor stays on its row
+            else for (int i = 0; i < nAp_; ++i) if (!strcmp(ap_[i].ssid, ssid)) sel_ = i;
         }
     }
 
