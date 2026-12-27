@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
     const int style = menuItemIndex("creative-style");
     const int wbRow = menuItemIndex("white-balance");
     cam.optionIndex[iso] = 7;
-    cam.optionIndex[ev] = 15;
+    cam.optionIndex[ev] = 9;
     cam.optionIndex[style] = 0;
     cam.optionIndex[wbRow] = 11;
     cam.state.whiteBalanceKelvin = 4000;

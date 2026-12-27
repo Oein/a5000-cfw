@@ -130,12 +130,6 @@ const MenuOpt kO20[] = {   // S45 pre-af
     { "1", "끔", 1 },
 };
 const MenuOpt kO21[] = {   // S16 exposure-comp
-    { "30", "-5.0", 30 },
-    { "29", "-4.7", 29 },
-    { "28", "-4.3", 28 },
-    { "27", "-4.0", 27 },
-    { "26", "-3.7", 26 },
-    { "25", "-3.3", 25 },
     { "24", "-3.0", 24 },
     { "23", "-2.7", 23 },
     { "22", "-2.3", 22 },
@@ -155,12 +149,6 @@ const MenuOpt kO21[] = {   // S16 exposure-comp
     { "8", "+2.3", 8 },
     { "7", "+2.7", 7 },
     { "6", "+3.0", 6 },
-    { "5", "+3.3", 5 },
-    { "4", "+3.7", 4 },
-    { "3", "+4.0", 3 },
-    { "2", "+4.3", 2 },
-    { "1", "+4.7", 1 },
-    { "0", "+5.0", 0 },
 };
 const MenuOpt kO22[] = {   // S17 iso
     { "34", "다중 프레임 NR", 34 },
@@ -760,7 +748,7 @@ const MenuItem kMenuItems[107] = {
     { "focus-magnifier", "초점 확대", MT_ACTION, 0, 0, 0, 0, 0, "", 23, 184, MR_STOCK_ITEM, 0 },   // S23
     { "lock-on-af", "Lock-on AF", MT_ENUM, 0, 3, kO19, 0, 0, "0", 25, 29, MR_GROUP, 0 },   // S25
     { "pre-af", "사전 AF", MT_ENUM, 0, 2, kO20, 0, 0, "0", 45, 190, MR_GROUP, 0 },   // S45
-    { "exposure-comp", "노출 보정", MT_ENUM, 0, 31, kO21, 0, 0, "30", 16, 20, MR_GROUP, 0 },   // S16
+    { "exposure-comp", "노출 보정", MT_ENUM, 0, 19, kO21, 0, 0, "24", 16, 20, MR_GROUP, 0 },   // S16
     { "iso", "ISO", MT_ENUM, 0, 25, kO22, 0, 0, "34", 17, 21, MR_GROUP, 0 },   // S17
     { "metering", "측광 모드", MT_ENUM, 0, 3, kO23, 0, 0, "2", 18, 22, MR_GROUP, 0 },   // S18
     { "high-iso-nr", "고감도 ISO NR", MT_ENUM, 0, 2, kO24, 0, 0, "1", 24, 28, MR_GROUP, 0 },   // S24

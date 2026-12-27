@@ -173,7 +173,7 @@ CATS = [
             E("S45", "pre-af", "사전 AF", 190, onoff()),
         ]),
         ("노출/측광", [
-            E("S16", "exposure-comp", "노출 보정", 20, ev_opts(-15, 15, 15)),
+            E("S16", "exposure-comp", "노출 보정", 20, ev_opts(-9, 9, 15)),   # the stock picker stops at 3.0 EV
             E("S17", "iso", "ISO", 21, ISO),
             E("S18", "metering", "측광 모드", 22, [(2, "멀티"), (1, "중앙"), (4, "스폿")]),
             E("S24", "high-iso-nr", "고감도 ISO NR", 28, [(1, "표준"), (2, "낮음")]),
