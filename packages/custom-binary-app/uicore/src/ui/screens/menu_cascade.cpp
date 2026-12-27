@@ -244,23 +244,12 @@ void drawChevron(Canvas &c, float cx, float cy, float h, float w, Color col) {  
 }
 
 // ------------------------------------------------------------------ menu value model
-// Hand-off description of an MT_ACTION row (menu_actions.h): the stock item's own screen.
-bool handoffOf(const MenuItem &it, MenuActionDesc *d) {
-    static char argBuf[MENU_ITEMS][8];
+// An MT_ACTION row that is not one of our screens. False = it cannot run now.
+bool actionOf(const MenuItem &it, MenuActionDesc *d) {
     memset(d, 0, sizeof *d);
-    if (it.type != MT_ACTION) return false;
-    d->kind = MAK_OPEN_VIEW; d->title = it.label;
-    switch (it.route) {
-        case MR_STOCK_ITEM: {
-            int i = (int)(&it - kMenuItems);
-            snprintf(argBuf[i], sizeof argBuf[i], "%d", it.group);
-            d->sysAction = SYS_STOCK_ITEM; d->arg = argBuf[i]; d->group = it.group;
-            if (it.group == 184) { d->sysAction = SYS_FOCUS_VIEW; d->arg = "magnifier"; }
-            return true;
-        }
-        case MR_VIEW: d->sysAction = SYS_OPEN_VIEW; d->arg = it.arg; d->group = -1; return true;
-        case MR_APP:  d->kind = MAK_APP_LAUNCH; d->sysAction = SYS_LAUNCH_APP; d->arg = 0; d->group = -1; return true;
-    }
+    d->title = it.label; d->group = it.group;
+    if (it.group == 184) { d->sysAction = SYS_FOCUS_VIEW; d->arg = "magnifier"; return true; }
+    if (it.group == 145) { d->sysAction = SYS_END_CARD_SESSION; d->arg = "145"; return true; }   // see startAction
     return false;
 }
 
@@ -274,7 +263,7 @@ void prettyOf(const char *raw, char *out, int n) {
 
 class MenuScreen : public Screen {
 public:
-    explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false), lastFrame_(0),
+    explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), lastFrame_(0),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true), pending_(), applyUnconfirmed_(false),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
@@ -485,14 +474,6 @@ public:
                 app.pushScreen(operation);
                 return;
             }
-            if (operationKnown(it.group) || wirelessKnown(it.group) || it.group == 76) {   // never fall back to the Sony screen
-                actDesc_ = MenuActionDesc();
-                actDesc_.title = it.label;
-                snprintf(toast_, sizeof toast_, "%s", "지금은 사용할 수 없습니다");
-                actModal_ = AMK_TOAST;
-                dirty_ = true;
-                return;
-            }
         }
         if (it.group == 154 && app.camera()) {
             int major, minor;
@@ -517,7 +498,15 @@ public:
             dirty_ = true;
             return;
         }
-        { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
+        if (it.type == MT_ACTION) {
+            MenuActionDesc d;
+            if (actionOf(it, &d) && !(it.group == 145 && session != CARD_UP && !menuActionCardBlock(d, session))) { startAction(app, d); return; }
+            actDesc_ = d;
+            snprintf(toast_, sizeof toast_, "%s", "지금은 사용할 수 없습니다");
+            actModal_ = AMK_TOAST;
+            dirty_ = true;
+            return;
+        }
         if (!openable(idx)) return;
         folderScope_ = false;
         if (it.route == MR_PB && (it.group == 109 || it.group == 116)) {
@@ -735,9 +724,7 @@ public:
     }
 
     // ---------------------------------------------------------- app-launch / action items
-    // deeper() lands here for a menu_actions row. Safe actions (app launch / openView / model
-    // toggle) run at once; destructive ones (format/reset/db-recover/delete) open a confirm modal
-    // and run only when BOTH the user confirms AND menuActionGateEnabled() (CLAUDE.md s1 brick-0).
+    // What deeper() has no screen for: runs at once, or after a confirmation that ends the card session.
     bool startAction(App &app, const MenuActionDesc &d) {
         actDesc_ = d;
         const int cardSession = app.model().state().cardSession;
@@ -764,24 +751,9 @@ public:
             dirty_ = true;
             return true;
         }
-        if (d.kind == MAK_DESTRUCTIVE) {
-            if (!menuActionGateEnabled()) {
-                // Inert, exactly like Track A's EXPERIMENTAL_ENABLED: no run, explain the gate.
-                snprintf(toast_, sizeof toast_,
-                         "\xec\x8b\xa4\xed\x97\x98 \xeb\xaa\xa8\xeb\x93\x9c \xeb\xb9\x84\xed\x99\x9c\xec\x84\xb1 \xe2\x80\x94 \xeb\xb3\xb4\xed\x98\xb8\xeb\x90\x9c \xeb\x8f\x99\xec\x9e\x91");  // "실험 모드 비활성 — 보호된 동작"
-                actModal_ = AMK_TOAST;
-            } else {
-                confirmSel_ = 0;                 // default on 취소 (cancel)
-                actModal_ = AMK_CONFIRM;
-            }
-            dirty_ = true;
-            return true;
-        }
-        // stock-screen hand-off: dispatch now. The stock screen takes the panel and the keys; when it
-        // closes our menu resumes here and re-reads every value (the stock screen may change anything).
         int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
-        if (r == SA_DONE && (d.kind == MAK_OPEN_VIEW || d.kind == MAK_APP_LAUNCH)) {
-            handoff_ = true; synced_ = false; dirty_ = true;
+        if (r == SA_DONE) {
+            synced_ = false; dirty_ = true;
             return true;
         }
         actModal_ = AMK_TOAST;
@@ -795,7 +767,7 @@ public:
                 a == ACT_NAV_UP || a == ACT_NAV_DOWN || a == ACT_NAV_RIGHT) { actModal_ = AMK_NONE; dirty_ = true; }
             return;
         }
-        // AMK_CONFIRM: a two-choice (취소 / 실행) gate for a destructive action
+        // AMK_CONFIRM: 취소 / 실행
         switch (a) {
             case ACT_NAV_UP: case ACT_NAV_DOWN: confirmSel_ ^= 1; dirty_ = true; break;
             case ACT_CONFIRM:
@@ -840,10 +812,6 @@ public:
                 cs.mechanicalOffRefused != offRefused_) dirty_ = true;
             cardSess_ = cs.cardSession; cardSync_ = cs.settingsSyncPending;
             offRefused_ = cs.mechanicalOffRefused;
-        }
-        if (handoff_) {
-            handoff_ = false;
-            dirty_ = true;
         }
         // Another screen, such as a camera message, was painted since our last frame.
         if (app.frame() != lastFrame_ && app.frame() != lastFrame_ + 1) dirty_ = true;
@@ -1072,8 +1040,7 @@ public:
         drawLeftRail(c, g, pickerRail(rows, g.hasFonts()));
     }
 
-    // Action confirm / toast card. CONFIRM = destructive action gate (취소 / 실행 rows, 실행 in red);
-    // TOAST = one-line result (safe action done / device-seal / gate-inert). Same card chrome as the picker.
+    // Action confirm / toast card. CONFIRM = 취소 / 실행 rows, 실행 in red; TOAST = one-line result. Same card chrome as the picker.
     void drawActModal(Canvas &c, const Gfx &g) const {
         c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, 0xaa));          // scrim
         bool confirm = (actModal_ == AMK_CONFIRM);
@@ -1085,9 +1052,7 @@ public:
         textL(c, g, GF_UI_27, x0 + 31, top + 43, title, kWhite);
         if (confirm) {
             if (actDesc_.confirm) textL(c, g, GF_UI_24, x0 + 31, top + 80, actDesc_.confirm, kDim);
-            const char *warning = (actDesc_.kind == MAK_END_CARD_SESSION || actDesc_.kind == MAK_USB_STORAGE)
-                ? "이후 설정 변경은 카드에 저장되지 않습니다."
-                : "실험 모드에서만 실행됩니다.";
+            const char *warning = "이후 설정 변경은 카드에 저장되지 않습니다.";
             textL(c, g, GF_UI_20, x0 + 31, top + 108, warning, kAccent);
             const char *opts[2] = { "\xec\x95\x84\xeb\x8b\x88\xec\x98\xa4(\xec\xb7\xa8\xec\x86\x8c)", "\xec\x98\x88(\xec\x8b\xa4\xed\x96\x89)" };  // "아니오(취소)" / "예(실행)"
             for (int i = 0; i < 2; i++) {
@@ -1132,7 +1097,6 @@ private:
     bool modal_, folderScope_;
     int  valSel_, n_;
     bool synced_;
-    bool handoff_;                                     // a stock screen was opened from this menu
     unsigned lastFrame_;                               // the frame we last painted
     mutable char val_[MENU_ITEMS][24];
     mutable int  avail_[MENU_ITEMS];                   // stock availability of each row (ItemAvail)
@@ -1155,7 +1119,7 @@ private:
     // app-launch / action overlay (menu_actions)
     enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST };
     int  actModal_;
-    int  confirmSel_;              // AMK_CONFIRM: 0 = cancel, 1 = run
+    int  confirmSel_;              // AMK_CONFIRM: 취소 / 실행
     int  cardSess_;                                    // CameraState::cardSession at the last draw
     bool cardSync_;                                    // CameraState::settingsSyncPending at the last draw
     bool offRefused_;                                  // CameraState::mechanicalOffRefused at the last draw

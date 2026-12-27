@@ -206,9 +206,6 @@ struct Camera : CameraControl {
     }
 
     int systemAction(int kind, const char *argument) override {
-        // This fixture exercises the local enum fallback without these native screens.
-        if (kind == SYS_STOCK_ITEM && argument &&
-            (!std::strcmp(argument, "29") || !std::strcmp(argument, "32"))) return SA_UNSUPPORTED;
         ++handoffs;
         lastAction = kind;
         lastGroup = argument ? argument : "";

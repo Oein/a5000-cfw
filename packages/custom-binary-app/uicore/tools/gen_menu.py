@@ -7,7 +7,7 @@
 One row per stock ILCE-5000 menu item (101, docs/RE/menu/0011 numbering), grouped into our categories.
   * ENUM rows: the stock option set; each option carries the engine value of the item's
     CmnViewProcessDataMgr group (MenuOpt.eng). raw = the decimal engine value (the menu's value key).
-  * hand-off rows (MT_ACTION): route MR_STOCK_ITEM (stock execProc(group)) or MR_VIEW (openView(arg)).
+  * action rows (MT_ACTION): route MR_STOCK_ITEM; our own screen for the group runs them.
 Defaults (`def`) are the host simulator's starting values only (first option); the camera's real
 values are read back from the engine on the device.
 (Before menu/0012 the inventory came from the Track A catalog, A5kSettings.java: 140 rows, many of
@@ -53,12 +53,12 @@ def main():
     hdr.append("enum MenuItemFlags { MF_DISABLED = 1, MF_EXP_ON = 2 };")
     hdr.append("enum MenuIconKind { MI_CAMERA = 0, MI_GEAR, MI_WIFI, MI_GRID, MI_PLAY, MI_WRENCH, MI_STAR };")
     hdr.append("// How a row is carried out: MR_GROUP = option -> engine value of `group` (the stock Element's")
-    hdr.append("// setValue); MR_STOCK_ITEM = hand-off: the stock item itself (execProc(group)) opens its stock")
-    hdr.append("// screen; MR_VIEW = hand-off: openView(arg); MR_APP = application launcher; MR_MODEL = option ->")
+    hdr.append("// setValue); MR_STOCK_ITEM = a row whose stock item has a screen of its own:")
+    hdr.append("// createActionScreen(group) or a picker draws ours; MR_VIEW, MR_APP = unused; MR_MODEL = option ->")
     hdr.append("// value of a stock menu-page item without an Element: group = model/CAMERA cmd, arg = \"param:backupId\"")
     hdr.append("// (CmnMRUtil::requestModelExecute, the stock page's call, which also stores the value).")
-    hdr.append("// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list; an option hands")
-    hdr.append("// off to its stock screen (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).")
+    hdr.append("// MR_PB = a stock playback list item (menu/0013): the stock menu's own option list, run in our gallery")
+    hdr.append("// (opt.eng = the OpenInfo the stock menu passes to openPlayback; group = Element).")
     hdr.append("enum MenuRoute { MR_NONE = 0, MR_GROUP, MR_STOCK_ITEM, MR_VIEW, MR_APP, MR_MODEL, MR_PB };")
     hdr.append("")
     hdr.append("struct MenuOpt  { const char *raw; const char *label; short eng; };   // eng = engine value")

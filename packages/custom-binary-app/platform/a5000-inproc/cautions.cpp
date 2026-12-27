@@ -189,7 +189,7 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
         }
         return false;
     }
-    if (!g_eng || (funcMode != 21 && funcMode != 23) || !eng->viewIsNative()) return false;
+    if (!g_eng || !funcModeIsStockView(funcMode) || !eng->viewIsNative()) return false;
     if (!g_straySince) {
         if (!g_strayFirst || now - g_strayFirst > STRAY_RUN_MS) { g_strayFirst = now; g_strayCount = 0; }
         if (keptView(eng) == KEEP_NO && ++g_strayCount > STRAY_RUN) g_strayKeep = KEEP_UNKNOWN;     // it comes back

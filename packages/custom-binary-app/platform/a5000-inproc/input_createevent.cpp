@@ -45,7 +45,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool stockViewKeys(); bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+namespace a5kinproc { bool stockViewKeys(); bool handToStock_active(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
@@ -688,13 +688,11 @@ public:
             return 1;
         }
         // Hand-to-stock: our overlay is stepped back and keys belong to the stock
-        // view. Run the resume poll (view-closed / timeout -> re-own next frame), and
-        // DISCARD any key/dial ids we still observed (my_createEvent records the id
+        // view. DISCARD any key/dial ids we still observed (my_createEvent records the id
         // into the ring even when it passes the event through) so our UI does NOT
         // double-act on a key the stock view is handling. Sleep out the frame so the
         // App loop keeps cadence without busy-spinning.
         if (a5kinproc::handToStock_active()) {
-            bool returnToShooting = a5kinproc::handToStock_poll();
             int n = 0;
             // Only an accepted wake press belongs to the UI in passthrough.
             if (a5kinproc::stockShooting_acceptMenu() && max > 0) {
@@ -714,7 +712,6 @@ public:
             g_dial_cw_seen = g_dial_cw;            // drop native-dial detents
             g_dial_ccw_seen = g_dial_ccw;
             if (ev0fd_ >= 0) { Ev0Rec ev; while (::read(ev0fd_, &ev, sizeof ev) == (ssize_t)sizeof ev) {} }  // flush dial
-            if (returnToShooting && n < max) out[n++].kind = EV_RETURN_TO_SHOOTING;
             if (n > 0) return n;
             long s = timeoutMs > 20 ? 20 : timeoutMs;
             if (s > 0) { struct timespec t = { 0, s * 1000000L }; nanosleep(&t, 0); }
@@ -933,7 +930,7 @@ unsigned lastKeyPressed() { return g_lastPress; }
 uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput(eng); }
 
 // HAND-TO-STOCK: drop input ownership immediately so createEvent + InfraDial pass
-// keys to the stock view NOW (called by handToStock_begin, before poll() next runs).
+// keys to the stock view NOW (before poll() next runs).
 // poll() keeps g_own at 0 while handToStock_active(); it re-owns on resume.
 void handToStock_forceReleaseInput() { g_own = 0; g_zoomKeys.cancelPlay(); }
 void invalidateMenuWake() { g_menuWake.invalidate(); }

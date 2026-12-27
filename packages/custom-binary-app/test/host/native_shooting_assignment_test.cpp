@@ -52,11 +52,7 @@ struct Camera : CameraControl {
     int readInfo(int *, int *, int) override { return 0; }
     bool readState(CameraState *out) override { *out = state; return true; }
     int itemAvail(int item, int) override { return item == menuItemIndex("shoot-mode") ? shootMode : AV_OK; }
-    int systemAction(int kind, const char *arg) override {
-        if (kind == SYS_STOCK_ITEM && arg && !std::strcmp(arg, "193")) {
-            ++actions;
-            return SA_DONE;
-        }
+    int systemAction(int, const char *) override {
         ++otherActions;
         return SA_DONE;
     }

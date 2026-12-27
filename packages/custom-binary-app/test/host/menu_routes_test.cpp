@@ -48,7 +48,6 @@ struct MockCamera : CameraControl {
     int action = -1, calls = 0, result = SA_NOT_AVAILABLE;
     CardSession cardSession = CARD_NONE;
     std::string argument;
-    bool handedOff = false;
 
     bool connect() override { return true; }
     void disconnect() override {}
@@ -64,23 +63,16 @@ struct MockCamera : CameraControl {
     int itemAvail(int item, int) override { return item == disabledItem ? AV_GREYED : AV_OK; }
     int menuPrepGen() override { return generation; }
     void menuOpened() override { ++preparations; }
-    bool stockScreenOpen() override { return handedOff; }
     int systemAction(int kind, const char *arg) override {
         ++calls;
         action = kind;
         argument = arg ? arg : "";
-        handedOff = result == SA_DONE;
         return result;
     }
 
     void setDisabled(int item) {
         disabledItem = item;
         ++generation;
-    }
-
-    bool matches(const Route &route, int count) const {
-        return action == SYS_STOCK_ITEM && argument == std::to_string(route.group) &&
-               calls == count && writes == 0;
     }
 };
 
@@ -93,8 +85,7 @@ struct FormatLog : Log {
 
 void tap(App &app, const MockCamera &camera, Action action) {
     app.injectAction(action, 1);
-    // The mock hand-off keeps further input outside the custom menu until close.
-    if (!camera.handedOff) app.injectAction(action, 0);
+    app.injectAction(action, 0);
 }
 
 bool selectItem(App &app, const MockCamera &camera, int item) {
@@ -167,27 +158,8 @@ void run(const Route &route, const char *assets) {
         check(camera.calls == 0 && render(menu, app) == selected, route, "Back did not dismiss the notice");
         return;
     }
-    tap(app, camera, ACT_CONFIRM);
-    check(camera.matches(route, 1) && !camera.handedOff && isMenu(app) && render(menu, app) != selected,
-          route, "unavailable result did not show a caution after the expected action");
-    tap(app, camera, ACT_BACK);
-    check(camera.calls == 1 && render(menu, app) == selected,
-          route, "Back did not dismiss the caution to the same row");
-
-    camera.result = SA_DONE;
-    tap(app, camera, ACT_CONFIRM);
-    check(camera.matches(route, 2) && camera.handedOff && isMenu(app),
-          route, "mock hand-off lost the menu or used the wrong route");
-    const int preparations = camera.preparations;
-    camera.handedOff = false;
-    ++camera.generation;
-    check(render(menu, app) == selected && camera.preparations == preparations + 1,
-          route, "mock hand-off close did not refresh and restore the same row");
-    tap(app, camera, ACT_MENU);
-    check(!std::strcmp(app.topTitle(), "SHOOTING") && camera.matches(route, 2),
-          route, "Menu did not return to shooting");
+    check(false, route, "no screen of ours for this row");
 }
-
 
 void runShootingPicker(const Route &route, const char *assets, int quality) {
     const int item = menuItemIndex(route.key);

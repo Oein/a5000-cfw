@@ -62,27 +62,17 @@ public:
 // addressed by catalog id (uicore/catalog.h) with A-side values. All calls are
 // blocking and return quickly (the a5000 adapter uses short SDCom syncs); events are
 // queued by the adapter and drained with pollEvents() from the UI thread.
-// Non-setting menu actions (menu_cascade app-launch / action items). The UI dispatches
-// these through CameraControl::systemAction; the platform adapter maps them to the stock
-// native path (openView reuse / requestModelExecute / Android ABT world hand-off). Brick-0
-// CONTRACT: RAM/mount only -- an executor MUST NEVER write Backup.bin / flash / NAND.
+// Menu actions that are neither a setting nor a screen of ours. CONTRACT: RAM only -- an executor must never
+// write Backup.bin, flash or NAND.
 enum SysAction {
-    SYS_OPEN_VIEW = 0,   // openView(arg) reuse: arg = full stock view id ("view/SETTING_RESET", ...)
-    SYS_MODEL_EXEC,      // requestModelExecute toggle (airplane): arg = stock model name
-    SYS_LAUNCH_APP,      // Android world hand-off + launch: arg = "pkg/.Class" (0 = Sony launcher)
-    SYS_STOCK_ITEM,      // run a stock menu item exactly as the stock menu does when it is pressed
-                         // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
-                         // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
-    SYS_END_CARD_SESSION, // request guard detachment before the user separately selects Format
+    SYS_END_CARD_SESSION, // request guard detachment before the user selects Format again
     SYS_USB_STORAGE,     // end the guarded session and allow one USB storage attachment
     SYS_FOCUS_VIEW       // arg "magnifier" or "place": the stock view takes the keys, ours draws CameraState::focusView;
                          // "review-end" ends Auto Review
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform
-    SA_DEVICE_SEAL =  1, // path staged, but the on-device hand-off (ABT seq / openView offset) is unverified
-    SA_NOT_AVAILABLE = 2, // the stock item refused in the current state (its execProc returned 0): the stock
-                          // menu shows its caution "This function is currently not available" (menu/0012)
+    SA_NOT_AVAILABLE = 2, // refused in the current state
     SA_UNSUPPORTED = -1  // no route on this platform
 };
 

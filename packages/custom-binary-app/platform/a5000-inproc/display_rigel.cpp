@@ -170,34 +170,19 @@ volatile unsigned g_submitCount = 0;
 //  * input: g_own forced 0 (input_createevent.cpp) so createEvent + InfraDial pass
 //    keys to stock; our poll() drops any key ids it still observes.
 //
-// RESUME TRIGGER: poll the stock ViewManager current-view global (dword_EEDDE0,
-// libObj+0xEEDDE0, identified by the openView RE, app_launch_and_actions.md §3.5).
-// We snapshot it at begin (preOpen); once it CHANGES (the stock view actually came
-// up) and later reverts to preOpen (the user backed out), we resume. A hard
-// fail-safe TIMEOUT resumes no matter what, so the panel/input can NEVER lock
-// (brick-0). [device-seal] the EXACT current-view id values are not known
-// statically -- the change-then-revert heuristic + timeout is the honest
-// static-safe trigger; a device session can tighten it to an exact view-id compare.
+// RESUME: funcModeTick() takes the panel back once stock is in a shooting funcMode again. Nothing of ours gives
+// the panel away on purpose any more (docs/RE/display/0018 s7); this is the state for a view nobody covers.
 struct HandToStock {
     volatile int       active;      // 1 = our present suspended, keys handed to stock
     a5kinproc::Engine *eng;
-    unsigned long      curViewAddr; // libObj + OFF_g_currentView
-    unsigned           preOpen;     // current-view snapshot taken at begin()
-    long               startMs;     // begin() time (for the fail-safe timeout)
     int                passthrough; // 1 = INDEFINITE stock-shooting passthrough (no view-close/timeout resume)
     int                autoStock;   // 1 = funcMode gate handed us to stock (stock funcMode 21/23 or non-native); auto-resumes
-    int                preFm;       // stock funcMode at begin() (-1 unknown)
-    int                pdAtBegin;   // our present-disable state at begin() (restored on resume)
-    HandoffExit        exit;        // where the closed stock item leaves the user
 };
-HandToStock g_hts = { 0, 0, 0, 0, 0, 0, 0, -1, 0, EXIT_MENU };
-static HandoffWatch g_htsWatch;          // decides when the stock view has closed
+HandToStock g_hts = { 0, 0, 0, 0 };
 static volatile long g_shutPressMs = 0; // last shutter PRESS edge
-static const unsigned long OFF_g_currentView = 0xEEDDE0;  // ViewManager current-view (dword_EEDDE0)
 // funcMode-23 auto-exit (display/0005 §8.8): the engine, kept available to funcModeTick even on the
 // clean detour-swap baseline (where g_hts.eng stays null). Set once in VdfDisplay::init(). Read-only use.
 static a5kinproc::Engine *g_fmEng = 0;
-static const long HTS_TIMEOUT_MS = 60000;                 // fail-safe: never hand off forever
 static long hts_mono_ms() {
     struct timeval tv; gettimeofday(&tv, 0);
     return (long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
@@ -1516,38 +1501,13 @@ void handToStock_reclaimInput();
 // by the input hook / poll()).
 bool handToStock_active() { return g_hts.active != 0; }
 
-// Begin: an action opened a stock view. Suspend OUR present (present() + my_vdfSend
-// react to g_hts.active) and release input to stock immediately. Snapshot the
-// current-view global for the resume poll. RAM-only, reversible, brick-0.
 unsigned lastKeyPressed();   // input_createevent.cpp
-static volatile int g_htsKeyView = -1;   // stock view funcMode seen during this hand-off, -1 = none yet
+static volatile int g_htsKeyView = -1;   // funcMode the stock view on the panel ran in, -1 = none yet
 
 // funcMode 24: the stock magnifier and the AF frame placing view. They take the keys and drive the camera; our
 // shooting screen stays on the panel and draws their state (CameraState::focusView).
 static volatile int g_viewKeys = 0;
 bool stockViewKeys() { return g_viewKeys != 0; }
-
-void handToStock_begin(Engine *eng, HandoffExit exit) {
-    if (!eng || !eng->ok()) { uicore::logf("hts: begin skipped (engine unresolved)"); return; }
-    invalidateMenuWake();
-    g_hts.eng         = eng;
-    g_hts.curViewAddr = eng->libObj() + OFF_g_currentView;
-    g_hts.preOpen     = *(volatile unsigned *)g_hts.curViewAddr;
-    g_hts.preFm       = eng->currentFuncEventMode();
-    g_hts.startMs     = hts_mono_ms();
-    g_htsWatch.begin(g_hts.preFm, g_hts.startMs);
-    g_hts.exit = exit;
-    g_htsKeyView = -1;
-    __sync_synchronize();
-    g_hts.pdAtBegin = g_pdSet || g_pdPending;
-    g_hts.active = 1;                    // present()/my_vdfSend now step back
-    releaseStockBuf();                   // the stock view may need the grm_sens_work memory (0013 s3)
-    presentDisableCancelPending();
-    presentDisable(false);               // stock must composite its own view
-    handToStock_forceReleaseInput();     // keys to stock now (don't wait for poll())
-    uicore::logf("hts: BEGIN preOpenView=0x%08x funcMode=%d (suspend present + release input)", g_hts.preOpen, g_hts.preFm);
-    plog("hts: BEGIN preOpenView=0x%08x", g_hts.preOpen);
-}
 
 // Key hook, engine thread: the worker is hung (worker_watch.h), so nobody runs funcModeTick(). Do the part of its
 // hand-over that is plain memory writes: stop swapping our buffer in, let the stock present, give the keys back.
@@ -1573,89 +1533,13 @@ bool handToStock_keyIsOurs() {
     if ((!g_hts.active && !g_viewKeys) || g_hts.passthrough || !g_hts.eng || !g_hts.eng->ok()) return false;
     const int live = g_hts.eng->currentFuncEventMode();
     if (funcModeIsStockView(live) || live == 24) g_htsKeyView = live;
-    // The gate has no hand-off snapshot of the current view: only the funcMode counts there.
-    const bool moved = !g_hts.autoStock && g_hts.curViewAddr &&
-                       *(volatile unsigned *)g_hts.curViewAddr != g_hts.preOpen;
-    return handoffKeyIsOurs(g_htsKeyView, live, g_hts.eng->viewIsNative(), moved);
+    return handoffKeyIsOurs(g_htsKeyView, live, g_hts.eng->viewIsNative());
 }
 
 // The stock view is on the screen (again): keys kept for us before that are stale.
 bool handToStock_viewUp() {
     const int m = g_hts.eng && g_hts.eng->ok() ? g_hts.eng->currentFuncEventMode() : -1;
     return funcModeIsStockView(m) || m == 24;
-}
-
-// Poll (called every frame from input poll(), which ALWAYS runs -- unlike present).
-// Resume when the stock view closed (current-view changed then reverted to preOpen)
-// or the fail-safe timeout fires. Clearing g_hts.active makes present() re-engage
-// (one-time exit transition) and poll() re-grab input next frame. Return true
-// when the stock item closed to shooting and our menu should close as well.
-bool handToStock_poll() {
-    if (!g_hts.active) return false;
-    if (g_hts.passthrough) return false; // indefinite stock-shooting: only stockShooting_end() resumes
-    if (g_hts.autoStock) return false;   // funcMode gate: only funcModeTick() resumes
-    long now = hts_mono_ms();
-    long age = now - g_hts.startMs;
-    unsigned cur = g_hts.curViewAddr ? *(volatile unsigned *)g_hts.curViewAddr : g_hts.preOpen;
-    // menu/0012 s2 (MEASURED): the stock item views (Version, Date/Time, Format, Setting Reset, DISP
-    // Button, Drive Mode, ...) never move the ViewManager current-view global -- it stayed 0x00131b58
-    // through all of them, so the old change-then-revert rule only ever resumed on the 60 s timeout and
-    // the stock shooting screen / tile menu was left on the panel. What does move is the stock funcMode:
-    // 23 (or a non-native view) while the stock view is up, back to a shooting mode once it closes.
-    // Some stock items run in a funcMode of their own instead of 23 (Focus Magnifier = 24, measured), so
-    // "came up" is any funcMode change from the one at begin(), and "closed" is leaving the funcMode the
-    // item ran in for a non-view one (a mode change may land in another shooting funcMode).
-    int  m = g_funcMode;
-    int  native = (g_hts.eng && g_hts.eng->ok()) ? (g_hts.eng->viewIsNative() ? 1 : 0) : -1;
-    bool sawBefore = g_htsWatch.saw;
-    if (g_htsKeyView >= 0) g_htsWatch.viewSeen(g_htsKeyView);
-    HandoffWatch::Result r = g_htsWatch.step(m, native == 0, cur != g_hts.preOpen, now, HTS_TIMEOUT_MS);
-    if (g_htsWatch.saw && !sawBefore)
-        uicore::logf("hts: stock view up (funcMode %d, view %s, cur %s)", m,
-                     funcModeIsStockView(m) || native == 0 ? "stock" : "native", cur != g_hts.preOpen ? "moved" : "same");
-    {   // state-change trace of the resume inputs (one line per change, not per poll)
-        static int lastKey = -1;
-        int key = ((m & 0xff) << 8) | ((native & 3) << 4) | ((cur == g_hts.preOpen) << 2) |
-                  (g_htsWatch.back << 1) | g_htsWatch.saw;
-#ifdef A5K_DEBUG
-        static long lastHb = 0;
-        if (now - lastHb >= 2000) { lastHb = now; uicore::logf("hts: alive funcMode %d age %ld", m, age); }
-#endif
-        if (key != lastKey) {
-            lastKey = key;
-            uicore::logf("hts: poll funcMode %d (item %d) native %d cur %s sawChange %d -> back %d",
-                         m, g_htsWatch.item, native, cur == g_hts.preOpen ? "pre" : "moved", g_htsWatch.saw,
-                         g_htsWatch.back);
-        }
-    }
-    if (r != HandoffWatch::WAIT) {
-        if (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) invalidateMenuRows();
-        g_hts.active = 0;
-        __sync_synchronize();
-        handToStock_reclaimInput();
-        // our UI is back: the stock present stays on until a stock submit carried our buffer again, and is
-        // disabled then only if it was disabled before the hand-off (boot/0029 s1)
-        if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off resume");
-        const char *why = r == HandoffWatch::CLOSED ? "view-closed" : r == HandoffWatch::MISSED ? "view-missed" :
-                          r == HandoffWatch::NOTHING ? "nothing-opened" : "timeout";
-        uicore::logf("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms -> restore present + input", why, cur, m, age);
-        g_resumeChkMs = now;
-        plog("hts: RESUME (%s) curView=0x%08x funcMode=%d age=%ldms", why, cur, m, age);
-        return (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) &&
-               (g_htsWatch.placed || handoffEndsInShooting(g_hts.exit, lastKeyPressed()));
-    }
-    return false;
-}
-
-// Cancel a hand-off that opened nothing (the stock item ran no screen): our UI takes the panel back
-// at once, exactly like the view-closed resume in handToStock_poll().
-void handToStock_cancel() {
-    if (!g_hts.active || g_hts.passthrough || g_hts.autoStock) return;
-    g_hts.active = 0;
-    __sync_synchronize();
-    handToStock_reclaimInput();
-    if (g_hts.pdAtBegin) presentDisableWhenLatched("hand-off cancel");
-    uicore::logf("hts: CANCEL (nothing opened) -> restore present + input");
 }
 
 // Force resume (teardown / fail-safe). Safe to call when inactive.
@@ -1759,7 +1643,7 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
         g_capHold = 1; g_capStart = now;
         g_capPd = g_pdSet || g_pdPending;
         g_hts.eng = e;
-        g_hts.passthrough = 1;           // handToStock_poll() leaves it alone; only this tick resumes
+        g_hts.passthrough = 1;           // only this tick resumes
         __sync_synchronize();
         g_hts.active = 1;                // present()/my_vdfSend step back -> the stock shooting screen shows
         releaseStockBuf();
