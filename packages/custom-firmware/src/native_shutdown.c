@@ -36,6 +36,7 @@ enum {
     ENTER_SUSPEND = 0x92014f,
     OWNER_READY = 0x92016e,
     MECHANICAL_OFF = 7,
+    SETTING_RESET_OFF = 12,
     WARM_OFF = 27,
     CANCEL_OK = 3,
     GUARD_POLL_INTERVAL_US = 100000,
@@ -134,11 +135,12 @@ static int read_owned_guard_status(char *status, size_t size) {
     if (!reason) return 0;
     reason[1] = '\0';
     return shutdown.nonce_token[0] && strstr(status, shutdown.nonce_token) &&
-           strstr(status, " usb=idle ") && strstr(status, " format=idle ");
+           strstr(status, " usb=idle ") &&
+           (strstr(status, " format=idle ") || strstr(status, " format=ready "));
 }
 
 static int guard_status_ready(const char *status) {
-    if (strncmp(status, "state=UP sub=- ", 15) != 0 ||
+    if (strncmp(status, "state=UP sub=- ", 15) != 0 || !strstr(status, " format=idle ") ||
         !strstr(status, " hold=0 ") || !strstr(status, " dirty=0 odirty=0 "))
         return 0;
 
@@ -151,14 +153,20 @@ static int guard_status_ready(const char *status) {
     return 1;
 }
 
+/* The card is given up for this session (Format, or removed for good) and nothing can bring it back.
+ * The module drops the unsaved rows at suspend and still prevents a hot resume (docs/RE/boot/0026). */
+static int guard_status_detached(const char *status) {
+    return strncmp(status, "state=DETACHED sub=- ", 21) == 0;
+}
+
 static int verified_guard(unsigned attempts) {
     char status[512] = "";
     for (unsigned attempt = 0; attempt < attempts; ++attempt) {
         status[0] = '\0';
         if (!read_owned_guard_status(status, sizeof status) ||
-            strncmp(status, "state=UP ", 9) != 0)
+            (strncmp(status, "state=UP ", 9) != 0 && !guard_status_detached(status)))
             break;
-        if (guard_status_ready(status)) {
+        if (guard_status_ready(status) || guard_status_detached(status)) {
             fprintf(stderr, "[shutdown] guard %s\n", status);
             return 1;
         }
@@ -403,7 +411,8 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
             complete_phase(OFF_COMPLETE, 1);
         }
     } else if (opcode == INACT && source == LAUNCHER_QUEUE && shutdown.phase == ACTIVE) {
-        const int admitted_factor = factor == MECHANICAL_OFF || (factor == 8 && next_boot == 33);
+        const int admitted_factor = factor == MECHANICAL_OFF || factor == SETTING_RESET_OFF ||
+                                    (factor == 8 && next_boot == 33);
         __sync_lock_test_and_set(&appfw_cancel_enabled, 0);
         if (!admitted_factor || type != WARM_OFF || !verified_guard(GUARD_OFF_POLLS)) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);

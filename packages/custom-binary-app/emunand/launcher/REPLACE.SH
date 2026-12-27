@@ -374,7 +374,11 @@ until busybox grep -q "^[^ ]* $CARD fuse.FuFsys " /proc/mounts &&
     engine_ok
 done
 guard_same || fail "guard state: $line"
-./a5kstore watch "$DISK" "$E" "$ES" "$L" "$LS" "$CARD" >>"$LOG" 2>&1 || fail "watcher start"
+busybox rm -f watch.pid
+result=$(./a5kstore watch "$DISK" "$E" "$ES" "$L" "$LS" "$CARD" 2>>"$LOG") || fail "watcher start: $result"
+log "$result"
+WATCH_PID=${result#watch=started pid=}
+number "$WATCH_PID" && echo "$WATCH_PID" > watch.pid || fail "watcher pid: $result"     # the UI checks it before Format
 n=0
 until guard_same && [ -n "$(pidof a5kstore)" ] && number "$watch"; do
     [ "$n" -lt 10 ] && [ -n "$(pidof a5kstore)" ] || fail "watcher not reporting: $line"

@@ -132,7 +132,9 @@ void App::dispatch(Action a, int value, int raw, bool oneShot) {
     pickerActionAllowed_ = acceptPickerAction(a, value, pickerDispatchRaw_ != 0, pickerKeys_);
     const bool newPickerKey = pickerActionAllowed_ && previousPickerKeys != pickerKeys_;
     int sc0 = nScreens_;
-    if (a == ACT_RETURN_TO_SHOOTING) {                  // half press: every screen closes, as in stock
+    if (a == ACT_RETURN_TO_SHOOTING && nScreens_ > 1 && screens_[nScreens_ - 1]->busy()) {
+        logf("app: %s is busy, half press ignored", topTitle());
+    } else if (a == ACT_RETURN_TO_SHOOTING) {           // half press: every screen closes, as in stock
         while (nScreens_ > 1) {
             Screen *closing = screens_[--nScreens_];
             updateZoomKeys();

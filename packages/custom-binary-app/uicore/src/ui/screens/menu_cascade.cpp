@@ -409,14 +409,8 @@ public:
         return (a == ACT_CONFIRM || a == ACT_NAV_RIGHT) && !modal_ && focus_ < 2;
     }
 
-    bool delegatedPickerOpen(const App &app) const {
-        return handoff_ && (actDesc_.group == 29 || actDesc_.group == 32) && app.stockScreenOpen();
-    }
-
     // ---------------------------------------------------------- input
     void onAction(Action a, int value, App &app) {
-        // A poll can already contain further CFW key edges when the stock editor opens.
-        if (delegatedPickerOpen(app)) return;
         if (!synced_) { syncFromModel(app); synced_ = true; }
         if (!app.pickerActionAllowed()) return;
         refreshModelRows(app);
@@ -481,18 +475,23 @@ public:
             app.pushScreen(picker);
             return;
         }
-        Screen *wireless = createWirelessScreen(app, it.group);
-        if (!wireless) wireless = createLinkScreen(app, it.group);
-        if (wireless) {
-            synced_ = false;
-            app.pushScreen(wireless);
-            return;
-        }
-        // Format ends the card session first when that session is up (startAction).
-        if (it.type == MT_ACTION && !(it.group == 145 && app.model().state().cardSession == CARD_UP)) {
-            if (Screen *operation = createOperationScreen(app, it.group)) {
+        // Format waits for the end of a card session (startAction asks for it or refuses).
+        const int session = app.model().state().cardSession;
+        if (it.type == MT_ACTION && !(it.group == 145 && session != CARD_NONE && session != CARD_DETACHED)) {
+            Screen *operation = createEditorScreen(app, it.group);
+            if (!operation) operation = createWirelessScreen(app, it.group);
+            if (!operation) operation = createLinkScreen(app, it.group);
+            if (operation || (operation = createOperationScreen(app, it.group))) {
                 synced_ = false;
                 app.pushScreen(operation);
+                return;
+            }
+            if (operationKnown(it.group) || wirelessKnown(it.group)) {   // never fall back to the Sony screen
+                actDesc_ = MenuActionDesc();
+                actDesc_.title = it.label;
+                snprintf(toast_, sizeof toast_, "%s", "지금은 사용할 수 없습니다");
+                actModal_ = AMK_TOAST;
+                dirty_ = true;
                 return;
             }
         }
@@ -508,12 +507,6 @@ public:
             }
         }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
-        if (it.group == 29 || it.group == 32) {
-            // The stock editors own Lock-on target setup and the remembered Soft Skin level.
-            const MenuActionDesc d = { MAK_OPEN_VIEW, SYS_STOCK_ITEM, it.group == 29 ? "29" : "32",
-                                       it.label, 0, it.group };
-            if (startAction(app, d, true)) return;
-        }
         if (!openable(idx)) return;
         folderScope_ = false;
         if (it.route == MR_PB && (it.group == 109 || it.group == 116)) {
@@ -677,6 +670,9 @@ public:
         modal_ = false;
         synced_ = false;        // a change can move other rows (stock interlocks) -> re-read everything
         dirty_ = true;          // the item's value text changed -> force a full redraw
+        // Lock-on AF On continues with the target; On (Shooting Start) waits for the shutter.
+        if (r == APPLY_OK && kMenuItems[idx].group == 29 && kMenuItems[idx].opts[val].eng == 1)
+            if (Screen *aim = createLockOnScreen(app)) app.pushScreen(aim);
     }
 
     void update(App &app) {
@@ -718,7 +714,7 @@ public:
     // deeper() lands here for a menu_actions row. Safe actions (app launch / openView / model
     // toggle) run at once; destructive ones (format/reset/db-recover/delete) open a confirm modal
     // and run only when BOTH the user confirms AND menuActionGateEnabled() (CLAUDE.md s1 brick-0).
-    bool startAction(App &app, const MenuActionDesc &d, bool localFallback = false) {
+    bool startAction(App &app, const MenuActionDesc &d) {
         actDesc_ = d;
         const int cardSession = app.model().state().cardSession;
         if (d.group == 145 && cardSession == CARD_UP) {
@@ -764,7 +760,6 @@ public:
             handoff_ = true; synced_ = false; dirty_ = true;
             return true;
         }
-        if (localFallback && r == SA_UNSUPPORTED) return false;
         actModal_ = AMK_TOAST;
         dirty_ = true;
         return true;
@@ -813,7 +808,6 @@ public:
     }
 
     void draw(Canvas &c, App &app) {
-        if (delegatedPickerOpen(app)) return;
         const Gfx &g = app.gfx();
         refreshModelRows(app);
         {   // card-session notice in the hint row (settings/0006 s9): a change of state repaints

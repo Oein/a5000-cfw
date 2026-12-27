@@ -177,6 +177,8 @@ private:
 
 } // namespace
 
+bool wirelessKnown(int group) { return (group >= 162 && group <= 164) || (group >= G_PHONE && group <= G_TV); }
+
 Screen *createLinkScreen(App &app, int group) {
     if (group != G_PHONE && group != G_PC && group != G_TV) return 0;
     MediaLink *l = app.camera() ? app.camera()->mediaLink() : 0;
