@@ -1,0 +1,321 @@
+// Date/Time Setup, Area Setting and the DISP Button checklist (docs/RE/menu/0021).
+#include "uicore/screen.h"
+#include "uicore/app.h"
+#include "uicore/camera_model.h"
+#include "uicore/canvas.h"
+#include "uicore/gfx.h"
+#include "uicore/menu_gen.h"
+#include <stdio.h>
+#include <string.h>
+
+namespace uicore {
+namespace {
+
+const Color kBg     = { 0, 0, 0, 255 };
+const Color kCard   = { 0x20, 0x22, 0x26, 255 };
+const Color kSel    = { 0xD3, 0x41, 0x00, 255 };
+const Color kAccent = { 0xff, 0x9a, 0x2e, 255 };
+const Color kDim    = { 0xb9, 0xbc, 0xc0, 255 };
+const Color kWhite  = { 255, 255, 255, 255 };
+
+struct Area { short offset; const char *name; };
+const Area kAreas[] = {
+    { -660, "미드웨이 제도" }, { -600, "하와이" }, { -540, "알래스카" }, { -480, "로스앤젤레스 / 시애틀" }, { -420, "덴버" },
+    { -360, "시카고 / 멕시코시티" }, { -300, "뉴욕 / 토론토" }, { -240, "산티아고 / 핼리팩스" }, { -210, "세인트존스" },
+    { -180, "상파울루 / 부에노스아이레스" }, { -120, "페르난두지노로냐" }, { -60, "아조레스 제도" }, { 0, "런던 / 리스본" },
+    { 60, "파리 / 베를린 / 로마" }, { 120, "헬싱키 / 카이로 / 아테네" }, { 180, "모스크바 / 나이로비" }, { 210, "테헤란" },
+    { 240, "아부다비 / 바쿠" }, { 270, "카불" }, { 300, "카라치 / 이슬라마바드" }, { 330, "델리 / 콜카타" }, { 360, "다카 / 알마티" },
+    { 390, "양곤" }, { 420, "방콕 / 자카르타" }, { 480, "베이징 / 홍콩 / 싱가포르" }, { 540, "서울 / 도쿄" },
+    { 570, "애들레이드 / 다윈" }, { 600, "시드니 / 멜버른" }, { 660, "누메아" }, { 720, "웰링턴 / 피지" } };
+enum { AREAS = sizeof kAreas / sizeof kAreas[0] };
+
+int daysIn(int year, int month) {
+    static const signed char d[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    return month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) ? 29 : d[month - 1];
+}
+void shiftMinutes(ClockValue &v, int minutes) {
+    int t = v.hour * 60 + v.minute + minutes;
+    while (t < 0) {
+        t += 1440;
+        if (--v.day < 1) { if (--v.month < 1) { v.month = 12; --v.year; } v.day = daysIn(v.year, v.month); }
+    }
+    while (t >= 1440) {
+        t -= 1440;
+        if (++v.day > daysIn(v.year, v.month)) { v.day = 1; if (++v.month > 12) { v.month = 1; ++v.year; } }
+    }
+    v.hour = t / 60; v.minute = t % 60;
+}
+void dateText(const ClockValue &v, char *b, int n) {
+    static const char *const mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    if (v.format == 1) snprintf(b, n, "%s-%02d-%04d", mon[v.month - 1], v.day, v.year);
+    else if (v.format == 2) snprintf(b, n, "%02d/%02d/%04d", v.month, v.day, v.year);
+    else if (v.format == 3) snprintf(b, n, "%02d/%02d/%04d", v.day, v.month, v.year);
+    else snprintf(b, n, "%04d-%02d-%02d", v.year, v.month, v.day);
+}
+
+class EditorScreen : public Screen {
+public:
+    explicit EditorScreen(const char *title) : title_(title), sel_(0), note_(0) {}
+    const char *title() const { return "EDITOR"; }
+
+protected:
+    static int stepOf(Action a) {
+        if (a == ACT_DIAL_MAIN_CW || a == ACT_DIAL_SUB_CW) return 1;
+        if (a == ACT_DIAL_MAIN_CCW || a == ACT_DIAL_SUB_CCW) return -1;
+        return 0;
+    }
+    static bool backKey(Action a) { return a == ACT_BACK || a == ACT_MENU; }
+    void head(Canvas &c, const Gfx &g, const char *footer) const {
+        c.fillRect(0, 0, PANEL_W, PANEL_H, kBg);
+        text(c, g, GF_UI_27, 24, 40, title_, kWhite);
+        c.fillRect(LX(24), 54, LX(829) - LX(24), 2, kSel);
+        text(c, g, GF_UI_20, 24, 466, footer, kDim);
+        if (note_) text(c, g, GF_UI_24, 48, 430, note_, kAccent);
+    }
+    static void text(Canvas &c, const Gfx &g, int font, int x, int y, const char *s, Color col) { g.text(c, font, LX(x), y, s, col, false); }
+    static void row(Canvas &c, const Gfx &g, int y, bool on, const char *name, const char *value) {
+        c.fillRect(LX(48), y, LX(805) - LX(48), 50, on ? kSel : kCard);
+        text(c, g, GF_UI_26, 72, y + 34, name, on ? kWhite : kDim);
+        if (value) g.text(c, GF_UI_26, LX(781) - g.textWidth(GF_UI_26, value), y + 34, value, kWhite, false);
+    }
+
+    const char *title_;
+    int sel_;
+    const char *note_;
+};
+
+// ---------------------------------------------------------------------------------------------- date
+class DateScreen : public EditorScreen {
+public:
+    explicit DateScreen(App &app) : EditorScreen("날짜/시간 설정"), field_(-1) { ok_ = app.camera()->readClock(&v_); }
+
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        if (!ok_) { if (backKey(a) || a == ACT_CONFIRM || a == ACT_NAV_LEFT) app.popScreen(); return; }
+        note_ = 0;
+        if (field_ >= 0) { edit(a, app); return; }
+        if (backKey(a) || a == ACT_NAV_LEFT) { app.popScreen(); return; }
+        if (a == ACT_NAV_UP || stepOf(a) < 0) sel_ = (sel_ + 2) % 3;
+        else if (a == ACT_NAV_DOWN || stepOf(a) > 0) sel_ = (sel_ + 1) % 3;
+        else if (a == ACT_CONFIRM || a == ACT_NAV_RIGHT) {
+            ok_ = app.camera()->readClock(&v_);                // the clock runs on while the menu is up
+            if (!ok_) return;
+            if (sel_ == 1) { edit_ = v_; edit_.second = 0; field_ = 0; return; }
+            ClockValue want = v_;
+            if (sel_ == 0) { want.dst = !v_.dst; shiftMinutes(want, want.dst ? v_.dstMinutes : -v_.dstMinutes); }
+            else want.format = (v_.format + 1) & 3;
+            store(want, app);
+        }
+    }
+
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        head(c, g, field_ >= 0 ? "▲▼ 값  ◀▶ 항목  ● 확정  MENU 취소" : "▲▼ 선택  ● 변경  MENU 뒤로");
+        if (!ok_) { text(c, g, GF_UI_26, 48, 200, "시계를 읽지 못했습니다", kAccent); return; }
+        if (field_ >= 0) { drawFields(c, g); return; }
+        char b[48], d[24];
+        row(c, g, 90, sel_ == 0, "서머타임", v_.dst ? "켬" : "끔");
+        dateText(v_, d, sizeof d);
+        snprintf(b, sizeof b, "%s  %02d:%02d", d, v_.hour, v_.minute);
+        row(c, g, 148, sel_ == 1, "날짜/시간", b);
+        static const char *const format[] = { "년-월-일", "월(영문)-일-년", "월/일/년", "일/월/년" };
+        row(c, g, 206, sel_ == 2, "날짜 형식", format[v_.format & 3]);
+    }
+
+private:
+    int *part(int i) {
+        int *const parts[] = { &edit_.year, &edit_.month, &edit_.day, &edit_.hour, &edit_.minute };
+        return parts[i];
+    }
+    void edit(Action a, App &app) {
+        int d = stepOf(a);
+        if (backKey(a)) { field_ = -1; return; }
+        if (a == ACT_CONFIRM) { field_ = -1; store(edit_, app); return; }
+        if (a == ACT_NAV_LEFT) field_ = (field_ + 4) % 5;
+        else if (a == ACT_NAV_RIGHT) field_ = (field_ + 1) % 5;
+        else if (a == ACT_NAV_UP) d = 1;
+        else if (a == ACT_NAV_DOWN) d = -1;
+        if (!d) return;
+        const int lo[] = { edit_.minYear, 1, 1, 0, 0 }, hi[] = { 2037, 12, daysIn(edit_.year, edit_.month), 23, 59 };
+        int &p = *part(field_);
+        p += d;
+        if (p > hi[field_]) p = lo[field_];
+        if (p < lo[field_]) p = hi[field_];
+        const int last = daysIn(edit_.year, edit_.month);
+        if (edit_.day > last) edit_.day = last;
+    }
+    void store(const ClockValue &want, App &app) {
+        const bool done = app.camera()->writeClock(want);
+        ok_ = app.camera()->readClock(&v_);
+        note_ = done ? 0 : "카메라가 이 값을 저장하지 않았습니다";
+    }
+    void drawFields(Canvas &c, const Gfx &g) {
+        static const char *const unit[] = { "년", "월", "일", "시", "분" };
+        int x = 90;
+        for (int i = 0; i < 5; ++i) {
+            char b[8];
+            snprintf(b, sizeof b, i ? "%02d" : "%04d", *part(i));
+            const int w = i ? 96 : 150;
+            c.fillRect(LX(x), 190, LX(x + w) - LX(x), 60, field_ == i ? kSel : kCard);
+            g.text(c, GF_UI_27, LX(x) + (LX(x + w) - LX(x) - g.textWidth(GF_UI_27, b)) / 2, 230, b, kWhite, false);
+            text(c, g, GF_UI_20, x + w / 2 - 10, 280, unit[i], kDim);
+            if (field_ == i) { text(c, g, GF_UI_20, x + w / 2 - 10, 180, "▲", kAccent); text(c, g, GF_UI_20, x + w / 2 - 10, 306, "▼", kAccent); }
+            x += w + 20;
+        }
+    }
+
+    ClockValue v_, edit_;
+    int field_;
+    bool ok_;
+};
+
+// ---------------------------------------------------------------------------------------------- area
+class AreaScreen : public EditorScreen {
+public:
+    explicit AreaScreen(App &app) : EditorScreen("지역 설정") {
+        ok_ = app.camera()->readClock(&v_);
+        dst_ = v_.dst;
+        for (int i = 0; ok_ && i < AREAS; ++i) if (kAreas[i].offset == v_.offset) sel_ = i;
+    }
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        note_ = 0;
+        if (backKey(a) || !ok_) { if (backKey(a) || a == ACT_CONFIRM || a == ACT_NAV_LEFT) app.popScreen(); return; }
+        const int d = a == ACT_NAV_DOWN ? 1 : a == ACT_NAV_UP ? -1 : stepOf(a);
+        if (d) sel_ = (sel_ + d + AREAS) % AREAS;
+        else if (a == ACT_NAV_LEFT || a == ACT_NAV_RIGHT) dst_ = !dst_;
+        else if (a == ACT_CONFIRM) {
+            if (!app.camera()->readClock(&v_)) return;
+            if (app.camera()->writeClock(target())) app.popScreen();
+            else note_ = "카메라가 이 값을 저장하지 않았습니다";
+        }
+    }
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        head(c, g, "▲▼ 지역  ◀▶ 서머타임  ● 확정  MENU 취소");
+        if (!ok_) { text(c, g, GF_UI_26, 48, 200, "시계를 읽지 못했습니다", kAccent); return; }
+        enum { SHOWN = 5 };
+        int first = sel_ - SHOWN / 2;
+        if (first > AREAS - SHOWN) first = AREAS - SHOWN;
+        if (first < 0) first = 0;
+        for (int i = 0; i < SHOWN; ++i) {
+            char b[16];
+            const int o = kAreas[first + i].offset, m = o < 0 ? -o : o;
+            snprintf(b, sizeof b, "GMT %c%d:%02d", o < 0 ? '-' : '+', m / 60, m % 60);
+            row(c, g, 66 + i * 54, first + i == sel_, kAreas[first + i].name, b);
+        }
+        char b[64], d[24];
+        const ClockValue t = target();
+        dateText(t, d, sizeof d);
+        snprintf(b, sizeof b, "%s  %02d:%02d", d, t.hour, t.minute);
+        text(c, g, GF_UI_26, 48, 376, b, kWhite);
+        text(c, g, GF_UI_24, 480, 376, dst_ ? "서머타임 켬" : "서머타임 끔", dst_ ? kAccent : kDim);
+    }
+
+private:
+    ClockValue target() const {
+        ClockValue t = v_;
+        t.offset = kAreas[sel_].offset;
+        t.dst = dst_;
+        shiftMinutes(t, t.offset - v_.offset + ((dst_ ? 1 : 0) - (v_.dst ? 1 : 0)) * v_.dstMinutes);
+        return t;
+    }
+    ClockValue v_;
+    bool ok_, dst_;
+};
+
+// ---------------------------------------------------------------------------------------------- DISP
+class DispButtonScreen : public EditorScreen {
+public:
+    explicit DispButtonScreen(App &app) : EditorScreen("DISP 버튼"), mask_(app.model().state().monitorDisplayMask) {}
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        note_ = 0;
+        if (backKey(a) || a == ACT_NAV_LEFT) { app.popScreen(); return; }
+        const int d = a == ACT_NAV_DOWN ? 1 : a == ACT_NAV_UP ? -1 : stepOf(a);
+        if (d) sel_ = (sel_ + d + DISP_COUNT + 1) % (DISP_COUNT + 1);
+        else if (a == ACT_NAV_RIGHT || (a == ACT_CONFIRM && sel_ < DISP_COUNT)) { if (sel_ < DISP_COUNT) mask_ ^= 1u << sel_; }
+        else if (a == ACT_CONFIRM) {
+            if (!mask_) { note_ = "하나 이상 선택하세요"; return; }
+            if (!app.camera()->setDisplayMask(mask_)) { note_ = "카메라가 이 값을 저장하지 않았습니다"; return; }
+            app.model().refresh();
+            app.popScreen();
+        }
+    }
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        head(c, g, "▲▼ 선택  ● 표시 전환  MENU 취소");
+        static const char *const name[DISP_COUNT] = { "그래픽 표시", "모든 정보 표시", "정보 표시 안 함", "히스토그램" };
+        for (int i = 0; i < DISP_COUNT; ++i) row(c, g, 72 + i * 56, sel_ == i, name[i], mask_ >> i & 1 ? "표시" : "숨김");
+        row(c, g, 72 + DISP_COUNT * 56 + 12, sel_ == DISP_COUNT, "확정", 0);
+    }
+
+private:
+    unsigned mask_;
+};
+
+// ---------------------------------------------------------------------------------------------- reset
+class ResetScreen : public EditorScreen {
+public:
+    ResetScreen() : EditorScreen("설정 리셋") {}
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        note_ = 0;
+        if (backKey(a) || a == ACT_NAV_LEFT) { app.popScreen(); return; }
+        if (a == ACT_NAV_UP || a == ACT_NAV_DOWN || stepOf(a)) { sel_ ^= 1; return; }
+        if (a != ACT_CONFIRM && a != ACT_NAV_RIGHT) return;
+        if (Screen *s = createOperationScreen(app, sel_ ? OP_RESET_ALL : OP_RESET_CAMERA)) app.pushScreen(s);
+        else note_ = "지금은 실행할 수 없습니다";
+    }
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        head(c, g, "▲▼ 선택  ● 다음  MENU 뒤로");
+        row(c, g, 90, sel_ == 0, "카메라 설정 리셋", 0);
+        row(c, g, 148, sel_ == 1, "초기화", 0);
+    }
+};
+
+// ---------------------------------------------------------------------------------------------- Lock-on
+class LockOnScreen : public Screen {
+public:
+    explicit LockOnScreen(App &app) : camera_(app.camera()) { camera_->lockOnAim(true); }
+    ~LockOnScreen() { camera_->lockOnAim(false); }           // also when a half press closes every screen
+    const char *title() const { return "LOCK-ON"; }
+    void onAction(Action a, int value, App &app) {
+        if (a == ACT_SHUTTER_HALF) {
+            if (value) app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
+            return;                                          // this screen may be gone now
+        }
+        if (!value || !app.pickerActionAllowed()) return;
+        if (a == ACT_MENU || a == ACT_BACK) app.popScreen();
+        else if (a == ACT_CONFIRM && camera_->lockOnTarget()) app.injectAction(ACT_RETURN_TO_SHOOTING, 1);
+    }
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        c.clear(rgba(0, 0, 0, 0));
+        const int w = LX(120), h = 90, x = (PANEL_W - w) / 2, y = (PANEL_H - h) / 2, t = 3;
+        c.fillRect(x, y, w, t, kWhite); c.fillRect(x, y + h - t, w, t, kWhite);
+        c.fillRect(x, y, t, h, kWhite); c.fillRect(x + w - t, y, t, h, kWhite);
+        c.fillRect(0, 400, PANEL_W, PANEL_H - 400, rgba(0, 0, 0, 190));
+        g.text(c, GF_UI_24, LX(24), 432, "추적할 피사체를 테두리에 맞추고 ●를 누르세요", kWhite, false);
+        g.text(c, GF_UI_20, LX(24), 466, "● 추적 시작  MENU 뒤로", kDim, false);
+    }
+
+private:
+    CameraControl *camera_;
+};
+
+} // namespace
+
+Screen *createLockOnScreen(App &app) { return app.camera() ? new LockOnScreen(app) : 0; }
+
+Screen *createEditorScreen(App &app, int group) {
+    if (!app.camera()) return 0;
+    if (group == 143) return new DateScreen(app);
+    if (group == 144) return new AreaScreen(app);
+    if (group == 52) return new DispButtonScreen(app);
+    if (group == 155) return new ResetScreen();
+    return 0;
+}
+
+} // namespace uicore

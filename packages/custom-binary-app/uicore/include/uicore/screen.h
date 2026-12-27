@@ -18,6 +18,7 @@ public:
     virtual Context context() const { return CTX_MENU; }
     virtual bool allowsRemoteAction(Action) const { return false; }
     virtual bool acceptsNativeShootingKeys() const { return false; }
+    virtual bool busy() const { return false; }              // work is running: a half press must not close it
     virtual const char *title() const                    = 0;
 };
 
@@ -27,6 +28,9 @@ Screen *createShootingScreen();
 Screen *createShootingSettingPicker(App &app, int item);
 Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/screens/tuning.cpp), 0 = not such a row
 Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
+bool    operationKnown(int op);
+Screen *createEditorScreen(App &app, int group); // clock, area, DISP button, reset choice (src/ui/screens/editors.cpp), 0 = none
+Screen *createLockOnScreen(App &app);            // aims Lock-on AF at the centre frame (same file)
 void    operationService(App &app); // per-frame: opens the function the camera asked for
 // Playback / gallery (src/ui/screens/playback.cpp). A task opens it for one job of the Playback menu.
 enum GalleryTask {
