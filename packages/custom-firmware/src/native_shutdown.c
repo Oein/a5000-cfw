@@ -37,7 +37,9 @@ enum {
     OWNER_READY = 0x92016e,
     MECHANICAL_OFF = 7,
     SETTING_RESET_OFF = 12,
+    PROTECTIVE_OFF = 29,        /* overheating and system error (display/0018 section 6) */
     WARM_OFF = 27,
+    COLD_OFF = 28,              /* same suspend; upm also marks the RAM image as not resumable */
     CANCEL_OK = 3,
     GUARD_POLL_INTERVAL_US = 100000,
     /* The card ownership checker's read-only probe can last up to five seconds. */
@@ -411,10 +413,11 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
             complete_phase(OFF_COMPLETE, 1);
         }
     } else if (opcode == INACT && source == LAUNCHER_QUEUE && shutdown.phase == ACTIVE) {
-        const int admitted_factor = factor == MECHANICAL_OFF || factor == SETTING_RESET_OFF ||
-                                    (factor == 8 && next_boot == 33);
+        const int admitted = type == WARM_OFF ? factor == MECHANICAL_OFF || factor == SETTING_RESET_OFF ||
+                                                (factor == 8 && next_boot == 33)
+                                              : type == COLD_OFF && factor == PROTECTIVE_OFF;
         __sync_lock_test_and_set(&appfw_cancel_enabled, 0);
-        if (!admitted_factor || type != WARM_OFF || !verified_guard(GUARD_OFF_POLLS)) {
+        if (!admitted || !verified_guard(GUARD_OFF_POLLS)) {
             fprintf(stderr, "[shutdown] unsupported or unguarded off request %u/%u\n", factor, type);
             shutdown.phase = FAILED;
             if (factor == MECHANICAL_OFF && type == WARM_OFF)

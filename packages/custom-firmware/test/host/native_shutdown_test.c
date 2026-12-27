@@ -267,6 +267,16 @@ int main(void) {
     puts("PASS a setting reset restarts through the warm off only");
 
     reset();
+    off(PROTECTIVE_OFF, COLD_OFF, 31);
+    assert(shutdown.phase == WAITING_FOR_INACT && media_calls == 1);
+    reset();
+    guard = guard_away;
+    off(PROTECTIVE_OFF, COLD_OFF, 31);
+    assert(shutdown.phase == FAILED && !media_calls);
+    guard = guard_up;
+    puts("PASS overheating switches off through the guarded suspend");
+
+    reset();
     off(8, WARM_OFF, 31);
     assert(shutdown.phase == FAILED && !native_shutdown_mechanical_refused());
     assert(!polls && !guard_reads && !media_calls && !camera_calls);
