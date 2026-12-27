@@ -96,6 +96,10 @@ bool exec(Engine *e, char **tok, int n, Out out) {
                  view ? " [view]" : "", r, r);
         return true;
     }
+    if (!strcmp(cmd, "oview") && n >= 2) {   // oview <view> [boot]: open a stock view as the camera itself would (display/0018)
+        out("oview %s -> %d", tok[1], e->openStockView(tok[1], n > 2 ? atoi(tok[2]) : 0));
+        return true;
+    }
     if (!strcmp(cmd, "factor")) {        // libObj SetFactor: raise or drop a caution cause (display/0018 s2)
         if (n < 3 || !e || !e->ok()) { out("factor: usage <id> <0|1>"); return true; }
         ((int (*)(int, int))((e->libObj() + 0x38E870) | 1))((int)strtol(tok[1], 0, 0), atoi(tok[2]));

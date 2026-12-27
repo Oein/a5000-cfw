@@ -11,8 +11,6 @@
 //   - The Playback menu opens the gallery with a task: tick files for delete / protect / print, one date or folder
 //     at once, rotate, enlarge, slide show. The camera changes the files through Media::editBegin; no view of it
 //     is on the panel (docs/RE/playback/0014). Movies play in movie_player.cpp, panoramas scroll here.
-//   - A provider without canEdit() still hands movies, panoramas and delete to the camera's own screens. The
-//     gallery stays open below them and shows the same file again when they close (docs/RE/playback/0003).
 // Asynchronous providers share a single decoded still between fit, zoom and pan.
 // No platform headers: only uicore canvas/gfx/platform interfaces.
 #include "uicore/screen.h"
@@ -321,13 +319,13 @@ public:
                        gridCount_(-1), gridSelection_(-1), lastFrame_(0), gridThumbs_(0), cardWasUnavailable_(false),
                        drawnPi_(-1), drawnLevel_(0), drawnX_(0), drawnY_(0), drawnInfo_(false),
                        drawnSource_(Missing), drawnRaster_(), failedPi_(-1), triedThumb_(-1),
-                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f), away_(false),
+                       zoomLvl_(0), zoomPi_(-1), zcx_(0.5f), zcy_(0.5f),
                        task_(task), layout_(kGrid12), started_(false), box_(BOX_NONE), boxDirty_(false), boxRow_(0),
                        footDirty_(false), badgeAt_(-1), marks_(0), marksN_(0), marked_(0), scan_(0), jobs_(0), jobAt_(0), jobSplit_(0),
                        jobItems_(0), jobDone_(0), jobFailed_(0), jobTask_(0), slide_(false), slideSec_(3), slideRepeat_(false),
                        slideAt_(0), movie_(false), panoAt_(0), media_(0) {
         memset(&job_, 0, sizeof job_);
-        memset(&awayFile_, 0, sizeof awayFile_);
+        memset(&keepFile_, 0, sizeof keepFile_);
         memset(cache_, 0, sizeof cache_);
         zoomImg_.px = 0; zoomImg_.w = zoomImg_.h = 0;
         flash_[0] = 0;
@@ -351,7 +349,6 @@ public:
     void onAction(Action a, int value, App &app) {
         if (value == 0 && a != ACT_NONE) return;                         // key-down / repeat only
         Media *m = app.media();
-        if (stockHasScreen(app, m)) return;
         int n = m && !cardUnavailable(app) ? m->count() : 0;
         if (n > 0 && sel_ >= n) sel_ = n - 1;
 
@@ -398,7 +395,6 @@ public:
                 case ACT_CONFIRM: {
                     MediaEntry e;
                     if (!m || !m->info(pidx(n), &e) || !(e.movie || e.panorama)) infoOn_ = !infoOn_;
-                    else if (!m->canEdit()) toStock(app, m, n, 0, 0, stockView(m, n));
                     else if (e.movie) playMovie(app, m, n);
                     else startPanorama(app);
                     break;
@@ -420,11 +416,6 @@ public:
         previewPending_ = false;
         const Gfx &g = app.gfx();
         Media *m = app.media();
-        if (stockHasScreen(app, m)) {
-            gridCount_ = -1;
-            c.clear(kBlack);
-            return;
-        }
         const bool cardGone = cardUnavailable(app);
         if (m && cardGone != cardWasUnavailable_) {
             cardWasUnavailable_ = cardGone;
@@ -578,9 +569,7 @@ private:
     int   zoomPi_;                // provider index zoomImg_ belongs to (-1 = none)
     float zcx_, zcy_;             // zoom view centre, fraction 0..1 of the source
 
-    // ---- hand-off to a stock screen: this screen stays open below it ----
-    bool       away_;             // a stock screen was opened and its return has not been handled yet
-    MediaEntry awayFile_;         // the file that was selected then
+    MediaEntry keepFile_;         // the file to select again after a job
 
     // ---- tasks ----
     int  task_;                   // GalleryTask
@@ -605,27 +594,6 @@ private:
     bool movie_;                  // the movie player is above this screen
     long panoAt_;
     Media *media_;
-
-    // True while the stock screen is open. On the first call after it closed, the card is read again,
-    // because the stock can have deleted files, and the same file is selected. If that file is gone, the
-    // selection keeps its place in the list. A return to shooting removes this screen instead (App).
-    bool stockHasScreen(App &app, Media *m) {
-        if (!away_) return false;
-        if (app.camera() && app.camera()->stockScreenOpen()) return true;
-        away_ = false;
-        if (!m) return false;
-        dropAll();
-        m->refresh();
-        int n = m->count(), i = m->find(awayFile_);
-        if (i >= 0) sel_ = n - 1 - i;
-        else {
-            if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
-            if (n == 0) grid_ = true;
-        }
-        logf("gallery: back from the stock screen, %s %s, item %d of %d", awayFile_.name,
-             i >= 0 ? "selected again" : "is gone", n ? sel_ + 1 : 0, n);
-        return false;
-    }
 
     bool cardUnavailable(App &app) const {
         const CameraState &camera = app.model().state();
@@ -665,35 +633,7 @@ private:
         zcx_ += dx * step; zcy_ += dy * step; clampPan();
     }
 
-    // The stock view mode that lists the selected file: 0 still, 1 MP4, 2 AVCHD.
-    int stockView(Media *m, int n) const {
-        MediaEntry e;
-        if (!m || !m->info(pidx(n), &e) || !e.movie) return 0;
-        const char *dot = strrchr(e.name, '.');
-        return dot && strncasecmp(dot, ".MP4", 4) ? 2 : 1;
-    }
-
-    void toStock(App &app, Media *m, int n, int group, int code, int view) {
-        int folder = 0, item = 0;
-        if (!m || !m->stockPosition(pidx(n), view, &folder, &item)) {
-            flash(app, "재생 위치를 찾을 수 없습니다");
-            return;
-        }
-        char arg[64];
-        snprintf(arg, sizeof arg, "%d:%d:%d:%d:%d", group, code, view, folder, item);
-        MenuActionDesc d; memset(&d, 0, sizeof d);
-        d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = arg; d.title = "gallery"; d.group = group;
-        char msg[sizeof flash_];
-        if (!m->info(pidx(n), &awayFile_)) return;
-        m->cancelPreview(true);
-        if (runMenuAction(app, d, msg, sizeof msg) != SA_DONE) { flash(app, msg); return; }
-        away_ = true;
-        infoOn_ = false;
-        dropAll();                                             // the stock player gets the memory of the images
-    }
-
     void askDelete(App &app, Media *m, int n) {
-        if (!m->canEdit()) { toStock(app, m, n, 109, 0, stockView(m, n)); return; }
         MediaEntry e;
         if (m->describe(pidx(n), &e) && e.prot) { flash(app, "보호된 이미지는 삭제할 수 없습니다"); return; }
         clearMarks();
@@ -967,7 +907,7 @@ private:
         jobTask_ = task;
         jobs_ = marked_;
         jobAt_ = jobDone_ = jobFailed_ = 0;
-        m->describe(pidx(m->count()), &awayFile_);                         // selected again afterwards
+        m->describe(pidx(m->count()), &keepFile_);                         // selected again afterwards
         m->cancelPreview(true);
         dropAll();
         free(jobItems_);
@@ -1021,7 +961,7 @@ private:
         const bool stills = task == GALLERY_ROTATE || task == GALLERY_PRINT || task == GALLERY_PRINT_CLEAR || task == GALLERY_PRINT_SETTING;
         if (stills) m->show(VIEW_STILLS);
         else m->refresh();
-        const int n = m->count(), i = m->find(awayFile_);
+        const int n = m->count(), i = m->find(keepFile_);
         if (i >= 0) sel_ = n - 1 - i;
         else if (sel_ >= n) sel_ = n > 0 ? n - 1 : 0;
         if (n == 0) grid_ = true;

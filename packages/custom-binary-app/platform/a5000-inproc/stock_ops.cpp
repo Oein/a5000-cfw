@@ -1,4 +1,5 @@
 #include "stock_ops.h"
+#include "cautions.h"
 #include "engine.h"
 #include "resync.h"
 #include "handoff_watch.h"
@@ -162,6 +163,14 @@ void step(Engine *eng) {
             const int now = (a << 9) | (ready << 8) | (b ? status & 0xff : 0xff);
             if (now != last) logf("op: image database model ready %d/%d status %d/%d after %ld ms", a, ready, b, status, age);
             last = now;
+            // At start the camera can open its shooting view over the repair view: open that once more. A view with
+            // nothing to repair, or whose question was declined before, closes by itself.
+            if (!a && age > 3000 && g_op.op == OP_REPAIR_AUTO && funcModeIsShooting(eng->currentFuncEventMode())) {
+                logf("op: the repair view closed by itself (%d)", g_op.step);
+                if (g_op.step == 0 && host(eng, "view/AUTOREPAIR", 1)) enter(OpStatus::PREP, 1);
+                else enter(OpStatus::GONE);
+                return;
+            }
             if (age >= 800 && a && ready && b) enter(OpStatus::ASK);
         } else if (g_op.op == G_FORMAT) {
             int status = -1;
@@ -274,7 +283,9 @@ bool opBegin(Engine *eng, int op) {
             break;
         }
         case G_REPAIR: if (!host(eng, "view/MANUALREPAIR", 0)) return false; break;
-        case OP_REPAIR_AUTO: if (!host(eng, "view/AUTOREPAIR", 1)) return false; break;
+        case OP_REPAIR_AUTO:
+            if (adoptRepairView(eng, &g_baseView)) g_hostedView = 1;
+            else if (!host(eng, "view/AUTOREPAIR", 1)) return false; break;
         case G_FORMAT: if (!host(eng, "view/FORMAT", 1)) return false; break;
         case G_MEDIA: if (!host(eng, "view/MEDIA_FILE_MANAGEMENT", 0)) return false; break;
         default: return false;

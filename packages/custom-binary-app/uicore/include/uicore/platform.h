@@ -73,9 +73,6 @@ enum SysAction {
     SYS_STOCK_ITEM,      // run a stock menu item exactly as the stock menu does when it is pressed
                          // (a5000: CmnViewProcessDataMgr::execProc(group)); arg = decimal group number.
                          // Used for the items whose stock UI is their own view (Format, Date/Time, ...).
-    SYS_STOCK_PB,        // a stock playback list option (menu/0013): arg = "<group>:<code>", code = the OpenInfo
-                         // the stock menu passes to CmnViewPbOpenUtil::openPlayback (100 = Print Setting, 101 = Enlarge).
-                         // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
     SYS_END_CARD_SESSION, // request guard detachment before the user separately selects Format
     SYS_USB_STORAGE,     // end the guarded session and allow one USB storage attachment
     SYS_FOCUS_VIEW       // arg "magnifier" or "place": the stock view takes the keys, ours draws CameraState::focusView;
@@ -92,7 +89,8 @@ enum SysActionResult {
 enum ItemAvail { AV_UNKNOWN = -1, AV_OK = 0, AV_GREYED = 1, AV_HIDDEN = 2 };
 
 struct OpStatus {
-    enum State { PREP, INFO, ASK, RUN, DONE, FAIL, PICK };   // PICK: percent of seconds, moved by opStep
+    enum State { PREP, INFO, ASK, RUN, DONE, FAIL, PICK, GONE };   // PICK: percent of seconds, moved by opStep.
+                                                            // GONE: the camera withdrew the question
     int state, percent, seconds;                            // -1 = unknown
     char text[160];
     OpStatus() : state(FAIL), percent(-1), seconds(-1) { text[0] = 0; }
@@ -113,7 +111,8 @@ struct Notice {
     int kind;
     unsigned code, text[3];     // stock caution and its text ids (type 28: heading, function, value)
     int type, seconds;          // stock layout; time until it closes by itself, 0 = stays
-    int arg, row;               // USB: connection setting. RECOVERY: question 1..3, 0 = working, and the selected row
+    int arg, row;               // USB: connection setting. RECOVERY: question 1..3, 0 = working, and the selected row.
+                                // WAIT: 1 = work on the card, 2 = a camera screen that does not close
     bool dark;                  // the stock message blanks the live view
     Notice() : kind(NONE), code(0), type(0), seconds(0), arg(0), row(0), dark(false) { text[0] = text[1] = text[2] = 0; }
 };
@@ -298,7 +297,6 @@ public:
 
     // File changes, made by the camera's own file models without any view of it on the panel. One job at a
     // time; poll editStatus() every frame, and call editEnd() when it no longer runs. refresh() after that.
-    virtual bool canEdit() const { return false; }
     virtual bool editBegin(int /*MediaEdit*/, const int * /*items*/, int /*count*/) { return false; }
     virtual void editStatus(MediaJob *out) { out->state = MediaJob::FAIL; out->done = out->total = out->failed = 0; }
     virtual void editEnd() {}

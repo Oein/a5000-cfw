@@ -11,6 +11,20 @@ void beat() {}
 void logf(const char *, ...) {}
 }
 
+// The camera's file and movie models are not part of this test.
+namespace a5kinproc {
+bool editBegin(Engine *, int, const int *, int, PbSource *) { return false; }
+void editStatus(Engine *, uicore::MediaJob *) {}
+void editEnd(Engine *) {}
+bool movieOpen(Engine *, const PbFile &) { return false; }
+void movieStatus(Engine *, uicore::MovieStatus *) {}
+void movieCommand(Engine *, int) {}
+void movieClose(Engine *) {}
+void playbackClosed(Engine *) {}
+int playbackPref(Engine *, int) { return -1; }
+void setPlaybackPref(Engine *, int, int) {}
+}
+
 namespace {
 
 struct Batch {
@@ -248,7 +262,7 @@ static void filesystemIndex() {
     card.file(maxPath, 150);
     card.file(maxPath + ".ARW", 151);  // Shares all bytes of the representable path.
 
-    InprocMedia *media = new InprocMedia((card.root + "/DCIM").c_str());
+    InprocMedia *media = new InprocMedia((card.root + "/DCIM").c_str(), 0);
     assert(media->count() == 9);
     int raw = 0, movie = 0, maxPathCount = 0;
     for (int i = 0; i < media->count(); ++i) {
@@ -279,7 +293,7 @@ static void filesystemIndex() {
     assert(media->count() == 9);
     delete media;
 
-    media = new InprocMedia((card.root + "/missing/DCIM").c_str());
+    media = new InprocMedia((card.root + "/missing/DCIM").c_str(), 0);
     assert(media->count() == 0);
     delete media;
 }
@@ -298,7 +312,7 @@ static void capacity() {
         card.file(path, i);
     }
     card.file("/MP_ROOT/100ANV01/MAH00001.MP4", 5000);
-    InprocMedia *media = new InprocMedia((card.root + "/DCIM").c_str());
+    InprocMedia *media = new InprocMedia((card.root + "/DCIM").c_str(), 0);
     assert(media->count() == kMaxEntries / 2);
     for (int i = 0; i < media->count(); ++i) {
         MediaEntry item;
@@ -307,7 +321,7 @@ static void capacity() {
     }
     delete media;
 
-    media = new InprocMedia((card.root + "/NO_DCIM").c_str());
+    media = new InprocMedia((card.root + "/NO_DCIM").c_str(), 0);
     MediaEntry item;
     assert(media->count() == 1 && media->describe(0, &item) && item.movie);
     delete media;

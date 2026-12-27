@@ -1,4 +1,5 @@
 #include "cautions.h"
+#include "stock_ops.h"
 #include "engine.h"
 #include "resync.h"
 #include "handoff_watch.h"
@@ -51,10 +52,12 @@ int g_lastShooting;
 long g_straySince, g_strayTry;  // 0 = no stray view
 long g_strayFirst;              // the first of a run of stray views
 int g_strayCount;
-bool g_strayGivenUp;
 enum { STRAY_NOTICE_MS = 700, STRAY_CLOSE_MS = 1200, STRAY_GIVE_UP_MS = 15000, STRAY_RUN_MS = 60000, STRAY_RUN = 4 };
 
-// Views that work on the card: closing one could leave the work half done, so stock keeps the screen.
+// Views that work on the card: closing one could leave the work half done, so it stays open behind our notice and
+// gets the keys. The offer to repair the image database goes on in our own repair screen instead.
+enum { KEEP_NO = -1, KEEP_REPAIR = 2, KEEP_UNKNOWN = 99 };      // index of g_keep; UNKNOWN = a view that does not close
+volatile int g_strayKeep = KEEP_NO;
 Named g_keep[] = { { "view/RECOVERY", -1 }, { "view/REPAIR_BROWSER", -1 }, { "view/AUTOREPAIR", -1 },
                       { "view/FORMAT", -1 }, { "view/SETTING_SAVE", -1 } };
 int g_clockView = -1;           // the stock clock wizard: our own setup screen takes its place
@@ -94,6 +97,12 @@ int readRow(void *p) {
     if (!view || eng->viewId(view) != recoveryId() || !hl || !hl[6] || hl[7] < 0 || hl[7] >= LAYERS) return -1;
     const int widget = ((const int *)hl[6])[8 * hl[7] + 2];
     return widget == ROW_OK ? 0 : widget == ROW_CANCEL ? 1 : -1;
+}
+
+int keptView(Engine *eng) {
+    const int id = eng->viewId(eng->topView());
+    for (unsigned i = 0; i < sizeof g_keep / sizeof g_keep[0]; ++i) if (id > 0 && g_keep[i].id == id) return i;
+    return KEEP_NO;
 }
 
 const Covered *coveredView(Engine *eng) {
@@ -172,7 +181,7 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
     if (!stray) {
         if (g_straySince) logf("notice: unasked stock view gone after %ld ms (funcMode %d)", now - g_straySince, funcMode);
         g_straySince = 0;
-        g_strayGivenUp = false;
+        g_strayKeep = KEEP_NO;
         if (funcModeIsShooting(funcMode)) {
             const int id = eng->viewId(eng->topView());
             for (unsigned i = 0; i < sizeof g_shooting / sizeof g_shooting[0]; ++i)
@@ -180,28 +189,25 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
         }
         return false;
     }
-    if (!g_eng || g_strayGivenUp || (funcMode != 21 && funcMode != 23) || !eng->viewIsNative()) return false;
+    if (!g_eng || (funcMode != 21 && funcMode != 23) || !eng->viewIsNative()) return false;
     if (!g_straySince) {
-        const int id = eng->viewId(eng->topView());
-        bool keep = false;
-        for (unsigned i = 0; i < sizeof g_keep / sizeof g_keep[0]; ++i) keep = keep || (id > 0 && g_keep[i].id == id);
         if (!g_strayFirst || now - g_strayFirst > STRAY_RUN_MS) { g_strayFirst = now; g_strayCount = 0; }
-        if (keep || ++g_strayCount > STRAY_RUN) {
-            logf("notice: view 0x%x (funcMode %d) left to stock (%s)", id, funcMode, keep ? "works on the card" : "comes back");
-            g_strayGivenUp = true;
-            return false;
-        }
+        if (keptView(eng) == KEEP_NO && ++g_strayCount > STRAY_RUN) g_strayKeep = KEEP_UNKNOWN;     // it comes back
         g_straySince = now;
         g_strayTry = now;
         logf("notice: unasked stock view 0x%x (funcMode %d) kept behind our picture", eng->viewId(eng->topView()), funcMode);
         if (g_clockView > 0 && eng->viewId(eng->topView()) == g_clockView) askClock();
     }
-    if (now - g_straySince > STRAY_GIVE_UP_MS) {        // fail open: the camera wants something we do not know
-        logf("notice: view 0x%x does not close, given to stock", eng->viewId(eng->topView()));
-        g_strayGivenUp = true;
-        g_straySince = 0;
-        return false;
+    const int kept = keptView(eng);
+    if (kept != KEEP_NO && g_strayKeep != kept) {
+        logf("notice: view 0x%x works on the card, left open", eng->viewId(eng->topView()));
+        g_strayKeep = kept;
+        if (kept == KEEP_REPAIR) requestOp(uicore::OP_REPAIR_AUTO);
+    } else if (g_strayKeep == KEEP_NO && now - g_straySince > STRAY_GIVE_UP_MS) {
+        logf("notice: view 0x%x does not close, the keys go to it", eng->viewId(eng->topView()));
+        g_strayKeep = KEEP_UNKNOWN;
     }
+    if (g_strayKeep != KEEP_NO) return true;
     if (now - g_strayTry < (funcMode == 21 ? STRAY_NOTICE_MS : STRAY_CLOSE_MS)) return true;
     g_strayTry = now + STRAY_CLOSE_MS;
     int r = -1;
@@ -214,13 +220,15 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
 CoverKey coverKey() {
     Engine *eng = g_eng;
     const Covered *v = eng ? coveredView(eng) : 0;
+    if (!v && g_strayKeep != KEEP_NO && g_strayKeep != KEEP_REPAIR && !g_hostedView) return COVER_STOCK;
     return !v ? COVER_NONE : v->kind == Notice::CAUTION ? COVER_ANY_BUTTON : v->kind == Notice::RECOVERY ? COVER_STOCK : COVER_NONE;
 }
 
 bool coverNotice(Notice *out) {
-    if (!g_on && g_straySince && uptimeMs() - g_straySince >= STRAY_NOTICE_MS) {
+    if (!g_on && g_straySince && g_strayKeep != KEEP_REPAIR && uptimeMs() - g_straySince >= STRAY_NOTICE_MS) {
         *out = Notice();
         out->kind = Notice::WAIT;
+        out->arg = g_strayKeep == KEEP_NO ? 0 : g_strayKeep == KEEP_UNKNOWN ? 2 : 1;
         out->dark = true;
         return true;
     }
@@ -231,6 +239,12 @@ bool coverNotice(Notice *out) {
 }
 
 bool coverShown() { return g_shown; }
+
+bool adoptRepairView(Engine *eng, int *below) {
+    if (!g_eng || !eng->viewIsNative() || keptView(eng) != KEEP_REPAIR) return false;
+    *below = g_shooting[g_lastShooting].id;
+    return true;
+}
 
 bool autoReviewUp(Engine *eng, int funcMode) {
     if (funcMode != 21 || !g_eng || !eng->viewIsNative()) return false;

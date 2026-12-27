@@ -1,8 +1,6 @@
 // cd uicore && make TARGET=host && g++ -std=c++11 -O1 -fno-rtti -fno-exceptions -Iinclude \
 //   ../test/host/gallery_return_test.cpp build/host/libuicore.a -o /tmp/gallery_return && /tmp/gallery_return
-// The gallery stays open below a stock player (docs/RE/playback/0003): nothing is loaded while the stock screen is
-// open, the card is read again when it closes, the same file is selected, a deleted file leaves the selection in
-// range, and a return to shooting still closes the gallery.
+// Loading, caching and painting of the gallery, and a return to shooting that closes it.
 #include "uicore/app.h"
 #include "uicore/canvas.h"
 #include "uicore/screen.h"
@@ -76,23 +74,6 @@ struct TestMedia : Media {
     bool stockPosition(int i, int, int *g, int *n) { *g = 1; *n = i + 1; return true; }
 };
 
-struct TestCamera : CameraControl {
-    bool open; int result, actions; char arg[64];
-    TestCamera() : open(false), result(SA_DONE), actions(0) { arg[0] = 0; }
-    bool connect() { return true; }
-    void disconnect() {}
-    bool connected() const { return true; }
-    bool dryrun() const { return false; }
-    int  readInfo(int *, int *, int) { return 0; }
-    int  systemAction(int, const char *a) {
-        actions++; snprintf(arg, sizeof arg, "%s", a ? a : "");
-        if (result == SA_DONE) open = true;
-        return result;
-    }
-    bool stockScreenOpen() { return open; }
-};
-
-static bool inGallery(App &app) { return !strcmp(app.topTitle(), "playback"); }
 static bool dirty(const Canvas &c, int first = 0, int end = PANEL_H) {
     int left, right;
     for (int y = first; y < end; ++y)
@@ -220,9 +201,9 @@ static void checkPans(int width, int height, const char *name, const Options &op
 int main(int argc, char **argv) {
     Options options = Options();
     if (argc > 1) options.assetsDir = argv[1];
-    TestCamera cam; TestClock clk; TestMedia media;
+    TestClock clk; TestMedia media;
     Platform plat = Platform();
-    plat.camera = &cam; plat.clock = &clk; plat.media = &media;
+    plat.clock = &clk; plat.media = &media;
     App app;
     if (!app.init(options, plat)) { printf("FAIL init\n"); return 1; }
     Canvas canvas;
@@ -230,50 +211,10 @@ int main(int argc, char **argv) {
     const std::string root = app.topTitle();
     app.pushScreen(s);
 
-    app.injectAction(ACT_CONFIRM, 1);                       // single view of the newest file, 5
-    app.injectAction(ACT_NAV_RIGHT, 1);                     // file 4
-    s->draw(canvas, app); s->draw(canvas, app);
-    cam.result = SA_NOT_AVAILABLE;
-    app.injectAction(ACT_CONFIRM, 1);
-    s->draw(canvas, app);
-    check("a refused player leaves the gallery usable", inGallery(app) && media.refreshes == 0);
-
-    cam.result = SA_DONE;
-    app.injectAction(ACT_CONFIRM, 1);
-    check("the player opens at the selected file", !strcmp(cam.arg, "0:0:1:1:4"));
-    check("the gallery stays open below the player", inGallery(app));
-    check("no image is held while the player is open", media.held == 0);
-    int loads = media.loads;
-    s->draw(canvas, app); s->draw(canvas, app);
-    app.injectAction(ACT_NAV_RIGHT, 1);
-    check("nothing is loaded and no key acts meanwhile", media.loads == loads && media.refreshes == 0);
-
-    media.card.push_back(6);                                // the list got longer: the index of file 4 changes
-    cam.open = false;
-    s->draw(canvas, app);
-    check("the card is read again once on return", media.refreshes == 1);
-    s->draw(canvas, app);
-    check("and only once", media.refreshes == 1);
-    app.injectAction(ACT_CONFIRM, 1);
-    check("the same file is selected, in the single view", !strcmp(cam.arg, "0:0:1:1:4") && cam.actions == 3);
-
-    media.card.erase(media.card.begin() + 3);               // stock deletes file 4
-    cam.open = false;
+    media.list.clear();
     s->draw(canvas, app);
     app.injectAction(ACT_CONFIRM, 1);
-    check("after a deletion the selection keeps its place", !strcmp(cam.arg, "0:0:1:1:3"));
-
-    media.card.resize(1);                                   // the place itself is gone
-    cam.open = false;
-    app.injectAction(ACT_CONFIRM, 1);                       // a key can come before the next draw
-    check("the selection stays inside a shorter list", !strcmp(cam.arg, "0:0:1:1:1"));
-
-    media.card.clear();
-    cam.open = false;
     s->draw(canvas, app);
-    int before = cam.actions;
-    app.injectAction(ACT_CONFIRM, 1);
-    check("an empty card opens nothing", cam.actions == before && inGallery(app));
     canvas.resetDirty();
     s->draw(canvas, app);
     check("an unchanged empty card does not repaint", !dirty(canvas));

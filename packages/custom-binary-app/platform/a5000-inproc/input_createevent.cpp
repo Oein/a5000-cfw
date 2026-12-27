@@ -48,7 +48,6 @@ using namespace uicore;
 namespace a5kinproc { bool stockViewKeys(); bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
-namespace a5kinproc { volatile long g_nativeKeyMs; }          // last press given to stock as a native custom key
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
@@ -347,7 +346,6 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         if (down && own && g_pressDec[code] == NO_PRESS &&
             (nativeKeys & nativeShootingKeyBit(code)) && workerAlive(now)) {
             g_pressDec[code] = NATIVE_CUSTOM_PRESS;
-            a5kinproc::g_nativeKeyMs = now;
             KTRACE(id, 6);
             return passEvent(id, type);
         }

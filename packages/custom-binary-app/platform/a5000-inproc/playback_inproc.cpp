@@ -1178,7 +1178,6 @@ public:
     void release(MediaImage *img) { if (img && img->px) { keptPut(img->px); img->px = 0; img->w = img->h = 0; } }
 
     // Every change of the card is made by the camera's own file models (playback_ops.cpp).
-    bool canEdit() const { return true; }
     bool editBegin(int edit, const int *items, int count) {
         cancelPreview(true);
         if (edit == EDIT_ROTATE) turnedFrom_ = orientation(items[0]);

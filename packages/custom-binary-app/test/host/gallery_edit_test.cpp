@@ -45,7 +45,6 @@ struct TestMedia : Media {
     }
     void release(MediaImage *im) { free(im->px); im->px = 0; }
     void refresh() {}
-    bool canEdit() const { return true; }
     bool editBegin(int edit, const int *items, int n) {
         Job j; j.edit = edit; j.items.assign(items, items + n);
         jobs.push_back(j); polls = 0;

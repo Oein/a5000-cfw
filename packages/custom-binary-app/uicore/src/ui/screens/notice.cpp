@@ -254,7 +254,8 @@ public:
             more = "www.sony.net/pm";
         } else {
             head = "안내";
-            text = "잠시 기다려 주세요";
+            text = n_.arg == 1 ? "카메라가 메모리 카드에서 작업하고 있습니다" : n_.arg == 2 ? "카메라가 확인을 기다리고 있습니다" : "잠시 기다려 주세요";
+            if (n_.arg) more = n_.arg == 1 ? "전원을 끄지 마세요. 화면이 계속 남아 있으면 ●를 누르세요" : "반셔터를 누르면 촬영으로 돌아갑니다";
         }
         g.text(c, GF_UI_20, LX(80), 156, head, kAccent, false);
         g.text(c, fit(g, text), LX(80), 214, text, kWhite, false);

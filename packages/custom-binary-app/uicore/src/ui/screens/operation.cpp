@@ -64,7 +64,7 @@ public:
 
     void update(App &app) {
         app.camera()->opStatus(&st_);
-        if (leave_ && app.nowMs() >= leave_) close(app);
+        if (st_.state == OpStatus::GONE || (leave_ && app.nowMs() >= leave_)) close(app);
         else if (st_.state == OpStatus::DONE && !leave_) leave_ = app.nowMs() + 3000;
     }
 

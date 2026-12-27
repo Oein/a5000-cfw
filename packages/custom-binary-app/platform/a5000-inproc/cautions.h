@@ -10,8 +10,8 @@ class Engine;
 bool coverTick(Engine *eng, int funcMode, long now);
 
 // A stock view came up that neither we nor the user opened (playback after a USB session, the menu after a MENU
-// key before our UI ran): stay in front and send stock back to shooting. False = not such a view, or it did not
-// go away: the gate gives the screen to stock.
+// key before our UI ran): stay in front and send stock back to shooting. A view that
+// works on the card or does not close stays behind our notice and gets the keys. False = no such view.
 bool coverStray(Engine *eng, int funcMode, bool stray, long now);
 
 // Key hook, any thread, plain reads: what the stock view behind our picture needs from a press. A message closes
@@ -39,6 +39,8 @@ bool coverNotice(uicore::Notice *out);
 bool coverTakePanel();
 void coverReturnPanel(bool had);
 
+// The camera's own offer to repair the image database is on top: our repair screen goes on with it. below = the view under it.
+bool adoptRepairView(Engine *eng, int *below);
 // Auto Review runs in playback mode 21 but inside the stock shooting view.
 bool autoReviewUp(Engine *eng, int funcMode);
 }

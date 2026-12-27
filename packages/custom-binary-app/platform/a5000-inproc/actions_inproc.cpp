@@ -26,7 +26,6 @@ using uicore::SYS_OPEN_VIEW;
 using uicore::SYS_MODEL_EXEC;
 using uicore::SYS_LAUNCH_APP;
 using uicore::SYS_STOCK_ITEM;
-using uicore::SYS_STOCK_PB;
 using uicore::SA_DONE;
 using uicore::SA_DEVICE_SEAL;
 using uicore::SA_NOT_AVAILABLE;
@@ -37,7 +36,6 @@ using uicore::SA_UNSUPPORTED;
 void handToStock_begin(Engine *eng, HandoffExit exit = EXIT_MENU);
 void handToStock_cancel();
 
-void handToStock_expectPosition(int group, int item);
 
 // Playback/0003. These structures are passed by value by the camera's ARM ABI.
 struct PlaybackCondition { unsigned words[14]; };
@@ -137,67 +135,6 @@ static const char *OM_TWEAK_COMPONENT =
 // `code` = the OpenInfo the stock button passes (a5000_menu.py P rows); 100 = Print Setting.
 // The view argument: the item Element's ViewBaseProduct (Element +4) -- the view the stock Elements'
 // own execProc opens their screens from (menu/0012) -- checked to be a live viewUnified2 object.
-namespace {
-enum : unsigned long {
-    OFF_getElement   = 0x1942FC,   // CmnViewProcessDataMgr::getElement(group)
-    OFF_openPlayback = 0x193B18,   // CmnViewPbOpenUtil::openPlayback(ViewBaseProduct*, OpenInfo)
-    OFF_indexOption  = 0x14DCA4,   // ViewSettingMenu Image Index option (view, 1 = 12 images / 0 = 30)
-    OFF_dpofOption   = 0x14FE6C,   // ViewSettingMenu Specify Printing option (view, 0/1/2)
-    OFF_bigModelInst = 0x1714A0,   // CmnViewBigModelUtil::getInstance()
-    OFF_setInitForPlay = 0x174438, // CmnViewBigModelUtil::setInitForPlay(this, view, mode, Notify, bool)
-};
-struct PbCall { Engine *eng; void *view; int code; int how; };
-int pbOnView(void *p) {
-    PbCall *c = (PbCall *)p;
-    unsigned long vu = c->eng->vu();
-    typedef int (*f2)(void *, int);
-    switch (c->code) {
-        case 0: case 1: case 2: case 3: case 4: case 5: case 6:          // Delete / Protect / DPOF lists
-            c->how = 0; return ((f2)((vu + OFF_openPlayback) | 1))(c->view, c->code);
-        case 18: case 19:                                                // Image Index 30 / 12
-            c->how = 1; return ((f2)((vu + OFF_indexOption) | 1))(c->view, c->code == 19 ? 1 : 0);
-        case 8: case 9: case 10: case 11: {                              // View Mode Date / Folder / MP4 / AVCHD
-            static const int mode[4] = { 3, 0, 1, 2 };                   // OpenInfo 8..11 -> setInitForPlay mode
-            typedef void *(*gi)(void);
-            typedef int (*sip)(void *, void *, int, int, int);
-            void *inst = ((gi)((vu + OFF_bigModelInst) | 1))();
-            if (!inst) { c->how = -1; return 0; }
-            ((sip)((vu + OFF_setInitForPlay) | 1))(inst, c->view, mode[c->code - 8], 1, 1);
-            c->how = 2; return ((f2)((vu + OFF_openPlayback) | 1))(c->view, c->code);
-        }
-        case 100:                                                        // Print Setting
-            c->how = 3; return ((f2)((vu + OFF_dpofOption) | 1))(c->view, 2);
-        case 101: {                                                      // Enlarge: the item's own execProc
-            bool called = false;
-            int r = c->eng->cvpdmCall(Engine::CVPDM_EXEC, 115, 0, &called);
-            c->how = called && r ? 4 : -2; return r;
-        }
-    }
-    c->how = -2; return 0;
-}
-bool pbCodeKnown(int g, int code) {
-    switch (g) {
-        case 109: return code == 0 || code == 1;
-        case 110: return code >= 8 && code <= 11;
-        case 111: return code == 18 || code == 19;
-        case 115: return code == 101;
-        case 116: return code == 2 || code == 3 || code == 4;
-        case 117: return code == 5 || code == 6 || code == 100;
-    }
-    return false;
-}
-// The item Element's ViewBaseProduct, only when it is a live object with a viewUnified2 vtable.
-void *pbView(Engine *eng, int g) {
-    if (!eng->cvpdmConstructed()) return 0;
-    typedef void *(*ge)(void *, unsigned);
-    void *el = ((ge)((eng->vu() + OFF_getElement) | 1))((void *)(eng->vu() + 0x47FFF8), (unsigned)g);
-    if (!el) return 0;
-    void *v = *(void **)((char *)el + 4);
-    if (!v) return 0;
-    unsigned long vt = *(unsigned long *)v;
-    return eng->inVu(vt) ? v : 0;
-}
-} // namespace
 
 // Forwarded from InprocCamera::systemAction (camera_inproc.cpp). eng may be 0.
 int runSystemAction(Engine *eng, int kind, const char *arg) {
@@ -348,52 +285,6 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
         case uicore::SYS_USB_STORAGE:
             if (!arg || (strcmp(arg, "auto") && strcmp(arg, "msc"))) return SA_UNSUPPORTED;
             return requestUsbStorage(eng, !strcmp(arg, "auto") ? 1 : 2) ? SA_DONE : SA_NOT_AVAILABLE;
-        case SYS_STOCK_PB: {
-            // Menu rows supply group:code. A gallery request appends mode:group:item.
-            int g = -1, code = -1, mode = -1, folder = 0, item = 0;
-            int fields = arg ? sscanf(arg, "%d:%d:%d:%d:%d", &g, &code, &mode, &folder, &item) : 0;
-            bool gallery = fields == 5 && mode >= 0 && mode <= 2 && folder > 0 && item > 0;
-            bool single = gallery && g == 0 && code == 0;
-            if (!eng || !eng->ok() || !(single || pbCodeKnown(g, code)) || (fields != 2 && !gallery))
-                return SA_UNSUPPORTED;
-            if (gallery) {
-                int prep = browserPrepare(eng, logf, stockPlaybackViewMode(eng) == mode ? -1 : mode, uicore::beat);
-                if (prep < 0) return SA_NOT_AVAILABLE;
-                if (galleryFocus(eng, mode, folder, item, prep == 0)) return SA_NOT_AVAILABLE;
-                uicore::beat();
-            }
-            bool okg = false;
-            int grey = single ? 0 : eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &okg);
-            // The stock menu refuses a greyed item with its caution (menu/0013 s2) -- same here.
-            if (okg && grey) {
-                logf("action: pb list group %d code %d -> greyed in stock", g, code);
-                return SA_NOT_AVAILABLE;
-            }
-            if (single) {
-                handToStock_begin(eng);
-                handToStock_expectPosition(folder, item);
-                if (eng->openStockView("view/SINGLEPB") == 0) return SA_DONE;
-                handToStock_cancel();
-                return SA_NOT_AVAILABLE;
-            }
-            void *view = pbView(eng, g);
-            if (!view) { logf("action: pb list group %d: no live Element view", g); return SA_UNSUPPORTED; }
-            handToStock_begin(eng);
-            if (gallery) handToStock_expectPosition(folder, item);
-            PbCall pc = { eng, view, code, -3 };
-            int r = 0, vr = callOnViewThread(eng, pbOnView, &pc, sizeof pc, &r);
-            if (vr == VT_IN_PROGRESS) { logf("action: pb list group %d code %d still running on the view thread", g, code); return SA_DONE; }
-            if (vr != VT_RAN) {   // the view thread did not take it: never open views from our own thread
-                logf("action: pb list group %d code %d -> view thread unavailable (%d)", g, code, vr);
-                handToStock_cancel();
-                return vr == VT_BUSY ? SA_NOT_AVAILABLE : SA_UNSUPPORTED;
-            }
-            static const char *hows[] = { "openPlayback", "image-index option", "setInitForPlay+openPlayback", "print-setting option", "execProc" };
-            logf("action: pb list group %d code %d view %p -> %s ret %d", g, code, view,
-                 pc.how >= 0 && pc.how <= 4 ? hows[pc.how] : "refused", r);
-            if (pc.how < 0) { handToStock_cancel(); return SA_UNSUPPORTED; }
-            return SA_DONE;
-        }
         default:
             return SA_UNSUPPORTED;
     }

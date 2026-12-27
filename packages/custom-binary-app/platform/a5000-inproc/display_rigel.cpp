@@ -1520,8 +1520,6 @@ bool handToStock_active() { return g_hts.active != 0; }
 // react to g_hts.active) and release input to stock immediately. Snapshot the
 // current-view global for the resume poll. RAM-only, reversible, brick-0.
 unsigned lastKeyPressed();   // input_createevent.cpp
-static int g_htsGroup, g_htsItem;
-static long g_htsPositionAfter;
 static volatile int g_htsKeyView = -1;   // stock view funcMode seen during this hand-off, -1 = none yet
 
 // funcMode 24: the stock magnifier and the AF frame placing view. They take the keys and drive the camera; our
@@ -1529,16 +1527,9 @@ static volatile int g_htsKeyView = -1;   // stock view funcMode seen during this
 static volatile int g_viewKeys = 0;
 bool stockViewKeys() { return g_viewKeys != 0; }
 
-void handToStock_expectPosition(int group, int item) {
-    g_htsGroup = group;
-    g_htsItem = item;
-}
-
 void handToStock_begin(Engine *eng, HandoffExit exit) {
     if (!eng || !eng->ok()) { uicore::logf("hts: begin skipped (engine unresolved)"); return; }
     invalidateMenuWake();
-    g_htsGroup = g_htsItem = 0;
-    g_htsPositionAfter = 0;
     g_hts.eng         = eng;
     g_hts.curViewAddr = eng->libObj() + OFF_g_currentView;
     g_hts.preOpen     = *(volatile unsigned *)g_hts.curViewAddr;
@@ -1622,20 +1613,6 @@ bool handToStock_poll() {
     if (g_htsWatch.saw && !sawBefore)
         uicore::logf("hts: stock view up (funcMode %d, view %s, cur %s)", m,
                      funcModeIsStockView(m) || native == 0 ? "stock" : "native", cur != g_hts.preOpen ? "moved" : "same");
-    // Let the view finish its initial database reads before comparing the opened file.
-    if (g_htsWatch.saw && !sawBefore) g_htsPositionAfter = now + 500;
-    if (g_htsGroup && g_htsPositionAfter && now >= g_htsPositionAfter && r == HandoffWatch::WAIT && g_hts.eng) {
-        typedef int (*ReadPosition)(int *);
-        int pos[2] = {};
-        unsigned long base = g_hts.eng->libObj();
-        void *wrapper = *(void **)(base + 0xEED024);
-        if (wrapper && ((ReadPosition)((base + 0x2E8348) | 1))(pos) == 0 && pos[0] > 0 && pos[1] > 0) {
-            uicore::logf("hts: gallery position %d/%d wanted %d/%d (%s)",
-                         pos[0], pos[1], g_htsGroup, g_htsItem,
-                         pos[0] == g_htsGroup && pos[1] == g_htsItem ? "matched" : "different");
-            g_htsGroup = 0;
-        }
-    }
     {   // state-change trace of the resume inputs (one line per change, not per poll)
         static int lastKey = -1;
         int key = ((m & 0xff) << 8) | ((native & 3) << 4) | ((cur == g_hts.preOpen) << 2) |
@@ -1652,10 +1629,6 @@ bool handToStock_poll() {
         }
     }
     if (r != HandoffWatch::WAIT) {
-        if (g_htsGroup) {
-            uicore::logf("hts: gallery position unavailable, wanted %d/%d", g_htsGroup, g_htsItem);
-            g_htsGroup = 0;
-        }
         if (r == HandoffWatch::CLOSED || r == HandoffWatch::MISSED) invalidateMenuRows();
         g_hts.active = 0;
         __sync_synchronize();
@@ -1824,10 +1797,6 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     return true;
 }
 
-extern volatile long g_nativeKeyMs;     // input_createevent.cpp
-// A custom key passed to stock as a native function opens its stock screen on purpose.
-static bool nativeKeyOpenedView(long now) { return g_nativeKeyMs && now - g_nativeKeyMs < 5000; }
-
 // A stock message opened over a stock view that has the panel: our picture covers both until it closes.
 bool coverTakePanel() {
     if (!g_hts.active) return false;
@@ -1941,7 +1910,7 @@ void funcModeTick() {
             }
         }
     }
-    if (coverStray(e, m, stockView && !g_hts.active && !nativeKeyOpenedView(now), now)) return;
+    if (coverStray(e, m, stockView && !g_hts.active, now)) return;
     if (stockView && !g_hts.active) {
         invalidateMenuWake();
         g_hts.autoStock = 1;
