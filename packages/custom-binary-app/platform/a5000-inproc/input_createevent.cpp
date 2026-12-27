@@ -44,7 +44,7 @@ using namespace uicore;
 // HAND-TO-STOCK (display_rigel.cpp): while a stock view owns the panel we release
 // input to the stock engine. handToStock_active() gates our key consume; _poll()
 // (called every frame below) decides when the stock view closed and we resume.
-namespace a5kinproc { bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
+namespace a5kinproc { bool stockViewKeys(); bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
@@ -632,9 +632,10 @@ public:
 #endif
         // Hand-to-stock: while a stock view (openView) owns the panel, RELEASE input
         // so createEvent + InfraDial pass keys to stock; else own it (hook live).
-        bool wasStock = a5kinproc::handToStock_active();
+        const bool hadViewKeys = a5kinproc::stockViewKeys();
+        bool wasStock = a5kinproc::handToStock_active() || hadViewKeys;
         a5kinproc::funcModeTick();                // funcMode gate (display/0005 §4, camera/0001): stock view -> hand to stock
-        if (a5kinproc::handToStock_active()) { g_own = 0; g_zoomKeys.cancelPlay(); }
+        if (a5kinproc::handToStock_active() || a5kinproc::stockViewKeys()) { g_own = 0; g_zoomKeys.cancelPlay(); }
         else if (g_patched) {                     // own input only once the hook is live
             if (wasStock) {                       // the gate just took the panel back: what is queued went to stock
                 dropStockKeys(); g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
@@ -687,6 +688,14 @@ public:
             if (returnToShooting && n < max) out[n++].kind = EV_RETURN_TO_SHOOTING;
             if (n > 0) return n;
             long s = timeoutMs > 20 ? 20 : timeoutMs;
+            if (s > 0) { struct timespec t = { 0, s * 1000000L }; nanosleep(&t, 0); }
+            return 0;
+        }
+        if (a5kinproc::stockViewKeys()) {          // the view behind our picture has the keys
+            dropStockKeys(); g_dial_cw_seen = g_dial_cw; g_dial_ccw_seen = g_dial_ccw;
+            if (ev0fd_ >= 0) { Ev0Rec ev; while (::read(ev0fd_, &ev, sizeof ev) == (ssize_t)sizeof ev) {} }
+            if (!hadViewKeys && max > 0) { out[0].kind = EV_RETURN_TO_SHOOTING; return 1; }
+            const long s = timeoutMs > 20 ? 20 : timeoutMs;
             if (s > 0) { struct timespec t = { 0, s * 1000000L }; nanosleep(&t, 0); }
             return 0;
         }

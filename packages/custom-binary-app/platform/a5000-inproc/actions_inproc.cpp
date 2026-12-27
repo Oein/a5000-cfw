@@ -309,6 +309,26 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             }
             return SA_DONE;
         }
+        case uicore::SYS_FOCUS_VIEW: {
+            if (!eng || !eng->ok() || !arg) return SA_NOT_AVAILABLE;
+            int r = 0;
+            if (!strcmp(arg, "magnifier")) {
+                const int g = 184;
+                bool known = false;
+                if (eng->cvpdmCall(Engine::CVPDM_GREY, g, 0, &known) || !known) return SA_NOT_AVAILABLE;
+                const int vr = callOnViewThread(eng, [](void *a) -> int {
+                    bool called = false; const int ok = (*(Engine **)a)->cvpdmCall(Engine::CVPDM_EXEC, 184, 0, &called);
+                    return called && ok; }, &eng, sizeof eng, &r);
+                logf("action: focus magnifier, view thread %d ret %d", vr, r);
+                return vr == VT_RAN && r ? SA_DONE : SA_NOT_AVAILABLE;
+            }
+            // The stock list opens the same view after Zone (raw 11) or Flexible Spot (4) was confirmed.
+            int area = 0;
+            if (!eng->readModelParam("@M00B", 24, 0x155, &area) || (area != 4 && area != 11)) return SA_NOT_AVAILABLE;
+            r = eng->openStockView("view/FOCUSAREA_C", area == 11 ? 7 : 6);
+            logf("action: AF frame placing for area %d -> %d", area, r);
+            return r == 0 ? SA_DONE : SA_NOT_AVAILABLE;
+        }
         case uicore::SYS_END_CARD_SESSION:
             return requestFormatDetach() ? SA_DONE : SA_NOT_AVAILABLE;
         case uicore::SYS_USB_STORAGE:

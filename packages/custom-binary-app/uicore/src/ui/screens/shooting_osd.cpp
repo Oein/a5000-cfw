@@ -474,7 +474,7 @@ public:
         if (state.valid && !state.settingsSyncPending && (state.nativeModePickerKeys & bit) &&
             !(keymap.overrideMask & bit)) {
             if (value == 1 && m.itemAvail(menuItemIndex("shoot-mode"), -1) == AV_OK)
-                stockItem(m, "shoot-mode");
+                openModeGrid(m);
             return;
         }
         dispatchFunc(keymap.func(k), now, app, m);
@@ -529,8 +529,8 @@ public:
                 int v = kModeOrder[modalSel_];
                 if (m.state().capturing) break;
                 if (!m.setSetting(SET_EXPOSURE_MODE, v)) {
-                    if (fnOpen_) fnError_ = true;
-                    else stockItem(m, "shoot-mode");
+                    fnError_ = fnOpen_;
+                    if (!fnOpen_) break;            // refused now: the grid stays
                 }
                 fnStamp_ = -1;
                 modal_ = MOD_NONE; break;
@@ -546,13 +546,12 @@ public:
         }
     }
 
-    // Run the stock menu item behind one of our menu rows (its own screen; the platform hands the panel
-    // and keys to the stock camera and takes them back when that screen closes).
-    static bool stockItem(CameraModel &m, const char *key) {
-        int mi = menuItemIndex(key);
-        if (mi < 0 || kMenuItems[mi].group < 0) return false;
-        char g[8]; snprintf(g, sizeof g, "%d", kMenuItems[mi].group);
-        return m.systemAction(SYS_STOCK_ITEM, g) == SA_DONE;
+    // Zone and Flexible Spot go on to placing the frame, like the stock list.
+    void placeFrame(CameraModel &m, const MenuItem &row, int option) {
+        const int raw = option >= 0 ? row.opts[option].eng : -1;
+        if (row.group != 187 || raw < 3) return;
+        const int opened = m.systemAction(SYS_FOCUS_VIEW, "place");
+        logf("osd: place the AF frame for option %d -> %d", option, opened);
     }
 
     // Quick bar input while open: LEFT/RIGHT move between slots (LEFT at the first slot closes),
@@ -595,13 +594,7 @@ public:
     static bool fnDisabled(int avail) { return avail == AV_GREYED || avail == AV_HIDDEN; }
 
     static int fnOptionCount(const MenuItem &row) {
-        if (row.group == 187) return std::min(4, static_cast<int>(row.nOpts));
         return row.nOpts;
-    }
-
-    static bool fnNeedsDetails(const MenuItem &row, int option) {
-        const int value = row.opts[option].eng;
-        return (row.group == 23 && value >= 11) || (row.group == 187 && value >= 3 && value <= 5);
     }
 
     static bool fnCheckedGroup(const MenuItem &row) { return row.group == 7 || row.group == 187; }
@@ -617,20 +610,8 @@ public:
     static int fnOptionAvail(CameraModel &m, int item, int option) {
         const MenuItem &row = kMenuItems[item];
         if (option < 0 || option >= fnOptionCount(row)) return AV_HIDDEN;
-        if (row.group == 187 && fnNeedsDetails(row, option)) {
-            // The native editor handles the size variants. Unknown means it
-            // owns the inhibition check; known hidden and grey variants do not.
-            bool visible = false;
-            for (int i = option; i < row.nOpts && i < 6; ++i) {
-                const int avail = m.itemAvail(item, i);
-                if (avail == AV_OK || avail == AV_UNKNOWN) return AV_OK;
-                visible |= avail == AV_GREYED;
-            }
-            return visible ? AV_GREYED : AV_HIDDEN;
-        }
         const int avail = m.itemAvail(item, option);
         if (avail != AV_UNKNOWN) return avail;
-        if (fnNeedsDetails(row, option)) return AV_OK;
         return fnCheckedGroup(row) ? AV_GREYED : AV_UNKNOWN;
     }
 
@@ -669,7 +650,7 @@ public:
         for (int i = 0; i < count; ++i) {
             option = (option + step + count) % count;
             const int avail = fnOptionAvail(m, item, option);
-            if (avail == AV_HIDDEN || (inlineChange && (fnDisabled(avail) || fnNeedsDetails(row, option)))) continue;
+            if (avail == AV_HIDDEN || (inlineChange && fnDisabled(avail))) continue;
             return option;
         }
         return -1;
@@ -687,7 +668,7 @@ public:
         if (fnError_) return;
         const MenuItem &row = kMenuItems[item];
         const int live = fnRailState_.current;
-        const int current = row.group == 187 && live > 3 ? 3 : live;
+        const int current = live;
         if (current >= 0 && current < fnOptionCount(row) && railOptionAvail(m, item, current) != AV_HIDDEN) {
             fnOption_ = current;
         } else {
@@ -741,13 +722,6 @@ public:
         // A displayed snapshot is useful for navigation, but never authorizes a write.
         fnError_ = fnGroupDisabled(m, fnItem_) || fnDisabled(fnOptionAvail(m, fnItem_, fnOption_));
         if (fnError_) return;
-        if (fnNeedsDetails(row, fnOption_)) {
-            if (stockItem(m, row.key)) {
-                fnOpen_ = false;
-                closeFnPicker();
-            } else fnError_ = true;
-            return;
-        }
         const int applied = m.applySetting(fnItem_, fnOption_);
         if (applied == APPLY_PENDING) {
             const long now = app.nowMs();
@@ -761,6 +735,7 @@ public:
         fnApplyUnconfirmed_ = row.group != 187 && applied == APPLY_REJECTED;
         if (!fnError_) {
             fnStamp_ = -1;
+            placeFrame(m, row, fnOption_);
             closeFnPicker();
         }
     }
@@ -785,6 +760,7 @@ public:
         fnPending_.nextRead = now + 250;
         if (m.readOption(fnItem_) != fnPending_.option) return;
         fnStamp_ = -1;
+        placeFrame(m, kMenuItems[fnItem_], fnPending_.option);
         closeFnPicker();
         if (pickerFromMenu_) app.popScreen();
     }
@@ -1177,11 +1153,11 @@ public:
                      fonts ? fnFallbackAt(variantsKo, opt) : fnFallbackAt(variants, opt));
         } else if (index == row.nOpts) {
             snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "세부 설정 열기" : "Open details");
-        } else if (row.group == 187 && index == 3) {
-            snprintf(ctx.label, sizeof ctx.label, "%s", fonts ? "플렉스블 스팟  >" : "Flexible Spot  >");
+        } else if (row.group == 187 && row.opts[index].eng >= 3 && row.opts[index].eng <= 5) {
+            snprintf(ctx.label, sizeof ctx.label, "%s %c  >", fonts ? "플렉스블 스팟" : "Flexible Spot", "SML"[row.opts[index].eng - 3]);
         } else fnValueText(row, opt, fonts, false, ctx.label, sizeof ctx.label);
         const int avail = screen.railOptionAvail(*ctx.model, item, opt);
-        const int current = row.group == 187 && ctx.current > 3 ? 3 : ctx.current;
+        const int current = ctx.current;
         LeftRailRow result = { ctx.label, row.group == 7 ? -1 : fnIcon(row, opt, ctx.model->state()),
                                !fnDisabled(avail), current == opt, avail != AV_HIDDEN, false };
         return result;
@@ -1202,9 +1178,7 @@ public:
             if (row.group == 20) rail.title = "Exposure Compensation";
             if (row.group == 187) rail.title = "Focus Area";
         }
-        const bool details = fnOption_ >= 0 && fnNeedsDetails(row, fnOption_);
-        rail.footer = details ? (fonts ? "OK 세부 설정   MENU 뒤로" : "OK Details   MENU Back")
-                              : (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
+        rail.footer = (fonts ? "휠 선택   OK 적용   MENU 뒤로" : "Wheel   OK Apply   MENU Back");
         if (fnPending_.option >= 0)
             rail.status = fonts ? "설정 확인 중" : "Checking setting";
         else if (fnApplyUnconfirmed_)
@@ -1265,6 +1239,7 @@ public:
         }
         const bool still32 = s.aspectRaw == 0 && s.modeMark != MODE_MARK_MOVIE && s.modeMark != MODE_MARK_PANORAMA;
         drawGrid(c, s.monitorGrid, still32 ? 50 : 0, still32 ? 540 : c.width());
+        if (s.focusView != FOCUS_VIEW_NONE) { drawFocusView(c, g, s, app); return; }
         if (s.spotArea) drawSpotArea(c);
         if (s.sweepPermille >= 0) {
             drawSweep(c, g, s);
@@ -2336,6 +2311,46 @@ private:
                 }
             }
         }
+    }
+
+    static void arrow(Canvas &c, int x, int y, int dx, int dy) {        // tip at x, y
+        for (int pass = 0; pass < 2; ++pass)
+            for (int i = 0; i < 10; ++i) {
+                const int e = pass ? 0 : 1, half = i * 7 / 10 + e, px = x - dx * i, py = y - dy * i;
+                c.fillRect(px - (dx ? e : half), py - (dx ? half : e), dx ? 1 + 2 * e : 2 * half + 1,
+                           dx ? 2 * half + 1 : 1 + 2 * e, pass ? kWhite : rgb(0, 0, 0));
+            }
+    }
+
+    // The magnifier and the AF frame placing: the camera's own view has the keys, we draw where it is.
+    void drawFocusView(Canvas &c, const Gfx &g, const CameraState &s, App &app) {
+        const bool place = s.focusView == FOCUS_VIEW_PLACE, choose = s.magnifyStep == 3;
+        const int fw = 94, fh = 70;                                     // 640 x 480 / 6.8, measured
+        if (place) drawFocusFrame(c, s);
+        else {
+            if (choose) {
+                const int x = s.magnifyX - fw / 2, y = s.magnifyY - fh / 2;
+                for (int i = 0; i < 5; ++i)
+                    c.rectOutline(x + i, y + i, fw - 2 * i, fh - 2 * i, i == 0 || i == 4 ? rgb(0, 0, 0) : rgb(255, 122, 26));
+            } else {
+                const int mx = 40, my = 316, w = s.magnifyStep == 2 ? 7 : 14, h = s.magnifyStep == 2 ? 5 : 10;
+                c.fillRect(mx, my, fw, fh, rgba(0, 0, 0, 200));
+                c.rectOutline(mx, my, fw, fh, kWhite);
+                const int x = mx + s.magnifyX * fw / 640 - w / 2, y = my + s.magnifyY * fh / 480 - h / 2;
+                c.rectOutline(x, y, w, h, rgb(255, 122, 26)); c.rectOutline(x + 1, y + 1, w - 2, h - 2, rgb(255, 122, 26));
+            }
+            g.text(c, GF_UI_24, 14, 32, choose ? "x1.0" : s.magnifyStep == 1 ? "x6.8" : "x13.6", kWhite);
+            drawBars(c, g, s, app.nowMs());
+            drawBottom(c, g, s, app);
+            if (s.batteryPct >= 0) drawBattery(c, PANEL_W - dp(12) - 28, 14, 28, 18, s.batteryPct);
+        }
+        if (place || !choose) {
+            arrow(c, 320, 8, 0, -1); arrow(c, 320, 424, 0, 1);
+            arrow(c, 8, 230, -1, 0); arrow(c, 631, 230, 1, 0);
+        }
+        if (place) g.text(c, GF_UI_24, 14, 466, g.hasFonts() ? "▲▼◀▶ 위치   ● 확정" : "Move   OK", kWhite);
+        drawCardSession(c, g, s);
+        drawOffRefused(c, g, s);
     }
 
     // Smile Shutter: face icon for the sensitivity, level bar, and the release point (display/0016 s1).

@@ -255,6 +255,7 @@ bool handoffOf(const MenuItem &it, MenuActionDesc *d) {
             int i = (int)(&it - kMenuItems);
             snprintf(argBuf[i], sizeof argBuf[i], "%d", it.group);
             d->sysAction = SYS_STOCK_ITEM; d->arg = argBuf[i]; d->group = it.group;
+            if (it.group == 184) { d->sysAction = SYS_FOCUS_VIEW; d->arg = "magnifier"; }
             return true;
         }
         case MR_VIEW: d->sysAction = SYS_OPEN_VIEW; d->arg = it.arg; d->group = -1; return true;

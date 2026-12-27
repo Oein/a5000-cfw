@@ -485,9 +485,9 @@ void shootingDisabled(const char *assets, const char *path) {
     for (int step = 0; step < 2; ++step) f.tap(ACT_NAV_DOWN);
     f.camera.systemResult = SA_DONE;
     f.tap(ACT_CONFIRM);
-    require(f.camera.lastAction == SYS_STOCK_ITEM && f.camera.lastGroup == "187" &&
-            f.camera.handoffs == 1 && f.camera.calls == 1,
-            "flexible spot exposes native placement without applying a scalar");
+    require(f.camera.lastAction == SYS_FOCUS_VIEW && f.camera.lastGroup == "place" &&
+            f.camera.handoffs == 1 && f.camera.calls == 2 && f.camera.lastOption == optionForRaw("focus-area", 3),
+            "flexible spot is applied here and then goes on to placing");
 }
 
 void styleScreen(const char *assets, const char *path) {
@@ -508,13 +508,13 @@ void nativeChoiceAvailability(const char *assets, const char *path) {
     const int spot = optionForRaw("focus-area", 3);
     struct SpotCase {
         int availability[3];
-        bool hidden, native;
+        bool hidden, applies;
         const char *name;
     };
     const SpotCase cases[] = {
         {{AV_HIDDEN, AV_HIDDEN, AV_HIDDEN}, true, false, "hidden"},
         {{AV_GREYED, AV_HIDDEN, AV_GREYED}, false, false, "greyed"},
-        {{AV_HIDDEN, AV_UNKNOWN, AV_GREYED}, false, true, "native"},
+        {{AV_HIDDEN, AV_OK, AV_HIDDEN}, false, true, "one-size"},
     };
     for (const SpotCase &test : cases) {
         Fixture f(assets, path);
@@ -529,17 +529,16 @@ void nativeChoiceAvailability(const char *assets, const char *path) {
         require(changed(live, picker, kLiveView) == 0, "Flexible Spot availability preserves the preview");
         f.tap(ACT_CONFIRM);
         if (test.hidden) {
-            // The collapsed Flexible Spot row disappears. Up wraps to Center.
             require(f.camera.handoffs == 0 && f.camera.calls == 1 &&
                     f.camera.lastOption == optionForRaw("focus-area", 1),
-                    "fully hidden Flexible Spot does not appear or take focus");
-        } else if (test.native) {
-            require(f.camera.handoffs == 1 && f.camera.stockOpen &&
-                    f.camera.lastGroup == "187" && f.camera.calls == 0,
-                    "unknown Flexible Spot availability can enter native placement without a scalar write");
+                    "hidden Flexible Spot sizes do not appear or take focus");
+        } else if (test.applies) {
+            require(f.camera.handoffs == 1 && f.camera.lastGroup == "place" && f.camera.calls == 1 &&
+                    f.camera.lastOption == spot + 1,
+                    "the one size that is offered is applied and placed");
         } else {
             require(f.camera.handoffs == 0 && f.camera.calls == 0,
-                    "known-grey Flexible Spot refuses both local apply and native handoff");
+                    "known-grey Flexible Spot refuses the apply and the placing");
         }
     }
 
@@ -1246,9 +1245,8 @@ void driveOpenerEdges() {
         f.camera.systemResult = SA_DONE;
         require(f.app.model().refresh(), "mock reports the same native key without a custom override");
         f.app.run();
-        require(f.camera.calls == 0 && f.camera.handoffs == 1 &&
-                f.camera.lastAction == SYS_STOCK_ITEM && f.camera.lastGroup == "193",
-                "the unmodified native Shooting Mode assignment stays reachable");
+        require(f.camera.calls == 0 && f.camera.handoffs == 0 && f.app.model().state().valid,
+                "the unmodified native Shooting Mode assignment opens our mode grid");
     }
 
     const RawKey distinct[] = {{RAW_UP, 1}, {RAW_UP_ALTERNATE, 1}, {RAW_UP_ALTERNATE, 0},
@@ -1293,8 +1291,8 @@ void nativeFocusCase(const RawKey *keys, int count, int nativeResult,
     f.camera.systemResult = nativeResult;
     f.menu(focus);
     f.app.run();
-    require(f.camera.handoffs == handoffs && f.camera.lastAction == SYS_STOCK_ITEM &&
-            f.camera.lastGroup == "187" && f.camera.calls == 0, description);
+    require(f.camera.handoffs == handoffs && f.camera.lastAction == SYS_FOCUS_VIEW &&
+            f.camera.lastGroup == "place" && f.camera.calls == handoffs, description);
     require(!std::strcmp(f.app.topTitle(), child ? "SHOOTING" : "MENU"), description);
 }
 
@@ -1315,10 +1313,10 @@ void nativeFocusInput() {
         {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 2},
         {RAW_CONFIRM, 0}, {RAW_CONFIRM, 1}, {RAW_CONFIRM, 1},
     };
-    nativeFocusCase(refused, 5, SA_NOT_AVAILABLE, 1, true,
-                    "refused native placement keeps the chooser and ignores held Confirm");
-    nativeFocusCase(refused, sizeof refused / sizeof refused[0], SA_NOT_AVAILABLE, 2, true,
-                    "a new Confirm after release may retry refused native placement once");
+    nativeFocusCase(refused, 5, SA_NOT_AVAILABLE, 1, false,
+                    "the size stays applied when placing is refused, and held Confirm does nothing more");
+    nativeFocusCase(refused, sizeof refused / sizeof refused[0], SA_NOT_AVAILABLE, 1, true,
+                    "a new Confirm after release opens the chooser again");
 }
 
 void pendingFocus() {
@@ -1367,7 +1365,7 @@ void pendingFocus() {
         const Frame picker = f.frame();
         f.app.run();
         require(f.camera.calls == 1 && f.camera.lastItem == focus &&
-                f.camera.lastOption == zone && f.camera.handoffs == 0,
+                f.camera.lastOption == zone && f.camera.handoffs == (test.disposition == APPLIED),
                 "delayed Zone confirmation issues one exact local apply");
 
         Fixture expected(nullptr, nullptr);

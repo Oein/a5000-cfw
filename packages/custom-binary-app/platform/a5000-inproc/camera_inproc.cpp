@@ -655,7 +655,6 @@ public:
     void readFocusBar(const char *rec, bool manual, CameraState *out) {
         int lens = 0, st = 3, pos = 0, mm = 0;
         if (!manual || !eng_->readModelParam(rec, SEL_LENSFOCUS, 0x1E1, &lens) || lens == 0 || lens == 1 ||
-            eng_->currentFuncEventMode() == 24 ||                  // the magnified view has its own bar
             !eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x296, &st) || st == 3) { focusBarEnd_ = 0; return; }
         eng_->readModelParam("model/CAMERA", EV_FOCUSDIST, 0x295, &pos);
         const unsigned long now = monoMs();
@@ -758,6 +757,16 @@ public:
 
         out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
+        if (eng_->currentFuncEventMode() == 24) {
+            int step = 0;
+            const bool zoomed = eng_->readModelParam("@M00B", 111, 0x2FC, &step) && step >= 1 && step <= 3;
+            out->focusView = zoomed ? uicore::FOCUS_VIEW_MAGNIFIER : uicore::FOCUS_VIEW_PLACE;
+            out->magnifyStep = step;
+            if (zoomed) {
+                eng_->readModelParam("@M00B", 111, 0x2FF, &out->magnifyX);
+                eng_->readModelParam("@M00B", 111, 0x302, &out->magnifyY);
+            }
+        }
         out->focusMagnifier = eng_->readModelParam("@M00B", 106, 0x2E5, &v) && (v == 0 || v == 1);
 
         unsigned char databaseMedium[4] = {};
@@ -820,8 +829,8 @@ public:
         const int fm = eng_->currentFuncEventMode();
         int state = 0, phase = 0;
         afN_ = 0;
-        if (!(fm == 1 || (fm >= 3 && fm <= 11)) || !eng_->readModelParam("@M00F", 6, 0x106, &state)) return 0;
-        const bool shown = eng_->readModelParam("@M00F", 14, 0x13D, &phase) && phase >= 1 && phase <= 4;
+        if (!(fm == 1 || (fm >= 3 && fm <= 11) || fm == 24) || !eng_->readModelParam("@M00F", 6, 0x106, &state)) return 0;
+        const bool shown = fm == 24 || (eng_->readModelParam("@M00F", 14, 0x13D, &phase) && phase >= 1 && phase <= 4);
         if (full || state != af_.state) {
             int manual = 0, hide = 0, aspect = 2, servo = 0;
             unsigned char x[4], y[4];
@@ -1360,7 +1369,7 @@ public:
         // These Fn controls use the same measured settings groups as the shooting OSD.
         return mi.group == 7 || mi.group == 31 ||
                (mi.group == 23 && raw >= 0 && raw <= 10) ||
-               (mi.group == 187 && (raw == 0 || raw == 1 || raw == 6));
+               (mi.group == 187 && (raw == 0 || raw == 1 || (raw >= 3 && raw <= 6)));
     }
 
     int applySetting(int item, int value) {

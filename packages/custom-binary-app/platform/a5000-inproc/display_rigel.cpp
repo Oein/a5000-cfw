@@ -1523,6 +1523,11 @@ static int g_htsGroup, g_htsItem;
 static long g_htsPositionAfter;
 static volatile int g_htsKeyView = -1;   // stock view funcMode seen during this hand-off, -1 = none yet
 
+// funcMode 24: the stock magnifier and the AF frame placing view. They take the keys and drive the camera; our
+// shooting screen stays on the panel and draws their state (CameraState::focusView).
+static volatile int g_viewKeys = 0;
+bool stockViewKeys() { return g_viewKeys != 0; }
+
 void handToStock_expectPosition(int group, int item) {
     g_htsGroup = group;
     g_htsItem = item;
@@ -1573,7 +1578,7 @@ void handToStock_workerHung() {
 // screen has closed already and only our worker has not taken the screen back yet (handoff_watch.h). Plain
 // reads only. The capture hold and the stock-shooting passthrough keep their own key rules.
 bool handToStock_keyIsOurs() {
-    if (!g_hts.active || g_hts.passthrough || !g_hts.eng || !g_hts.eng->ok()) return false;
+    if ((!g_hts.active && !g_viewKeys) || g_hts.passthrough || !g_hts.eng || !g_hts.eng->ok()) return false;
     const int live = g_hts.eng->currentFuncEventMode();
     if (funcModeIsStockView(live) || live == 24) g_htsKeyView = live;
     // The gate has no hand-off snapshot of the current view: only the funcMode counts there.
@@ -1891,8 +1896,14 @@ void funcModeTick() {
     g_funcMode = m;
     if (g_hostedView) return;             // a stock view runs behind our picture on purpose (stock_ops.cpp)
     if (funcModeIsStockView(m) || m == 24) g_htsKeyView = m;
-    // 24 is the magnified view. MF Assist opens it on its own when the focus ring turns (focus/0004 s11).
-    bool stockView = funcModeIsStockView(m) || m == 24 || !e->viewIsNative();
+    // 24 is also what MF Assist opens on its own when the focus ring turns (focus/0004 s11).
+    const int viewKeys = m == 24 && e->viewIsNative() && (!g_hts.active || g_hts.autoStock);
+    if (viewKeys != g_viewKeys) {
+        if (viewKeys) { invalidateMenuWake(); handToStock_forceReleaseInput(); }
+        g_viewKeys = viewKeys;
+        uicore::logf("hts: focus view %s", viewKeys ? "up: keys to stock, our picture stays" : "closed");
+    }
+    bool stockView = funcModeIsStockView(m) || (m == 24 && !viewKeys) || !e->viewIsNative();
 #ifdef A5K_DEBUG
     {   // debug trace (boot/0029 s5b): every funcMode / native-view change, 80 ms resolution
         static int lastFm = -99, lastNat = -1;
@@ -1900,10 +1911,10 @@ void funcModeTick() {
         if (m != lastFm || nat != lastNat) { uicore::logf("fmtrace: funcMode %d -> %d native %d", lastFm, m, nat); lastFm = m; lastNat = nat; }
     }
 #endif
-    if (captureHoldTick(e, m, stockView, now, &g_gatePd)) return;
+    if (captureHoldTick(e, m, stockView || viewKeys, now, &g_gatePd)) return;
     static bool clockSetupRequested = false;
     static long lastClockSetupCheck = 0;
-    if (!clockSetupRequested && !stockView && !g_hts.active &&
+    if (!clockSetupRequested && !stockView && !viewKeys && !g_hts.active &&
         resyncFuncModeAllowed(m) && now - lastClockSetupCheck >= 1000) {
         lastClockSetupCheck = now;
         if (guardedInitialClockPending(e)) {
