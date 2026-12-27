@@ -1385,6 +1385,19 @@ public:
             logf("cam: apply S%02d %s opt%d -> greyed in stock (item %d opt %d), refused", mi.stock, mi.key, value, av, avo);
             return APPLY_REJECTED;
         }
+        if (mi.group == 32) {
+            if (!resyncBeforeWrite(32)) return APPLY_REJECTED;
+            const int level = raw ? 4 - raw : 0;          // group 1 High, 2 Mid, 3 Low; stored 1 to 3 from Low
+            const bool sent = eng_->softSkin(level);
+            int now = -1;
+            for (int i = 0; sent && now != raw && i < 30; ++i) {
+                usleep(100 * 1000);
+                uicore::beat();
+                if (!eng_->cvpdmGroupRead(32, &now)) now = -1;
+            }
+            logf("cam: soft skin raw %d level %d -> sent %d read-back %d", raw, level, sent, now);
+            return now == raw ? APPLY_OK : APPLY_REJECTED;
+        }
         bool invoked = false;
         const bool deferredReadback = mi.group == EV_FOCUSAREA || mi.group == 31 || isKey(item, "zoom-setting");
         int rb = groupSetChecked(mi.group, raw, -1, deferredReadback ? &invoked : 0);
@@ -1628,6 +1641,85 @@ public:
     void opStatus(OpStatus *out) { a5kinproc::opStatus(eng_, out); }
     void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
     void opEnd() { a5kinproc::opEnd(eng_); }
+    void opStep(int dir) { a5kinproc::opStep(eng_, dir); }
+
+    // ---- clock, area, DISP button, Lock-on target (menu/0019, menu/0021) ----
+    bool readClock(ClockValue *v) {
+        static const char *const M = "@M018";
+        static const unsigned ids[] = { 0x101, 0x102, 0x103, 0x104, 0x105, 0x106 };
+        if (!eng_ || !eng_->ok()) return false;
+        int t[6], dst = 0;
+        unsigned char format = 0;
+        bool valid = false;
+        if (!eng_->readModelBool(M, 0, 0x100, &valid) || !valid || eng_->readModelParams(M, 0, ids, t, 6) != 6) return false;
+        if (!eng_->readModelParamIn(M, 3, 0x107, 0, 0x108, &v->offset) ||
+            !eng_->readModelParamIn(M, 4, 0x107, 0, 0x109, &dst, true) || !eng_->storeByte(0x01070040, &format)) return false;
+        v->year = t[0]; v->month = t[1]; v->day = t[2]; v->hour = t[3]; v->minute = t[4]; v->second = t[5];
+        v->dst = dst != 0;
+        v->format = format & 3;
+        if (!eng_->readModelParam(M, 5, 0x10A, &v->dstMinutes)) v->dstMinutes = 60;
+        if (!eng_->readModelParam(M, 1, 0x101, &v->minYear)) v->minYear = 2013;
+        return v->month >= 1 && v->month <= 12 && v->day >= 1 && v->day <= 31;
+    }
+    static long clockMinutes(const ClockValue &v) {
+        return ((v.year * 12L + v.month) * 31 + v.day) * 1440 + v.hour * 60 + v.minute;
+    }
+    bool writeClock(const ClockValue &want) {
+        ClockValue now;
+        if (!readClock(&now) || !resyncBeforeWrite(143)) return false;
+        const bool area = want.offset != now.offset, dst = want.dst != now.dst;
+        bool sent = true;
+        if (want.format != now.format) sent = eng_->settingWrite(0x01070040, want.format);
+        if (area) {
+            const int home[] = { 0x107, 0 }, offset[] = { 0x107, 0, 0x108, want.offset };
+            sent = sent && eng_->modelSetN("@M018", 5, home, 1) >= 0 && eng_->modelSetN("@M018", 6, offset, 2) >= 0;
+        }
+        if (area || dst) {
+            const int summer[] = { 0x107, 0, 0x109 | a5kinproc::Engine::AS_BOOL, want.dst };
+            sent = sent && eng_->modelSetN("@M018", 7, summer, 2) >= 0;
+        }
+        if (area || dst || clockMinutes(want) != clockMinutes(now)) {
+            const int t[] = { 0x101, want.year, 0x102, want.month, 0x103, want.day, 0x104, want.hour, 0x105, want.minute, 0x106, want.second };
+            sent = sent && eng_->modelSetN("@M018", 4, t, 6) >= 0;
+        }
+        bool same = false;
+        for (int i = 0; sent && !same && i < 30; ++i) {
+            usleep(100 * 1000);
+            uicore::beat();
+            if (!readClock(&now)) continue;
+            const long late = clockMinutes(now) - clockMinutes(want);
+            same = now.offset == want.offset && now.dst == want.dst && now.format == want.format && late >= 0 && late <= 1;
+        }
+        logf("cam: clock %04d-%02d-%02d %02d:%02d area %d dst %d format %d -> %s", want.year, want.month, want.day, want.hour,
+             want.minute, want.offset, want.dst, want.format, same ? "read back" : "not read back");
+        return same;
+    }
+    bool setDisplayMask(unsigned mask) {
+        static const unsigned props[DISP_COUNT] = { 0x010706DE, 0x010706E2, 0x010706E1, 0x010706DF };
+        if (!mask || !eng_ || !eng_->ok() || !resyncBeforeWrite(52)) return false;
+        bool same = true;
+        for (int i = 0; i < DISP_COUNT; ++i) {
+            unsigned char b[4];
+            const int want = mask >> i & 1;
+            same = same && eng_->settingWrite(props[i], want) && storeRead(props[i], b) && b[0] == want;
+        }
+        logf("cam: DISP button mask %x -> %d", mask, same);
+        return same;
+    }
+    void lockOnAim(bool on) {
+        if (!eng_ || !eng_->ok()) return;
+        const int focus[] = { 0x1BF, on ? 1 : 2, 0x1C0, 0 }, frame[] = { 0x212, on ? 1 : 0 };
+        eng_->modelSetN("@M00B", 0x30, focus, 2);
+        eng_->modelSetN("@M00F", 0x37, frame, 1);
+    }
+    bool lockOnTarget() {
+        int aspect = 0;
+        if (!eng_ || !eng_->ok()) return false;
+        eng_->readModelParam("@M00F", 22, 0x156, &aspect);
+        const int r = eng_->lockOnTarget(320, aspect == 1 ? 214 : 240);
+        logf("cam: lock-on target, aspect %d -> %d", aspect, r);
+        return r >= 0;
+    }
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }

@@ -9,6 +9,7 @@ class Engine;
 bool opBegin(Engine *eng, int op);                 // false = not one of ours / cannot start now
 void opStatus(Engine *eng, uicore::OpStatus *out);
 void opAnswer(Engine *eng, bool yes);
+void opStep(Engine *eng, int dir);
 void opEnd(Engine *eng);
 
 // A stock view is up behind our picture: the funcMode gate must not hand the screen over (display_rigel.cpp).

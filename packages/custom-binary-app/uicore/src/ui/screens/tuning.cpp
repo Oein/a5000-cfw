@@ -44,7 +44,10 @@ const char *effectVariant(int raw) {
 
 class TuningScreen : public Screen {
 public:
-    TuningScreen(App &app, int item) : item_(item), entry_(-1), column_(0), axis_(0), touched_(false), status_(0), triedCount_(0) {
+    TuningScreen(App &app, int item) : item_(item), entry_(-1), column_(0), axis_(0), touched_(false), measured_(false), status_(0), triedCount_(0) {
+        read(app);
+    }
+    void read(App &app) {
         CameraModel &m = app.model();
         const MenuItem &row = kMenuItems[item_];
         count_ = row.nOpts < MAX_ROWS ? row.nOpts : (int)MAX_ROWS;
@@ -58,6 +61,13 @@ public:
         if (greyed_) status_ = "이 상태에서는 바꿀 수 없습니다";
     }
     const char *title() const { return "TUNING"; }
+    void update(App &app) {
+        if (!measured_) return;
+        measured_ = false;                                   // back from the measurement: show what the camera holds now
+        triedCount_ = 0;
+        app.model().refresh();
+        read(app);
+    }
     Context context() const { return CTX_MENU; }
 
     void onAction(Action a, int value, App &app) {
@@ -175,10 +185,9 @@ private:
     void commit(App &app) {
         if (off(option_) || !app.camera()) { status_ = "선택할 수 없는 항목입니다"; return; }
         if (customWb() && column_ == 1 && axis_ == axes_) {
-            // Measuring a new custom white balance still runs in the stock screen (menu/0017).
-            char group[8];
-            snprintf(group, sizeof group, "%d", kMenuItems[item_].group);
-            if (app.camera()->systemAction(SYS_STOCK_ITEM, group) == SA_DONE) app.popScreen();
+            restore(app);
+            if (Screen *measure = createOperationScreen(app, OP_CUSTOM_WB)) { measured_ = true; app.pushScreen(measure); }
+            else status_ = "지금은 측정할 수 없습니다";
             return;
         }
         const int r = app.camera()->applyTune(item_, option_, values_, true);
@@ -248,7 +257,7 @@ private:
 
     int  item_, count_, entry_, option_, column_, axis_, axes_;
     int  values_[AXES], stored_[AXES], entryValues_[AXES];
-    bool greyed_, touched_;
+    bool greyed_, touched_, measured_;
     const char *status_;
     int triedCount_;
     struct { int option, values[AXES]; } tried_[MAX_TRIED];   // stored values of the options previewed
