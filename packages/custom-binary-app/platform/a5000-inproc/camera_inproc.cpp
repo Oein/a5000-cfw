@@ -21,6 +21,7 @@
 #include "uicore/menu_gen.h"
 #include "uicore/apply.h"
 #include "uicore/log.h"
+#include "playback_ops.h"
 #include "stock_ops.h"
 #include "engine.h"
 #include "resync.h"
@@ -1728,7 +1729,7 @@ public:
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
-    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
+    int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0) + a5kinproc::playbackRestores(); }
 
     // Stock availability (docs/RE/menu/0012 s2): the item's Element answers isDisable / isGrayedOut
     // (row) and isValueDisable / isValueGrayedOut (option) -- the calls the stock menu makes to hide

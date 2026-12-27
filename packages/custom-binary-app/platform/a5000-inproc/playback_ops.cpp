@@ -72,6 +72,7 @@ bool requestTree(Engine *eng, const char *node) {
 int g_base = -1;                                          // id of the view on top before ours
 volatile int g_userMode = -1;                             // the user's View Mode, while a job has another one in use
 volatile int g_restoring;
+volatile int g_restores;
 
 int topId(Engine *eng) { return eng->viewId(eng->topView()); }
 
@@ -125,6 +126,7 @@ struct Edit {
     int chunkCount, sent, tries, step;
     long since, limit;
     int state;
+    int progress;                                         // most files the model has reported in this run
     int again;                                            // sessions that repeated missed files
 } g_edit;
 enum { S_NEXT, S_OPEN, S_TREE, S_BEGIN, S_MARK, S_RUN, S_CLOSE, S_END };
@@ -154,6 +156,12 @@ bool nextChunk() {
         if ((i & 7) == 7) uicore::beat();
     }
     return e.chunkCount > 0;
+}
+
+bool chunkChanged() {
+    for (int i = 0; i < g_edit.count; ++i)
+        if (g_edit.seen[i] == 1 && !g_edit.source->changed(g_edit.keys[i], g_edit.edit)) return false;
+    return true;
 }
 
 // Read the result from the card. Files that were missed get another session.
@@ -234,8 +242,7 @@ bool finished(Engine *eng) {
     if (isPrint(e)) return eng->readModelParam("@M08F", 6, 0x10A, &v) && v == 0;
     const unsigned base = isProtect(e) ? 0x12037000 : 0x12016000;
     if (!eng->readModelParam(modelOf(e), 2, base + 9, &v) || !eng->readModelParam(modelOf(e), 2, base + 0xA, &all)) return false;
-    static int last = -1;
-    if (v != last) { last = v; g_edit.since = nowMs(); }  // progress: the limit is for a job that stands still
+    if (v > g_edit.progress) { g_edit.progress = v; g_edit.since = nowMs(); }  // progress: the limit is for a job that stands still
     return eng->readModelParam(modelOf(e), 3, base + 0xB, &busy) && busy == 1 && v == all;
 }
 
@@ -286,6 +293,7 @@ void stepEdit(Engine *eng) {
             if (e.sent < e.chunkCount) { mark(eng, e.chunk[e.sent++]); go(S_MARK, 0); break; }
             if (e.edit != EDIT_ROTATE) send(eng, modelOf(e.edit), 5);
             e.tries = 0;
+            e.progress = -1;
             go(S_RUN, 20000);
             break;
         case S_RUN:
@@ -294,8 +302,20 @@ void stepEdit(Engine *eng) {
                 const bool idle = e.edit != EDIT_ROTATE &&
                     !(isPrint(e.edit) ? eng->readModelParam("@M08F", 6, 0x10A, &done) && done >= 0
                                       : eng->readModelParam(modelOf(e.edit), 2, isProtect(e.edit) ? 0x12037009 : 0x12016009, &done) && done >= 0);
-                if (idle && age > 3000 * (e.tries + 1)) { ++e.tries; logf("playback: execute again"); send(eng, modelOf(e.edit), 5); }
-                break;
+                // A finished rotation can also have left its last state before it was read here.
+                if (e.edit == EDIT_ROTATE && age > 4000 && chunkChanged()) { go(S_CLOSE, 0); break; }
+                if (!idle || age < 2500) break;
+                // Idle: the request was dropped, or the model finished and cleared its counters already.
+                if (!chunkChanged()) {
+                    if (e.tries < 3) {
+                        logf("playback: execute again");
+                        send(eng, modelOf(e.edit), 5);
+                        const int tries = e.tries + 1;
+                        go(S_RUN, 20000);
+                        e.tries = tries;
+                    }
+                    break;
+                }
             }
             if (e.edit == EDIT_DELETE) send(eng, modelOf(e.edit), 0xF);
             else if (isProtect(e.edit)) send(eng, modelOf(e.edit), 0xD);
@@ -334,7 +354,7 @@ void *restoreMode(void *arg) {
     }
     logf("playback: View Mode %d put back (%d)", g_userMode, r);
     g_userMode = -1;
-    __sync_synchronize();
+    __sync_fetch_and_add(&g_restores, 1);
     g_restoring = 0;
     return 0;
 }
@@ -379,6 +399,7 @@ void editEnd(Engine *eng) {
     free(e.keys);
     free(e.seen);
     memset(&e, 0, sizeof e);
+    playbackClosed(eng);                                  // now, so that a menu opened next shows the user's mode
 }
 
 bool movieOpen(Engine *eng, const PbFile &file) {
@@ -438,6 +459,7 @@ void movieClose(Engine *eng) {
     if (!g_movie.on) return;
     closeHosted(eng);
     g_movie.on = false;
+    playbackClosed(eng);
 }
 
 int playbackPref(Engine *eng, int which) {
@@ -473,6 +495,8 @@ void setPlaybackPref(Engine *eng, int which, int value) {
     }
     logf("playback: setting %d = %d -> %s", which, value, ok ? "ok" : "refused");
 }
+
+int playbackRestores() { return __sync_fetch_and_add(&g_restores, 0); }
 
 void playbackClosed(Engine *eng) {
     if (g_userMode < 0 || g_restoring) return;

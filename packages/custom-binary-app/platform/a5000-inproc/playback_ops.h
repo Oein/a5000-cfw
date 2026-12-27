@@ -29,4 +29,5 @@ void movieClose(Engine *eng);
 int  playbackPref(Engine *eng, int which);
 void setPlaybackPref(Engine *eng, int which, int value);
 void playbackClosed(Engine *eng);                        // put the user's View Mode back
+int  playbackRestores();                                 // how often that has finished: menu rows are read again
 }
