@@ -481,6 +481,7 @@ public:
             Screen *operation = createEditorScreen(app, it.group);
             if (!operation) operation = createWirelessScreen(app, it.group);
             if (!operation) operation = createLinkScreen(app, it.group);
+            if (!operation) operation = createAppsScreen(app, it.group);
             if (operation || (operation = createOperationScreen(app, it.group))) {
                 synced_ = false;
                 app.pushScreen(operation);

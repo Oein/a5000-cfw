@@ -81,9 +81,11 @@ public:
             if (id < nAp_) strcpy(ssid, ap_[id].ssid);
             const int n = w_->found(ap_, MAX_AP);
             if (n < 0) return;
+            const bool fresh = nAp_ < 0 && !sel_;
             nAp_ = n;
             rows();
-            if (!strcmp(ssid, "") || id >= R_RESCAN) select(id);              // the cursor stays on its row
+            if (fresh) sel_ = 0;
+            else if (!strcmp(ssid, "") || id >= R_RESCAN) select(id);              // the cursor stays on its row
             else for (int i = 0; i < nAp_; ++i) if (!strcmp(ap_[i].ssid, ssid)) sel_ = i;
         }
     }

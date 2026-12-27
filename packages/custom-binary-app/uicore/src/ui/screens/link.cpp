@@ -41,6 +41,7 @@ const char *errorText(int e) {
         case MediaLink::ERR_NO_CARD:       return "메모리 카드가 없습니다";
         case MediaLink::ERR_AIRPLANE:      return "비행기 모드가 켜져 있습니다";
         case MediaLink::ERR_NO_IMAGE:      return "보낼 이미지가 없습니다";
+        case MediaLink::ERR_NOTHING_NEW:   return "저장할 새 이미지가 없습니다";
         default:                           return "네트워크 오류가 발생했습니다";
     }
 }
@@ -78,6 +79,7 @@ public:
         dirty_ = true;
         const bool ok = a == ACT_CONFIRM, leave = a == ACT_BACK || a == ACT_MENU;
         const bool showing = page_ == P_RUN && s_.state == MediaLink::SHOWING;
+        if (page_ == P_RUN && s_.state == MediaLink::ASK_PHONE && (ok || leave)) { l_->answer(ok); return; }
         if (a == ACT_NAV_UP && n_) sel_ = (sel_ + n_ - 1) % n_;
         else if (a == ACT_NAV_DOWN && n_) sel_ = (sel_ + 1) % n_;
         else if (showing && (a == ACT_NAV_LEFT || a == ACT_NAV_RIGHT)) l_->step(a == ACT_NAV_LEFT ? -1 : 1);
@@ -120,6 +122,11 @@ public:
                 line(c, g, GF_UI_20, 48, 260, "비밀번호", kDim);
                 line(c, g, GF_UI_27, 48, 294, s_.key, kAccent);
                 line(c, g, GF_UI_20, 48, 350, "연결한 뒤 PlayMemories Mobile을 실행하세요", kDim);
+                break;
+            case MediaLink::ASK_PHONE:
+                big(c, g, "이 스마트폰을 연결할까요?");
+                detail(c, g, s_.name);
+                foot = "● 연결  MENU 거절";
                 break;
             case MediaLink::SENDING: big(c, g, group_ == G_PC ? "컴퓨터에 저장하는 중..." : "보내는 중..."); detail(c, g, s_.name); break;
             case MediaLink::SHOWING:
@@ -177,7 +184,7 @@ private:
 
 } // namespace
 
-bool wirelessKnown(int group) { return (group >= 162 && group <= 164) || (group >= G_PHONE && group <= G_TV); }
+bool wirelessKnown(int group) { return (group >= 162 && group <= 164) || (group >= G_PHONE && group <= G_TV) || (group >= 211 && group <= 213); }
 
 Screen *createLinkScreen(App &app, int group) {
     if (group != G_PHONE && group != G_PC && group != G_TV) return 0;

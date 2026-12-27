@@ -22,6 +22,7 @@
 #include "uicore/apply.h"
 #include "uicore/log.h"
 #include "stock_ops.h"
+#include "app_ops.h"
 #include "link_ops.h"
 #include "wireless_ops.h"
 #include "engine.h"
@@ -1643,6 +1644,7 @@ public:
     void opStatus(OpStatus *out) { a5kinproc::opStatus(eng_, out); }
     void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
     void opEnd() { a5kinproc::opEnd(eng_); }
+    AppCatalog *appCatalog() { return a5kinproc::appOps(); }
     MediaLink *mediaLink() { return a5kinproc::linkOps(eng_); }
     Wireless *wireless() { return a5kinproc::wirelessOps(eng_); }
     void opStep(int dir) { a5kinproc::opStep(eng_, dir); }

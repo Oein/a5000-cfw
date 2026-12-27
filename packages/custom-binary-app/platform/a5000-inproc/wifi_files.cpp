@@ -84,6 +84,14 @@ void wifiFilesPrepare() {
     uicore::logf("wifi-files: access point list %s (%s)", ok ? "copied" : "missing", card ? "card" : "camera");
 }
 
+void wifiFilesReset() {
+    wifiFilesPrepare();
+    if (!g_ours) return;                                    // the camera removes its own files (Backup 0x013E0011)
+    unlink(LIST);
+    unlink("/android/data/misc/wifi/wpa_supplicant_p2p.conf");
+    wifiFilesSave();
+}
+
 void wifiFilesSave() {
     static char now[MAX_FILE + 1];
     if (!g_ours) return;

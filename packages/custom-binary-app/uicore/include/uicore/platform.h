@@ -104,6 +104,7 @@ struct ClockValue {
     int  dstMinutes, format, minYear;                       // format: 0 Y-M-D, 1 Mon-D-Y, 2 M/D/Y, 3 D/M/Y
 };
 
+class AppCatalog;                   // uicore/app_catalog.h
 class MediaLink;                    // uicore/media_link.h
 class Wireless;                     // uicore/wireless.h
 
@@ -179,6 +180,7 @@ public:
     virtual void opStatus(OpStatus *out) { *out = OpStatus(); }
     virtual void opAnswer(bool /*yes*/) {}
     virtual void opEnd() {}
+    virtual AppCatalog *appCatalog() { return 0; }          // Android applications; 0 = not available
     virtual MediaLink *mediaLink() { return 0; }            // phone, computer, TV; 0 = not available
     virtual Wireless *wireless() { return 0; }              // access points, WPS, device name; 0 = not available
     virtual int  takeOpRequest() { return 0; }              // a function the camera asks for by itself

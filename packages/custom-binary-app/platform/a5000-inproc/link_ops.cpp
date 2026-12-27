@@ -93,7 +93,7 @@ public:
         logged_ = -1;
         polled_ = shownAt_ = asked_ = 0;
         since_ = nowMs();
-        opened_ = listing_ = false;
+        opened_ = listing_ = ran_ = false;
         base_ = top();
         open_ = true;
         int air = 0;
@@ -173,6 +173,9 @@ public:
         asked_ = since_ = nowMs();
         ModelRequest(eng_).number(0x16D, 0).send(UPLOADER, 2);
     }
+    void answer(bool yes) {
+        if (open_ && now_.state == ASK_PHONE) ModelRequest(eng_).send(PHONE, yes ? 6 : 7);
+    }
     void step(int by) {
         if (open_ && now_.state == SHOWING) ModelRequest(eng_).send(TV_PICTURE, by < 0 ? 0xD04 : 0xD05);
     }
@@ -210,17 +213,18 @@ private:
     }
 
     void pollTv(long now) {
-        // Status 7 = connected; the result is -1 while nothing has failed. Close factors 0..2 end the connection
-        // (viewUnified4 sub_14B4B0, sub_14B768, sub_14BCF0).
+        // Status 7 = connected (result 4). Close factors 0..2 say that the attempt or the connection is over, the
+        // result then says why (viewUnified4 sub_14B4B0, sub_14B768, sub_14BCF0).
         int s = -1, result = -1, why = -1;
         eng_->readModelParam(UPLOADER, 1, 0x166, &s);
         eng_->readModelParam(UPLOADER, 1, 0x167, &result);
         eng_->readModelParam(UPLOADER, 4, 0x16C, &why);
         trace(s, result, why);
-        if (s < 0) { if (now - since_ > 60000) error_ = ERR_UNKNOWN; return; }
+        if (s < 0) { now_.state = STARTING; if (now - since_ > 60000) error_ = ERR_UNKNOWN; return; }
         const bool closed = why >= 0 && why <= 2;
-        if (now - asked_ < 1500 && (closed || result >= 0)) return;      // the result of the attempt before
-        if (closed || result >= 0) {
+        if (closed && now - asked_ < 1500) return;          // the result of the attempt before
+        if (closed && !listing_ && now_.state != SHOWING) { search(); return; }   // the last TV is not there: look for others
+        if (closed) {
             static const signed char text[] = { ERR_UNKNOWN, ERR_NO_DEVICE, ERR_AUTH, ERR_UNSUPPORTED, ERR_UNKNOWN, ERR_NO_AP, ERR_AUTH, ERR_NO_DEVICE };
             error_ = result >= 0 && result < 8 ? text[result] : now_.state == SHOWING ? (int)ERR_DISCONNECTED : (int)ERR_UNKNOWN;
             logf("link: TV stopped, status %d result %d close factor %d", s, result, why);
@@ -239,30 +243,59 @@ private:
         eng_->modelString(UPLOADER, 1, 0x169, now_.name, sizeof now_.name);
         eng_->modelString(UPLOADER, 1, 0x16A, now_.ssid, sizeof now_.ssid);
     }
-    void pollPc(long) {
+    void pollPc(long now) {
+        // State numbers: viewUnified4, the text of view/CAMERATOPCBACKUP for each one (docs/RE/menu/0020 s5).
         int s = -1;
         bool done = false;
         eng_->readModelParam(PC, 0, 0x100, &s);
         eng_->readModelBool(PC, 3, 0x103, &done);
         trace(s, done, 0);
         eng_->modelString(PC, 1, 0x101, now_.ssid, sizeof now_.ssid);
-        eng_->modelString(PC, 2, 0x102, now_.name, sizeof now_.name);
+        char to[64] = "";
+        eng_->modelString("model/WIFI_INFO", 4, 0x107, to, sizeof to);
+        if (to[0]) snprintf(now_.name, sizeof now_.name, "%s", to);
+        else if (now - since_ > 1500) { error_ = ERR_NO_COMPUTER; return; }     // chosen once over USB
+        switch (s) {
+            case 4: now_.state = SEARCHING; break;
+            case 5: now_.state = CONNECTING; break;
+            case 6: case 8: now_.state = SENDING; break;
+            case 7: now_.state = DONE; break;
+            case 11: case 12: case 19: error_ = ERR_CANCELLED; break;
+            case 13: case 14: error_ = ERR_DISCONNECTED; break;
+            case 15: case 16: case 20: error_ = ERR_NOTHING_NEW; break;
+            case 17: error_ = ERR_COMPUTER_AWAY; break;
+            case 18: error_ = ERR_UNKNOWN; break;
+            case 24: error_ = ERR_AUTH; break;
+            default: now_.state = STARTING; if (now - since_ > 90000) error_ = ERR_UNKNOWN; break;
+        }
+        if (done) { now_.state = DONE; error_ = -1; }
     }
-    void pollPhone(long) {
+    void pollPhone(long now) {
         int s = -1, result = -1, x = -1;
         eng_->readModelParam(PHONE, 13, 0x108, &s);
         eng_->readModelParam(PHONE, 12, 0x107, &result);
         eng_->readModelParam(PHONE, 15, 0x10F, &x);
         trace(s, result, x);
+        if (s >= 0 && s != 1) ran_ = true;
         bool valid = false;
-        if (eng_->readModelBool(PHONE, 7, 0x104, &valid) && valid && query(PHONE, 6, 0x103)) {
+        if (eng_->readModelBool(PHONE, 9, 0x104, &valid) && valid) eng_->modelString(PHONE, 8, 0x105, now_.name, sizeof now_.name);
+        if (result == 4 || result == 5) { error_ = ERR_AUTH; return; }
+        if (result == 10) { error_ = ERR_UNKNOWN; return; }
+        if (ran_ && s == 1) { if (now_.state == SENDING) now_.state = DONE; else error_ = ERR_DISCONNECTED; return; }
+        if (x == 0 || x == 1) { now_.state = SENDING; return; }
+        if (s == 7) now_.state = ASK_PHONE;
+        else if (s == 6) now_.state = CONNECTING;
+        else if (s == 5) {
+            valid = false;
+            if (!eng_->readModelBool(PHONE, 7, 0x104, &valid) || !valid || !query(PHONE, 6, 0x103)) return;
             memcpy(now_.ssid, g_read.ssid, sizeof now_.ssid);
             memcpy(now_.key, g_read.key, sizeof now_.key);
-        }
+            now_.state = WAIT_PHONE;
+        } else if (!ran_ && now - since_ > 60000) error_ = ERR_UNKNOWN;
     }
 
     Engine *eng_;
-    bool open_, opened_, listing_;
+    bool open_, opened_, listing_, ran_;
     int kind_, base_, error_, logged_;
     long since_, polled_, shownAt_, asked_;
     Status now_;
