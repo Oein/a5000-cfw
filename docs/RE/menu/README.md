@@ -1,6 +1,6 @@
 # menu — Stock Menu Structure, Inventory, and Action Paths
 
-Final goal: no Sony screen is visible. 40 of 101 menu items still open one. [Stock screens to replace](<0017. stock-screens-to-replace.md>)
+Final goal: no Sony screen is visible. 11 of 101 menu items still open one (2026-12-27, emulator). [Stock screens to replace](<0017. stock-screens-to-replace.md>)
 
 | No. | Report | Status |
 |---|---|---|
@@ -49,3 +49,5 @@ The 128 GiB exFAT follow-up passed both native New Folder dialogs, started the R
 [Stock functions behind our screens](<0018. stock-functions-behind-our-screens.md>) runs database repair, media information, version, MAC address and the two network resets in our own screen, with the stock view hosted unseen. [Editor screen backends](<0019. editor-screen-backends.md>) lists the model calls for date, area, folders, wireless settings and custom white balance (static).
 
 [Editors, setting reset and Format in our UI](<0021. editor-reset-and-format-screens.md>) covers S19 custom measurement, S25, S27, S40, S91-S93, S95, S96 and S101 without a Sony frame in the emulator, plus the restart, USB Connection and power-off fixes that a reset and Format needed.
+
+[Magnifier, frame placing, tips and custom keys](<0023. magnifier-frame-placing-tips-and-custom-keys.md>) covers S14, S23, S34, the functions assigned in S52, Auto Review and the self-portrait timer in our UI.

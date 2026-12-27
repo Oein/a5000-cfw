@@ -2,10 +2,11 @@
 
 > Current main focus. A native custom UI that ptrace-injects `a5kinproc.so` into im.elf. For direction/TODO see `docs/AI_DOCS/0002.TODO.md`; for RE details see `docs/RE/`.
 
-Last updated: 2026-12-25
+Last updated: 2026-12-27
 
 ## Current emulator verification
 
+- No Sony screen is the goal. 90 of 101 menu items now stay in our UI; the rest are Face Registration, AF Micro Adj., wireless and applications ([menu/0017](<../../docs/RE/menu/0017. stock-screens-to-replace.md>)). Messages, recovery, USB screens, the first clock setup, custom keys, Auto Review and movies are ours too. Checks and gaps are in the linked reports; nothing of this ran on a real camera.
 - UP and the quick bar's Fn cell open the custom two-row grid with twelve live settings. RIGHT opens ISO by default. DOWN opens EV where available and switches the shutter/aperture wheel axis in M. Saved `stock-fn` bindings open the custom grid. Guarded QEMU verified ISO, EV, and the sampled return to the shooting HUD. Advanced settings retain their explicit native editor links. [Fn verification](<../../docs/RE/input/0003. exposure-dial-and-fn-menu.md#custom-fn-panel>)
 - Gallery image reads and decode run off the UI thread. Fit and zoom reuse the same bounded preview. Guarded QEMU verified a portrait still and pixel-identical fit return. Hardware timing and peak RAM remain open. [Gallery verification](<../../docs/RE/playback/0010. gallery-worker-and-incremental-grid.md>)
 - The launcher records four stages in tmpfs and the app reports the active stage and custom UI state. The shell launcher reached `4/4 done` in QEMU. [Start verification](<../../docs/RE/boot/0035. launcher-stage-and-ready-notice.md>)
