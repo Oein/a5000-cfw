@@ -21,8 +21,8 @@ CoverKey coverKey();
 
 // clock_start.cpp: the first clock setup. askClock() = the camera waits for one, our screen asks for it.
 void askClock();
-bool clockAsked(Engine *eng, uicore::ClockStart *out);
-bool setClock(Engine *eng, const uicore::ClockStart *v);
+bool clockAsked();
+bool setFirstClock(Engine *eng, const uicore::ClockValue *v);   // 0 = keep the default date
 
 // early_hold.cpp: our (still empty) picture and key hook before our UI runs. End gives back what the UI did not take.
 uicore::Display *takeHeldDisplay();

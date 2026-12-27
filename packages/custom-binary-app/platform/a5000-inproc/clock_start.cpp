@@ -43,17 +43,9 @@ void askClock() {
     g_asked = true;
 }
 
-bool clockAsked(Engine *eng, uicore::ClockStart *out) {
-    if (!g_asked) return false;
-    int t[6] = { 2026, 1, 1, 0, 0, 0 };
-    readDate(eng, t);
-    out->year = t[0]; out->month = t[1]; out->day = t[2]; out->hour = t[3]; out->minute = t[4];
-    out->offset = 540;
-    out->summer = false;
-    return true;
-}
+bool clockAsked() { return g_asked; }
 
-bool setClock(Engine *eng, const uicore::ClockStart *v) {
+bool setFirstClock(Engine *eng, const uicore::ClockValue *v) {
     if (!v) {
         g_asked = false;
         uicore::logf("clock: setup left, default date kept, rc %d", send(eng, 3, 0, 0));
@@ -62,7 +54,7 @@ bool setClock(Engine *eng, const uicore::ClockStart *v) {
     const Param home[] = { { 0x107, 0, false } };
     const Param all[] = {
         { 0x101, v->year, false }, { 0x102, v->month, false }, { 0x103, v->day, false }, { 0x104, v->hour, false },
-        { 0x105, v->minute, false }, { 0x106, 0, false }, { 0x108, v->offset, false }, { 0x109, v->summer, true },
+        { 0x105, v->minute, false }, { 0x106, v->second, false }, { 0x108, v->offset, false }, { 0x109, v->dst, true },
     };
     bool sent = send(eng, 5, home, 1) >= 0 && send(eng, 2, all, sizeof all / sizeof all[0]) >= 0, same = false;
     for (int i = 0; sent && !same && i < 30; ++i) {
@@ -72,8 +64,8 @@ bool setClock(Engine *eng, const uicore::ClockStart *v) {
         same = readDate(eng, t) && t[0] == v->year && t[1] == v->month && t[2] == v->day && t[3] == v->hour &&
                t[4] - v->minute >= 0 && t[4] - v->minute <= 1;
     }
-    uicore::logf("clock: %04d-%02d-%02d %02d:%02d zone %d summer %d -> %s", v->year, v->month, v->day, v->hour, v->minute,
-                 v->offset, v->summer, same ? "read back" : "not read back");
+    uicore::logf("clock: first setup %04d-%02d-%02d %02d:%02d zone %d dst %d -> %s", v->year, v->month, v->day, v->hour,
+                 v->minute, v->offset, v->dst, same ? "read back" : "not read back");
     if (same) g_asked = false;
     return same;
 }

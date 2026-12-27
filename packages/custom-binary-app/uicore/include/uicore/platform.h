@@ -106,9 +106,6 @@ struct ClockValue {
 
 // A message the camera shows by itself (a stock caution, a USB connection). code and text identify it, our
 // own wording is in screens/notice.cpp.
-// First clock setup: what the camera asks for after Initialize or with a lost clock.
-struct ClockStart { int year, month, day, hour, minute, offset; bool summer; };    // offset: minutes from GMT
-
 struct Notice {
     enum { NONE, CAUTION, USB, WAIT, RECOVERY, COMPUTER_APP };
     int kind;
@@ -182,8 +179,10 @@ public:
     // True while a stock screen opened by systemAction has the panel and the keys. A screen of ours that
     // stays open below it must not load anything meanwhile, and re-reads its content when this ends.
     virtual bool stockScreenOpen() { return false; }
-    virtual bool clockStart(ClockStart * /*out*/) { return false; }          // true while the camera waits for its clock
-    virtual bool setClockStart(const ClockStart * /*v*/) { return false; }   // 0 = keep the camera's default date
+    // After Initialize or a lost clock the camera waits for its clock. readClock and writeClock work then too;
+    // clockStartEnd keeps the default date if nothing was stored.
+    virtual bool clockStartAsked() { return false; }
+    virtual void clockStartEnd() {}
     virtual bool notice(Notice * /*out*/) { return false; }  // polled every frame: true while a message is due
     // Pending writes need the live option without any display-only fallback.
     virtual int  readSettingOptionForConfirmation(int /*item*/) { return -1; }
