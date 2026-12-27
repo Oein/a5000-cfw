@@ -100,8 +100,7 @@ through the cable session. The CFW's USB management channel uses MTP.
 - After the settings reload, the launcher retains MTP or PC Remote.
   Other restored values fall back to MTP in the card's settings.
 - The custom UI offers a confirmed one-time Auto or Mass Storage hand-off
-  from an UP session. Connect and disconnect once in MTP, then return to
-  shooting and select the desired mode with the cable disconnected.
+  from an UP session. Select the desired mode with the cable disconnected.
   The UI asks to end the card session before it saves settings and requests
   the drain. Connect USB after the prompt. Unplug restores the previous
   safe live mode. Switch off and relaunch for another guarded session.
