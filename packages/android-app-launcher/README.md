@@ -19,10 +19,8 @@ exit 5, card state and the Mass Storage defence: [docs/RE/boot/0028](<../../docs
   Connection to start and keep a protected session. The CFW management
   channel uses MTP.
 - **One-time USB storage export.** On the verified Card CFW QEMU path,
-  connect and disconnect USB in MTP first. If the camera returns to
-  playback, half-press the shutter to return to shooting. Select Auto
-  or Mass Storage and confirm ending the card session with the cable
-  disconnected. Connect USB after the prompt. The camera restores
+  select Auto or Mass Storage with the cable disconnected and confirm
+  ending the card session. Connect USB after the prompt. The camera restores
   the previous safe USB mode after unplug. Switch off and relaunch
   emuNAND to start a new protected session.
 - **Format or unexpected export.** Format requires ending the card session

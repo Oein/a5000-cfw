@@ -597,7 +597,8 @@ private:
 
     bool cardUnavailable(App &app) const {
         const CameraState &camera = app.model().state();
-        return camera.mediaMark == MEDIA_MARK_NO_CARD || camera.cardSession == CARD_DETACHED ||
+        // A detached session only means that the settings no longer go to the card. The camera still uses it.
+        return camera.mediaMark == MEDIA_MARK_NO_CARD ||
                camera.cardSession == CARD_AWAY;
     }
 

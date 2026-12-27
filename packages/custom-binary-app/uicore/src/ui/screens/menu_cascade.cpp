@@ -265,7 +265,7 @@ class MenuScreen : public Screen {
 public:
     explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), lastFrame_(0),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true), pending_(), applyUnconfirmed_(false),
-                   actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
+                   actModal_(AMK_NONE), waitShown_(false), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
             strncpy(val_[i], kMenuItems[i].def, sizeof val_[i] - 1); val_[i][sizeof val_[i] - 1] = 0;
             avail_[i] = AV_UNKNOWN;
@@ -690,7 +690,9 @@ public:
 
     // "Connect the USB cable" is out of date once the camera has shown its USB notice.
     void covered() { if (actModal_ == AMK_TOAST) { actModal_ = AMK_NONE; dirty_ = true; } }
+    bool wantsFrame() const { return actModal_ == AMK_WAIT; }
     void update(App &app) {
+        if (actModal_ == AMK_WAIT && waitShown_) { actModal_ = AMK_CONFIRM; actModalAction(ACT_CONFIRM, app); return; }
         if (pending_.option < 0) return;
         CameraModel &model = app.model();
         const int item = curItem();
@@ -769,11 +771,17 @@ public:
                 a == ACT_NAV_UP || a == ACT_NAV_DOWN || a == ACT_NAV_RIGHT) { actModal_ = AMK_NONE; dirty_ = true; }
             return;
         }
+        if (actModal_ == AMK_WAIT) return;
         // AMK_CONFIRM: 취소 / 실행
         switch (a) {
             case ACT_NAV_UP: case ACT_NAV_DOWN: confirmSel_ ^= 1; dirty_ = true; break;
             case ACT_CONFIRM:
-                if (confirmSel_ == 1) {
+                if (confirmSel_ == 1 && actDesc_.kind == MAK_USB_STORAGE && !waitShown_) {
+                    // Preparing the card takes seconds. Show that first: a cable plugged in now is refused.
+                    snprintf(toast_, sizeof toast_, "%s", "잠시 기다려 주세요");
+                    actModal_ = AMK_WAIT;
+                } else if (confirmSel_ == 1) {
+                    waitShown_ = false;
                     int r = runMenuAction(app, actDesc_, toast_, sizeof toast_);
                     if (actDesc_.kind == MAK_END_CARD_SESSION && r == SA_DONE)
                         snprintf(toast_, sizeof toast_, "%s", "종료 후 포맷을 다시 선택하세요.");
@@ -852,6 +860,7 @@ public:
                 drawPicker(c, g);
             }
             if (actModal_ != AMK_NONE) drawActModal(c, g);
+            waitShown_ = actModal_ == AMK_WAIT;
         }
         pFocus_ = focus_; pCat_ = cat_; pGroup_ = group_; pItem_ = item_; pStartI_ = startI;
         pPickerSel_ = pickerSel;
@@ -1066,6 +1075,7 @@ public:
             }
         } else {
             textL(c, g, GF_UI_26, x0 + 31, top + 86, toast_, kAccent);
+            if (actModal_ == AMK_WAIT) return;
             const char *h = "\xe2\x97\x8f \xed\x99\x95\xec\x9d\xb8";                               // "● 확인"
             int w = g.textWidth(GF_UI_20, h);
             g.text(c, GF_UI_20, LX(x1 - 20) - w, top + H - 18, h, kDim, false);
@@ -1119,8 +1129,9 @@ private:
     bool applyUnconfirmed_;
     mutable unsigned char verifyOnOpen_[MENU_ITEMS];   // requested option + 1, or zero
     // app-launch / action overlay (menu_actions)
-    enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST };
+    enum ActModalKind { AMK_NONE = 0, AMK_CONFIRM, AMK_TOAST, AMK_WAIT };
     int  actModal_;
+    bool waitShown_;               // the AMK_WAIT card has been drawn
     int  confirmSel_;              // AMK_CONFIRM: 취소 / 실행
     int  cardSess_;                                    // CameraState::cardSession at the last draw
     bool cardSync_;                                    // CameraState::settingsSyncPending at the last draw
