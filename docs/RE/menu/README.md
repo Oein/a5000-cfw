@@ -49,3 +49,5 @@ The 128 GiB exFAT follow-up passed both native New Folder dialogs, started the R
 [Stock functions behind our screens](<0018. stock-functions-behind-our-screens.md>) runs database repair, media information, version, MAC address and the two network resets in our own screen, with the stock view hosted unseen. [Editor screen backends](<0019. editor-screen-backends.md>) lists the model calls for date, area, folders, wireless settings and custom white balance (static).
 
 [Editors, setting reset and Format in our UI](<0021. editor-reset-and-format-screens.md>) covers S19 custom measurement, S25, S27, S40, S91-S93, S95, S96 and S101 without a Sony frame in the emulator, plus the restart, USB Connection and power-off fixes that a reset and Format needed.
+
+[Face Registration and AF Micro Adjustment in our UI](<0022. face-registration-and-af-micro-adjustment.md>) covers S51 and S54 without a Sony frame in the emulator: the full capture order, the storage of faces and lens amounts, a cold start, and two power-off faults with hosted views. The emulator's recogniser accepts no face, so saving was run with the firmware's test switch.
