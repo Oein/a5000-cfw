@@ -56,7 +56,7 @@ void                   startDebugChannel(uicore::CameraControl *cam, Engine *eng
 void                   stopDebugChannel();
 void                   handToStock_forceReleaseInput();      // release key claim without touching native hooks
 void                   setPlaybackStopPredicate(bool (*stopping)());
-uicore::Media         *createInprocMedia();                   // M3 playback: DCF card gallery (READ-ONLY)
+uicore::Media         *createInprocMedia(Engine *eng);        // M3 playback: DCF card gallery
 }
 // ---- reused a5000 platform pieces (data + generic sys) ----
 namespace a5000 {
@@ -348,7 +348,7 @@ void *worker(void *) {
     plat.input   = a5kinproc::createCreateEventInput(&eng);   // live keys via createEvent hook
     plat.camera  = a5kinproc::createInprocCamera(&eng, replacement);
     if (replacement) a5kinproc::setPlaybackStopPredicate(shutdownRequested);
-    plat.media   = a5kinproc::createInprocMedia();            // M3 playback gallery (DCF card, READ-ONLY)
+    plat.media   = a5kinproc::createInprocMedia(&eng);        // M3 playback gallery (DCF card)
     if (shutdownRequested()) {
         delete plat.media;
         return 0;

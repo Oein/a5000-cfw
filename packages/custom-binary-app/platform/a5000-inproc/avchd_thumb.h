@@ -15,4 +15,7 @@ int avchdThumb(const char *mts, unsigned char *buf);
 // One-based playback day and clip indexes for a stream file.
 bool avchdPosition(const char *mts, int *group, int *item);
 
+// The camera's protection of one clip, kept in its playlist (docs/RE/playback/0014).
+bool avchdProtected(const char *mts);
+
 }

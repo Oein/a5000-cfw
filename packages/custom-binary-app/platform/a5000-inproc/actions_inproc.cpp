@@ -78,6 +78,19 @@ static int setGalleryFocus(Engine *eng, int mode, int group, int item, bool *emp
     return ((SetFocus)((mpr + 0x21C014) | 1))(self, manager, cond, id);
 }
 
+// Position the stock browser opens at. prepAgain: the browser models were not prepared for this call.
+int galleryFocus(Engine *eng, int mode, int group, int item, bool prepAgain) {
+    bool emptyAvchd;
+    uicore::beat();
+    int focus = setGalleryFocus(eng, mode, group, item, &emptyAvchd);
+    uicore::beat();
+    if (focus == 0xA && prepAgain && browserPrepare(eng, logf, mode, uicore::beat) == 1)
+        focus = setGalleryFocus(eng, mode, group, item, &emptyAvchd);
+    logf("action: gallery focus mode %d position %d/%d -> %d", mode, group, item, focus);
+    if (focus == 0 && emptyAvchd && browserPrepare(eng, logf, mode, uicore::beat) != 1) return -1;
+    return focus;
+}
+
 // Launch an Android PMCA app (OM Tweak etc.) through the chroot ActivityManager CLI. `am` runs in
 // RAM and writes nothing to flash (brick-0). component = "pkg/.Class"; 0 = fall through to the Sony
 // launcher path (handled by the caller). Returns 0 if `am` was spawned, -1 on fork/exec failure.
@@ -325,14 +338,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
             if (gallery) {
                 int prep = browserPrepare(eng, logf, stockPlaybackViewMode(eng) == mode ? -1 : mode, uicore::beat);
                 if (prep < 0) return SA_NOT_AVAILABLE;
-                bool emptyAvchd;
-                uicore::beat();
-                int focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
-                uicore::beat();
-                if (focus == 0xA && prep == 0 && browserPrepare(eng, logf, mode, uicore::beat) == 1)
-                    focus = setGalleryFocus(eng, mode, folder, item, &emptyAvchd);
-                logf("action: gallery focus mode %d position %d/%d -> %d", mode, folder, item, focus);
-                if (focus != 0 || (emptyAvchd && browserPrepare(eng, logf, mode, uicore::beat) != 1)) return SA_NOT_AVAILABLE;
+                if (galleryFocus(eng, mode, folder, item, prep == 0)) return SA_NOT_AVAILABLE;
                 uicore::beat();
             }
             bool okg = false;
