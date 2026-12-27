@@ -127,6 +127,12 @@ int native_shutdown_mechanical_refused(void) {
            __sync_val_compare_and_swap(&appfw_cancel_phase, 0, 0) != CANCEL_IDLE;
 }
 
+/* The card is given up for this session (Format, USB storage, or removed for good) and nothing can bring it back.
+ * The module drops the unsaved rows at suspend and still prevents a hot resume (docs/RE/boot/0026). */
+static int guard_status_detached(const char *status) {
+    return strncmp(status, "state=DETACHED sub=- ", 21) == 0;
+}
+
 static int read_owned_guard_status(char *status, size_t size) {
     FILE *file = fopen("/proc/a5k_emunand", "r");
     if (!file) return 0;
@@ -137,7 +143,8 @@ static int read_owned_guard_status(char *status, size_t size) {
     if (!reason) return 0;
     reason[1] = '\0';
     return shutdown.nonce_token[0] && strstr(status, shutdown.nonce_token) &&
-           strstr(status, " usb=idle ") &&
+           /* A USB storage session leaves the detached guard at usb=failed. */
+           (guard_status_detached(status) || strstr(status, " usb=idle ")) &&
            (strstr(status, " format=idle ") || strstr(status, " format=ready "));
 }
 
@@ -153,12 +160,6 @@ static int guard_status_ready(const char *status) {
         heartbeat < 0 || heartbeat > 4 || baseline <= 0 || openers != baseline || probe != 0)
         return 0;
     return 1;
-}
-
-/* The card is given up for this session (Format, or removed for good) and nothing can bring it back.
- * The module drops the unsaved rows at suspend and still prevents a hot resume (docs/RE/boot/0026). */
-static int guard_status_detached(const char *status) {
-    return strncmp(status, "state=DETACHED sub=- ", 21) == 0;
 }
 
 static int verified_guard(unsigned attempts) {

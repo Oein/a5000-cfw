@@ -31,6 +31,7 @@ static int fake_close(int);
 static char guard_up[] = "state=UP sub=- hold=0 dirty=0 odirty=0 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=none\n";
 static char guard_away[] = "state=AWAY sub=- hold=0 dirty=0 odirty=0 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=removed\n";
 static char guard_detached[] = "state=DETACHED sub=- hold=0 dirty=9 odirty=9 watch=74 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=ready why=explicit Format detach\n";
+static char guard_exported[] = "state=DETACHED sub=- hold=0 dirty=9 odirty=0 watch=74 opn=3 base=3 prb=0 nonce=0011223344556677 usb=failed format=idle why=explicit USB detach\n";
 static char guard_latched[] = "state=LATCHED sub=- hold=0 dirty=9 odirty=9 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=full\n";
 static char guard_dirty[] = "state=UP sub=- hold=0 dirty=1 odirty=1 watch=0 opn=3 base=3 prb=0 nonce=0011223344556677 usb=idle format=idle why=none\n";
 static char *guard = guard_up;
@@ -270,6 +271,10 @@ int main(void) {
     off(MECHANICAL_OFF, WARM_OFF, 31);
     assert(shutdown.phase == WAITING_FOR_INACT && media_calls == 1);
     assert(!native_shutdown_verified_return());
+    reset();
+    guard = guard_exported;
+    off(MECHANICAL_OFF, WARM_OFF, 31);
+    assert(shutdown.phase == WAITING_FOR_INACT && media_calls == 1);
     reset();
     guard = guard_latched;
     off(MECHANICAL_OFF, WARM_OFF, 31);
