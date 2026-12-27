@@ -15,6 +15,7 @@ using uicore::OpStatus;
 using namespace uicore;
 
 volatile int g_hostedView = 0;
+volatile int g_liveFramesOn = 0;
 
 namespace {
 enum { G_FORMAT = 145, G_REPAIR = 152, G_MEDIA = 153, G_VERSION = 154, G_MAC = 161, G_SSID = 165, G_NETWORK = 166,
@@ -52,7 +53,9 @@ bool host(Engine *eng, const char *view, int boot) {
 }
 int closeOnView(void *p) {
     Engine *eng = *(Engine **)p;
-    return eng->viewId(eng->topView()) == g_baseView ? 3 : eng->closeCurrentView();     // 3 = already gone
+    if (eng->viewId(eng->topView()) == g_baseView) return 3;     // already gone
+    if (eng->currentFuncEventMode() == 0) return 4;              // power-off took the views down: the top one is not ours
+    return eng->closeCurrentView();
 }
 
 int resetGroup(void *p) {
@@ -357,15 +360,32 @@ void opEnd(Engine *eng) {
         const int off[] = { 0x2DE, 0 };
         eng->modelSetN(SHOOT, 97, off, 1);
     }
-    if (g_hostedView) {
-        int r = -1;
-        const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
-        // Give the stock view time to leave before the gate looks at the funcMode again.
-        for (int i = 0; i < 30 && eng->viewId(eng->topView()) != g_baseView; ++i) { usleep(100 * 1000); uicore::beat(); }
-        logf("op: hosted view close vt %d ret %d, funcMode %d", vt, r, eng->currentFuncEventMode());
-        g_hostedView = 0;
-    }
+    hostClose(eng);
     g_op.op = 0;
+}
+
+bool hostOpen(Engine *eng, const char *view, int boot) { return !g_op.op && !g_hostedView && host(eng, view, boot); }
+bool hostGone(Engine *eng) { return g_hostedView && eng->viewId(eng->topView()) == g_baseView; }
+void hostCloseTo(Engine *eng, int baseView) {
+    const int base = g_baseView;
+    g_baseView = baseView;
+    int r = -1;
+    const int vt = callOnViewThread(eng, closeOnView, &eng, sizeof eng, &r);
+    // Give the stock view time to leave before the gate looks at the funcMode again. FuncMode 0 for 0.5 s is power-off:
+    // the previous view does not come back, and the terminal stop waits for this thread.
+    for (int i = 0, off = 0; i < 30 && r != 4 && off < 5 && eng->viewId(eng->topView()) != g_baseView; ++i) {
+        usleep(100 * 1000);
+        uicore::beat();
+        off = eng->currentFuncEventMode() == 0 ? off + 1 : 0;
+    }
+    logf("op: hosted view close vt %d ret %d, funcMode %d", vt, r, eng->currentFuncEventMode());
+    g_baseView = base;
+    g_liveFramesOn = 1;
+}
+void hostClose(Engine *eng) {
+    if (!g_hostedView) return;
+    hostCloseTo(eng, g_baseView);
+    g_hostedView = 0;
 }
 
 int takeOpRequest() { return __sync_lock_test_and_set(&g_request, 0); }

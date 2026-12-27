@@ -1,4 +1,5 @@
-// Date/Time Setup, Area Setting, the DISP Button checklist (docs/RE/menu/0021) and Shooting Tip List.
+// Date/Time Setup, Area Setting and the DISP Button checklist (docs/RE/menu/0021), Shooting Tip List and
+// AF Micro Adj. (menu/0022).
 #include "uicore/screen.h"
 #include "uicore/app.h"
 #include "uicore/camera_model.h"
@@ -541,6 +542,89 @@ private:
     Tip tip_[TIPS];
 };
 
+// ---------------------------------------------------------------------------------------------- AF Micro Adj.
+class AfAdjustScreen : public EditorScreen {
+public:
+    explicit AfAdjustScreen(App &app) : EditorScreen("AF 미세 조정"), camera_(app.camera()), page_(ROWS), edit_(0), yes_(0) {
+        camera_->afAdjustAim(true);
+        ok_ = camera_->readAfAdjust(&v_);
+    }
+    ~AfAdjustScreen() { camera_->afAdjustAim(false); }       // also when a half press closes every screen
+
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        note_ = 0;
+        const int d = a == ACT_NAV_DOWN ? 1 : a == ACT_NAV_UP ? -1 : stepOf(a);
+        if (!ok_) { if (backKey(a) || a == ACT_CONFIRM || a == ACT_NAV_LEFT) app.popScreen(); return; }
+        if (page_ == AMOUNT) {
+            const int up = a == ACT_NAV_RIGHT ? 1 : a == ACT_NAV_LEFT ? -1 : a == ACT_NAV_UP || a == ACT_NAV_DOWN ? -d : d;
+            if (backKey(a)) page_ = ROWS;
+            else if (a == ACT_CONFIRM) { page_ = ROWS; done(camera_->setAfAdjust(true, edit_)); }
+            else if (up && edit_ + up >= -20 && edit_ + up <= 20) edit_ += up;
+        } else if (page_ == CLEAR) {
+            if (d) yes_ ^= 1;
+            else if (backKey(a) || a == ACT_NAV_LEFT) page_ = ROWS;
+            else if (a == ACT_CONFIRM) {
+                page_ = ROWS;
+                if (yes_) { const bool sent = camera_->clearAfAdjust(); done(sent); if (sent) note_ = "저장한 값을 모두 지웠습니다"; }
+            }
+        } else if (backKey(a) || a == ACT_NAV_LEFT) app.popScreen();
+        else if (d) sel_ = (sel_ + d + 3) % 3;
+        else if (a == ACT_CONFIRM || a == ACT_NAV_RIGHT) {
+            if (sel_ == 0) done(camera_->setAfAdjust(!v_.on, v_.amount));
+            else if (sel_ == 2) { page_ = CLEAR; yes_ = 0; }
+            else if (!v_.supported) note_ = "이 렌즈에서는 조정할 수 없습니다";
+            else if (!v_.on) note_ = "먼저 설정을 켜세요";
+            else if (!v_.settable) note_ = "렌즈 30개의 값이 저장되어 있습니다. 먼저 지우세요";
+            else { page_ = AMOUNT; edit_ = v_.amount; }
+        }
+    }
+
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        char b[64];
+        head(c, g, page_ == AMOUNT ? "▲▼ 값  ● 확정  MENU 취소" : page_ == CLEAR ? "▲▼ 선택  ● 확정  MENU 취소" : "▲▼ 선택  ● 변경  MENU 뒤로");
+        if (!ok_) { text(c, g, GF_UI_26, 48, 200, "설정을 읽지 못했습니다", kAccent); return; }
+        if (page_ == CLEAR) {
+            snprintf(b, sizeof b, "저장한 렌즈: %d개", v_.lenses);
+            text(c, g, GF_UI_26, 48, 130, "모든 렌즈의 조정값을 지울까요?", kWhite);
+            text(c, g, GF_UI_20, 48, 166, b, kDim);
+            row(c, g, 220, yes_ == 0, "취소", 0);
+            row(c, g, 278, yes_ == 1, "지우기", 0);
+            return;
+        }
+        if (page_ == AMOUNT) {
+            const int x = LX(100), w = LX(753) - x;
+            amount(b, sizeof b, edit_);
+            g.text(c, GF_UI_27, (PANEL_W - g.textWidth(GF_UI_27, b)) / 2, 190, b, kAccent, false);
+            c.fillRect(x, 260, w, 2, kDim);
+            for (int i = -20; i <= 20; i += 5) c.fillRect(x + (i + 20) * w / 40 - 1, i % 10 ? 254 : 248, 2, i % 10 ? 14 : 26, kDim);
+            c.fillRect(x + (edit_ + 20) * w / 40 - 4, 240, 8, 42, kSel);
+            text(c, g, GF_UI_20, 84, 306, "-20", kDim);
+            text(c, g, GF_UI_20, 730, 306, "+20", kDim);
+            text(c, g, GF_UI_20, 48, 370, "지금 끼운 렌즈에만 적용됩니다", kDim);
+            return;
+        }
+        row(c, g, 90, sel_ == 0, "AF 조정 설정", v_.on ? "켬" : "끔");
+        amount(b, sizeof b, v_.amount);
+        row(c, g, 148, sel_ == 1, "크기", v_.on && v_.supported && v_.settable ? b : "--");
+        row(c, g, 206, sel_ == 2, "모두 지우기", 0);
+    }
+
+private:
+    static void amount(char *b, int n, int v) { snprintf(b, n, v ? "%+d" : "±0", v); }
+    void done(bool stored) {
+        ok_ = camera_->readAfAdjust(&v_);
+        if (!stored) note_ = "카메라가 이 값을 저장하지 않았습니다";
+    }
+    enum Page { ROWS, AMOUNT, CLEAR };
+    CameraControl *camera_;
+    Page page_;
+    AfAdjust v_;
+    int edit_, yes_;
+    bool ok_;
+};
+
 // ---------------------------------------------------------------------------------------------- Lock-on
 class LockOnScreen : public Screen {
 public:
@@ -585,6 +669,8 @@ Screen *createEditorScreen(App &app, int group) {
         const char *root = getenv("A5K_STOCK_ROOT");          // host tests only
         return new TipsScreen(root ? root : "");
     }
+    if (group == 78) return new AfAdjustScreen(app);
+    if (group == 76) return createFaceScreen(app);
     return 0;
 }
 

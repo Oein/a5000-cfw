@@ -1753,6 +1753,7 @@ public:
         const int focus[] = { 0x1BF, on ? 1 : 2, 0x1C0, 0 }, frame[] = { 0x212, on ? 1 : 0 };
         eng_->modelSetN("@M00B", 0x30, focus, 2);
         eng_->modelSetN("@M00F", 0x37, frame, 1);
+        if (!on) a5kinproc::g_liveFramesOn = 1;
     }
     bool lockOnTarget() {
         int aspect = 0;
@@ -1762,6 +1763,67 @@ public:
         logf("cam: lock-on target, aspect %d -> %d", aspect, r);
         return r >= 0;
     }
+    // ---- AF Micro Adj. and face registration (menu/0022) ----
+    void afAdjustAim(bool on) { lockOnAim(on); }              // the stock screen sends the same two commands
+    bool readAfAdjust(AfAdjust *v) {
+        typedef a5kinproc::Engine E;
+        int kind = 0, state = 0, lens = 0, valid = 0;
+        unsigned char stored = 0;
+        if (!eng_ || !eng_->ok() || !eng_->storeByte(0x01070716, &stored)) return false;
+        eng_->readModelParam("@M00B", 115, 0x30B, &kind);
+        eng_->readModelParam("@M00B", 95, 0x2AC, &state);
+        eng_->readModelParam("model/CAMERA", 96, 0x2B1, &valid);
+        const bool lensId = valid && eng_->readModelParam("model/CAMERA", 96, 0x2B2, &lens) && eng_->afAdjTable(E::AFA_VALID, lens) != 0;
+        v->on = state == 1 || (state != 2 && stored == 1);
+        v->supported = lensId && kind != 0 && kind != 2;
+        v->lenses = eng_->afAdjTable(E::AFA_COUNT);
+        v->settable = lensId && (v->lenses < 30 || eng_->afAdjTable(E::AFA_KNOWN, lens) != 0);
+        v->amount = lensId ? eng_->afAdjTable(E::AFA_GET, lens) : 0;
+        return true;
+    }
+    bool afAdjustIs(bool on, int amount, const char *what) {
+        AfAdjust now;
+        unsigned char stored = 0;
+        bool same = false;
+        for (int i = 0; !same && i < 30; ++i) {
+            usleep(100 * 1000);
+            uicore::beat();
+            same = readAfAdjust(&now) && now.on == on && now.amount == amount && eng_->storeByte(0x01070716, &stored) && (stored == 1) == on;
+        }
+        logf("cam: AF micro adjustment %s on %d amount %d -> on %d amount %d lenses %d %s", what, on, amount, now.on, now.amount, now.lenses,
+             same ? "read back" : "not read back");
+        return same;
+    }
+    bool setAfAdjust(bool on, int amount) {
+        AfAdjust now;
+        if (amount < -20 || amount > 20 || !readAfAdjust(&now) || !resyncBeforeWrite(78)) return false;
+        bool sent = true;
+        if (on != now.on) sent = eng_->settingWrite(0x01070716, on) && eng_->modelSet1("@M00B", 0x5A, 0x2AB, on ? 1 : 2) >= 0;
+        if (sent && on && amount != now.amount) {
+            int lens = 0;
+            if (!now.supported || !now.settable || !eng_->readModelParam("model/CAMERA", 96, 0x2B2, &lens)) return false;
+            sent = eng_->modelSet1("@M00B", 0x5A, 0x2AE, amount) >= 0;
+            eng_->afAdjTable(a5kinproc::Engine::AFA_SET, lens, amount);
+        }
+        return sent && afAdjustIs(on, amount, "set");
+    }
+    bool clearAfAdjust() {
+        AfAdjust now;
+        if (!readAfAdjust(&now) || !resyncBeforeWrite(78)) return false;
+        const int zero[] = { 0x2AE, 0, 0x2AB, now.on ? 1 : 2 };
+        const bool sent = eng_->modelSetN("@M00B", 0x5A, zero, 2) >= 0 && eng_->settingWrite(0x01070716, now.on);
+        eng_->afAdjTable(a5kinproc::Engine::AFA_RESET);
+        return sent && afAdjustIs(now.on, 0, "clear") && eng_->afAdjTable(a5kinproc::Engine::AFA_COUNT) == 0;
+    }
+    bool faceOpen() { return resyncBeforeWrite(76) && a5kinproc::faceOpen(eng_); }
+    void faceClose() { a5kinproc::faceClose(eng_); }
+    FaceState faceState() { return a5kinproc::faceState(eng_); }
+    bool faceList(FaceList *out) { return a5kinproc::faceList(eng_, out); }
+    bool facePicture(int id, unsigned char *yuv) { return a5kinproc::facePicture(id, yuv); }
+    bool faceEdit(int what, int place, int before) { return a5kinproc::faceEdit(eng_, what, place, before); }
+    bool faceCapture(bool on) { return a5kinproc::faceCapture(eng_, on); }
+    void faceAnswer(bool save) { a5kinproc::faceAnswer(eng_, save); }
+
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
     bool clockStartAsked() { return a5kinproc::clockAsked(); }
     void clockStartEnd() { if (eng_ && a5kinproc::clockAsked()) a5kinproc::setFirstClock(eng_, 0); }

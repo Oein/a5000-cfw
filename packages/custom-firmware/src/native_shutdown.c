@@ -427,7 +427,8 @@ void native_shutdown_service(shutdown_receive_fn receive, shutdown_release_fn re
         fprintf(stderr, "[shutdown] native off request %u/%u/%u\n", factor, type, next_boot);
         if (shutdown.quiesce_ui) {
             const int quiet = wait_for_ui_quiescence();
-            if (!quiet || !verified_guard(1)) {
+            // The views that closed with the UI can still be writing a row: wait for the clean guard as above.
+            if (!quiet || !verified_guard(GUARD_OFF_POLLS)) {
                 fprintf(stderr, "[shutdown] refused after UI quiesce request (%s)\n",
                         quiet ? "guard admission lost" : "UI still active at deadline");
                 shutdown.phase = FAILED;
