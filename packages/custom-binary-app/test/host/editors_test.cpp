@@ -78,6 +78,15 @@ int main() {
     check("an empty DISP list is not stored", cam.mask == 0 && !strcmp(app.topTitle(), "EDITOR"));
     tap(app, ACT_NAV_UP); tap(app, ACT_CONFIRM); tap(app, ACT_NAV_DOWN); tap(app, ACT_CONFIRM);
     check("the chosen displays are stored", cam.mask == 8 && strcmp(app.topTitle(), "EDITOR") != 0);
+    // The tip text belongs to the camera: set A5K_STOCK_ROOT to a private rootfs to walk the list too.
+    Screen *tips = createEditorScreen(app, 156);
+    app.pushScreen(tips);
+    tap(app, ACT_NAV_DOWN); tap(app, ACT_CONFIRM, 2); tap(app, ACT_NAV_DOWN, 3);
+    Canvas tip;
+    tips->draw(tip, app);
+    tap(app, ACT_MENU, 3);
+    check("the tip list opens and closes", strcmp(app.topTitle(), "EDITOR") != 0);
+
     while (std::strcmp(app.topTitle(), "SHOOTING")) app.popScreen();
     cam.asked = true;
     clockStartService(app);

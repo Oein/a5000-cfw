@@ -1,12 +1,17 @@
-// Date/Time Setup, Area Setting and the DISP Button checklist (docs/RE/menu/0021).
+// Date/Time Setup, Area Setting, the DISP Button checklist (docs/RE/menu/0021) and Shooting Tip List.
 #include "uicore/screen.h"
 #include "uicore/app.h"
 #include "uicore/camera_model.h"
 #include "uicore/canvas.h"
 #include "uicore/gfx.h"
 #include "uicore/menu_gen.h"
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace uicore {
 namespace {
@@ -275,6 +280,190 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------------------------- tips
+// The camera's own files hold the tips; nothing of them is copied into this source. viewUnified6.so
+// has the tree (10-word nodes: child array, child count, id, three text ids, ...) and a rule table
+// (node, condition, 1 show / 2 hide). The stock list sets conditions 5 (this model) and 6 (the list).
+struct FileMap {
+    const unsigned char *p; size_t n;
+    FileMap() : p(0), n(0) {}
+    ~FileMap() { if (p) munmap((void *)p, n); }
+    bool open(const char *root, const char *path) {
+        char b[256];
+        snprintf(b, sizeof b, "%s%s", root, path);
+        const int fd = ::open(b, O_RDONLY);
+        if (fd < 0) return false;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size > 0) {
+            void *m = mmap(0, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+            if (m != MAP_FAILED) { p = (const unsigned char *)m; n = st.st_size; }
+        }
+        ::close(fd);
+        return p != 0;
+    }
+    unsigned word(size_t o) const { return o + 4 <= n ? p[o] | p[o + 1] << 8 | p[o + 2] << 16 | (unsigned)p[o + 3] << 24 : 0; }
+private:
+    FileMap(const FileMap &); void operator=(const FileMap &);
+};
+
+class TipsScreen : public EditorScreen {
+public:
+    explicit TipsScreen(const char *root) : EditorScreen("촬영 팁 목록"), cats_(0), tips_(0), level_(0), cat_(0) { load(root); }
+    void onAction(Action a, int value, App &app) {
+        if (!value) return;
+        if (backKey(a) || a == ACT_NAV_LEFT) {
+            if (!level_) { app.popScreen(); return; }
+            if (--level_ == 0) sel_ = cat_;
+            return;
+        }
+        const int d = a == ACT_NAV_DOWN ? 1 : a == ACT_NAV_UP ? -1 : stepOf(a);
+        const int n = level_ ? catTips_[cat_] : cats_;
+        if (!n) return;
+        if (d) sel_ = (sel_ + d + n) % n;
+        else if ((a == ACT_CONFIRM || a == ACT_NAV_RIGHT) && level_ < 2) {
+            if (level_++ == 0) { cat_ = sel_; sel_ = 0; }
+        }
+    }
+    void draw(Canvas &c, App &app) {
+        const Gfx &g = app.gfx();
+        head(c, g, level_ == 2 ? "▲▼ 이전/다음 팁  MENU 목록" : "▲▼ 선택  ● 보기  MENU 뒤로");
+        if (!cats_) { text(c, g, GF_UI_26, 48, 200, "촬영 팁을 읽지 못했습니다", kAccent); return; }
+        char b[TEXT];
+        if (level_ == 2) { drawTip(c, g, tip_[first(cat_) + sel_]); return; }
+        const int n = level_ ? catTips_[cat_] : cats_;
+        int top = sel_ - SHOWN / 2;
+        if (top > n - SHOWN) top = n - SHOWN;
+        if (top < 0) top = 0;
+        for (int i = 0; i < SHOWN && top + i < n; ++i) {
+            char v[TEXT];
+            if (!level_) {
+                snprintf(v, sizeof v, "%d", catTips_[top + i]);
+                get(catText_[top + i], b);
+            } else {
+                get(tip_[first(cat_) + top + i].t[0], b);
+                get(tip_[first(cat_) + top + i].t[1], v);
+            }
+            row(c, g, 66 + i * 54, top + i == sel_, b, v);
+        }
+    }
+
+private:
+    enum { SHOWN = 7, CATS = 8, TIPS = 224, TEXT = 1024, ROOT = 0x5D364, RULES = 0x3EE10, RULE_COUNT = 3481, NODES = 1024 };
+    struct Tip { unsigned t[5]; };                            // title, level, body, two "how to" texts
+
+    int first(int cat) const { int n = 0; for (int i = 0; i < cat; ++i) n += catTips_[i]; return n; }
+    static size_t at(unsigned a) { return a >= 0x56D70 ? a - 0x56D70 + 0x4ED70 : a; }   // the two load segments
+    void load(const char *root) {
+        FileMap lib;
+        if (!lib.open(root, "/usr/lib/viewUnified6.so") || !str_[0].open(root, "/usr/share/app/string_korean.uxc") ||
+            !str_[1].open(root, "/usr/share/app/string_korean_guide.uxc")) return;
+        unsigned char rule[NODES];
+        memset(rule, 0, sizeof rule);
+        for (int i = 0; i < RULE_COUNT; ++i) {
+            const unsigned id = lib.word(RULES + i * 12), cond = lib.word(RULES + i * 12 + 4);
+            if (id < NODES && (cond == 5 || cond == 6)) rule[id] |= lib.word(RULES + i * 12 + 8) & 3;
+        }
+        const size_t r = at(ROOT);
+        const unsigned nc = lib.word(r + 4);
+        if (nc > CATS) return;                                // another firmware
+        for (unsigned i = 0; i < nc; ++i) {
+            const size_t c = at(lib.word(r)) + i * 40;
+            const unsigned nt = lib.word(c + 4);
+            if (!shown(rule, lib.word(c + 8)) || nt > TIPS) continue;
+            catText_[cats_] = lib.word(c + 12);
+            catTips_[cats_] = 0;
+            for (unsigned k = 0; k < nt && tips_ < TIPS; ++k) {
+                const size_t t = at(lib.word(c)) + k * 40;
+                const unsigned np = lib.word(t + 4);          // one page for each kind of body; one is shown
+                size_t p = at(lib.word(t));
+                unsigned j = 0;
+                while (j < np && j < 8 && !shown(rule, lib.word(p + 8))) { ++j; p += 40; }
+                if (!shown(rule, lib.word(t + 8)) || j >= np || j >= 8) continue;
+                Tip &o = tip_[tips_++];
+                o.t[0] = lib.word(t + 12); o.t[1] = lib.word(t + 16);
+                for (int f = 0; f < 3; ++f) o.t[2 + f] = lib.word(p + 12 + f * 4);
+                ++catTips_[cats_];
+            }
+            if (catTips_[cats_]) ++cats_;
+        }
+        for (int f = 0; f < 2; ++f)                           // text ids -> places in the string files
+            for (size_t i = 0; i + 4 < str_[f].n;) {
+                const unsigned id = str_[f].word(i);
+                if (id >> 24 != 0x1E) { i += 4; continue; }
+                const unsigned want = (id & 0xFFFFFF) | 0x02000000, place = 0x40000000u | f << 28 | (i + 4);
+                for (int k = 0; k < cats_; ++k) if (catText_[k] == want) catText_[k] = place;
+                for (int k = 0; k < tips_; ++k) for (int j = 0; j < 5; ++j) if (tip_[k].t[j] == want) tip_[k].t[j] = place;
+                i += 4;
+                while (i < str_[f].n && str_[f].p[i]) ++i;
+                i = (i + 4) & ~(size_t)3;
+            }
+    }
+    static bool shown(const unsigned char *rule, unsigned id) { return id < NODES && rule[id] == 1; }
+
+    // The stock font draws buttons and menu tabs as private characters; write their names.
+    static const char *symbol(const unsigned char *p) {
+        static const struct { unsigned cp; const char *name; } k[] = {
+            { 0xE4E0, "카메라 설정" }, { 0xE381, "카메라 설정" }, { 0xE480, "사용자 설정" }, { 0xE481, "Photo Creativity" },
+            { 0xE47F, "사진 효과" }, { 0xEB1A, "선명" }, { 0xEB1B, "흐림" } };
+        const unsigned cp = (p[0] & 15) << 12 | (p[1] & 63) << 6 | (p[2] & 63);
+        for (unsigned i = 0; i < sizeof k / sizeof k[0]; ++i) if (k[i].cp == cp) return k[i].name;
+        return cp >= 0xE000 && cp < 0xF900 ? "" : cp == 0x2013 ? "-" : 0;
+    }
+    bool get(unsigned place, char *out) const {
+        size_t o = 0;
+        if (place >> 30 == 1) {
+            const FileMap &f = str_[place >> 28 & 1];
+            for (size_t i = place & 0xFFFFFFF; i < f.n && f.p[i] && o + 24 < TEXT; ++i) {
+                const char *s = (f.p[i] & 0xF0) == 0xE0 && i + 2 < f.n ? symbol(f.p + i) : 0;
+                if (!s) { out[o++] = f.p[i]; continue; }
+                i += 2;
+                if (!*s && o && out[o - 1] == ' ' && i + 4 < f.n && f.p[i + 1] == ' ') {
+                    ++i;
+                    if (!memcmp(f.p + i + 1, "을", 3)) --o;    // "버튼 <그림> 을" reads "버튼을"
+                }
+                while (*s) out[o++] = *s++;
+            }
+        }
+        out[o] = 0;
+        return o != 0;
+    }
+    // Draws s between x and 829, breaking at spaces; returns the next baseline.
+    static int wrap(Canvas &c, const Gfx &g, int font, int y, int step, char *s, Color col) {
+        const int room = LX(805) - LX(48);
+        while (*s) {
+            char *end = 0, *p = s, keep;
+            for (;; ++p) {
+                if (*p && *p != ' ' && *p != '\n') continue;
+                keep = *p; *p = 0;
+                const bool fits = g.textWidth(font, s) <= room;
+                *p = keep;
+                if (!fits && end) break;
+                end = p;
+                if (!fits || !keep || keep == '\n') break;
+            }
+            keep = *end; *end = 0;
+            text(c, g, font, 48, y, s, col);
+            y += step;
+            s = keep ? end + 1 : end;
+        }
+        return y;
+    }
+    void drawTip(Canvas &c, const Gfx &g, const Tip &t) const {
+        char b[TEXT];
+        get(t.t[0], b); text(c, g, GF_UI_26, 48, 92, b, kAccent);
+        get(t.t[1], b); g.text(c, GF_UI_20, LX(805) - g.textWidth(GF_UI_20, b), 92, b, kDim, false);
+        get(t.t[2], b);
+        for (char *p = b; *p; ++p) if (*p == '\n') *p = ' ';  // stock breaks lines for its narrow column
+        int y = wrap(c, g, GF_UI_24, 132, 32, b, kWhite) + 8;
+        for (int j = 3; j < 5; ++j) if (get(t.t[j], b)) y = wrap(c, g, GF_UI_20, y, 27, b, kDim);
+    }
+
+    FileMap str_[2];
+    int cats_, tips_, level_, cat_;
+    unsigned catText_[CATS]; int catTips_[CATS];
+    Tip tip_[TIPS];
+};
+
 // ---------------------------------------------------------------------------------------------- Lock-on
 class LockOnScreen : public Screen {
 public:
@@ -315,6 +504,10 @@ Screen *createEditorScreen(App &app, int group) {
     if (group == 144) return new AreaScreen(app);
     if (group == 52) return new DispButtonScreen(app);
     if (group == 155) return new ResetScreen();
+    if (group == 156) {
+        const char *root = getenv("A5K_STOCK_ROOT");          // host tests only
+        return new TipsScreen(root ? root : "");
+    }
     return 0;
 }
 
