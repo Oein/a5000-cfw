@@ -38,4 +38,7 @@ bool coverNotice(uicore::Notice *out);
 // display_rigel.cpp: take the panel from a stock view we had given it to, and give it back afterwards.
 bool coverTakePanel();
 void coverReturnPanel(bool had);
+
+// Auto Review runs in playback mode 21 but inside the stock shooting view.
+bool autoReviewUp(Engine *eng, int funcMode);
 }

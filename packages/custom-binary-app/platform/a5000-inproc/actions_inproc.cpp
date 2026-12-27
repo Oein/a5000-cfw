@@ -312,6 +312,7 @@ int runSystemAction(Engine *eng, int kind, const char *arg) {
         case uicore::SYS_FOCUS_VIEW: {
             if (!eng || !eng->ok() || !arg) return SA_NOT_AVAILABLE;
             int r = 0;
+            if (!strcmp(arg, "review-end")) return eng->modelExec0("@M00F", 9) == 0 ? SA_DONE : SA_NOT_AVAILABLE;
             if (!strcmp(arg, "magnifier")) {
                 const int g = 184;
                 bool known = false;

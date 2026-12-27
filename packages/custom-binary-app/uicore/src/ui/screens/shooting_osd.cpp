@@ -355,6 +355,10 @@ public:
         }
         if (a == ACT_SHUTTER_FULL)  { if (value != 2) m.fullShutter(value != 0); return; }
         if (value == 0) return;
+        if (m.state().focusView == FOCUS_VIEW_REVIEW && a != ACT_MOVIE_REC) {     // any key ends the review
+            m.systemAction(SYS_FOCUS_VIEW, "review-end");
+            if (a != ACT_MENU && a != ACT_PLAYBACK) return;
+        }
         switch (a) {
             case ACT_NAV_LEFT: case ACT_NAV_RIGHT: {
                 const bool moves = (fnOpen_ && fnItem_ < 0) || modal_ == MOD_MODE ||
@@ -1237,6 +1241,13 @@ public:
             g.text(c, GF_OSD_16, 20, 40, app.cameraConnected() ? "READING CAMERA..." : "CAMERA NOT CONNECTED", rgb(255, 160, 80));
             return;
         }
+        if (s.focusView == FOCUS_VIEW_REVIEW) {     // the photo is below our plane
+            drawTop(c, g, s, now);
+            drawBottom(c, g, s, app);
+            drawCardSession(c, g, s);
+            drawOffRefused(c, g, s);
+            return;
+        }
         const bool still32 = s.aspectRaw == 0 && s.modeMark != MODE_MARK_MOVIE && s.modeMark != MODE_MARK_PANORAMA;
         drawGrid(c, s.monitorGrid, still32 ? 50 : 0, still32 ? 540 : c.width());
         if (s.focusView != FOCUS_VIEW_NONE) { drawFocusView(c, g, s, app); return; }
@@ -1268,6 +1279,7 @@ public:
         drawCautions(c, g, s, now);
         if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
+        if (s.portraitTimerMs >= 0) drawPortraitTimer(c, g, s, now);
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
         drawCardSession(c, g, s);
@@ -2069,6 +2081,23 @@ private:
         long age = now - m.lastCaptureMs();
         if (age < 0 || age >= kFlashMs) return;
         c.fillRect(0, 0, PANEL_W, PANEL_H, rgba(0, 0, 0, (u8)(230 - 230 * age / kFlashMs)));
+    }
+
+    // Self-portrait timer: the seconds left in a ring, at the place of the stock one.
+    static void drawPortraitTimer(Canvas &c, const Gfx &g, const CameraState &s, long now) {
+        int left = s.portraitTimerMs;
+        if (left < 3000) left -= (int)(now - s.stampMs);
+        const int sec = left <= 1000 ? 1 : (left + 999) / 1000;
+        const int cx = 590, cy = 350, r = 32;
+        const Color on = rgb(255, 122, 26);
+        for (int y = -r; y <= r; ++y)
+            for (int x = -r; x <= r; ++x) {
+                const int d = x * x + y * y;
+                if (d > r * r) continue;
+                c.fillRect(cx + x, cy + y, 1, 1, d < (r - 5) * (r - 5) ? rgba(0, 0, 0, 170) : left < 3000 ? on : kWhite);
+            }
+        char t[8]; snprintf(t, sizeof t, "%d", sec);
+        g.textBig(c, GF_OSD_40, cx, cy + 14, t, left < 3000 ? on : kWhite, 1, 1, false);
     }
 
     // Self-timer: large orange seconds in the middle (Track A: 96dp, #ff7a2e).

@@ -23,6 +23,7 @@
 #include "uicore/log.h"
 #include "stock_ops.h"
 #include "cautions.h"
+#include "capture_hold.h"
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -758,6 +759,15 @@ public:
 
         out->autoFramed = eng_->readModelParam("@M00B", 129, 0x34D, &v) && v == 2 &&
                           eng_->readModelParam("@M00B", 33, 0x171, &w) && w == 17;
+        int drive = -1, kind = -1, stopped = 1, elapsed = 0;
+        if (!movie && eng_->cvpdmGroupRead(7, &drive) && drive == DRIVE_SELF_TIMER_2S &&
+            eng_->readModelParam("@M00F", TIMER_KIND_SEL, TIMER_KIND_PARAM, &kind) && isSelfPortraitTimer(drive, kind)) {
+            out->portraitTimerMs = 3000;
+            if (eng_->readModelParam("@M00F", 21, 0x14C, &stopped) && stopped == 0 &&
+                eng_->readModelParam("@M00F", 21, 0x14B, &elapsed) && elapsed > 0 && elapsed < 3000)
+                out->portraitTimerMs = 3000 - elapsed;
+        }
+        if (a5kinproc::autoReviewUp(eng_, eng_->currentFuncEventMode())) out->focusView = uicore::FOCUS_VIEW_REVIEW;
         if (eng_->currentFuncEventMode() == 24) {
             int step = 0;
             const bool zoomed = eng_->readModelParam("@M00B", 111, 0x2FC, &step) && step >= 1 && step <= 3;

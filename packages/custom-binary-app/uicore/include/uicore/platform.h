@@ -78,7 +78,8 @@ enum SysAction {
                          // Optional ":<0 still | 1 MP4 | 2 AVCHD>": the kind of file it is for (gallery).
     SYS_END_CARD_SESSION, // request guard detachment before the user separately selects Format
     SYS_USB_STORAGE,     // end the guarded session and allow one USB storage attachment
-    SYS_FOCUS_VIEW       // arg "magnifier" or "place": the stock view takes the keys, ours draws CameraState::focusView
+    SYS_FOCUS_VIEW       // arg "magnifier" or "place": the stock view takes the keys, ours draws CameraState::focusView;
+                         // "review-end" ends Auto Review
 };
 enum SysActionResult {
     SA_DONE        =  0, // performed on this platform

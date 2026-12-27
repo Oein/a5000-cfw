@@ -1748,7 +1748,6 @@ bool stockShooting_consumeDisp() {
 // newer than the last hold or hand-off starts a hold (the half press that leaves playback does not).
 static volatile long g_shutMs = 0;      // last shutter event (engine thread writes, UI thread reads)
 static volatile int  g_shutDown = 0;    // 1 = shutter held
-static volatile long g_fullShutPressMs = 0;
 static volatile int  g_shutArmed = 0;   // a release was seen
 static volatile unsigned g_shutEdges = 0;  // press/release edges and full presses (read by the camera model)
 static int  g_capHold = 0, g_capPd = 0;
@@ -1762,7 +1761,6 @@ void shutterEvent(int down, bool fullPress) {
     if ((down != 0) != (g_shutDown != 0) || fullPress) g_shutEdges++;
     g_shutMs = hts_mono_ms();
     g_shutDown = down;
-    if (fullPress) g_fullShutPressMs = g_shutMs;
     if (down) g_shutPressMs = g_shutMs; else g_shutArmed = 1;
 }
 // Shutter edges seen so far (InprocCamera::pollEvents turns a change into CEV_SHUTTER, display/0017).
@@ -1771,6 +1769,7 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     static int off = -1;                 // marker /android/a5k/nocaphold: no hold (A/B measurement)
     if (off < 0) off = ::access("/android/a5k/nocaphold", F_OK) == 0 ? 1 : 0;
     if (off) return false;
+    if (g_vdfOwnPlane) return false;     // Auto Review and the self-portrait countdown are drawn by our screen
     const int driveGroup = 7;
     int drive = -1, timerKind = -1;
     // The panel is flipped with Self-portrait/-timer on (capture_hold.h). Not while a screen of ours is open:
@@ -1782,16 +1781,7 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     if (!g_capHold) {
         if (g_hts.active || stockView) { g_capEndMs = now; return false; }
         if (!selfPortrait) {
-            const bool ownPlane = g_vdfOwnPlane;
-            const long pressMs = ownPlane ? g_fullShutPressMs : g_shutPressMs;
-            if (pressMs <= g_capEndMs || m < 0 || now - pressMs > 3000 || (!ownPlane && !g_shutArmed))
-                return false;
-            if (ownPlane) {
-                // Stock submits the review OSD before the regular playback mode gate sees it.
-                const int autoReviewGroup = 51;
-                int review = -1;
-                if (!e->cvpdmGroupRead(autoReviewGroup, &review) || review < 0 || review > 2) return false;
-            }
+            if (g_shutPressMs <= g_capEndMs || m < 0 || now - g_shutPressMs > 3000 || !g_shutArmed) return false;
         }
         g_capHold = 1; g_capStart = now;
         g_capPd = g_pdSet || g_pdPending;
@@ -1926,7 +1916,8 @@ void funcModeTick() {
         g_viewKeys = viewKeys;
         uicore::logf("hts: focus view %s", viewKeys ? "up: keys to stock, our picture stays" : "closed");
     }
-    bool stockView = funcModeIsStockView(m) || (m == 24 && !viewKeys) || !e->viewIsNative();
+    const bool review = g_vdfOwnPlane && autoReviewUp(e, m);     // CameraState::focusView draws it
+    bool stockView = (funcModeIsStockView(m) && !review) || (m == 24 && !viewKeys) || !e->viewIsNative();
 #ifdef A5K_DEBUG
     {   // debug trace (boot/0029 s5b): every funcMode / native-view change, 80 ms resolution
         static int lastFm = -99, lastNat = -1;

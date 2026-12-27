@@ -232,4 +232,12 @@ bool coverNotice(Notice *out) {
 
 bool coverShown() { return g_shown; }
 
+bool autoReviewUp(Engine *eng, int funcMode) {
+    if (funcMode != 21 || !g_eng || !eng->viewIsNative()) return false;
+    const int id = eng->viewId(eng->topView());
+    for (unsigned i = 0; i < sizeof g_shooting / sizeof g_shooting[0]; ++i)
+        if (id > 0 && g_shooting[i].id == id) return true;
+    return false;
+}
+
 } // namespace a5kinproc
