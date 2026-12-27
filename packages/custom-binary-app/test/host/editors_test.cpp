@@ -12,7 +12,7 @@ struct TestClock : Clock { long t; TestClock() : t(1000) {} long nowMs() { retur
 struct TestCamera : CameraControl {
     ClockValue clock;
     int writes; unsigned mask; bool accept;
-    TestCamera() : writes(0), mask(0), accept(true) {}
+    TestCamera() : writes(0), mask(0), accept(true), asked(false), ended(false) {}
     bool connect() { return true; }
     void disconnect() {}
     bool connected() const { return true; }
@@ -21,6 +21,9 @@ struct TestCamera : CameraControl {
     bool readState(CameraState *s) { *s = CameraState(); s->monitorDisplayMask = 3; return true; }
     bool readClock(ClockValue *v) { *v = clock; return true; }
     bool writeClock(const ClockValue &v) { ++writes; if (accept) clock = v; return accept; }
+    bool asked, ended;
+    bool clockStartAsked() { return asked; }
+    void clockStartEnd() { ended = true; asked = false; }
     bool setDisplayMask(unsigned m) { mask = m; return true; }
 };
 
@@ -75,5 +78,19 @@ int main() {
     check("an empty DISP list is not stored", cam.mask == 0 && !strcmp(app.topTitle(), "EDITOR"));
     tap(app, ACT_NAV_UP); tap(app, ACT_CONFIRM); tap(app, ACT_NAV_DOWN); tap(app, ACT_CONFIRM);
     check("the chosen displays are stored", cam.mask == 8 && strcmp(app.topTitle(), "EDITOR") != 0);
+    while (std::strcmp(app.topTitle(), "SHOOTING")) app.popScreen();
+    cam.asked = true;
+    clockStartService(app);
+    tap(app, ACT_MENU);
+    check("first setup: the area screen comes first and can be left", !std::strcmp(app.topTitle(), "SHOOTING") && !cam.ended);
+    clockStartService(app);
+    clockStartService(app);
+    check("then the date screen, once", !std::strcmp(app.topTitle(), "EDITOR") && !cam.ended);
+    tap(app, ACT_MENU);
+    clockStartService(app);
+    check("then the setup ends with the notice", cam.ended && !std::strcmp(app.topTitle(), "APP_NOTICE"));
+    tap(app, ACT_CONFIRM);
+    clockStartService(app);
+    check("any key closes it and nothing follows", !std::strcmp(app.topTitle(), "SHOOTING"));
     return failures ? 1 : 0;
 }

@@ -105,6 +105,18 @@ struct ClockValue {
     int  dstMinutes, format, minYear;                       // format: 0 Y-M-D, 1 Mon-D-Y, 2 M/D/Y, 3 D/M/Y
 };
 
+// A message the camera shows by itself (a stock caution, a USB connection). code and text identify it, our
+// own wording is in screens/notice.cpp.
+struct Notice {
+    enum { NONE, CAUTION, USB, WAIT, RECOVERY, COMPUTER_APP };
+    int kind;
+    unsigned code, text[3];     // stock caution and its text ids (type 28: heading, function, value)
+    int type, seconds;          // stock layout; time until it closes by itself, 0 = stays
+    int arg, row;               // USB: connection setting. RECOVERY: question 1..3, 0 = working, and the selected row
+    bool dark;                  // the stock message blanks the live view
+    Notice() : kind(NONE), code(0), type(0), seconds(0), arg(0), row(0), dark(false) { text[0] = text[1] = text[2] = 0; }
+};
+
 class CameraControl {
 public:
     virtual ~CameraControl() {}
@@ -168,6 +180,11 @@ public:
     // True while a stock screen opened by systemAction has the panel and the keys. A screen of ours that
     // stays open below it must not load anything meanwhile, and re-reads its content when this ends.
     virtual bool stockScreenOpen() { return false; }
+    // After Initialize or a lost clock the camera waits for its clock. readClock and writeClock work then too;
+    // clockStartEnd keeps the default date if nothing was stored.
+    virtual bool clockStartAsked() { return false; }
+    virtual void clockStartEnd() {}
+    virtual bool notice(Notice * /*out*/) { return false; }  // polled every frame: true while a message is due
     // Pending writes need the live option without any display-only fallback.
     virtual int  readSettingOptionForConfirmation(int /*item*/) { return -1; }
 

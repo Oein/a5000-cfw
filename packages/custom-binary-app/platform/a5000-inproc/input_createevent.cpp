@@ -27,6 +27,7 @@
 #include "uicore/keymap_shoot.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "cautions.h"
 #include "worker_watch.h"
 #include "zoom_keys.h"
 #include "menu_wake.h"
@@ -47,6 +48,7 @@ using namespace uicore;
 namespace a5kinproc { bool stockViewKeys(); bool handToStock_active(); bool handToStock_poll(); bool handToStock_keyIsOurs(); bool handToStock_viewUp(); void handToStock_workerHung(); bool stockShooting_acceptMenu(); bool stockShooting_consumeDisp(); void funcModeTick(); void shutterEvent(int down, bool fullPress); extern volatile unsigned g_shutterPress, g_moviePress; }
 // Zoom lever events (TELE 0x22 / WIDE 0x23, both edges and the repeats of a held lever). The camera
 // model reads fast while this count moves, so the zoom bar follows the lens (display/0016 s22).
+namespace a5kinproc { volatile long g_nativeKeyMs; }          // last press given to stock as a native custom key
 namespace a5kinproc { static volatile unsigned g_zoomLever; unsigned zoomLeverCount() { return g_zoomLever; } }
 
 // evdev (/dev/input/event0) record. We define it locally rather than include
@@ -191,7 +193,8 @@ static void traceKey(unsigned id, int dec) {
 // Press/release pairing (boot/0029 s5b): a key is wholly ours or wholly stock's. The decision is made
 // on the press and the release follows it, whatever the ownership state is by the time the release
 // arrives (the press itself often changes it: our MENU opens a screen, an action hands off to stock).
-enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS, WAKE_MENU_PRESS };
+static volatile bool g_keysHeld;            // before our UI runs
+enum PressRoute { NO_PRESS, STOCK_PRESS, CFW_PRESS, NATIVE_CUSTOM_PRESS, KEPT_PRESS, WAKE_MENU_PRESS, MESSAGE_PRESS };
 static volatile unsigned char g_pressDec[4096];
 static unsigned g_nativeShootingKeys;
 static const unsigned DOWN_OPENS_MODE_DIAL = 1u << SK_COUNT;
@@ -282,6 +285,26 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         long now = mono_ms();
         const bool app = appInFront(g_target - OFF_createEvent);
         if (code == 0x22u || code == 0x23u) return zoomEvent(id, type, code, now, app);
+        // Our UI is not up yet (early_hold.cpp): a menu key must not open a stock screen.
+        if (g_keysHeld && edge == 2u && !app && g_pressDec[code] == NO_PRESS &&
+            (codeToIsv(code) >= 0 || code == ModeDialDown::COMPANION)) {
+            KTRACE(id, 13);
+            g_pressDec[code] = CFW_PRESS;
+            return 0;
+        }
+        // A stock message is behind ours. It would close on MENU or PLAY and hand the key on to the stock view
+        // below, so every button of ours reaches it as the center button. Our screen gets the real key.
+        const a5kinproc::CoverKey cover = app ? a5kinproc::COVER_NONE : a5kinproc::coverKey();
+        if (g_pressDec[code] == MESSAGE_PRESS ||
+            (edge == 2u && g_pressDec[code] == NO_PRESS && cover == a5kinproc::COVER_ANY_BUTTON &&
+             (codeToIsv(code) >= 0 || code == ModeDialDown::COMPANION))) {
+            const bool press = g_pressDec[code] == NO_PRESS;
+            g_pressDec[code] = down ? MESSAGE_PRESS : NO_PRESS;
+            if (code == ModeDialDown::COMPANION || (down && !press)) return 0;
+            pushKey(id, now, false, false, !a5kinproc::coverShown(), ZoomKeys::NATIVE);
+            KTRACE(id, down ? 11 : 12);
+            return passEvent(0x15010060u | edge, type);
+        }
         if (code == 0x11u) {
             const unsigned route = g_pressDec[code];
             if (route == WAKE_MENU_PRESS || route == STOCK_PRESS || route == NO_PRESS) {
@@ -297,7 +320,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
             }
         }
         const bool mapped = codeToIsv(code) >= 0;
-        const bool own = g_own && !app;             // read once: workerAlive() can take the ownership away
+        const bool own = g_own && !app && cover != a5kinproc::COVER_STOCK; // read once: workerAlive() can take the ownership away
         const unsigned nativeKeys = __sync_fetch_and_or(&g_nativeShootingKeys, 0u);
         if (code == ModeDialDown::PRIMARY || code == ModeDialDown::COMPANION) {
             const bool unpaired = g_pressDec[code] == NO_PRESS;
@@ -324,6 +347,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
         if (down && own && g_pressDec[code] == NO_PRESS &&
             (nativeKeys & nativeShootingKeyBit(code)) && workerAlive(now)) {
             g_pressDec[code] = NATIVE_CUSTOM_PRESS;
+            a5kinproc::g_nativeKeyMs = now;
             KTRACE(id, 6);
             return passEvent(id, type);
         }
@@ -401,6 +425,7 @@ static void *my_createEvent(void *self, unsigned int id, unsigned char type) {
 }
 
 static bool patchCreateEvent(unsigned long libObj) {
+    if (g_patched) return true;                          // held since before our UI ran
     g_evctor = (libObj + OFF_Event_ctor) | 1UL;
     g_target = libObj + OFF_createEvent;
     unsigned long page = g_target & ~0xfffUL;
@@ -414,6 +439,11 @@ static bool patchCreateEvent(unsigned long libObj) {
     mprotect((void *)page, 0x2000, PROT_READ | PROT_EXEC);
     g_patched = 1;
     return true;
+}
+
+static bool createEventIsStock(unsigned long libObj) {
+    static const unsigned char want[8] = { 0xf8, 0xb5, 0x10, 0x20, 0x00, 0xaf, 0x0e, 0x46 };
+    return memcmp((const void *)(libObj + OFF_createEvent), want, sizeof want) == 0;
 }
 
 static void unpatchCreateEvent() {
@@ -617,6 +647,7 @@ public:
         if (!g_polled) g_workerThread = pthread_self();
         hbBeat();
         g_polled = true;
+        g_keysHeld = false;
 #ifdef A5K_DEBUG
         hangTest();
         while (g_ktTail != g_ktHead) {
@@ -626,7 +657,7 @@ public:
                  k.dec == 4 ? "CONSUMED(paired)" : k.dec == 5 ? "PASSED(paired)" :
                  k.dec == 6 ? "PASSED(native custom)" : k.dec == 7 ? "PASSED(native custom release)" :
                  k.dec == 8 ? "CONSUMED(stock view closed)" : k.dec == 9 ? "CONSUMED(mode dial open)" :
-                 k.dec == 10 ? "CONSUMED(mode dial gesture)" : "PASSED",
+                 k.dec == 10 ? "CONSUMED(mode dial gesture)" : k.dec == 11 ? "CENTER(message)" : k.dec == 12 ? "CENTER(message release)" : k.dec == 13 ? "DROPPED(UI not up)" : "PASSED",
                  (int)k.own, (int)k.mapped, k.hbAge, k.ms % 100000);
         }
 #endif
@@ -908,6 +939,14 @@ uicore::Input *createCreateEventInput(Engine *eng) { return new CreateEventInput
 // poll() keeps g_own at 0 while handToStock_active(); it re-owns on resume.
 void handToStock_forceReleaseInput() { g_own = 0; g_zoomKeys.cancelPlay(); }
 void invalidateMenuWake() { g_menuWake.invalidate(); }
+bool holdKeys(unsigned long libObj) {
+    if (g_patched || !createEventIsStock(libObj)) { uicore::logf("input: keys not held before the UI start"); return false; }
+    g_keysHeld = true;
+    if (!patchCreateEvent(libObj)) g_keysHeld = false;
+    return g_keysHeld;
+}
+bool keysHeld() { return g_keysHeld; }
+void releaseHeldKeys() { g_keysHeld = false; }
 // Runs on the worker. Before the first poll() there is no heartbeat to rely on, so nothing is claimed then.
 void handToStock_reclaimInput() { if (g_patched && CreateEventInput::g_polled) g_own = 1; }
 }

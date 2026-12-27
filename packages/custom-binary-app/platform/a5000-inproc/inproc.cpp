@@ -20,6 +20,7 @@
 #include "uicore/platform.h"
 #include "uicore/log.h"
 #include "engine.h"
+#include "cautions.h"
 #include "stock_ops.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -85,7 +86,7 @@ bool shutdownRequested() {
 }
 
 struct PublishWorkerExit {
-    ~PublishWorkerExit() { __sync_fetch_and_or(&workerState, WORKER_EXITED); }
+    ~PublishWorkerExit() { a5kinproc::earlyHoldEnd(); __sync_fetch_and_or(&workerState, WORKER_EXITED); }
 };
 
 pthread_mutex_t panelLock = PTHREAD_MUTEX_INITIALIZER;
@@ -311,8 +312,10 @@ void *worker(void *) {
         // only fires while the stock OSD present keeps submitting (we swap its
         // record's buffer to ours). So no suppressStock here, and the later
         // suppression block is skipped for the vdf-inproc backend.
-        uicore::Display *vd = a5kinproc::createVdfDisplay(&eng);
-        if (vd && vd->init()) {
+        uicore::Display *vd = a5kinproc::takeHeldDisplay();   // on the panel since before the stock view opened
+        const bool held = vd != 0;
+        if (!vd) vd = a5kinproc::createVdfDisplay(&eng);
+        if (held || (vd && vd->init())) {
             plat.display = vd;
             displayInited = true;
             uicore::logf("inproc: display backend = %s (VDF requested)", vd->name());

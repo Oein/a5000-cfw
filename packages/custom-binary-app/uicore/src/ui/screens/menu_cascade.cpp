@@ -274,7 +274,7 @@ void prettyOf(const char *raw, char *out, int n) {
 
 class MenuScreen : public Screen {
 public:
-    explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false),
+    explicit MenuScreen(bool atShootMode) : focus_(atShootMode ? 2 : 0), cat_(0), group_(0), item_(0), modal_(false), folderScope_(false), valSel_(0), n_(0), synced_(false), handoff_(false), lastFrame_(0),
                    pFocus_(-1), pCat_(-1), pGroup_(-1), pItem_(-1), pStartI_(-1), pPickerSel_(-1), dirty_(true), pending_(), applyUnconfirmed_(false),
                    actModal_(AMK_NONE), confirmSel_(0), cardSess_(0), cardSync_(false), offRefused_(false) {
         for (int i = 0; i < MENU_ITEMS; i++) {
@@ -820,6 +820,9 @@ public:
             handoff_ = false;
             dirty_ = true;
         }
+        // Another screen, such as a camera message, was painted since our last frame.
+        if (app.frame() != lastFrame_ && app.frame() != lastFrame_ + 1) dirty_ = true;
+        lastFrame_ = app.frame();
         if (!synced_) { syncFromModel(app); synced_ = true; dirty_ = true; }
         clampSel();
         int startI, endI, nI;
@@ -1105,6 +1108,7 @@ private:
     int  valSel_, n_;
     bool synced_;
     bool handoff_;                                     // a stock screen was opened from this menu
+    unsigned lastFrame_;                               // the frame we last painted
     mutable char val_[MENU_ITEMS][24];
     mutable int  avail_[MENU_ITEMS];                   // stock availability of each row (ItemAvail)
     mutable unsigned char fresh_[MENU_ITEMS];          // row read since the last sync (lazy, input/0004)

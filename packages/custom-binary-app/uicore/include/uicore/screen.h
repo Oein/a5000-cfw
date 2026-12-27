@@ -32,6 +32,9 @@ bool    operationKnown(int op);
 Screen *createEditorScreen(App &app, int group); // clock, area, DISP button, reset choice (src/ui/screens/editors.cpp), 0 = none
 Screen *createLockOnScreen(App &app);            // aims Lock-on AF at the centre frame (same file)
 void    operationService(App &app); // per-frame: opens the function the camera asked for
+void    noticeService(App &app);    // per-frame: shows and closes messages of the camera (src/ui/screens/notice.cpp)
+Screen *createComputerAppNotice(); // the last page of the stock clock wizard (src/ui/screens/notice.cpp)
+void    clockStartService(App &app); // opens the first clock setup when the camera waits for it (clock_start.cpp)
 Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)

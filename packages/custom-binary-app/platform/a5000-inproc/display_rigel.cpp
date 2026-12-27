@@ -60,6 +60,7 @@
 #include "uicore/types.h"
 #include "uicore/log.h"
 #include "stock_ops.h"
+#include "cautions.h"
 #include "engine.h"
 #include "resync.h"
 #include <stdlib.h>
@@ -1833,6 +1834,27 @@ static bool captureHoldTick(Engine *e, int m, bool stockView, long now, int *pdA
     return true;
 }
 
+extern volatile long g_nativeKeyMs;     // input_createevent.cpp
+// A custom key passed to stock as a native function opens its stock screen on purpose.
+static bool nativeKeyOpenedView(long now) { return g_nativeKeyMs && now - g_nativeKeyMs < 5000; }
+
+// A stock message opened over a stock view that has the panel: our picture covers both until it closes.
+bool coverTakePanel() {
+    if (!g_hts.active) return false;
+    g_hts.active = 0;
+    __sync_synchronize();
+    return true;
+}
+void coverReturnPanel(bool had) {
+    if (!had || g_hts.active) return;
+    g_hts.active = 1;
+    __sync_synchronize();
+    releaseStockBuf();
+    presentDisableCancelPending();
+    presentDisable(false);
+    handToStock_forceReleaseInput();
+}
+
 void funcModeTick() {
     // ---- funcMode-23 AUTO-EXIT (display/0005 §8.8, Candidate A) -------------------------
     // Marker /android/a5k/fm23_exit (or env A5K_FM23_AUTOEXIT): when the paused ShootingInfoDisp
@@ -1894,6 +1916,7 @@ void funcModeTick() {
     }
     int m = e->currentFuncEventMode();
     g_funcMode = m;
+    if (coverTick(e, m, now)) return;     // a stock message is up: we show our own (cautions.cpp)
     if (g_hostedView) return;             // a stock view runs behind our picture on purpose (stock_ops.cpp)
     if (funcModeIsStockView(m) || m == 24) g_htsKeyView = m;
     // 24 is also what MF Assist opens on its own when the focus ring turns (focus/0004 s11).
@@ -1919,17 +1942,15 @@ void funcModeTick() {
         lastClockSetupCheck = now;
         if (guardedInitialClockPending(e)) {
             // ModelClock started from the NAND clock before the card reload. Ask it to enter
-            // CLOCK_FORCE_SETTLED so the native wizard can submit its initial settings.
+            // CLOCK_FORCE_SETTLED, where it accepts the initial settings our screen sends.
             if (e->modelExec0("@M018", 11) == 0) {
                 clockSetupRequested = true;
-                handToStock_begin(e, EXIT_MENU);
-                const int opened = e->openStockView("view/INITIAL_SETTING");
-                uicore::logf("clock setup: pending guarded Initialize, native wizard dispatch rc=%d", opened);
-                if (opened != 0) handToStock_cancel();
+                askClock();
                 return;
             }
         }
     }
+    if (coverStray(e, m, stockView && !g_hts.active && !nativeKeyOpenedView(now), now)) return;
     if (stockView && !g_hts.active) {
         invalidateMenuWake();
         g_hts.autoStock = 1;

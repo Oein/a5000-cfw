@@ -22,6 +22,7 @@
 #include "uicore/apply.h"
 #include "uicore/log.h"
 #include "stock_ops.h"
+#include "cautions.h"
 #include "engine.h"
 #include "resync.h"
 #include "emunand_session.h"
@@ -1660,9 +1661,13 @@ public:
         int t[6], dst = 0;
         unsigned char format = 0;
         bool valid = false;
-        if (!eng_->readModelBool(M, 0, 0x100, &valid) || !valid || eng_->readModelParams(M, 0, ids, t, 6) != 6) return false;
-        if (!eng_->readModelParamIn(M, 3, 0x107, 0, 0x108, &v->offset) ||
-            !eng_->readModelParamIn(M, 4, 0x107, 0, 0x109, &dst, true) || !eng_->storeByte(0x01070040, &format)) return false;
+        const bool first = a5kinproc::clockAsked();             // not set yet: the date reads, the rest may not
+        if ((!first && (!eng_->readModelBool(M, 0, 0x100, &valid) || !valid)) || eng_->readModelParams(M, 0, ids, t, 6) != 6) return false;
+        const bool area = eng_->readModelParamIn(M, 3, 0x107, 0, 0x108, &v->offset);
+        const bool summer = eng_->readModelParamIn(M, 4, 0x107, 0, 0x109, &dst, true);
+        if (first && !area) v->offset = 540;
+        if (first && !summer) dst = 0;
+        if ((!first && (!area || !summer)) || !eng_->storeByte(0x01070040, &format)) return false;
         v->year = t[0]; v->month = t[1]; v->day = t[2]; v->hour = t[3]; v->minute = t[4]; v->second = t[5];
         v->dst = dst != 0;
         v->format = format & 3;
@@ -1676,6 +1681,9 @@ public:
     bool writeClock(const ClockValue &want) {
         ClockValue now;
         if (!readClock(&now) || !resyncBeforeWrite(143)) return false;
+        if (a5kinproc::clockAsked())                          // the model takes its first clock as one command
+            return a5kinproc::setFirstClock(eng_, &want) &&
+                   (want.format == now.format || eng_->settingWrite(0x01070040, want.format));
         const bool area = want.offset != now.offset, dst = want.dst != now.dst;
         bool sent = true;
         if (want.format != now.format) sent = eng_->settingWrite(0x01070040, want.format);
@@ -1730,6 +1738,9 @@ public:
         return r >= 0;
     }
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
+    bool clockStartAsked() { return a5kinproc::clockAsked(); }
+    void clockStartEnd() { if (eng_ && a5kinproc::clockAsked()) a5kinproc::setFirstClock(eng_, 0); }
+    bool notice(Notice *out) { return a5kinproc::coverNotice(out); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }
     int menuPrepGen() { return __sync_fetch_and_add(&s_prepGen, 0); }
