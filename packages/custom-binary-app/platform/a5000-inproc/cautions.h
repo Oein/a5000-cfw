@@ -18,6 +18,18 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now);
 // on the center button whatever was pressed; a question gets the key itself.
 enum CoverKey { COVER_NONE, COVER_ANY_BUTTON, COVER_STOCK };
 CoverKey coverKey();
+
+// clock_start.cpp: the first clock setup. askClock() = the camera waits for one, our screen asks for it.
+void askClock();
+bool clockAsked(Engine *eng, uicore::ClockStart *out);
+bool setClock(Engine *eng, const uicore::ClockStart *v);
+
+// early_hold.cpp: our (still empty) picture and key hook before our UI runs. End gives back what the UI did not take.
+uicore::Display *takeHeldDisplay();
+void earlyHoldEnd();
+bool holdKeys(unsigned long libObj);    // input_createevent.cpp
+bool keysHeld();
+void releaseHeldKeys();
 bool coverShown();                      // our screen shows the message already
 
 // What our screen shows now. False = nothing.

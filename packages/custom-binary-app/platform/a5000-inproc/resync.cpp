@@ -844,8 +844,8 @@ void repairReplacementClockZone(Engine *eng, ResyncLog log) {
 }
 
 bool guardedInitialClockPending(Engine *eng) {
-    if (access(RESYNC_RELOAD_MARKER, F_OK) != 0 ||
-        access(RESYNC_DONE_MARKER, F_OK) != 0 || !guardIsUp()) return false;
+    // Without a reload marker the engine started from the card's settings (im.elf-free host): nothing to wait for.
+    if ((access(RESYNC_RELOAD_MARKER, F_OK) == 0 && access(RESYNC_DONE_MARKER, F_OK) != 0) || !guardIsUp()) return false;
     return bkRead1(eng, 0x0090000D) == 1 &&    // initial clock setup pending
            bkRead1(eng, 0x00900010) == 0 &&    // stock date-set flag cleared
            bkRead1(eng, 0x01070140) == 1;      // CLOCK_FORCE_SETTLED

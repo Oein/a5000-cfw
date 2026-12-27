@@ -349,6 +349,7 @@ int App::run(void (*panelTick)(App &), bool (*terminalStop)()) {
             nfcService(*this);
             operationService(*this);
             noticeService(*this);
+            clockStartService(*this);
             beat();
             if (plat_.coverLiveView) plat_.coverLiveView(nScreens_ <= 1);
             tTick = plat_.clock->nowMs() - t;

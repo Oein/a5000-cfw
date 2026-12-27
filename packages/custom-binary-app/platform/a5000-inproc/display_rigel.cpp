@@ -1931,13 +1931,10 @@ void funcModeTick() {
         lastClockSetupCheck = now;
         if (guardedInitialClockPending(e)) {
             // ModelClock started from the NAND clock before the card reload. Ask it to enter
-            // CLOCK_FORCE_SETTLED so the native wizard can submit its initial settings.
+            // CLOCK_FORCE_SETTLED, where it accepts the initial settings our screen sends.
             if (e->modelExec0("@M018", 11) == 0) {
                 clockSetupRequested = true;
-                handToStock_begin(e, EXIT_MENU);
-                const int opened = e->openStockView("view/INITIAL_SETTING");
-                uicore::logf("clock setup: pending guarded Initialize, native wizard dispatch rc=%d", opened);
-                if (opened != 0) handToStock_cancel();
+                askClock();
                 return;
             }
         }

@@ -1630,6 +1630,8 @@ public:
     void opAnswer(bool yes) { a5kinproc::opAnswer(eng_, yes); }
     void opEnd() { a5kinproc::opEnd(eng_); }
     int takeOpRequest() { return a5kinproc::takeOpRequest(); }
+    bool clockStart(ClockStart *out) { return a5kinproc::clockAsked(eng_, out); }
+    bool setClockStart(const ClockStart *v) { return a5kinproc::setClock(eng_, v); }
     bool notice(Notice *out) { return a5kinproc::coverNotice(out); }
     bool stockScreenOpen() { return a5kinproc::handToStock_active(); }
     static void invalidateMenuRows() { __sync_fetch_and_add(&s_prepGen, 1); }

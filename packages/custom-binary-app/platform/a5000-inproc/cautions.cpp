@@ -52,6 +52,8 @@ long g_straySince, g_strayTry;  // 0 = no stray view
 bool g_strayGivenUp;
 enum { STRAY_NOTICE_MS = 700, STRAY_CLOSE_MS = 1200, STRAY_GIVE_UP_MS = 15000 };
 
+int g_clockView = -1;           // the stock clock wizard: our own setup screen takes its place
+
 int closeTop(void *p) {
     Engine *eng = *(Engine **)p;
     return funcModeIsStockView(eng->currentFuncEventMode()) ? eng->closeCurrentView() : 3;
@@ -69,6 +71,7 @@ int findIds(void *p) {
     typedef int (*Get)(const char *, const char *);
     for (int i = 0; i < VIEWS; ++i)
         g_views[i].id = ((Get)((eng->libObj() + OFF_IdGet) | 1))(g_views[i].name, 0);
+    g_clockView = ((Get)((eng->libObj() + OFF_IdGet) | 1))("view/INITIAL_SETTING", 0);
     for (unsigned i = 0; i < sizeof g_shooting / sizeof g_shooting[0]; ++i)
         g_shooting[i].id = ((Get)((eng->libObj() + OFF_IdGet) | 1))(g_shooting[i].name, 0);
     return 1;
@@ -173,6 +176,7 @@ bool coverStray(Engine *eng, int funcMode, bool stray, long now) {
         g_straySince = now;
         g_strayTry = now;
         logf("notice: unasked stock view 0x%x (funcMode %d) kept behind our picture", eng->viewId(eng->topView()), funcMode);
+        if (g_clockView > 0 && eng->viewId(eng->topView()) == g_clockView) askClock();
     }
     if (now - g_straySince > STRAY_GIVE_UP_MS) {        // fail open: the camera wants something we do not know
         logf("notice: view 0x%x does not close, given to stock", eng->viewId(eng->topView()));
