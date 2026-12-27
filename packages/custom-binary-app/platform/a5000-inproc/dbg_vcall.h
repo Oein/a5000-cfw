@@ -5,6 +5,7 @@
 //                              and print the int result. An arg "E<g>" = the CVPDM Element of group g
 //                              (CmnViewProcessDataMgr::getElement, vu+0x1942FC); "Vk" = the Element's
 //                              ViewBaseProduct (+4). Prefix "v" runs the call on the stock view thread.
+//   factor <id> <0|1>          raise or drop a caution cause
 //   vrd <off> [n]              read n words at vu+<off>
 //   pbdiag [v] <g>             the stock media / inhibit conditions the playback Elements test in
 //                              isGrayedOut (menu/0013 s2), for group g's Element.
@@ -93,6 +94,12 @@ bool exec(Engine *e, char **tok, int n, Out out) {
         if (rc) out("vcall 0x%x -> not run (%d)", off, rc);
         else out("vcall 0x%x(%x,%x,%x,%x,%x,%x)%s -> %d (0x%x)", off, a[0], a[1], a[2], a[3], a[4], a[5],
                  view ? " [view]" : "", r, r);
+        return true;
+    }
+    if (!strcmp(cmd, "factor")) {        // libObj SetFactor: raise or drop a caution cause (display/0018 s2)
+        if (n < 3 || !e || !e->ok()) { out("factor: usage <id> <0|1>"); return true; }
+        ((int (*)(int, int))((e->libObj() + 0x38E870) | 1))((int)strtol(tok[1], 0, 0), atoi(tok[2]));
+        out("factor %s = %s", tok[1], tok[2]);
         return true;
     }
     if (!strcmp(cmd, "vrd")) {
