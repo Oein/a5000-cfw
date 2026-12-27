@@ -300,7 +300,7 @@ const char *modeLabelKo(int v) {
 class ShootingScreen : public Screen {
 public:
     ShootingScreen() : target_(T_MAIN), lastUse_(0), zoomUntil_(0), zoomSeen_(-1), disp_(DISP_GRAPHIC),
-                       histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), exposureGuideUntil_(0),
+                       histogramAt_(-1000), infoAt_(-1000), info_(), histogramVisible_(false), portraitLeft_(3000), exposureGuideUntil_(0),
                        noticeFrom_(-1), noticeSync_(false), noticeOver_(false),
                        qbOpen_(false), qbSel_(0), fnOpen_(false), fnSel_(0), fnItem_(-1), fnOption_(-1), fnColumn_(0),
                        fnError_(false), fnApplyUnconfirmed_(false), fnStamp_(-1), fnValues_(), fnAvail_(), fnRailState_(), fnPending_(), pickerFromMenu_(false), modal_(MOD_NONE), gridFromMenu_(false), modalSel_(0) {}
@@ -1306,7 +1306,7 @@ public:
         drawCautions(c, g, s, now);
         if (s.dialGuide && !s.capturing && !qbOpen_ && !fnOpen_ && fnItem_ < 0 && modal_ == MOD_NONE) drawDialGuide(c, g, s, app.model());
         drawFocusFrame(c, s);
-        if (s.portraitTimerMs >= 0) drawPortraitTimer(c, g, s, now);
+        if (s.portraitTimerMs >= 0) drawPortraitTimer(c, g, s, now); else portraitLeft_ = 3000;
         int cd = app.model().countdownSec();
         if (cd > 0) drawCountdown(c, g, cd);
         drawCardSession(c, g, s);
@@ -2111,9 +2111,13 @@ private:
     }
 
     // Self-portrait timer: the seconds left in a ring, at the place of the stock one.
-    static void drawPortraitTimer(Canvas &c, const Gfx &g, const CameraState &s, long now) {
+    void drawPortraitTimer(Canvas &c, const Gfx &g, const CameraState &s, long now) {
         int left = s.portraitTimerMs;
-        if (left < 3000) left -= (int)(now - s.stampMs);
+        if (left < 3000) {
+            left -= (int)(now - s.stampMs);
+            if (left > portraitLeft_) left = portraitLeft_;       // a late sample never counts back up
+        }
+        portraitLeft_ = left;
         const int sec = left <= 1000 ? 1 : (left + 999) / 1000;
         const int cx = 590, cy = 350, r = 32;
         const Color on = rgb(255, 122, 26);
@@ -2460,6 +2464,7 @@ private:
     long   infoAt_;                     // all-info display: last read of the menu values
     const char *info_[DETAIL_PANELS][INFO_ROWS];
     bool   histogramVisible_;
+    int    portraitLeft_;       // ms the self-portrait ring showed last
     long   exposureGuideUntil_;
     long   noticeFrom_;                 // start notice: first frame on the panel, -1 = not yet
     bool   noticeSync_, noticeOver_;    // settings were still loading / shown, never again
