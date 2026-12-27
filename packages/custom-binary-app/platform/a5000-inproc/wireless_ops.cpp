@@ -111,13 +111,13 @@ public:
         if (!eng_->ok() || g_hostedView) return false;
         wifiFilesPrepare();
         base_ = eng_->viewId(eng_->topView());
-        g_hostedView = 1;
+        g_hostedView = HOSTED_NOT_SHOOTING;
         __sync_synchronize();
         if (eng_->openStockView("view/ACCESS_POINT", BOOT_DEVICE_NAME) != 0) { g_hostedView = 0; return false; }
         open_ = true;
         job_ = NONE;
         state_ = STARTING;
-        since_ = nowMs();
+        since_ = tried_ = nowMs();
         asked_ = 0;
         full_ = false;
         return true;
@@ -148,6 +148,10 @@ public:
         else if (query(&q, 8) && (q.state == 7 || q.state == 8)) state_ = FAILED;
         else if (now - since_ > 90000) state_ = FAILED;
         else if (eng_->viewId(eng_->topView()) != base_) ModelRequest(eng_).send(SETTING, CMD_SCAN);
+        else if (now - tried_ > 3000) {                     // a view asked for while another one still closes is dropped
+            tried_ = now;
+            logf("wireless: view opened again, ret %d", eng_->openStockView("view/ACCESS_POINT", BOOT_DEVICE_NAME));
+        }
         asked_ = nowMs();
         if (state_ != STARTING) logf("wireless: radio service %s after %ld ms", state_ == READY ? "ready" : "failed", now - since_);
         return state_;
@@ -309,7 +313,7 @@ private:
     bool open_, full_, seen_, cancelled_;
     int base_, state_, last_, model_, before_;
     Job job_;
-    long since_, asked_, started_, at_, polled_;
+    long since_, tried_, asked_, started_, at_, polled_;
     AccessPoint ap_;
     char pin_[12];
 };

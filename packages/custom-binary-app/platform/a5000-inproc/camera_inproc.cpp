@@ -868,6 +868,9 @@ public:
 
     bool readState(CameraState *out) {
         if (!out || !eng_ || !eng_->ok()) return false;
+        // The camera leaves the shooting mode for the wireless views. The stock getter of the grid line group
+        // (viewUnified2 sub_237868) then finds no 0x2FC and reads address 12, which stops the whole camera.
+        if (a5kinproc::g_hostedView == a5kinproc::HOSTED_NOT_SHOOTING || eng_->modelLacks("@M00B", 111, 0x2FC)) return false;
         out->reset();
         out->valid = true;
         bool logNow = (reads_++ % 15) == 0;

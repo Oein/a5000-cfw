@@ -73,7 +73,7 @@ void wifiFilesPrepare() {
         umount(MNT);
         uicore::logf("wifi-files: templates %s", ok ? "copied" : "missing");
     }
-    const bool card = copy(CARD, LIST);
+    const bool card = copy(CARD, LIST) || copy(CARD_TMP, LIST);  // the power went off between two names
     bool ok = card;
     if (mounted("/dev/nflasha17", "vfat")) {
         if (!ok) ok = copy("/android/a5k/mnt/misc/wifi/wpa_supplicant.conf", LIST);
@@ -99,7 +99,12 @@ void wifiFilesSave() {
     if (n < 0) n = load(TEMPLATE, now);                     // a network reset removed the list: an empty one stays empty
     if (n < 0 || (n == g_len && !memcmp(now, g_buf, n))) return;
     mkdir("/android/mnt/sdcard/A5K", 0777);
-    const bool ok = store(CARD_TMP, now, n) && rename(CARD_TMP, CARD) == 0;
+    bool ok = store(CARD_TMP, now, n);
+    if (ok) {                                               // the camera's card driver does not replace a file
+        unlink(CARD);
+        ok = rename(CARD_TMP, CARD) == 0;
+    }
+    if (!ok) uicore::logf("wifi-files: card errno %d", errno);
     if (ok) { memcpy(g_buf, now, n + 1); g_len = n; }
     uicore::logf("wifi-files: access point list %s", ok ? "saved to the card" : "not saved to the card");
 }

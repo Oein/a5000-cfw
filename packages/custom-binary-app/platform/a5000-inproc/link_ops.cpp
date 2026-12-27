@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 namespace a5kinproc {
 using uicore::LinkDevice;
@@ -21,9 +20,8 @@ namespace {
 const char *const PHONE = "model/DLNA_SERVER";
 const char *const PC = "model/WIFI_BACKUP";
 const char *const UPLOADER = "model/DLNA_UPLOADER";
-const char *const TV_PICTURE = "model/DLNA_SINGLE_PB";
 enum : unsigned long { OFF_getStruct = 0x2DBD00, OFF_structData = 0x2DBCF8, OFF_Bkup_Write = 0x345A2C };
-enum { MAX_DEVICES = 16, BK_DATABASE_CHECKED = 0x01070A60, ID_TV_CONNECT = 0x8C };
+enum { MAX_DEVICES = 16, BK_DATABASE_CHECKED = 0x01070A60 };
 
 long nowMs() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000; }
 
@@ -91,9 +89,9 @@ public:
         error_ = -1;
         memset(&now_, 0, sizeof now_);
         logged_ = -1;
-        polled_ = shownAt_ = asked_ = 0;
+        polled_ = asked_ = 0;
         since_ = nowMs();
-        opened_ = listing_ = ran_ = false;
+        listing_ = ran_ = false;
         base_ = top();
         open_ = true;
         int air = 0;
@@ -108,15 +106,10 @@ public:
         if (ready && empty == 0) databaseChecked();
         wifiFilesPrepare();
         base_ = top();
-        g_hostedView = 1;
+        g_hostedView = HOSTED_NOT_SHOOTING;
         __sync_synchronize();
-        // Boot elements: viewUnified4 sub_140298 (phone).
-        Open o = { eng_, kind == TV ? "view/VIEW_ON_TV_FOR_CONNECT" : kind == COMPUTER ? "view/CAMERATOPCBACKUP" : "view/SEND_TO_SMARTPHONE",
-                   kind == PHONE_BROWSE ? 1 : kind == PHONE_IMAGE ? 4 : kind == PHONE_DATE ? 6 : 0 };
-        int r = -1;
-        if (callOnViewThread(eng_, openOnView, &o, sizeof o, &r) != VT_NOT_RUN && r <= 0) return true;
-        g_hostedView = 0;
-        return open_ = false;
+        openView();
+        return true;
     }
 
     void end() {
@@ -144,6 +137,8 @@ public:
         const long now = nowMs();
         if (open_ && error_ < 0 && now - polled_ >= 300) {
             polled_ = now;
+            // A view asked for while another one still closes is dropped.
+            if (now_.state == STARTING && top() == base_ && now - tried_ > 3000) openView();
             if (kind_ == TV) pollTv(now);
             else if (kind_ == COMPUTER) pollPc(now);
             else pollPhone(now);
@@ -176,9 +171,6 @@ public:
     void answer(bool yes) {
         if (open_ && now_.state == ASK_PHONE) ModelRequest(eng_).send(PHONE, yes ? 6 : 7);
     }
-    void step(int by) {
-        if (open_ && now_.state == SHOWING) ModelRequest(eng_).send(TV_PICTURE, by < 0 ? 0xD04 : 0xD05);
-    }
 
 private:
     int top() const { return eng_->viewId(eng_->topView()); }
@@ -192,6 +184,15 @@ private:
         done = 1;
         const int r = ((int (*)(int, const void *))((eng_->libObj() + OFF_Bkup_Write) | 1))(BK_DATABASE_CHECKED, &done);
         logf("link: image database marked as checked (%d)", r);
+    }
+    void openView() {
+        // Boot elements: viewUnified4 sub_140298 (phone).
+        Open o = { eng_, kind_ == TV ? "view/VIEW_ON_TV_FOR_CONNECT" : kind_ == COMPUTER ? "view/SEND_TO_COMPUTER" : "view/SEND_TO_SMARTPHONE",
+                   kind_ == PHONE_BROWSE ? 1 : kind_ == PHONE_IMAGE ? 4 : kind_ == PHONE_DATE ? 6 : 0 };
+        int r = -1;
+        const int vt = callOnViewThread(eng_, openOnView, &o, sizeof o, &r);
+        logf("link: view opened vt %d ret %d", vt, r);
+        tried_ = nowMs();
     }
     struct Open { Engine *eng; const char *view; int boot; };
     static int openOnView(void *p) { Open *o = (Open *)p; return o->eng->openStockView(o->view, o->boot); }
@@ -220,31 +221,25 @@ private:
         eng_->readModelParam(UPLOADER, 1, 0x167, &result);
         eng_->readModelParam(UPLOADER, 4, 0x16C, &why);
         trace(s, result, why);
-        if (s < 0) { now_.state = STARTING; if (now - since_ > 60000) error_ = ERR_UNKNOWN; return; }
+        if (s < 0 && now_.state == CONNECTING) { if (now - asked_ > 60000) error_ = ERR_NO_DEVICE; return; }     // no status before the first connection and during a search
+        if (s < 0 && !listing_) { now_.state = STARTING; if (now - since_ > 60000) error_ = ERR_UNKNOWN; return; }
         const bool closed = why >= 0 && why <= 2;
         if (closed && now - asked_ < 1500) return;          // the result of the attempt before
-        if (closed && !listing_ && now_.state != SHOWING) { search(); return; }   // the last TV is not there: look for others
+        if (closed && !listing_ && now_.state != CONNECTED) { search(); return; }   // the last TV is not there: look for others
         if (closed) {
             static const signed char text[] = { ERR_UNKNOWN, ERR_NO_DEVICE, ERR_AUTH, ERR_UNSUPPORTED, ERR_UNKNOWN, ERR_NO_AP, ERR_AUTH, ERR_NO_DEVICE };
-            error_ = result >= 0 && result < 8 ? text[result] : now_.state == SHOWING ? (int)ERR_DISCONNECTED : (int)ERR_UNKNOWN;
+            error_ = result >= 0 && result < 8 ? text[result] : now_.state == CONNECTED ? (int)ERR_DISCONNECTED : (int)ERR_UNKNOWN;
             logf("link: TV stopped, status %d result %d close factor %d", s, result, why);
             return;
         }
-        if (s == 7) {
-            if (now_.state != SHOWING) { now_.state = SHOWING; shownAt_ = now; opened_ = false; }
-            // The connect page goes on by itself when it made the connection.
-            if (!opened_ && top() == ID_TV_CONNECT && now - shownAt_ > 1500) {
-                Open o = { eng_, "view/VIEW_ON_TV_FOR_SINGLEPB", 0 };
-                int r = -1;
-                opened_ = callOnViewThread(eng_, openOnView, &o, sizeof o, &r) != VT_NOT_RUN;
-                logf("link: TV connected, playback view opened %d", r);
-            }
-        } else if (now_.state != CONNECTING) now_.state = listing_ ? DEVICES : SEARCHING;
+        // Connected. The stock transfer of the picture does not start behind our page (docs/RE/menu/0020 s5).
+        if (s == 7) now_.state = CONNECTED;
+        else if (now_.state != CONNECTING) now_.state = listing_ ? DEVICES : SEARCHING;
         eng_->modelString(UPLOADER, 1, 0x169, now_.name, sizeof now_.name);
         eng_->modelString(UPLOADER, 1, 0x16A, now_.ssid, sizeof now_.ssid);
     }
     void pollPc(long now) {
-        // State numbers: viewUnified4, the text of view/CAMERATOPCBACKUP for each one (docs/RE/menu/0020 s5).
+        // State numbers: viewUnified4, the text of view/SEND_TO_COMPUTER for each one (docs/RE/menu/0020 s5).
         int s = -1;
         bool done = false;
         eng_->readModelParam(PC, 0, 0x100, &s);
@@ -276,7 +271,7 @@ private:
         eng_->readModelParam(PHONE, 12, 0x107, &result);
         eng_->readModelParam(PHONE, 15, 0x10F, &x);
         trace(s, result, x);
-        if (s >= 0 && s != 1) ran_ = true;
+        if (s > 1) ran_ = true;                             // 0 and 1 also come before the start
         bool valid = false;
         if (eng_->readModelBool(PHONE, 9, 0x104, &valid) && valid) eng_->modelString(PHONE, 8, 0x105, now_.name, sizeof now_.name);
         if (result == 4 || result == 5) { error_ = ERR_AUTH; return; }
@@ -295,9 +290,9 @@ private:
     }
 
     Engine *eng_;
-    bool open_, opened_, listing_, ran_;
+    bool open_, listing_, ran_;
     int kind_, base_, error_, logged_;
-    long since_, polled_, shownAt_, asked_;
+    long tried_, since_, polled_, asked_;
     Status now_;
 };
 } // namespace

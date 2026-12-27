@@ -13,6 +13,7 @@ void opStep(Engine *eng, int dir);
 void opEnd(Engine *eng);
 
 // A stock view is up behind our picture: the funcMode gate must not hand the screen over (display_rigel.cpp).
+enum { HOSTED_NOT_SHOOTING = 2 };                  // the camera left the shooting mode for it
 extern volatile int g_hostedView;
 extern volatile int g_powerOff;
 

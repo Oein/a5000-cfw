@@ -50,7 +50,6 @@ class LinkScreen : public Screen {
 public:
     LinkScreen(MediaLink *l, int group) : l_(l), group_(group), page_(P_CHOOSE), n_(0), sel_(0), first_(0), drawnClose_(false), dirty_(true), polled_(0) {
         memset(&s_, 0, sizeof s_);
-
         if (group == G_PHONE) n_ = 3;
         else start(group == G_PC ? MediaLink::COMPUTER : MediaLink::TV);
     }
@@ -78,11 +77,9 @@ public:
         if (!value || page_ == P_CLOSE) return;
         dirty_ = true;
         const bool ok = a == ACT_CONFIRM, leave = a == ACT_BACK || a == ACT_MENU;
-        const bool showing = page_ == P_RUN && s_.state == MediaLink::SHOWING;
         if (page_ == P_RUN && s_.state == MediaLink::ASK_PHONE && (ok || leave)) { l_->answer(ok); return; }
         if (a == ACT_NAV_UP && n_) sel_ = (sel_ + n_ - 1) % n_;
         else if (a == ACT_NAV_DOWN && n_) sel_ = (sel_ + 1) % n_;
-        else if (showing && (a == ACT_NAV_LEFT || a == ACT_NAV_RIGHT)) l_->step(a == ACT_NAV_LEFT ? -1 : 1);
         else if (leave || a == ACT_NAV_LEFT) { if (page_ == P_CHOOSE) app.popScreen(); else page_ = P_CLOSE; }
         else if (page_ == P_CHOOSE && (ok || a == ACT_NAV_RIGHT)) start(kPhone[sel_].kind);
         else if (page_ == P_RUN && ok) {
@@ -129,10 +126,11 @@ public:
                 foot = "● 연결  MENU 거절";
                 break;
             case MediaLink::SENDING: big(c, g, group_ == G_PC ? "컴퓨터에 저장하는 중..." : "보내는 중..."); detail(c, g, s_.name); break;
-            case MediaLink::SHOWING:
-                big(c, g, "TV에 이미지를 표시하고 있습니다");
+            case MediaLink::CONNECTED:
+                big(c, g, "TV에 연결했습니다");
                 detail(c, g, s_.name);
-                foot = "◀ 이전  ▶ 다음  MENU 종료";
+                line(c, g, GF_UI_24, 48, 300, "이미지 보내기는 아직 지원하지 않습니다", kAccent);
+                foot = "MENU 연결 끊기";
                 break;
             case MediaLink::DONE: big(c, g, group_ == G_PC ? "저장했습니다" : "완료했습니다"); foot = "● 확인"; break;
             default:
@@ -179,7 +177,6 @@ private:
     bool ok_, drawnClose_, dirty_;
     long polled_;
     MediaLink::Status s_;
-
 };
 
 } // namespace
