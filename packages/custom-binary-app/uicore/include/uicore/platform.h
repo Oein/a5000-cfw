@@ -203,10 +203,26 @@ struct MediaEntry {
     int      w, h;          // original pixel size (0 = unknown)
     unsigned size;          // bytes
     int      year, mon, day, hour, min, sec;
-    bool     movie, prot, raw, panorama;
+    bool     movie, prot, raw, panorama, print;     // print = marked for printing (DPOF)
     int      durationSec;   // movies
 };
 struct MediaImage { int w, h; u8 *px; };    // RGBA8888, w*h*4 bytes
+
+// A change of files that the camera makes (Media::editBegin). The item indexes stay valid until editEnd().
+enum MediaEdit { EDIT_DELETE = 1, EDIT_PROTECT, EDIT_UNPROTECT, EDIT_PRINT, EDIT_UNPRINT, EDIT_ROTATE };
+struct MediaJob {
+    enum State { RUN, DONE, FAIL };         // FAIL = stopped early; `failed` counts files without the change
+    int state, done, total, failed;
+};
+struct MovieStatus {
+    enum State { OPENING, PLAY, PAUSE, FAST, REVERSE, ENDED, FAIL };
+    int state;
+    int posSec, totalSec;
+    int pos, total;                         // the same in frames, for the bar
+};
+enum MovieCommand { MOVIE_PLAY, MOVIE_PAUSE, MOVIE_FAST, MOVIE_REVERSE, MOVIE_NEXT_FRAME, MOVIE_PREV_FRAME };
+enum MediaView { VIEW_STILLS = 0, VIEW_MP4 = 1, VIEW_AVCHD = 2, VIEW_DATE = 3 };      // the stock View Mode values
+enum MediaPref { PREF_VIEW_MODE, PREF_INDEX_COUNT, PREF_SLIDE_SECONDS, PREF_SLIDE_REPEAT, PREF_PRINT_DATE };
 
 class Media {
 public:
@@ -242,6 +258,24 @@ public:
     }
     // One-based indexes in the camera’s native playback database.
     virtual bool stockPosition(int, int, int *, int *) { return false; }
+
+    // File changes, made by the camera's own file models without any view of it on the panel. One job at a
+    // time; poll editStatus() every frame, and call editEnd() when it no longer runs. refresh() after that.
+    virtual bool canEdit() const { return false; }
+    virtual bool editBegin(int /*MediaEdit*/, const int * /*items*/, int /*count*/) { return false; }
+    virtual void editStatus(MediaJob *out) { out->state = MediaJob::FAIL; out->done = out->total = out->failed = 0; }
+    virtual void editEnd() {}
+    // Movie playback on the video plane behind the UI plane.
+    virtual bool movieOpen(int /*i*/) { return false; }
+    virtual void movieStatus(MovieStatus *out) { *out = MovieStatus(); out->state = MovieStatus::FAIL; }
+    virtual void movieCommand(int /*MovieCommand*/) {}
+    virtual void movieClose() {}
+    // Playback settings of the camera. -1 = unknown.
+    virtual int  pref(int /*MediaPref*/) { return -1; }
+    virtual void setPref(int /*MediaPref*/, int /*value*/) {}
+    // List only this kind (MediaView) until the next refresh().
+    virtual void show(int /*MediaView*/) {}
+    virtual void closed() {}                // the gallery is no longer on the panel
 };
 
 // ---- Wi-Fi ---------------------------------------------------------------

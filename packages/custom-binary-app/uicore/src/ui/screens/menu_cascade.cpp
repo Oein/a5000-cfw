@@ -328,7 +328,8 @@ public:
         fresh_[i] = 1;
         avail_[i] = app_->model().itemAvail(i, -1);
         const MenuItem &it = kMenuItems[i];
-        if ((it.type == MT_ENUM && it.route != MR_PB) || (it.type == MT_ACTION && it.nOpts > 0)) {
+        const bool playbackSetting = it.group == 110 || it.group == 111;   // the other playback rows are jobs
+        if ((it.type == MT_ENUM && (it.route != MR_PB || playbackSetting)) || (it.type == MT_ACTION && it.nOpts > 0)) {
             const CameraModel &model = app_->model();
             const int verified = verify ? model.readOptionForConfirmation(i) : -1;
             cacheOption(i, verified >= 0 ? verified : model.readOption(i));
@@ -500,6 +501,18 @@ public:
                 return;
             }
         }
+        if (it.group == 113 || it.group == 114 || it.group == 115) {
+            openGallery(app, it.group == 113 ? GALLERY_SLIDE : it.group == 114 ? GALLERY_ROTATE : GALLERY_ENLARGE);
+            return;
+        }
+        if (it.group == 217) {       // the camera sends 4K stills to a 4K HDMI display only
+            actDesc_ = MenuActionDesc();
+            actDesc_.title = it.label;
+            snprintf(toast_, sizeof toast_, "4K 지원 TV를 HDMI로 연결한 뒤 사용하세요");
+            actModal_ = AMK_TOAST;
+            dirty_ = true;
+            return;
+        }
         { MenuActionDesc d; if (handoffOf(it, &d)) { startAction(app, d); return; } }
         if (it.group == 29 || it.group == 32) {
             // The stock editors own Lock-on target setup and the remembered Soft Skin level.
@@ -598,6 +611,27 @@ public:
         }
     }
 
+    void openGallery(App &app, int task) {
+        synced_ = false;
+        app.pushScreen(createPlaybackScreen(task));
+        if (app.media()) app.media()->refresh();
+    }
+    // S69-S71, S77, S78: an option of a playback row is a job of our gallery (docs/RE/playback/0014).
+    void playbackOption(App &app, const MenuItem &it, int code) {
+        int task = GALLERY_BROWSE;
+        Media *m = app.media();
+        if (!m) return;
+        switch (it.group) {
+            case 109: task = code == 0 ? GALLERY_DELETE : GALLERY_DELETE_SET; break;
+            case 110: m->setPref(PREF_VIEW_MODE, code == 8 ? VIEW_DATE : code - 9); break;
+            case 111: m->setPref(PREF_INDEX_COUNT, code == 18 ? 30 : 12); break;
+            case 116: task = code == 2 ? GALLERY_PROTECT : code == 4 ? GALLERY_PROTECT_SET : GALLERY_UNPROTECT_SET; break;
+            case 117: task = code == 5 ? GALLERY_PRINT : code == 6 ? GALLERY_PRINT_CLEAR : GALLERY_PRINT_SETTING; break;
+        }
+        logf("menu: %s code %d -> gallery task %d", it.key, code, task);
+        openGallery(app, task);
+    }
+
     // A hidden option takes no space. A greyed option remains visible but cannot be selected.
     bool optHidden(int i) const { return i >= 0 && i < MAX_OPTS && optAv_[i] == AV_HIDDEN; }
     bool optOff(int i) const { return optHidden(i) || (i >= 0 && i < MAX_OPTS && optAv_[i] == AV_GREYED); }
@@ -623,17 +657,9 @@ public:
                 return;
             }
         }
-        if (kMenuItems[idx].route == MR_PB) {   // stock playback list (menu/0013): the option is a stock screen
-            static char pbArg[24];
-            const MenuItem &mi = kMenuItems[idx];
-            snprintf(pbArg, sizeof pbArg, "%d:%d", mi.group, mi.opts[valSel_].eng);
-            MenuActionDesc d; memset(&d, 0, sizeof d);
-            d.kind = MAK_OPEN_VIEW; d.sysAction = SYS_STOCK_PB; d.arg = pbArg; d.title = mi.label; d.group = mi.group;
+        if (kMenuItems[idx].route == MR_PB) {
             modal_ = false;
-            char raw[24], label[48];
-            optAt(idx, valSel_, raw, label);
-            logf("menu: %s option %d (%s) -> stock playback list call %s", mi.key, valSel_, label, pbArg);
-            startAction(app, d);
+            playbackOption(app, kMenuItems[idx], kMenuItems[idx].opts[valSel_].eng);
             return;
         }
         optAt(idx, valSel_, raw, lab);

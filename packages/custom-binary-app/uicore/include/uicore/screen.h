@@ -28,7 +28,15 @@ Screen *createShootingSettingPicker(App &app, int item);
 Screen *createTuningScreen(App &app, int item);  // option + its values (src/ui/screens/tuning.cpp), 0 = not such a row
 Screen *createOperationScreen(App &app, int op); // a stock function in our screen (src/ui/screens/operation.cpp), 0 = none
 void    operationService(App &app); // per-frame: opens the function the camera asked for
-Screen *createPlaybackScreen();     // M3 playback / gallery (src/ui/screens/playback.cpp)
+// Playback / gallery (src/ui/screens/playback.cpp). A task opens it for one job of the Playback menu.
+enum GalleryTask {
+    GALLERY_BROWSE = 0,
+    GALLERY_DELETE, GALLERY_PROTECT, GALLERY_PRINT,              // tick files, then apply
+    GALLERY_DELETE_SET, GALLERY_PROTECT_SET, GALLERY_UNPROTECT_SET, GALLERY_PRINT_CLEAR,   // a whole date or folder
+    GALLERY_PRINT_SETTING, GALLERY_ROTATE, GALLERY_ENLARGE, GALLERY_SLIDE
+};
+Screen *createPlaybackScreen(int task = GALLERY_BROWSE);
+Screen *createMovieScreen(App &app, int item);  // movie player over the video plane (movie_player.cpp), 0 = cannot open
 Screen *createWifiScreen(int page); // Wi-Fi settings/connection (src/ui/screens/wifi.cpp); page = WifiPage in screens/wifi.h
 Screen *createNfcScreen();          // NFC one-touch connect (src/ui/screens/nfc.cpp)
 void    nfcService(App &app);       // per-frame: a phone tap opens the one-touch screen from anywhere
