@@ -12,6 +12,10 @@ Paired N20 runs measure live idle growth and mixed gallery and Fn use after clos
 
 Gallery measurements cover the image memory budget, bounded JPEG streaming and large-input fallbacks. [Gallery decode memory and large JPEGs](<memory/0007. gallery-decode-memory.md>)
 
+41 of 101 menu items still open a Sony screen; the goal is none. [Stock screens to replace](<menu/0017. stock-screens-to-replace.md>)
+
+The im.elf-free host loads the stock USB and wireless services in QEMU. [Native services](<boot/0039. replacement-native-services-usb-and-wireless.md>)
+
 Stock and protected Card CFW were measured on matched ordinary Android boots, alongside a separate im.elf-free V4 deployment. The report includes process mapping attribution and the separate debug N20 result. [V4 camera RAM](<memory/0008. v4-matched-camera-ram.md>)
 
 The opt-in compact font pack preserves the original glyphs and reduces camera PSS on the matched replacement fixture. [Compact font assets and copied memory](<memory/0009. compact-font-asset-memory.md>)

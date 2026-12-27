@@ -7,6 +7,9 @@
 #define _GNU_SOURCE
 #endif
 #include "native_shutdown.h"
+#ifdef NATIVE_SERVICES
+#include "native_services.h"
+#endif
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -327,6 +330,9 @@ static void complete_phase(unsigned opcode, unsigned parameter) {
 }
 
 static void complete_suspend_callbacks(int initial) {
+#ifdef NATIVE_SERVICES
+    if (initial) native_services_suspend(4);
+#endif
     for (int i = PARTICIPANT_COUNT - 1; i >= 0; --i) {
         if (participants[i].initial != initial) continue;
         shutdown.suspend[i](4);

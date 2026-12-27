@@ -36,6 +36,8 @@ class Engine;
 int writeUsbConnectionSetting(Engine *eng, int value, bool &blocked);
 void startUsbStorage(Engine *eng);
 void stopUsbStorage(Engine *eng);
+// The gate that refuses every unarmed Mass Storage start is in place.
+bool usbStorageGateHeld();
 void pollUsbStorage(Engine *eng, bool force = false);
 bool requestUsbStorage(Engine *eng, unsigned mode);
 

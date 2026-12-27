@@ -20,13 +20,13 @@ replacement-enroll-shutdown: build/engine_host-replacement-enroll-shutdown
 build/engine_host-replacement-enroll: REPLACEMENT_FLAGS += -DSD_GUARD_ENROLL_TEST
 build/engine_host-replacement build/engine_host-replacement-enroll: src/engine_host.c Makefile
 	mkdir -p $(@D)
-	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt
+	$(ARM_CC) -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) $< -o $@ -ldl -lrt -lpthread
 	$(CHECK_GLIBC)
 
 # Opt-in NOHOT lever and idle-timer shutdown for SD-guarded emulator fixtures.
 # A wake starts the stock cold loader. Guarded HOT resume is still open.
 build/engine_host-replacement-enroll-shutdown: SHUTDOWN_FLAGS = -DSD_GUARD_ENROLL_TEST
-build/engine_host-replacement-shutdown build/engine_host-replacement-enroll-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h src/native_shutdown.exports Makefile
+build/engine_host-replacement-shutdown build/engine_host-replacement-enroll-shutdown: src/engine_host.c src/native_shutdown.c src/native_shutdown.h src/native_services.c src/native_services.h src/native_shutdown.exports Makefile
 	mkdir -p $(@D)
-	$(ARM_CC) -std=gnu99 -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) -DNATIVE_MECHANICAL_SHUTDOWN $(SHUTDOWN_FLAGS) $(filter %.c,$^) -Wl,--dynamic-list=src/native_shutdown.exports -o $@ -ldl -lrt
+	$(ARM_CC) -std=gnu99 -O2 -Wall -Wextra $(REPLACEMENT_FLAGS) -DNATIVE_MECHANICAL_SHUTDOWN -DGS_INIT -DNATIVE_SERVICES $(SHUTDOWN_FLAGS) $(filter %.c,$^) -s -Wl,--dynamic-list=src/native_shutdown.exports -o $@ -ldl -lrt -lpthread
 	$(CHECK_GLIBC)

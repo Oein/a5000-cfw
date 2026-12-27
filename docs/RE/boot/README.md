@@ -1,5 +1,7 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
+The im.elf-free host now loads the stock USB and wireless services. MTP, PC Remote, Airplane Mode and the wireless settings work in QEMU, and Mass Storage stays refused. [Native services](<0039. replacement-native-services-usb-and-wireless.md>)
+
 Card CFW QEMU tests cover launcher status, the ready HUD, startup-stage lever OFF and guarded idle suspend. [Launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>)
 
 Cold HDMI startup after a native half-shutter and ordinary LCD startup both reached the custom menu and guarded lever OFF in QEMU. The launcher bounds the existing panel wait and retains the strict final guard. [Replacement UI readiness on HDMI](<0038. replacement-ui-readiness-on-hdmi.md>)

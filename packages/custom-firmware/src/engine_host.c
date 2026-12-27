@@ -53,6 +53,9 @@
 
 #ifdef NATIVE_MECHANICAL_SHUTDOWN
 #include "native_shutdown.h"
+#ifdef NATIVE_SERVICES
+#include "native_services.h"
+#endif
 #if !defined(SD_GUARD_STARTUP_TEST) || !defined(ROOT_POWER_VIEW_TEST) || !defined(REPLACEMENT_UI_TEST) || !defined(STLREC_TEST) || !defined(MEDIA_POWER_MANAGER_STARTUP) || !defined(CAMERA_BACKGROUND_STARTUP)
 #error "NATIVE_MECHANICAL_SHUTDOWN needs the guarded replacement profile"
 #endif
@@ -189,6 +192,17 @@ static void *resolve_sym(const char *lib, const char *sym) {
 /* Minimal sync-msg-queue callback: subsystems/0007 §b step 2 only requires that SOME cb is
  * registered for the launcher queue before arbiter PRXY_init / libMWF / most libInfra inits. */
 static int launcher_sync_cb(const void *msg) {
+#ifdef NATIVE_SERVICES
+    /* Stock returns the result in the message itself: word 0 command, half-word at +4 member,
+     * word 3 requester. */
+    unsigned *request = (unsigned *)msg;
+    if (request && (request[0] == 0x940021 || request[0] == 0x940022)) {
+        unsigned member = *(const uint16_t *)&request[1];
+        request[1] = request[0] == 0x940021 ? native_services_load(member, request[3])
+                                            : native_services_unload(member, request[3]);
+        return 0;
+    }
+#endif
 #ifdef LAUNCHER_TRACE
     if (msg) {
         unsigned command = *(const unsigned *)msg;
@@ -448,6 +462,9 @@ static void start_replacement_ui(const char *path) {
                 (shutdown_ui_quiesce_fn)dlsym(ui, "a5k_ui_quiesce_v1");
             native_shutdown_set_ui_quiesce(quiesce);
             if (!quiesce) fprintf(stderr, "  [ui] legacy UI has no shutdown quiesce export\n");
+#ifdef NATIVE_SERVICES
+            native_services_set_storage_gate((storage_gate_fn)dlsym(ui, "a5k_ui_usb_storage_gate_v1"));
+#endif
         }
     }
 #else
@@ -786,6 +803,10 @@ static int run_engine(int go) {
 #if defined(SD_GUARD_STARTUP_TEST) && defined(MEDIA_STACK) && defined(APPFW_INIT) && !defined(MEDIA_POWER_MANAGER_STARTUP)
         if (!wait_for_sd_guard()) return 1;
 #endif
+#ifdef NATIVE_SERVICES
+        /* After the guard: these may write settings, which must land on the card. */
+        fprintf(stderr, "[service] %d startup services\n", native_services_start());
+#endif
 #if defined(MEDIA_STACK) && defined(MEDIA_SALVAGE_TEST) && defined(APPFW_INIT)
         {   /* The native playback views need the thumbnail cache service. */
             init_fn f = (init_fn)resolve_sym("/usr/lib/libInfraCacheMgr.so", "InfraCacheMgr_Init");
@@ -1002,6 +1023,9 @@ static int run_engine(int go) {
                     repair_pending = 0;
                 }
             }
+#endif
+#ifdef NATIVE_SERVICES
+            native_services_poll_usb();
 #endif
 #if defined(REPLACEMENT_UI_TEST) && defined(STLREC_TEST)
             if (pending_ui) {

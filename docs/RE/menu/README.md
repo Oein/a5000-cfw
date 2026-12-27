@@ -1,5 +1,7 @@
 # menu — Stock Menu Structure, Inventory, and Action Paths
 
+Final goal: no Sony screen is visible. 41 of 101 menu items still open one. [Stock screens to replace](<0017. stock-screens-to-replace.md>)
+
 | No. | Report | Status |
 |---|---|---|
 | 0001 | [Stock Menu Node Tree Structure](0001.%20stock-menu-node-tree-structure.md) | derived. Conclusion: injecting a 7th tab/item is impossible RAM-only |

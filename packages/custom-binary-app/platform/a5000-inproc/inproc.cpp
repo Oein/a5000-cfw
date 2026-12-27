@@ -511,6 +511,13 @@ int a5k_ui_quiesce_v1(void) {
 }
 
 
+// Nonzero once a Mass Storage start cannot export the mounted card. The im.elf-free host starts
+// the stock USB services only then.
+extern "C" __attribute__((visibility("default")))
+int a5k_ui_usb_storage_gate_v1(void) {
+    return a5kinproc::usbStorageGateHeld();
+}
+
 extern "C" __attribute__((visibility("default")))
 int a5k_ui_start_v1(void) {
     static int started;

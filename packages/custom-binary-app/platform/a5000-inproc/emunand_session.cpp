@@ -591,6 +591,11 @@ bool debugInstallMscStartGate() {
     return true;
 }
 
+bool usbStorageGateHeld() {
+    UsbSettingLock lock;
+    return startGadgetSlot && *startGadgetSlot == &denyMscStart;
+}
+
 void debugRemoveMscStartGate() {
     UsbSettingLock lock;
     if (!startGadgetSlot) return;
