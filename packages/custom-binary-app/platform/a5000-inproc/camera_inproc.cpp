@@ -534,7 +534,7 @@ static bool storeWhitelisted(int group) {
 
 class InprocCamera : public CameraControl {
 public:
-    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
+    explicit InprocCamera(a5kinproc::Engine *eng, bool replacement = false) : eng_(eng), replacement_(replacement), connected_(false), reads_(0), af_(), afN_(0), afReadAt_(0), afFullAt_(0), smileReadAt_(0), smile_(), focusBarEnd_(0), focusBarSt_(3), focusBarPos_(0), chkGroup_(-1), chkRaw_(0), chkT0_(0), aspectLast_(-1), sessLogged_(-1), movieFm_(-2), movieRec_(-2), shutEdgesSeen_(a5kinproc::shutterEdgeCount()), zoomSeen_(a5kinproc::zoomLeverCount()) {}
     ~InprocCamera() { sdcom_.disconnect(); }   // brick-0: never leave the osal queue open
 
     // Non-setting menu action (app launch / stock action view). Forwards to actions_inproc.cpp.
@@ -972,7 +972,8 @@ public:
         bool gotMode = eng_->readModelParam("model/CAMERA", SEL_MODE, 0x12C, &modeD);
         bool gotAsp  = eng_->cvpdmRead(&aspect);
         int uiMode = gotMode ? modeDtoUicore(modeD) : 16;
-        out->aspectRaw = gotAsp ? aspect : -1;
+        if (gotAsp && (aspect == 0 || aspect == 1)) aspectLast_ = aspect;    // the engine answers 5 while a burst is saved
+        out->aspectRaw = gotAsp ? aspectLast_ : -1;
         out->spotArea = eng_->readModelParam("model/CAMERA", EV_METERAREA, 0x195, &raw) && raw == 4;
         setV(out, SET_EXPOSURE_MODE, uiMode);                                  // LIVE (enum re-derivation still open [?])
         out->superiorAuto = gotMode && modeD == 8;
@@ -2014,6 +2015,7 @@ private:
     int chkGroup_, chkRaw_;          // pending store consistency check (-1 = none)
     unsigned long chkT0_;
     struct KeyFunction { KeyFunction() : stored(0), index(-1) {} unsigned char stored; int index; } keyFunctions_[5];
+    int aspectLast_;                 // last 3:2 / 16:9 answer, -1 = none yet
     int sessLogged_;                 // last card-session state logged (-1 = none yet)
     int movieFm_, movieRec_;                      // last values, for the log
     unsigned shutEdgesSeen_;                      // shutter edge count at the last pollEvents

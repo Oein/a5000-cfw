@@ -138,6 +138,14 @@ guard_state() {
     hexdigits "$nonce" 16 && number "$opn" && number "$base" && [ "$opn" = "$base" ]
 }
 guard_same() { guard_state && [ "$nonce" = "$GUARD_NONCE" ]; }
+# The watcher opens the card for its own check every 10 s, and the guard samples openers with a delay.
+guard_settled() {
+    n=0
+    until guard_same; do
+        [ "$n" -lt 20 ] || return 1
+        n=$((n+1)); busybox sleep 1
+    done
+}
 
 start_of_new_log() {
     if [ ! -e "$1" ]; then
@@ -384,19 +392,13 @@ until guard_same && [ -n "$(pidof a5kstore)" ] && number "$watch"; do
     [ "$n" -lt 10 ] && [ -n "$(pidof a5kstore)" ] || fail "watcher not reporting: $line"
     n=$((n+1)); busybox sleep 1
 done
-echo probe > /proc/a5k_emunand || fail "guard probe"
-result=$(card_mode "$GUARD_NONCE"); rc=$?
-echo 'probe end' > /proc/a5k_emunand
+result=$(card_mode "$GUARD_NONCE"); rc=$?      # tells the guard about its open itself
 [ "$rc" = 0 ] && [ "$result" = "$MODE" ] || fail "guarded USB mode: $result"
-n=0
-until guard_same; do      # the guard samples openers asynchronously
-    [ "$n" -lt 5 ] || fail "guard did not settle: $line"
-    n=$((n+1)); busybox sleep 1
-done
+guard_settled || fail "guard did not settle: $line"
 log "watcher running"
 STEP=ui
 wait_for_ui
-guard_same || fail "guard state: $line"
+guard_settled || fail "guard state: $line"
 log "RUNNING: $line"
 save_log
 exit 0
