@@ -21,8 +21,8 @@ namespace {
 enum { ID_CREDENTIAL = 0x013E0006, ID_CREDENTIAL_SET = 0x013E0007, CREDENTIAL = 200 };
 unsigned char g_credential[CREDENTIAL];     // the phone's SSID and password before the reset
 bool g_hadCredential;
-bool readCredential(Engine *eng, unsigned char *out) {
-    return ((int (*)(int, void *))((eng->libObj() + 0x345A5A) | 1))(ID_CREDENTIAL, out) == 0;
+bool readStore(Engine *eng, int id, void *out) {
+    return ((int (*)(int, void *))((eng->libObj() + 0x345A5A) | 1))(id, out) == 0;
 }
 enum { G_FORMAT = 145, G_REPAIR = 152, G_MEDIA = 153, G_VERSION = 154, G_MAC = 161, G_SSID = 165, G_NETWORK = 166,
        G_FOLDER = 148, G_NEW_FOLDER = 150 };
@@ -248,12 +248,10 @@ void step(Engine *eng) {
             enter(r < 0 ? OpStatus::FAIL : OpStatus::RUN, 1);
         }
     } else if (g_op.op == G_SSID) {
-        int result = -1;
-        // The result is 0 even when the service had nothing to change, so the stored value decides. A camera that
+        // The stored value decides: the model's result was 0 after a request that changed nothing. A camera that
         // never made a password has none to replace; it makes one when it first needs it.
         unsigned char now[CREDENTIAL];
-        if (age >= 500 && number(eng, WIFI, 5, 0x109, &result) && result == 0 &&
-            (!g_hadCredential || (readCredential(eng, now) && memcmp(now, g_credential, CREDENTIAL)))) enter(OpStatus::DONE);
+        if (age >= 500 && (!g_hadCredential || (readStore(eng, ID_CREDENTIAL, now) && memcmp(now, g_credential, CREDENTIAL)))) enter(OpStatus::DONE);
         else if (age > 10000) enter(OpStatus::FAIL);
     }
 }
@@ -329,7 +327,7 @@ void opAnswer(Engine *eng, bool yes) {
     else if (g_op.op == G_SSID) {
         unsigned char set = 0;
         wifiFilesPrepare();                             // the service takes the current one from its file
-        g_hadCredential = eng->storeByte(ID_CREDENTIAL_SET, &set) && set && readCredential(eng, g_credential);
+        g_hadCredential = readStore(eng, ID_CREDENTIAL_SET, &set) && set && readStore(eng, ID_CREDENTIAL, g_credential);
         r = eng->modelSet1(WIFI, 3, 0x10A, 5);
     }
     else if (g_op.op == G_NETWORK) {
