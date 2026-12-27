@@ -91,7 +91,7 @@ public:
         logged_ = -1;
         polled_ = asked_ = 0;
         since_ = nowMs();
-        listing_ = ran_ = false;
+        listing_ = sent_ = false;
         base_ = top();
         open_ = true;
         int air = 0;
@@ -118,10 +118,12 @@ public:
         if (g_powerOff || !g_hostedView) return;
         if (kind_ == TV) ModelRequest(eng_).flag(0x16F, true).send(UPLOADER, 7);
         else if (kind_ == COMPUTER) ModelRequest(eng_).send(PC, 3);
-        else if (now_.state == SENDING) ModelRequest(eng_).send(PHONE, 7);
+        else if (now_.state == SENDING || now_.state == CONNECTED) ModelRequest(eng_).send(PHONE, 7);
         const long from = nowMs();
         wait(500);
-        while (!g_powerOff && top() != base_ && nowMs() - from < 10000) {
+        if (kind_ == COMPUTER) settle();
+        const long idle = nowMs();
+        while (!g_powerOff && top() != base_ && nowMs() - idle < 10000) {
             const int id = top();
             struct Close { Engine *eng; int id; } c = { eng_, id };
             int r = -1;
@@ -174,6 +176,21 @@ public:
 
 private:
     int top() const { return eng_->viewId(eng_->topView()); }
+    // Closing the view destroys the model and unloads libptp.so. Its thread must have ended by then, or it runs on in
+    // unmapped memory. The model shows no thread state, so wait until its own state stands still.
+    void settle() {
+        const long from = nowMs();
+        long still = from;
+        int last = -2;
+        while (!g_powerOff && nowMs() - from < 30000 && nowMs() - still < 6000) {
+            int s = -1;
+            eng_->readModelParam(PC, 0, 0x100, &s);
+            if (s != last || (s >= 4 && s <= 8 && s != 7)) still = nowMs();
+            if (s != last) logf("link: computer state %d, %ld ms after the cancel", s, nowMs() - from);
+            last = s;
+            wait(200);
+        }
+    }
     static void wait(int ms) { usleep(ms * 1000); uicore::beat(); }
     // These views open view/MANUAL_REPAIR_FOR_PLAY first unless this flag says that the card's image database was
     // checked since the card went in. That view never ends behind our picture and forgets the boot element. The
@@ -256,10 +273,10 @@ private:
             case 6: case 8: now_.state = SENDING; break;
             case 7: now_.state = DONE; break;
             case 11: case 12: case 19: error_ = ERR_CANCELLED; break;
-            case 13: case 14: error_ = ERR_DISCONNECTED; break;
-            case 15: case 16: case 20: error_ = ERR_NOTHING_NEW; break;
+            case 13: error_ = ERR_DISCONNECTED; break;
+            case 15: case 16: error_ = ERR_NO_AP; break;            // stock offers WPS and the access point list here
             case 17: error_ = ERR_COMPUTER_AWAY; break;
-            case 18: error_ = ERR_UNKNOWN; break;
+            case 14: case 18: case 20: error_ = ERR_UNKNOWN; break;
             case 24: error_ = ERR_AUTH; break;
             default: now_.state = STARTING; if (now - since_ > 90000) error_ = ERR_UNKNOWN; break;
         }
@@ -271,26 +288,31 @@ private:
         eng_->readModelParam(PHONE, 12, 0x107, &result);
         eng_->readModelParam(PHONE, 15, 0x10F, &x);
         trace(s, result, x);
-        if (s > 1) ran_ = true;                             // 0 and 1 also come before the start
+        // Selector 13 (guards in viewUnified4 0x13DC44-0x13E954): 1 the camera's own network is up or starting, 2 a
+        // phone is connected, 5 it asks to be accepted, 6 connecting, 7 it asks for a WPS PIN (not offered here).
+        if (x == 0 || x == 1) sent_ = true;
         bool valid = false;
         if (eng_->readModelBool(PHONE, 9, 0x104, &valid) && valid) eng_->modelString(PHONE, 8, 0x105, now_.name, sizeof now_.name);
         if (result == 4 || result == 5) { error_ = ERR_AUTH; return; }
         if (result == 10) { error_ = ERR_UNKNOWN; return; }
-        if (ran_ && s == 1) { if (now_.state == SENDING) now_.state = DONE; else error_ = ERR_DISCONNECTED; return; }
-        if (x == 0 || x == 1) { now_.state = SENDING; return; }
-        if (s == 7) now_.state = ASK_PHONE;
+        if (s == 1 && (now_.state == SENDING || now_.state == CONNECTED)) {
+            if (sent_) now_.state = DONE; else error_ = ERR_DISCONNECTED;
+            return;
+        }
+        if (x == 0 || x == 1) now_.state = SENDING;
+        else if (s == 2) now_.state = CONNECTED;
+        else if (s == 5) now_.state = ASK_PHONE;
         else if (s == 6) now_.state = CONNECTING;
-        else if (s == 5) {
-            valid = false;
-            if (!eng_->readModelBool(PHONE, 7, 0x104, &valid) || !valid || !query(PHONE, 6, 0x103)) return;
+        else if (s == 7) error_ = ERR_PIN;
+        else if (eng_->readModelBool(PHONE, 7, 0x104, &valid) && valid && query(PHONE, 6, 0x103)) {
             memcpy(now_.ssid, g_read.ssid, sizeof now_.ssid);
             memcpy(now_.key, g_read.key, sizeof now_.key);
             now_.state = WAIT_PHONE;
-        } else if (!ran_ && now - since_ > 60000) error_ = ERR_UNKNOWN;
+        } else if (now - since_ > 60000) error_ = ERR_UNKNOWN;
     }
 
     Engine *eng_;
-    bool open_, listing_, ran_;
+    bool open_, listing_, sent_;
     int kind_, base_, error_, logged_;
     long tried_, since_, polled_, asked_;
     Status now_;

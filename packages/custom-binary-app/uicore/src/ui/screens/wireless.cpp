@@ -48,7 +48,7 @@ const char *resultText(int r) {
 class WirelessScreen : public Screen {
 public:
     WirelessScreen(Wireless *w, int group) : w_(w), group_(group), page_(P_START), back_(P_LIST), formFrom_(P_LIST), nAp_(-1), nSaved_(0),
-        n_(0), sel_(0), first_(0), job_(J_CONNECT), pin_(false), drawnClose_(false), dirty_(true), polled_(0), since_(0), error_(0), field_(0) {
+        n_(0), sel_(0), first_(0), job_(J_CONNECT), pin_(false), drawnClose_(false), dirty_(true), polled_(0), since_(0), scanAt_(0), error_(0), field_(0) {
         text_[0] = note_[0] = 0;
         if (group == G_NAME) { page_ = P_NAME; rows(); }
     }
@@ -80,7 +80,9 @@ public:
             char ssid[33] = "";
             if (id < nAp_) strcpy(ssid, ap_[id].ssid);
             const int n = w_->found(ap_, MAX_AP);
-            if (n < 0) return;
+            if (nAp_ >= 0) scanAt_ = 0;
+            else if (!scanAt_) scanAt_ = now;
+            if (n < 0 || (!n && scanAt_ && now - scanAt_ < 10000)) return;      // the first list is empty until the scan ends
             const bool fresh = nAp_ < 0 && !sel_;
             nAp_ = n;
             rows();
@@ -293,6 +295,7 @@ private:
     void finished(int r, const char *name) {
         nSaved_ = w_->saved(saved_, MAX_AP);
         nAp_ = -1;
+        scanAt_ = 0;
         const int back = job_ == J_WPS ? back_ : r == Wireless::OK ? (int)P_LIST : (int)P_FORM;
         if (r != Wireless::OK) {
             message(resultText(r), back);
@@ -315,7 +318,7 @@ private:
             return;
         }
         switch (id) {
-            case R_RESCAN: nAp_ = -1; w_->scan(); rows(); sel_ = first_ = 0; break;
+            case R_RESCAN: nAp_ = -1; scanAt_ = 0; w_->scan(); rows(); sel_ = first_ = 0; break;
             case R_MANUAL: go(P_MANUAL); break;
             case R_SAVED: nSaved_ = w_->saved(saved_, MAX_AP); go(P_SAVED); break;
             case R_NEW: { AccessPoint fresh; fresh.security = APS_WPA; openForm(fresh, false); break; }
@@ -390,7 +393,7 @@ private:
     int job_;
     bool pin_, drawnClose_;
     bool dirty_;
-    long polled_, since_;
+    long polled_, since_, scanAt_;
     char text_[96], note_[96], name_[64];
     const char *error_;
     char *field_;

@@ -34,6 +34,7 @@ const char *errorText(int e) {
         case MediaLink::ERR_NO_DEVICE:     return "장치를 찾을 수 없습니다";
         case MediaLink::ERR_AUTH:          return "인증하지 못했습니다. 액세스 포인트 설정을 확인하세요";
         case MediaLink::ERR_UNSUPPORTED:   return "이 장치는 이미지를 표시할 수 없습니다";
+        case MediaLink::ERR_PIN:           return "이 스마트폰은 PIN 입력이 필요해 연결할 수 없습니다";
         case MediaLink::ERR_NO_COMPUTER:   return "저장할 컴퓨터가 설정되어 있지 않습니다";
         case MediaLink::ERR_COMPUTER_AWAY: return "저장할 컴퓨터에 연결할 수 없습니다";
         case MediaLink::ERR_DISCONNECTED:  return "네트워크 연결이 끊어졌습니다";
@@ -41,7 +42,6 @@ const char *errorText(int e) {
         case MediaLink::ERR_NO_CARD:       return "메모리 카드가 없습니다";
         case MediaLink::ERR_AIRPLANE:      return "비행기 모드가 켜져 있습니다";
         case MediaLink::ERR_NO_IMAGE:      return "보낼 이미지가 없습니다";
-        case MediaLink::ERR_NOTHING_NEW:   return "저장할 새 이미지가 없습니다";
         default:                           return "네트워크 오류가 발생했습니다";
     }
 }
@@ -127,9 +127,10 @@ public:
                 break;
             case MediaLink::SENDING: big(c, g, group_ == G_PC ? "컴퓨터에 저장하는 중..." : "보내는 중..."); detail(c, g, s_.name); break;
             case MediaLink::CONNECTED:
-                big(c, g, "TV에 연결했습니다");
+                big(c, g, group_ == G_PHONE ? "스마트폰이 연결되었습니다" : "TV에 연결했습니다");
                 detail(c, g, s_.name);
-                line(c, g, GF_UI_24, 48, 300, "이미지 보내기는 아직 지원하지 않습니다", kAccent);
+                if (group_ == G_PHONE) line(c, g, GF_UI_24, 48, 300, "PlayMemories Mobile을 실행하세요", kDim);
+                else line(c, g, GF_UI_24, 48, 300, "이미지 보내기는 아직 지원하지 않습니다", kAccent);
                 foot = "MENU 연결 끊기";
                 break;
             case MediaLink::DONE: big(c, g, group_ == G_PC ? "저장했습니다" : "완료했습니다"); foot = "● 확인"; break;
