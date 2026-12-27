@@ -14,7 +14,7 @@ Gallery measurements cover the image memory budget, bounded JPEG streaming and l
 
 No menu item opens a Sony screen any more (2026-12-27, emulator). Paths outside the menu remain; the goal is none. [Stock screens to replace](<menu/0017. stock-screens-to-replace.md>)
 
-The im.elf-free host loads the stock USB and wireless services in QEMU. [Native services](<boot/0039. replacement-native-services-usb-and-wireless.md>)
+The im.elf-free host loads the stock USB and wireless services in QEMU. [Native services](<boot/0039. replacement-native-services-usb-and-wireless.md>) Its menu hand-off to Auto or Mass Storage, and power-off after it, were fixed later ([usb/0005](<usb/0005. guarded-mass-storage-and-auto.md>) §10).
 
 Stock and protected Card CFW were measured on matched ordinary Android boots, alongside a separate im.elf-free V4 deployment. The report includes process mapping attribution and the separate debug N20 result. [V4 camera RAM](<memory/0008. v4-matched-camera-ram.md>)
 

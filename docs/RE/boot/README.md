@@ -1,6 +1,6 @@
 # boot — Firmware Packaging, Partitions, WBI, Autostart, Recovery
 
-The im.elf-free host now loads the stock USB and wireless services. MTP, PC Remote, Airplane Mode and the wireless settings work in QEMU, and Mass Storage stays refused. [Native services](<0039. replacement-native-services-usb-and-wireless.md>)
+The im.elf-free host now loads the stock USB and wireless services. MTP, PC Remote, Airplane Mode and the wireless settings work in QEMU, and Mass Storage stays refused unless the menu hand-off drains the guard first ([usb/0005](<../usb/0005. guarded-mass-storage-and-auto.md>) §10). [Native services](<0039. replacement-native-services-usb-and-wireless.md>)
 
 Card CFW QEMU tests cover launcher status, the ready HUD, startup-stage lever OFF and guarded idle suspend. [Launcher stage and ready notice](<0035. launcher-stage-and-ready-notice.md>)
 
